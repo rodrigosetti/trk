@@ -38,11 +38,12 @@ herdr-app do tab.new --mod trk --props '{"folder": "/path/to/project", "watchChe
 In a personal layout, add the same prop to its trk block's `content.props` (alongside
 `"fixedTab": true` for the installed trk layout). Installation never enables it.
 
-**This enables the check queue, including session-requested merges.** The header chip
-shows **running**, **checking** (the queue is busy), or **stopped**. **Peek** opens the
-watcher's raw terminal log; **Restart** resumes supervision; **Stop** pauses that project
-across all panel copies until Restart, including after panel/app restarts.
-Failures and restart backoff appear in the chip's tooltip.
+**This enables the check queue, including session-requested merges.** The noninteractive
+header chip stays visible on both tabs and shows **check running**, **check checking**
+(the queue is busy), or **check stopped**. Watcher controls appear only on **Checks**:
+**Peek** opens the watcher's raw terminal log; **Restart** resumes supervision; **Stop**
+pauses that project across all panel copies until Restart, including after panel/app restarts.
+Failures and restart backoff appear in the status chip's tooltip.
 
 Supervision is local only; `context.on` remote projects are not started or controlled.
 It first reads the project's watcher liveness record. An existing watcher is adopted,

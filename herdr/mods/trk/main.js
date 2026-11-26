@@ -788,10 +788,20 @@ export default class Trk extends View {
     const optIn = props()?.watchChecks === true;
     if (!runner && !optIn) return null;
     const state = this.watcher.status(context, runner);
+    return div().id("check-watcher").flex_none().text_size(10.5)
+      .text_color(state.label === "checking" ? t.working : state.label === "running" ? t.done : t.dim)
+      .tooltip(state.detail).child(state.external ? `check ${state.label} · external ${runner?.pid ?? ""}@${runner?.host ?? "unknown"}` : `check ${state.label}`);
+  }
+
+  watcherControls(t) {
+    const context = this.watcherContext();
+    const runner = this.data?.check_runner;
+    const optIn = props()?.watchChecks === true;
+    if (!runner && !optIn) return null;
+    const state = this.watcher.status(context, runner);
     const supported = optIn && context?.dir && !context.on && spaces().some((s) => s.id === context.space && !s.machine);
-    return h_flex().id("check-watcher").flex_none().gap(3).items_center()
-      .child(div().text_size(10.5).text_color(state.label === "checking" ? t.working : state.label === "running" ? t.done : t.dim)
-        .tooltip(state.detail).child(state.external ? `${state.label} · external ${runner?.pid ?? ""}@${runner?.host ?? "unknown"}` : state.label))
+    if (!state.terminal && (!supported || state.external)) return null;
+    return h_flex().id("check-watcher-controls").flex_none().gap(3).items_center()
       .when(Boolean(state.terminal), (el) => el.child(this.button(t, "watcher-peek", "Peek", () => run("terminal.peek", { terminal: state.terminal }), { tip: "Peek at the watcher's raw terminal log" })))
       .when(Boolean(supported) && !state.external, (el) => el
         .child(this.button(t, "watcher-restart", "Restart", (cx) => this.watcherAction(cx, "restart"), { tip: "Restart trk check --watch; checks can land queued merges" }))
@@ -832,6 +842,7 @@ export default class Trk extends View {
   }
 
   viewRow(t) {
+    const controls = this.view === "checks" ? this.watcherControls(t) : null;
     return h_flex().id("views").min_h(32).px(8).py(4).gap(6).flex_wrap().flex_none().items_center()
       .child(Tabs.new("view-tabs").flex().flex_row().flex_none().border_b(1).border_color(t.border).children(["issues", "checks"].map((view) =>
         Tab.new(`view-${view}`).selected(this.view === view).h(28).px(10).flex().items_center()
@@ -849,7 +860,8 @@ export default class Trk extends View {
       .when(this.view === "checks", (el) => el.child(this.button(t, "checks-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
         this.failedOnly = !this.failedOnly;
         cx.notify();
-      }, { primary: this.failedOnly })));
+      }, { primary: this.failedOnly })))
+      .when(Boolean(controls), (el) => el.child(controls));
   }
 
   checkRow(t, check) {

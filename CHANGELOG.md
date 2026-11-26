@@ -35,6 +35,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 ### Changed
 
 - Split CLI command implementations and integration tests into topic modules; run decisions and check-result handoffs now use typed serde views without changing CLI output or JSON.
+- Herdr check-watcher controls appear only on the **Checks** tab; the header retains noninteractive, explicit check running/checking/stopped status on either tab.
 
 ### Fixed
 

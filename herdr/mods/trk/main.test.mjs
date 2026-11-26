@@ -1006,7 +1006,7 @@ test("Checks has empty states and cannot dispatch hidden issue keyboard actions"
   assert.ok(content(view.render()).includes("No failed check runs."));
 });
 
-test("watcher header exposes raw logs and persistent Stop only for a local Herdr process", async () => {
+test("Checks alone exposes local watcher controls while both tabs retain status", async () => {
   const state = { ...spaceState(), props: { watchChecks: true }, shared: new Map() };
   const { view, commands } = await dashboard(state);
   state.checking = false;
@@ -1027,24 +1027,44 @@ test("watcher header exposes raw logs and persistent Stop only for a local Herdr
   view.watcher.observe(view.watcherContext());
   await view.watcher.tick();
   let tree = view.render();
-  assert.ok(content(findElement(tree, "check-watcher")).includes("running"));
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check running"]);
+  for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
+  findElement(tree, "view-checks").click({}, sortContext);
+  tree = view.render();
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check running"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher-controls")), ["Peek", "Restart", "Stop"]);
   findElement(tree, "watcher-peek").click({}, sortContext);
   assert.deepEqual(commands.at(-1), { name: "terminal.peek", args: { terminal: "t-watch" } });
+  runner.busy = true;
+  assert.deepEqual(content(findElement(view.render(), "check-watcher")), ["check checking"]);
+  findElement(tree, "view-issues").click({}, sortContext);
+  tree = view.render();
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check checking"]);
+  assert.equal(findElement(tree, "check-watcher-controls"), undefined);
+  findElement(tree, "view-checks").click({}, sortContext);
+  tree = view.render();
   const pending = [];
   const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
   findElement(tree, "watcher-stop").click({}, cx);
   while (pending.length) await pending.shift();
   await view.watcher.tick();
   tree = view.render();
-  assert.ok(content(findElement(tree, "check-watcher")).includes("stopped"));
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check stopped"]);
   assert.ok(findElement(tree, "watcher-restart"), "Restart remains available after persistent Stop");
+  findElement(tree, "view-issues").click({}, sortContext);
+  tree = view.render();
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check stopped"]);
+  assert.equal(findElement(tree, "check-watcher-controls"), undefined);
 });
 
 test("external watcher header identifies PID and host without process controls", async () => {
   const { view } = await dashboard({ ...spaceState(), props: { watchChecks: true } });
   view.context = { root: "/project", dir: "/project/.trk", on: null, watchSpace: "current" };
   view.data = { issues: [], check_runner: { pid: 1234, host: "other-host", busy: true } };
-  const tree = view.render();
-  assert.ok(content(findElement(tree, "check-watcher")).includes("checking · external 1234@other-host"));
-  for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
+  for (const tab of ["issues", "checks"]) {
+    view.view = tab;
+    const tree = view.render();
+    assert.deepEqual(content(findElement(tree, "check-watcher")), ["check checking · external 1234@other-host"]);
+    for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
+  }
 });
