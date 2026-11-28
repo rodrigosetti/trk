@@ -131,7 +131,29 @@ fn waiting_check_marks_only_the_origin_space_once_and_preserves_notifications() 
     assert_eq!(ui.e.ok(&["show", &replacement])["state"], "claimed");
 
     ui.e.ok(&["reopen", &id]);
-    ui.claim(&id, "exact-origin", true);
+    // A new tracked actor may use the same terminal; the retired actor cannot
+    // reclaim after reopen. Keep exercising idempotent marking of that space.
+    let mut store = trk_core::Store::open(
+        &ui.e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .write(&format!("agent:omp:{id}-replacement"), false, |c| {
+            c.claim(
+                &id,
+                trk_core::ops::ClaimOpts {
+                    host: Some(local_host()),
+                    terminal: Some("exact-origin".into()),
+                    launcher: Some("herdr".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
     ui.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
     assert_eq!(ui.check(&id, "")["state"], "closed");
     assert_eq!(ui.text("space-name"), "[closed] Reviewed title");

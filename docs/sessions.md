@@ -143,6 +143,19 @@ identity to use tools again. `trk reap` leaves dormant and unknown sessions alon
 Lease renewal stops while MCP is stopped, however: active claims can still expire
 through the normal lease sweep. Terminal liveness does not prevent expiry.
 
+After lease expiry or a human reopen, a continuing launched session must not use
+`trk claim` to recover ownership. A fresh claim cannot establish terminal ownership:
+trk refuses reuse of an actor previously launched on that issue, including with
+`--steal` or supplied session metadata. Refusal leaves historical routing and the
+wake budget unchanged. Ask a human to inspect `trk show <ID>` and start a tracked
+replacement with `trk run <ID>` from their own shell once the issue is open.
+The issue's existing branch and worktree are reused, but the replacement gets a new
+session identity. Ordinary metadata-less CLI claims can still be reclaimed, and
+new session identities can still claim. An already-active claim remains idempotent.
+For an issue still waiting, prefer human `trk resume <ID> -m "instructions"` before
+reopening: that path validates the original local session and preserves its routing
+and automatic wake budget.
+
 ## Agent skill
 
 `trk install` also installs a skill (from [`skills/trk/`](https://github.com/rodrigosetti/trk/blob/main/skills/trk/SKILL.md), embedded in the
