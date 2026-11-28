@@ -26,7 +26,7 @@ fn commands_require_an_installed_project() {
         &["create", "x"],
         &["whoami"],
         &["agent", "list"],
-        &["check"],
+        &["queue", "run"],
     ] {
         let (code, v) = trk(args);
         assert_eq!(code, 3, "{args:?}: {v:#}");

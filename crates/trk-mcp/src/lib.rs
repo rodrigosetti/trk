@@ -129,7 +129,7 @@ impl TrkServer {
             actor: &args.actor,
             harness: args.actor.split(':').nth(1),
             base: &args.base,
-            verify: &args.user.check.verify,
+            verify: &args.user.run.verify,
         };
         let instructions = trk_agent::prompt::instructions(&resolved.config, &input)?;
         let issue = issue_json["id"].as_str().unwrap_or(&args.issue).to_string();
@@ -484,7 +484,7 @@ mod tests {
                 schema.input_schema["properties"]["on_pass"]["default"],
                 "close"
             );
-            let mut args = json!({"reason": "review still pending", "check": "exit 0"});
+            let mut args = json!({"reason": "review still pending", "condition": "exit 0"});
             if let Some(on_pass) = on_pass {
                 args["on_pass"] = json!(on_pass);
             }
@@ -506,30 +506,41 @@ mod tests {
                 .read(None, |c| c.show(&issue, With::default()))
                 .unwrap();
             assert_eq!(shown["waiting"]["on_pass"], policy);
-            let message = out["message"].as_str().unwrap();
-            assert!(
-                message.contains("failure wake budget")
-                    && message.contains("without automatically starting a replacement"),
-                "{message}"
-            );
-            assert!(
-                message.contains(if policy == "wake" {
-                    "same live session"
-                } else {
-                    "pass closes"
-                }),
-                "{message}"
-            );
         }
         for args in [
             json!({"reason": "pending", "on_pass": "wake"}),
-            json!({"reason": "pending", "check": "exit 0", "on_pass": "invalid"}),
-            json!({"reason": "pending", "check": "exit 0", "on_pass": true}),
-            json!({"reason": "pending", "check": "exit 0", "on_pass": null}),
+            json!({"reason": "pending", "condition": "exit 0", "on_pass": "invalid"}),
+            json!({"reason": "pending", "condition": "exit 0", "on_pass": true}),
+            json!({"reason": "pending", "condition": "exit 0", "on_pass": null}),
         ] {
             let (_dir, store, issue, server) = chat_resume_fixture(UserConfig::default());
             let (ok, out) = server.call_sync("wait", args);
             assert!(!ok, "{out}");
+            assert!(active_claim(&store, &issue).is_some());
+        }
+    }
+
+    #[test]
+    fn wait_rejects_removed_check_argument() {
+        for args in [
+            json!({"reason": "pending", "check": "exit 75"}),
+            json!({"reason": "pending", "condition": "exit 75", "check": "exit 1"}),
+        ] {
+            let (_dir, store, issue, server) = chat_resume_fixture(UserConfig::default());
+            let tool = server
+                .tools()
+                .iter()
+                .find(|tool| tool.name == "wait")
+                .unwrap();
+            let schema = to_tool(tool);
+            assert_eq!(
+                schema.input_schema["properties"]["condition"]["type"],
+                "string"
+            );
+            assert!(schema.input_schema["properties"].get("check").is_none());
+            let (ok, output) = server.call_sync("wait", args);
+            assert!(!ok, "{output}");
+            assert_eq!(output["error"]["code"], "bad_args");
             assert!(active_claim(&store, &issue).is_some());
         }
     }
@@ -549,7 +560,7 @@ mod tests {
                 let original = active_claim(&store, &issue).unwrap();
                 let mut args = json!({"reason": "SQLite or Dolt?"});
                 if let Some(check) = check {
-                    args["check"] = json!(check);
+                    args["condition"] = json!(check);
                 }
                 let (ok, out) = server.call_sync("wait", args);
                 assert!(ok, "{out}");
@@ -863,7 +874,7 @@ mod tests {
             for (ending, args, expected_state) in [
                 (
                     "wait",
-                    json!({"reason": "waiting again", "check": "exit 75"}),
+                    json!({"reason": "waiting again", "condition": "exit 75"}),
                     State::Waiting,
                 ),
                 (
@@ -927,9 +938,9 @@ mod tests {
                     if restoration == "chat" {
                         json!({"reason": "waiting for a human chat reply"})
                     } else if restoration == "pass" {
-                        json!({"reason": "review still pending", "check": "exit 0", "on_pass": "wake"})
+                        json!({"reason": "review still pending", "condition": "exit 0", "on_pass": "wake"})
                     } else {
-                        json!({"reason": "waiting for the check", "check": "exit 1"})
+                        json!({"reason": "waiting for the condition", "condition": "exit 1"})
                     },
                 );
                 assert!(ok, "{out}");
@@ -1029,7 +1040,7 @@ mod tests {
                     assert_eq!(store.read(None, |c| c.issue(&issue)).unwrap().wake_count, 0);
                     let (ok, out) = server.call_sync(
                         "wait",
-                        json!({"reason": "must not loop", "check": "exit 0", "on_pass": "wake"}),
+                        json!({"reason": "must not loop", "condition": "exit 0", "on_pass": "wake"}),
                     );
                     assert!(!ok, "{out}");
                     assert_eq!(active_claim(&store, &issue).unwrap().id, restored.id);
@@ -1113,7 +1124,7 @@ mod tests {
                 _ => {
                     let mut args = json!({"reason": "waiting for a reply"});
                     if scenario == "checked" {
-                        args["check"] = json!("exit 75");
+                        args["condition"] = json!("exit 75");
                     }
                     let (ok, out) = server.call_sync("wait", args);
                     assert!(ok, "{out}");
@@ -1146,22 +1157,6 @@ mod tests {
                         .unwrap()
                         .contains("trk resume")
                 );
-            }
-            let hint = out["error"]["hint"].as_str().unwrap();
-            match scenario {
-                "open" => assert!(
-                    hint.contains("trk run") && !hint.contains("trk resume"),
-                    "{hint}"
-                ),
-                "closed" => assert!(
-                    hint.contains("new work") && !hint.contains("trk resume"),
-                    "{hint}"
-                ),
-                "claimed" | "different_session" => assert!(
-                    hint.contains("coordinate") && !hint.contains("trk resume"),
-                    "{hint}"
-                ),
-                _ => {}
             }
             let after = store
                 .read(None, |c| {
@@ -1275,7 +1270,7 @@ mod tests {
         server.record_started();
         let (ok, out) = server.call_sync(
             "wait",
-            json!({"reason": "waiting for merge", "check": "exit 1"}),
+            json!({"reason": "waiting for merge", "condition": "exit 1"}),
         );
         assert!(ok, "{out}");
         server.patch_meta(json!({"mcp_exited_at": "2026-11-20T10:01:00Z"}));

@@ -36,7 +36,7 @@ The `blocked by` hint names a blocker's epic when different from the blocked iss
 including **No epic** for an unassigned blocker. `?` and the footer show the toggle.
 
 In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
-original session, including when it has no check. Enter a nonempty continuation message
+original session, including when it has no condition. Enter a nonempty continuation message
 (for example, `SSH unlocked; continue`) and press Enter; Esc cancels without changes.
 Resume runs in the background; success confirms claim restoration and instruction delivery,
 not completion by the agent. The row refreshes from the database on success or error.
@@ -61,7 +61,7 @@ the resolved `[run] base`; existing issue branches are reused, so a later sessio
 on the same issue finds the earlier work. The worktree contains the whole repository;
 the session starts at the project's relative path inside it (for example,
 `<worktree>/services/api` for a project at `repo/services/api`). Claims record the
-worktree root, and checks use that root as `TRK_WORKTREE`, with the primary checkout
+worktree root, and conditions use that root as `TRK_WORKTREE`, with the primary checkout
 root as `TRK_REPO`. With `false`, the session runs in the primary project root,
 creates neither branch nor worktree, and records no worktree path in its claim.
 `trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree` boolean.
@@ -95,7 +95,7 @@ The MCP server (`trk mcp --issue … --actor … --agent …`, started by the ha
 issue with eight tools: `get_task`, `add_note`, `link`, `report_followup`, `hand_back`, `close`,
 `wait` and `resume`.
 It renews the claim's lease while it runs. The briefing carries the issue's description and every
-note, which is how an issue that came back from a failed check explains itself.
+note, which is how an issue that came back from a failed condition explains itself.
 The built-in briefing also shows the issue's epic membership and a menu of active
 epic names and descriptions. Prompt templates receive `issue.epic` (name or null)
 and `epics` (the active epic objects), including when rendered through
@@ -112,10 +112,10 @@ active claim always takes precedence, even if it has no terminal. `trk runs` mar
 waiting sessions with `state: "waiting"` (their displayed lease is historical), and
 `trk reap` skips them. Closing, reopening or claiming the issue for a replacement ends
 the old session's access.
-For a no-check wait with `[wait] chat_resume` enabled (default), that same session
+For a conditionless wait with `[wait] chat_resume` enabled (default), that same session
 may report an actual unmarked human reply through MCP `resume` to restore its
 claim and continue. This is agent-reported continuation, not human CLI authorization.
-Checked waits and disabled chat resume require the human CLI path instead.
+Condition waits and disabled chat resume require the human CLI path instead.
 
 Session liveness comes from the recorded terminal, not the MCP process. A recorded
 launcher profile, a known claim host matching this machine and a nonblank terminal
@@ -125,11 +125,11 @@ trk never assigns them today's launcher. The Herdr driver discovers exact termin
 other profiles use optional `exists` argv: exit 0 means live, a nonzero exit means gone,
 and command errors or a
 missing/empty operation mean unknown. Unknown sessions are neither automatically
-woken nor CLI-resumed or reaped; a failed check instead reopens. Wakes and CLI
+woken nor CLI-resumed or reaped; a failed condition instead reopens. Wakes and CLI
 resume require the pinned profile's `send`. MCP chat resume does not probe terminal liveness.
 
 `[launcher] send_delay` waits before the initial briefing (default 5 seconds).
-All sends—briefings, `trk send`, resume, and check wakes/notifications—use
+All sends—briefings, `trk send`, resume, and condition wakes/notifications—use
 `send_retries` total attempts (default 10; `0` means one attempt), with
 `send_retry_delay` seconds between failed attempts (default 3).
 Every delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`

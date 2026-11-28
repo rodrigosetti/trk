@@ -55,10 +55,10 @@ pub fn catalogue(config: &UserConfig) -> Vec<ToolDef> {
         action,
     };
     let failure = if check.max_wakes == 0 {
-        "Failures reopen the issue for a new session; [check] max_wakes = 0 disables failure waking.".into()
+        "Failures reopen the issue for a new session; [queue] max_wakes = 0 disables failure waking.".into()
     } else {
         format!(
-            "Failures restore your claim and tools and wake your live session, up to {} times per session ([check] max_wakes); \
+            "Failures restore your claim and tools and wake your live session, up to {} times per session ([queue] max_wakes); \
              if your session is gone, wake delivery fails, or the cap is reached, the issue reopens for a new session.",
             check.max_wakes
         )
@@ -156,35 +156,35 @@ pub fn catalogue(config: &UserConfig) -> Vec<ToolDef> {
             Action::Wait,
             format!(
                 "End this work cycle with the issue not yet done: it waits for something outside this session. \
-                 With `check`, a shell command that trk runs later, on a schedule, in your worktree: \
-                 exit 0 closes the issue as done by default (`on_pass: close`); exit {CHECK_RETRY_EXIT} means not yet, check again after `interval`; \
+                 With `condition`, a shell command that trk runs later, on a schedule, in your worktree: \
+                 exit 0 closes the issue as done by default (`on_pass: close`); exit {CHECK_RETRY_EXIT} means not yet, run again after `interval`; \
                  any other exit or timeout records the output as a note. {failure} \
-                 With `check` and `on_pass: wake`, a pass restores the same live session's claim and tools for a final work cycle without consuming the failure wake budget. \
+                 With `condition` and `on_pass: wake`, a pass restores the same live session's claim and tools for a final work cycle without consuming the failure wake budget. \
                  End that cycle by closing or by waiting with `on_pass: close`; a second pass wake is refused. \
-                 If the original session is gone, delivery fails, or its restored lease expires, the issue opens with a note that the check passed and the reason is still pending. \
+                 If the original session is gone, delivery fails, or its restored lease expires, the issue opens with a note that the condition passed and the reason is still pending. \
                  Dependents remain blocked until you close the issue. \
                  It runs unattended under sh -c and may run more than once: make it non-interactive, non-blocking (no --watch) and safe to repeat. \
-                 Without `check`, the issue waits for a human to close, reopen, or run `trk resume <ID> -m \"<your decision>\"` to continue the live session. {chat_resume} \
-                 Chat resume never applies to checked waits; those require the check or a human using `trk resume`."
+                 Without `condition`, the issue waits for a human to close, reopen, or run `trk resume <ID> -m \"<your decision>\"` to continue the live session. {chat_resume} \
+                 Chat resume never applies to waits with a condition; those require the condition or a human using `trk resume`."
             ),
             object_schema(vec![
                 ("reason", text("What the issue is waiting for, for a human reading the queue"), true),
                 (
-                    "check",
-                    text("Shell command, run with `sh -c` in your worktree. Environment: TRK_ISSUE, TRK_WORKTREE, TRK_REPO, TRK_BRANCH, TRK_BASE (landing branch), TRK_VERIFY ([check] verify, default empty)."),
+                    "condition",
+                    text("Shell command, run with `sh -c` in your worktree. Environment: TRK_ISSUE, TRK_WORKTREE, TRK_REPO, TRK_BRANCH, TRK_BASE (landing branch), TRK_VERIFY ([run] verify, default empty)."),
                     false,
                 ),
                 (
                     "interval",
                     text(&format!(
-                        "Time between checks, e.g. 2m, 1h, 1d. Default {}.",
+                        "Time between condition runs, e.g. 2m, 1h, 1d. Default {}.",
                         check.interval
                     )),
                     false,
                 ),
                 (
                     "on_pass",
-                    json!({"type": "string", "enum": ["close", "wake"], "default": "close", "description": "On check success: close (default), or wake the same live session for a final work cycle. wake requires check and cannot be repeated after a pass wake."}),
+                    json!({"type": "string", "enum": ["close", "wake"], "default": "close", "description": "On condition success: close (default), or wake the same live session for a final work cycle. wake requires condition and cannot be repeated after a pass wake."}),
                     false,
                 ),
             ]),
@@ -193,10 +193,10 @@ pub fn catalogue(config: &UserConfig) -> Vec<ToolDef> {
             "resume",
             Action::Resume,
             "Restore your own waiting session's claim after an actual unmarked human reply in this chat. \
-             Only no-check waits with [wait] chat_resume enabled qualify. Pass the human's reply verbatim; \
+             Only waits without a condition and with [wait] chat_resume enabled qualify. Pass the human's reply verbatim; \
              trk-delivered text wrapped in [trk-delivery ...] markers is never an eligible human chat reply. \
              This reports your observation of a human reply, not human authorization. \
-             For checked waits or disabled chat resume, a human must use `trk resume`.".into(),
+             For waits with a condition or disabled chat resume, a human must use `trk resume`.".into(),
             object_schema(vec![("message", text("The actual unmarked human chat reply, verbatim and nonempty"), true)]),
         ),
     ]
@@ -292,7 +292,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 wait.input_schema["properties"]["interval"]["description"],
-                "Time between checks, e.g. 2m, 1h, 1d. Default 1h."
+                "Time between condition runs, e.g. 2m, 1h, 1d. Default 1h."
             );
             assert_eq!(
                 wait.input_schema["properties"]["on_pass"]["enum"],
@@ -346,7 +346,10 @@ mod tests {
             .find(|t| t.name == "wait")
             .unwrap();
         assert!(wait.description.contains("chat_resume = false"));
-        assert!(wait.description.contains("never applies to checked waits"));
+        assert!(
+            wait.description
+                .contains("never applies to waits with a condition")
+        );
     }
 
     #[test]
@@ -364,7 +367,7 @@ mod tests {
         assert_eq!(resume.input_schema["additionalProperties"], false);
         for restriction in [
             "own waiting session",
-            "no-check waits",
+            "without a condition",
             "[wait] chat_resume",
             "verbatim",
             "[trk-delivery",

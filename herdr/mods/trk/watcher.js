@@ -1,12 +1,12 @@
 import { exec, hc, spaces, terminals, shared, setShared, run, checking } from "herdr";
 
-const KEY = "trk.check.watchers";
+const KEY = "trk.queue.watchers";
 const BASE_RETRY_MS = 10000;
 const MAX_RETRY_MS = 300000;
 const STABLE_MS = 60000;
 const PENDING_MS = 120000;
-const DIR_LABEL = "trk.check.dir";
-const SPACE_LABEL = "trk.check.space";
+const DIR_LABEL = "trk.queue.dir";
+const SPACE_LABEL = "trk.queue.space";
 
 function records() {
   const value = shared(KEY);
@@ -54,7 +54,7 @@ function terminalName(dir) {
     a = Math.imul(a ^ dir.charCodeAt(i), 16777619);
     b = Math.imul(b, 33) ^ dir.charCodeAt(i);
   }
-  return `trk-check-${(a >>> 0).toString(16).padStart(8, "0")}${(b >>> 0).toString(16).padStart(8, "0")}`;
+  return `trk-queue-${(a >>> 0).toString(16).padStart(8, "0")}${(b >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 function delay(failures) {
@@ -73,7 +73,7 @@ function initial(context) {
 }
 
 function runnerDetail(runner) {
-  return `trk check --watch, pid ${runner.pid} on ${runner.host}`;
+  return `trk queue run --watch, pid ${runner.pid} on ${runner.host}`;
 }
 
 export class WatcherSupervisor {
@@ -127,11 +127,11 @@ export class WatcherSupervisor {
     let output;
     try { output = JSON.parse(result.stdout); } catch { /* Report the CLI error below. */ }
     if (result.code !== 0 || !output?.ok || !output.data ||
-      !Object.prototype.hasOwnProperty.call(output.data, "check_runner") ||
-      (output.data.check_runner !== null && (!output.data.check_runner || typeof output.data.check_runner !== "object"))) {
+      !Object.prototype.hasOwnProperty.call(output.data, "queue_runner") ||
+      (output.data.queue_runner !== null && (!output.data.queue_runner || typeof output.data.queue_runner !== "object"))) {
       throw new Error(output?.error?.message || result.stderr?.trim() || "Cannot read watcher liveness from trk dashboard.");
     }
-    return output.data.check_runner;
+    return output.data.queue_runner;
   }
 
   kill(address) {
@@ -272,7 +272,7 @@ export class WatcherSupervisor {
       const result = await hc([
         "--json", "run", "--bg", "--no-parent", "--name", name, "--cwd", project.root,
         "--label", `${DIR_LABEL}=${project.dir}`, "--label", `${SPACE_LABEL}=${project.space}`,
-        "--", "trk", "--dir", project.dir, "check", "--watch",
+        "--", "trk", "--dir", project.dir, "queue", "run", "--watch",
       ]);
       let output;
       try { output = JSON.parse(result.stdout); } catch { /* Report the core error below. */ }
@@ -313,13 +313,13 @@ export class WatcherSupervisor {
     if (runner) {
       const terminal = remote ? null : this.matching(runner);
       return {
-        label: runner.busy ? "checking" : "running", terminal: terminal?.address ?? null,
+        label: runner.busy ? "evaluating" : "running", terminal: terminal?.address ?? null,
         external: !terminal, detail: `${runnerDetail(runner)}${terminal ? "" : " (outside Herdr)"}`,
         enabled, stopped,
       };
     }
     const terminal = remote ? null : terminals().find((terminal) => owned(terminal, context.dir));
-    let detail = remote ? "Watcher supervision is local-only." : stopped ? value.detail || "Stopped" : value?.detail || "No check watcher is running.";
+    let detail = remote ? "Watcher supervision is local-only." : stopped ? value.detail || "Stopped" : value?.detail || "No queue watcher is running.";
     if (!stopped && value?.retryAt > Date.now() && !terminal && !remote) {
       detail += ` Retry in ${Math.ceil((value.retryAt - Date.now()) / 1000)}s.`;
     }

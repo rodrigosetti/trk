@@ -448,13 +448,13 @@ impl Renderer {
             if let Some(r) = w["reason"].as_str() {
                 s.push_str(&format!("  {}    {r}\n", self.dim("for")));
             }
-            match w["check"].as_str() {
+            match w["condition"].as_str() {
                 Some(c) => {
                     // The command runs unattended: always shown in full.
                     let mut lines = c.lines();
                     s.push_str(&format!(
                         "  {}  {}\n",
-                        self.dim("check"),
+                        self.dim("condition"),
                         lines.next().unwrap_or("")
                     ));
                     for l in lines {
@@ -477,24 +477,24 @@ impl Renderer {
                         "  {}  {}{}\n",
                         self.dim("every"),
                         w["interval"].as_i64().map(fmt_duration).unwrap_or_default(),
-                        w["next_check_at"]
+                        w["next_run_at"]
                             .as_str()
                             .map(|t| self.dim(&format!(" · next {}", until(t))))
                             .unwrap_or_default()
                     ));
-                    if let Some(t) = w["last_check_at"].as_str() {
+                    if let Some(t) = w["last_run_at"].as_str() {
                         s.push_str(&format!(
                             "  {}   {} ago, exit {} (not yet)\n",
                             self.dim("last"),
                             self.dim(&age(t)),
-                            w["last_check_exit"]
+                            w["last_exit"]
                         ));
                     }
                 }
                 None => s.push_str(&format!(
                     "  {}\n",
                     self.dim(&format!(
-                        "no check: a human resolves it with `trk close {id}` or `trk reopen {id}`"
+                        "no condition: a human resolves it with `trk close {id}` or `trk reopen {id}`"
                     ))
                 )),
             }
@@ -675,28 +675,32 @@ impl Renderer {
                     .as_str()
                     .map(|r| format!(" for {}", short(r, 60)))
                     .unwrap_or_default(),
-                match p["check"].as_str() {
+                match p["condition"].as_str().or_else(|| p["check"].as_str()) {
                     Some(c) => format!(
-                        "; check every {}: {}",
+                        "; condition every {}: {}",
                         p["interval"].as_i64().map(fmt_duration).unwrap_or_default(),
                         short(c.lines().next().unwrap_or(""), 60)
                     ),
-                    None => "; no check, a human decides".to_string(),
+                    None => "; no condition, a human decides".to_string(),
                 }
             ),
-            "check" => match p["result"].as_str() {
-                Some("passed") => "check passed".to_string(),
-                _ if p["timed_out"].as_bool() == Some(true) => "check timed out".to_string(),
+            "condition" | "check" => match p["result"].as_str() {
+                Some("passed") => "condition passed".to_string(),
+                _ if p["timed_out"].as_bool() == Some(true) => "condition timed out".to_string(),
                 _ => match p["exit"].as_i64() {
-                    Some(c) => format!("check failed (exit {c})"),
-                    None => "check failed".to_string(),
+                    Some(c) => format!("condition failed (exit {c})"),
+                    None => "condition failed".to_string(),
                 },
             },
             "reopen" => format!(
                 "reopened from {}{}",
                 p["from"].as_str().unwrap_or(""),
-                if p["by_check"].as_bool() == Some(true) {
-                    " by its check"
+                if p["by_condition"]
+                    .as_bool()
+                    .or_else(|| p["by_check"].as_bool())
+                    == Some(true)
+                {
+                    " by its condition"
                 } else {
                     ""
                 }
@@ -709,8 +713,12 @@ impl Renderer {
             "close" => format!(
                 "closed as {}{}",
                 p["reason"].as_str().unwrap_or(""),
-                if p["by_check"].as_bool() == Some(true) {
-                    " by its check"
+                if p["by_condition"]
+                    .as_bool()
+                    .or_else(|| p["by_check"].as_bool())
+                    == Some(true)
+                {
+                    " by its condition"
                 } else {
                     ""
                 }
@@ -777,11 +785,11 @@ fn state_glyph(state: &str) -> &'static str {
     }
 }
 
-/// One line for a waiting issue: what it waits for and when it is checked next.
+/// One line for a waiting issue: what it waits for and when its condition runs next.
 fn waiting_summary(w: &Value) -> String {
     let reason = w["reason"].as_str().map(|r| short(r, 40));
     let mut when = waiting_status(w);
-    if w["check"].is_string() {
+    if w["condition"].is_string() {
         when.push_str(if w["on_pass"] == "wake" {
             " · pass wakes"
         } else {
@@ -795,7 +803,7 @@ fn waiting_summary(w: &Value) -> String {
 }
 
 fn waiting_status(w: &Value) -> String {
-    if !w["check"].is_string() {
+    if !w["condition"].is_string() {
         return "needs a human".into();
     }
     match w["phase"].as_str() {
@@ -817,9 +825,9 @@ fn waiting_status(w: &Value) -> String {
             status
         }
         Some("stalled") => "due · no runner".into(),
-        _ => match w["eta_at"].as_str().or_else(|| w["next_check_at"].as_str()) {
+        _ => match w["eta_at"].as_str().or_else(|| w["next_run_at"].as_str()) {
             Some(t) if !w["due"].as_bool().unwrap_or(false) || w["eta_at"].is_string() => {
-                format!("check {}", until(t))
+                format!("condition {}", until(t))
             }
             _ => "due · no runner".into(),
         },
@@ -908,8 +916,8 @@ pub fn field_value(i: &Value, name: &str) -> Value {
         "ready" => i["derived"]["ready"].clone(),
         "due" => i["derived"]["due"].clone(),
         "blocked-by" => i["derived"]["blocked_by"].clone(),
-        "check" => i["waiting"]["check"].clone(),
-        "next-check" => i["waiting"]["next_check_at"].clone(),
+        "condition" => i["waiting"]["condition"].clone(),
+        "next-run" => i["waiting"]["next_run_at"].clone(),
         n => i.get(n).cloned().unwrap_or(Value::Null),
     }
 }

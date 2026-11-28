@@ -10,7 +10,7 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
 prefix = "orch"
 [claims]
 agent_lease = "30m"
-[check]
+[queue]
 interval = "5m"
 timeout = "10m"
 [run]
@@ -284,7 +284,7 @@ fn run_refuses_harnesses_without_the_agents_builtin_level_before_claiming() {
 prefix = "orch"
 [claims]
 agent_lease = "30m"
-[check]
+[queue]
 interval = "5m"
 timeout = "10m"
 [run]
@@ -611,10 +611,10 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
             &id,
             "--reason",
             "verify current checkout",
-            "--check",
+            "--condition",
             "test \"$(pwd)\" = \"$TRK_REPO\" && test \"$TRK_WORKTREE\" = \"$TRK_REPO\" && test \"$TRK_BRANCH\" = main && test \"$TRK_BASE\" = side",
         ]);
-        let check = e.ok(&["check", &id]);
+        let check = e.ok(&["queue", "run", &id]);
         assert_eq!(check["results"][0]["result"], "passed", "{check:#}");
         assert_eq!(e.ok(&["show", &id])["state"], "closed");
     }

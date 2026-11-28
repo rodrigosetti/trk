@@ -8,13 +8,13 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 - Local, per-project SQLite issue tracking with a CLI and per-issue MCP server.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
-- Serialized waiting checks for verification and landing, plus a live dashboard and Herdr integration.
-- Store-backed Herdr **Checks** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
-- Persistent `trk check --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
-- Published check-runner cadence, pass timing and current execution, with waiting-check phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Checks now shows an Upcoming queue above history.
-- Opt-in local Herdr check-watcher supervision with running/checking/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
-- Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing check for pending work, without consuming failure wakes; default checks still close, and unavailable continuation reopens with a pending-work note.
-- Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in check history, notes and dashboard issue details, distinct from human-decision waits.
+- Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
+- Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
+- Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
+- Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
+- Opt-in local Herdr queue-watcher supervision with running/working/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
+- Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
+- Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
 - Explicit ID-scoped `trk gc --legacy-hc` recovery for independently verified historical hc sessions missing launcher profiles, with finished-session identity checks and append-only GC receipts.
 - Replaced `default`/`minimal` presets with `local` (implicit merge) and `github` (PR), sharing implementer/researcher agents and `change` (default), `bug`, and `research` types. Existing config and legacy resources are preserved; see the upgrade manual for migration.
@@ -29,21 +29,25 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Optional terminal dashboard epic grouping with an `E` toggle, per-state bucket counts and priority/age ranking, unassigned issues last, selection-preserving navigation, responsive dim flat-row epic tags, and cross-epic blocker hints.
 - A single installed Herdr `trk` layout with a fixed first dashboard tab for tracked non-worktree projects, a machine-owned `trk-tabs` companion, layout-scoped keyboard routing, and safe backups/migration of the former split/sidebar layouts.
 - Independently collapsible Herdr epic subgroups, including No epic, with per-state fold memory across refresh/sort/group toggles, disclosure arrows separate from epic names, and keyboard navigation that skips hidden rows.
-- Semantic terminal colors for `trk check` and `--watch`: highlighted issue IDs, check activity, successes, waiting/retries, warnings, and failures, respecting existing color-disable and JSON behavior.
+- Semantic terminal colors for `trk queue run` and `--watch`: highlighted issue IDs, condition activity, successes, waiting/retries, warnings, and failures, respecting existing color-disable and JSON behavior.
 - Explicitly curated epics with create/list/rename/archive commands, cascading names, optional issue assignment and clearing in CLI/editor, archived-assignment validation, complete timeline events, and forward database migration.
 - Agent epic context: briefings and templates expose membership and active epic descriptions; MCP follow-ups can select existing active epics, with no epic-management tools. Interactive skill guidance covers explicit epic curation and omitting assignments when none fits.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 
 ### Changed
 
-- Split CLI command implementations and integration tests into topic modules; run decisions and check-result handoffs now use typed serde views without changing CLI output or JSON.
-- Herdr check-watcher controls appear only on the **Checks** tab; the header retains noninteractive, explicit check running/checking/stopped status on either tab.
+- **Breaking (JSON schema 6):** waiting `check` becomes `condition`; `next_check_at`, `last_check_at`, and `last_check_exit` become `next_run_at`, `last_run_at`, and `last_exit`. Whoami exposes `queue_running`; dashboard exposes `queue_runner` and `condition_runs`. Execution result names are unchanged. Sort/query uses `next-run` and `condition`.
+- Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with canonical `watchQueue` and `view: "queue"` props.
+- Waiting execution settings move to `[queue] interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`; verification moves to `[run] verify`.
+
+- Split CLI command implementations and integration tests into topic modules; run decisions and condition-result handoffs now use typed serde views without changing CLI output or JSON.
+- Herdr queue-watcher controls appear only on the **Waiting Queue** tab; the header retains noninteractive, explicit queue running/working/stopped status on either tab.
 
 ### Fixed
 
 - Fresh claims now refuse reuse of a launched actor on the same issue after expiry, reopen or replacement, with human recovery guidance instead of silently dropping wake routing; headless claims, active-claim idempotence and genuinely new sessions remain supported.
 - Restored the Herdr dashboard's compatibility with JSON schema 5, retaining incompatible-version warnings and covering real current CLI snapshots, issue details, and ordinary note submission.
-- Waiting checks now retain only a bounded 4096-byte stdout/stderr tail, mark truncated output in JSON and notes, avoid per-check log files on all exit paths, and remove legacy logs whose owner PID is gone.
+- Waiting conditions now retain only a bounded 4096-byte stdout/stderr tail, mark truncated output in JSON and notes, avoid per-condition log files on all exit paths, and remove legacy logs whose owner PID is gone.
 - Fixed Herdr Run confirmations silently refusing to launch after an earlier command completed across a project or fixed-tab context change; pending commands no longer arm another confirmation.
 - Launcher templates now expand placeholders only once, preserving literal placeholders in issue content and preventing re-expansion from corrupting shell quoting.
 - The seeded hc launcher now requests JSON explicitly and binds its `address` rather than the entire JSON object; other launcher stdout contracts are unchanged. Invalid JSON launch responses retain the claim to prevent duplicate sessions.
@@ -52,8 +56,8 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Foreground `trk run --fg` now releases unfinished sessions' claims with an exit-status note, including on handled interrupts, without changing closed, waiting, handed-back or replacement sessions.
 - Herdr issue rows now indent beneath rendered epic subheaders, including **No epic**, while preserving shared responsive columns; grouping off and entirely unassigned state groups remain flat.
 - Human unclaim permission errors now include the issue-specific `trk unclaim <ID> --force` recovery command; Herdr shows CLI error hints in a wrapping status footer.
-- Check queue recovery distinguishes recycled PIDs from live runners, retains surviving process-group protection, and offers audited human-only `trk check --unlock` recovery for stale or changed-host locks.
-- Check watchers retry failed queue cleanup with bounded backoff, exit non-zero if ownership cannot be released, and recover their own abandoned local lock only after its check process group is gone.
+- Waiting queue recovery distinguishes recycled PIDs from live runners, retains surviving process-group protection, and offers audited human-only `trk queue unlock` recovery for stale or changed-host locks.
+- Queue watchers retry failed queue cleanup with bounded backoff, exit non-zero if ownership cannot be released, and recover their own abandoned local lock only after its condition process group is gone.
 - Working-session spinners in the Herdr dashboard now prefix the issue title instead of occupying a separate row; titles still wrap and links and other statuses remain below.
 - The Herdr dashboard's wide list/details split now starts at 50/50 instead of a fixed list width, retaining user resizing and pane minimums.
 - Restored CI Clippy checks with narrowly scoped argument-count expectations on GC helpers, preserving cleanup safety gates and opt-in legacy recovery behavior.
@@ -68,6 +72,9 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Output schema version 5 removes `to_agent` from note JSON and history markers; old note events remain ordinary notes. The database migration drops the inbox table. Remove `inbox` from existing `.trk/agents/*.toml` before starting sessions.
 
 ### Beta compatibility and upgrades
+
+- **Breaking:** removed `trk check`, `trk wait --check`, MCP `wait.check`, and Herdr `view: "checks"` without aliases. Use `trk queue run` (or `trk queue unlock`), `--condition`, MCP `condition`, and `view: "queue"` respectively. `--reason`, `-c`, and `--on-pass` are unchanged.
+- **Breaking:** legacy `[check]` configuration now fails with `config_invalid` and a migration hint. Move execution settings to `[queue]` and verification to `[run] verify`, then remove `[check]`; there is no fallback.
 
 - The versioned JSON envelope (`schema_version` and error codes) and MCP tool names are intended to be stable.
 - Config keys, seed prompts, the database schema across versions, and the Herdr mod may change without notice.

@@ -27,8 +27,8 @@ An omitted optional argument uses the default described below.
 | `report_followup` | `title`: string; `description`: string | `priority`: `P0`, `P1`, `P2` or `P3` (default `P2`); `type`: configured issue type (default `[issues] default_type`); `epic`: existing active epic name; `blocks_this`: boolean (default `false`) | Create a follow-up and append its ID and title as a note on this issue. If `blocks_this` is true, the new issue blocks this one; hand back if you cannot proceed. |
 | `hand_back` | `note`: string, explaining what remains and why | None | Release the claim and return the issue to `open`. |
 | `close` | `reason`: `done` or `abandoned`; `note`: string, the outcome | None | Close the issue and release the claim. |
-| `wait` | `reason`: string, what must happen next | `check`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[check] interval`) | Enter `waiting` and release the claim. Without a check, wait for a human decision. |
-| `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a no-check wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
+| `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`) | Enter `waiting` and release the claim. Without a condition, wait for a human decision. |
+| `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a conditionless wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
 
 The server populates `report_followup.type`'s schema enum and description from the
 project's installed type definitions. Discover the current schemas with MCP
@@ -44,7 +44,7 @@ Assignment never creates an epic. There are no epic creation, rename or archive
 MCP tools: epic creation is rare and belongs to explicit user-requested curation,
 not automatic follow-up filing.
 
-Without a check, `wait` returns a message containing the issue-specific command
+Without a condition, `wait` returns a message containing the issue-specific command
 `trk resume <ID> -m "<your decision>"`. The human can close the issue if nothing
 remains, reopen it for a replacement session, or use that command to continue the
 live waiting session. With chat resume enabled, the same session can instead
@@ -53,13 +53,13 @@ after success. When chat resume is disabled, the session must end its question
 with the real CLI command and state that a chat reply alone will not continue the
 work; on a chat-only answer, repeat the command rather than only adding a note.
 
-A check runs unattended with `sh -c` in the recorded worktree/project directory.
+A condition runs unattended with `sh -c` in the recorded worktree/project directory.
 It receives `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO`, `TRK_BRANCH`, `TRK_BASE` and
 `TRK_VERIFY`. Exit 0 closes as done; exit 75 schedules another attempt; other exits
 or timeouts record a failure note and either wake the eligible live session with
 its claim restored, or reopen for a replacement. Waking is bounded by
-`[check] max_wakes`; setting it to 0 disables automatic wakes. A check must be
-noninteractive and safe to repeat. See [waiting and checks](waiting-and-checks.md)
+`[queue] max_wakes`; setting it to 0 disables automatic wakes. A condition must be
+noninteractive and safe to repeat. See [waiting and queue](waiting-and-queue.md)
 for the environment, scheduling, wake conditions and landing recipes.
 
 ## Permissions and ownership
@@ -84,7 +84,7 @@ the issue remains waiting:
 - Read the task.
 - Call `add_note`, `link` and `report_followup`, if included.
 - Report an actual human chat reply through `resume`, if included and the wait has
-  no check with `[wait] chat_resume` enabled.
+  no condition with `[wait] chat_resume` enabled.
 
 It cannot call `wait`, `close` or `hand_back` again without a restored claim.
 Closing, reopening or claiming the issue for a replacement ends this waiting
@@ -94,18 +94,18 @@ ownership. A chat message alone does not restore it: MCP `resume` must succeed.
 Agents must not impersonate a human or use CLI resume autonomously.
 
 Chat resume requires the latest waiting claim to belong to the caller, the issue
-still waiting, no active claim and no check. It restores the same metadata and a
+still waiting, no active claim and no condition. It restores the same metadata and a
 fresh lease without terminal liveness checks or a launcher send, preserving
-`wake_count`. Checked waits and `[wait] chat_resume = false` return `not_permitted`
+`wake_count`. Condition waits and `[wait] chat_resume = false` return `not_permitted`
 with the human CLI resume hint. Empty/whitespace-only messages return `bad_args`.
 The original message is stored verbatim in an agent-attributed `resume_chat` event
-and note, never as human authorization. See [chat continuation](waiting-and-checks.md#same-session-chat-resume).
+and note, never as human authorization. See [chat continuation](waiting-and-queue.md#same-session-chat-resume).
 
 Text wrapped in `[trk-delivery source=<source> actor=<actor>]` and
 `[/trk-delivery]` is tracker-delivered text, never an eligible human chat reply,
 even when its actor is human or it quotes a human. This includes `trk-send`,
 `check-wake`, `human-resume`, `check-notification` and briefing deliveries.
-Notes, tool results, check output and agent-generated text do not qualify either.
+Notes, tool results, condition output and agent-generated text do not qualify either.
 
 While the MCP server runs, it renews only its own active, leased claim. A waiting
 session holds no claim and does not renew its old lease. If MCP stops, renewal

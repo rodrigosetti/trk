@@ -23,7 +23,7 @@ pub enum Group {
     Attention,
     /// Claimed: a session (or a person) is working on it.
     Running,
-    /// Waiting on a check.
+    /// Waiting on a condition.
     Waiting,
     /// Open with every blocker closed.
     Ready,
@@ -98,11 +98,15 @@ impl CheckPhase {
 pub struct Waiting {
     pub reason: Option<String>,
     /// None: a person decides.
+    #[serde(rename = "condition")]
     pub check: Option<String>,
     pub on_pass: OnPass,
     pub interval: Option<i64>,
+    #[serde(rename = "next_run_at")]
     pub next_check_at: Option<String>,
+    #[serde(rename = "last_run_at")]
     pub last_check_at: Option<String>,
+    #[serde(rename = "last_exit")]
     pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
     pub due: bool,
@@ -166,7 +170,7 @@ pub struct CheckRunner {
     pub timeout_seconds: Option<i64>,
 }
 
-/// A completed check execution, including output even when it passed or retried.
+/// A completed condition execution, including output even when it passed or retried.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentCheckRun {
     pub seq: i64,
@@ -188,8 +192,10 @@ pub struct Dashboard {
     pub counts: Counts,
     /// Every issue that is not closed: by group, then priority, then age.
     pub issues: Vec<DashIssue>,
+    #[serde(rename = "queue_runner")]
     pub check_runner: Option<CheckRunner>,
     /// The latest 100 executions, newest first, with at most 4096 output bytes each.
+    #[serde(rename = "condition_runs")]
     pub check_runs: Vec<RecentCheckRun>,
     /// The latest events of all issues, newest first.
     pub activity: Vec<Event>,
@@ -248,7 +254,7 @@ fn advance(at: jiff::Timestamp, millis: u64) -> jiff::Timestamp {
 impl Ctx<'_> {
     /// Read runner identity once, keeping stale queue ownership distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
-    fn check_runner_snapshot(&self) -> Result<Option<CheckRunner>> {
+    pub fn queue_runner(&self) -> Result<Option<CheckRunner>> {
         let lock = self.check_lock()?;
         let local_lock_live = lock.as_ref().and_then(|(pid, host, started, _)| {
             let host = host.as_deref()?;
@@ -336,7 +342,7 @@ impl Ctx<'_> {
     pub(crate) fn check_schedule(&self) -> Result<CheckSchedule> {
         // Queue eligibility uses the same second precision as persisted issue time.
         let now = self.now.round(jiff::Unit::Second).unwrap_or(self.now);
-        let runner = self.check_runner_snapshot()?;
+        let runner = self.queue_runner()?;
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'
              ORDER BY i.priority, i.next_check_at, i.id"
@@ -531,7 +537,7 @@ impl Ctx<'_> {
             "SELECT e.issue_id, e.op, e.payload FROM event e
              JOIN issue i ON i.id = e.issue_id AND i.state = 'open'
              WHERE e.seq = (SELECT max(l.seq) FROM event l WHERE l.issue_id = e.issue_id
-                            AND l.op IN ('create', 'claim', 'release', 'reopen', 'check', 'wait'))",
+                            AND l.op IN ('create', 'claim', 'release', 'reopen', 'condition', 'check', 'wait'))",
         )?;
         let returned: HashMap<String, String> = st
             .query_map([], |r| {
@@ -545,16 +551,30 @@ impl Ctx<'_> {
                 let (id, op, payload) = row.ok()?;
                 let p: Value = serde_json::from_str(&payload).ok()?;
                 let why = match (op.as_str(), p["reason"].as_str()) {
-                    ("reopen", _) if p["by_check"] == true && p["passed"] == true => {
-                        "check passed; follow-up pending"
+                    ("reopen", _)
+                        if (p["by_condition"] == true || p["by_check"] == true)
+                            && p["passed"] == true =>
+                    {
+                        "condition passed; follow-up pending"
                     }
-                    ("release", _) if p["check_wake_failed"] == true && p["passed"] == true => {
-                        "check passed; follow-up pending"
+                    ("release", _)
+                        if (p["condition_wake_failed"] == true
+                            || p["check_wake_failed"] == true)
+                            && p["passed"] == true =>
+                    {
+                        "condition passed; follow-up pending"
                     }
-                    ("reopen", _) if p["by_check"] == true => "check failed; open again",
+                    ("reopen", _) if (p["by_condition"] == true || p["by_check"] == true) => {
+                        "condition failed; open again"
+                    }
                     ("release", Some("expired")) => "lease expired; session lost",
                     ("release", _) if p["reaped"] == true => "session ended; claim released",
-                    ("release", _) if p["check_wake_failed"] == true => "check failed; open again",
+                    ("release", _)
+                        if (p["condition_wake_failed"] == true
+                            || p["check_wake_failed"] == true) =>
+                    {
+                        "condition failed; open again"
+                    }
                     _ => return None,
                 };
                 Some((id, why.to_string()))
@@ -647,7 +667,8 @@ impl Ctx<'_> {
                     if i.waiting_check.is_none() {
                         attention.push("waiting for your decision".into());
                     } else if self.opts.max_wakes > 0 && i.wake_count >= self.opts.max_wakes {
-                        attention.push("wake cap reached; a failed check will not wake it".into());
+                        attention
+                            .push("wake cap reached; a failed condition will not wake it".into());
                     }
                 }
                 State::Closed => {}

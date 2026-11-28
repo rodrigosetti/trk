@@ -22,7 +22,7 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "skill": skill::configured_state(&env.root, &env.user.skill),
         "default_type": env.user.issues.default_type,
         "issues": counts,
-        "check_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
+        "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
     });
     Ok(Out::Data(data))
 }

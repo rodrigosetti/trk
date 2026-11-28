@@ -1057,7 +1057,7 @@ mod tests {
                 None,
                 Some("2026-11-20T10:04:00Z"),
                 None,
-                "check in 4m",
+                "condition in 4m",
             ),
             (CheckPhase::Stalled, None, None, None, "due · no runner"),
         ] {
@@ -1113,7 +1113,7 @@ mod tests {
             timeout_seconds: Some(600),
         });
         let text = screen(&mut ui, 240, 50);
-        let status = text.lines().find(|line| line.contains("checks:")).unwrap();
+        let status = text.lines().find(|line| line.contains("queue:")).unwrap();
         assert!(status.contains("next pass in 5s"), "{status}");
         assert!(status.contains("pause 5s"), "{status}");
         assert!(
@@ -1149,12 +1149,13 @@ mod tests {
             "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
-            "for the merge into main · check `git merge --ff-only windows`",
+            "for the merge into main · condition `git merge --ff-only windows`",
             "unblocks 1",
             "blocked by t-",
             "Lay the foundation (open)",
+            "queue: no runner, 1 due",
             "Activity",
-            "waiting on a check: the merge into main",
+            "waiting on a condition: the merge into main",
             "omp:012345",
             "a session",
         ] {

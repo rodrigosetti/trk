@@ -1,4 +1,4 @@
-//! Structured wake delivery diagnostics, independent of check exit status.
+//! Structured wake delivery diagnostics, independent of condition exit status.
 
 use serde::{Deserialize, Serialize};
 

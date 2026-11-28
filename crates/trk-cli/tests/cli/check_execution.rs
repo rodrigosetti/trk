@@ -7,25 +7,33 @@ fn checks_pass_retry_and_fail() {
     // until the interval has passed.
     let slow = e.waiting("slow", "echo still open; exit 75");
     let before = e.ok(&["log", &slow]).as_array().unwrap().len();
-    let r = e.ok(&["check"]);
+    let r = e.ok(&["queue", "run"]);
     assert_eq!(r["results"][0]["result"], "retry");
     assert_eq!(r["results"][0]["exit"], 75);
     let v = e.ok(&["show", &slow]);
     assert_eq!(v["state"], "waiting");
-    assert_eq!(v["waiting"]["last_check_exit"], 75);
-    assert_eq!(v["waiting"]["next_check_at"], "2026-11-20T10:05:00Z");
+    assert_eq!(v["waiting"]["last_exit"], 75);
+    assert_eq!(v["waiting"]["next_run_at"], "2026-11-20T10:05:00Z");
     assert_eq!(e.ok(&["log", &slow]).as_array().unwrap().len(), before);
-    assert!(e.ok(&["check"])["results"].as_array().unwrap().is_empty());
-    assert_eq!(e.ok(&["check", "--all"])["results"][0]["result"], "retry");
+    assert!(
+        e.ok(&["queue", "run"])["results"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        e.at("2026-11-20T10:06:00Z", &["check"])["results"][0]["issue"],
+        e.ok(&["queue", "run", "--all"])["results"][0]["result"],
+        "retry"
+    );
+    assert_eq!(
+        e.at("2026-11-20T10:06:00Z", &["queue", "run"])["results"][0]["issue"],
         json!(slow)
     );
 
     // The dry run shows the command and where it would run.
-    let d = e.ok(&["check", "--all", "--dry-run"]);
+    let d = e.ok(&["queue", "run", "--all", "--dry-run"]);
     assert_eq!(d["results"][0]["result"], "would_run");
-    assert_eq!(d["results"][0]["check"], "echo still open; exit 75");
+    assert_eq!(d["results"][0]["condition"], "echo still open; exit 75");
     assert!(d["results"][0]["cwd"].as_str().unwrap().ends_with("/repo"));
 
     // A failure returns the issue to open with the output and the
@@ -34,7 +42,7 @@ fn checks_pass_retry_and_fail() {
         "bad",
         "echo boom; echo \"$TRK_ISSUE $TRK_BRANCH $(basename \"$TRK_REPO\") $(pwd | xargs basename)\"; exit 3",
     );
-    let r = e.ok(&["check", &bad]);
+    let r = e.ok(&["queue", "run", &bad]);
     assert_eq!(r["results"][0]["result"], "failed");
     assert_eq!(r["results"][0]["exit"], 3);
     assert!(r["results"][0]["output"].as_str().unwrap().contains("boom"));
@@ -51,11 +59,11 @@ fn checks_pass_retry_and_fail() {
         "{v}"
     );
     // There is nothing left to check on it.
-    e.err(&["check", &bad], 4, "invalid_state");
+    e.err(&["queue", "run", &bad], 4, "invalid_state");
 
     // A command that cannot run is a failure, not a wait.
     let missing = e.waiting("missing", "definitely-not-a-command-xyz");
-    assert_eq!(e.ok(&["check", &missing])["results"][0]["exit"], 127);
+    assert_eq!(e.ok(&["queue", "run", &missing])["results"][0]["exit"], 127);
     assert_eq!(e.ok(&["show", &missing])["state"], "open");
 
     // A worktree that has gone cannot be checked in.
@@ -65,7 +73,7 @@ fn checks_pass_retry_and_fail() {
     e.ok(&["claim", &gone, "--worktree", wt.to_str().unwrap()]);
     e.ok(&["wait", &gone, "-c", "true"]);
     std::fs::remove_dir_all(&wt).unwrap();
-    let r = e.ok(&["check", &gone]);
+    let r = e.ok(&["queue", "run", &gone]);
     assert_eq!(r["results"][0]["result"], "failed");
     assert!(
         r["results"][0]["output"]
@@ -83,19 +91,19 @@ fn waiting_on_a_human_has_no_check() {
     e.ok(&["claim", &id]);
     e.err(&["wait", &id], 4, "invalid_field");
     let v = e.ok(&["wait", &id, "-r", "SQLite or Dolt?"]);
-    assert_eq!(v["waiting"]["check"], Value::Null);
+    assert_eq!(v["waiting"]["condition"], Value::Null);
     assert_eq!(v["derived"]["due"], false);
     assert!(
-        e.ok(&["check", "--all"])["results"]
+        e.ok(&["queue", "run", "--all"])["results"]
             .as_array()
             .unwrap()
             .is_empty()
     );
-    e.err(&["check", &id], 4, "invalid_state");
+    e.err(&["queue", "run", &id], 4, "invalid_state");
     e.err(&["claim", &id], 4, "invalid_state");
     // A human replaces the wait with a check, or answers and reopens.
     let v = e.ok(&["wait", &id, "-c", "exit 75", "-r", "now automated"]);
-    assert_eq!(v["waiting"]["check"], "exit 75");
+    assert_eq!(v["waiting"]["condition"], "exit 75");
     assert_eq!(v["waiting"]["interval"], 300);
     assert_eq!(e.ok(&["reopen", &id, "-m", "SQLite"])["state"], "open");
 }
@@ -106,7 +114,7 @@ fn a_check_that_runs_too_long_is_killed() {
     e.set_config("timeout  = \"10m\"", "timeout  = \"1s\"");
     let id = e.waiting("hangs", "echo started; sleep 30; exit 0");
     let t = std::time::Instant::now();
-    let r = e.ok(&["check"]);
+    let r = e.ok(&["queue", "run"]);
     assert!(t.elapsed().as_secs() < 15, "the check was not killed");
     assert_eq!(r["results"][0]["result"], "failed");
     assert_eq!(r["results"][0]["timed_out"], true);
@@ -142,13 +150,16 @@ fn only_one_check_runs_at_a_time() {
         "echo second > \"$TRK_REPO/check-second\"; exit 75",
     ]);
     assert_check_busy(&e, first.child.id(), pgid);
-    let refused = e.err(&["check", "--unlock"], 4, "invalid_state");
+    let refused = e.err(&["queue", "unlock"], 4, "invalid_state");
     assert_eq!(refused["holder"]["pid"], first.child.id());
     assert!(!e.repo().join("check-second").exists());
     std::fs::write(e.repo().join("check-release"), "").unwrap();
     assert!(first.wait().success());
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
-    assert_eq!(e.ok(&["check", "--all"])["results"][0]["result"], "retry");
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
+    assert_eq!(
+        e.ok(&["queue", "run", "--all"])["results"][0]["result"],
+        "retry"
+    );
     assert!(e.repo().join("check-second").exists());
 }
 
@@ -174,7 +185,7 @@ fn check_interruption(signal: &str) {
     assert_eq!(after["waiting"], before["waiting"]);
     assert_eq!(after["notes"], before["notes"]);
     assert_eq!(e.ok(&["log", &id]), log_before);
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
     assert!(
         !e.trk_dir().join("checks").exists()
             || std::fs::read_dir(e.trk_dir().join("checks"))
@@ -190,7 +201,10 @@ fn check_interruption(signal: &str) {
         "-c",
         "echo second > \"$TRK_REPO/check-second\"; exit 75",
     ]);
-    assert_eq!(e.ok(&["check", "--all"])["results"][0]["result"], "retry");
+    assert_eq!(
+        e.ok(&["queue", "run", "--all"])["results"][0]["result"],
+        "retry"
+    );
     assert!(e.repo().join("check-second").exists());
 }
 
@@ -234,7 +248,7 @@ fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
         "echo second > \"$TRK_REPO/check-second\"; exit 75",
     ]);
     assert_check_busy(&e, runner.child.id(), pgid);
-    e.err(&["check", "--unlock"], 4, "invalid_state");
+    e.err(&["queue", "unlock"], 4, "invalid_state");
     assert!(!e.repo().join("check-second").exists());
 
     // Let the original shell reap its descendant itself. Recovery must not
@@ -243,11 +257,11 @@ fn check_sigkill_keeps_ownership_until_the_old_group_is_gone() {
     check_wait_until("the crashed runner's check group to finish", || {
         !check_group_alive(pgid)
     });
-    let recovered = e.ok(&["check", "--all"]);
+    let recovered = e.ok(&["queue", "run", "--all"]);
     assert_eq!(recovered["busy"], false, "{recovered:#}");
     assert_eq!(recovered["results"][0]["result"], "retry");
     assert!(e.repo().join("check-second").exists());
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }
 
 #[test]
@@ -279,7 +293,10 @@ fn check_shell_exit_cleans_up_surviving_descendants_before_release() {
         "the background check survived release"
     );
     assert_eq!(e.ok(&["show", &id])["state"], "waiting");
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
-    assert_eq!(e.ok(&["check", "--all"])["results"][0]["result"], "retry");
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
+    assert_eq!(
+        e.ok(&["queue", "run", "--all"])["results"][0]["result"],
+        "retry"
+    );
     assert!(e.repo().join("check-second").exists());
 }

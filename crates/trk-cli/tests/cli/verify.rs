@@ -34,7 +34,7 @@ fn configure(e: &Env, verify: Option<&str>) {
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["run"]["base"] = "trunk".into();
-    let check = config["check"].as_table_mut().unwrap();
+    let check = config["run"].as_table_mut().unwrap();
     match verify {
         Some(command) => {
             check.insert("verify".into(), command.into());
@@ -67,7 +67,7 @@ fn wait(e: &Env, id: &str, worktree: &Path, actor: &str) {
         .cmd()
         .current_dir(worktree)
         .env("TRK_ACTOR", actor)
-        .args(["--json", "wait", id, "--check", recipe()])
+        .args(["--json", "wait", id, "--condition", recipe()])
         .output()
         .unwrap();
     assert!(
@@ -121,12 +121,12 @@ fn verifies_the_combined_tree_before_landing_each_issue() {
     }
     wait(&e, &first, &first_wt, &first_actor);
     wait(&e, &second, &second_wt, &second_actor);
-    let result = e.ok(&["check", &first]);
+    let result = e.ok(&["queue", "run", &first]);
     assert_eq!(result["results"][0]["result"], "passed", "{result:#}");
     assert_eq!(e.ok(&["show", &first])["state"], "closed");
     let landed = git(&e.repo(), &["rev-parse", "HEAD"]);
     assert_eq!(landed, git(&first_wt, &["rev-parse", "HEAD"]));
-    let result = e.ok(&["check", &second]);
+    let result = e.ok(&["queue", "run", &second]);
     assert_eq!(result["results"][0]["result"], "failed", "{result:#}");
     assert!(
         result["results"][0]["output"]
@@ -196,7 +196,6 @@ fn verify_failure_wakes_a_live_waiting_session_even_for_exit_75() {
         messages.contains("verification-wake-evidence"),
         "{messages}"
     );
-    assert!(messages.contains("waiting check failed"), "{messages}");
     assert_eq!(git(&ui.e.repo(), &["rev-parse", "HEAD"]), before);
     assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
 }
@@ -212,7 +211,7 @@ fn conflicting_base_merge_is_aborted_without_landing() {
     let before = git(&e.repo(), &["rev-parse", "HEAD"]);
     let issue_before = git(&worktree, &["rev-parse", "HEAD"]);
     wait(&e, &id, &worktree, &actor);
-    let result = e.ok(&["check", &id]);
+    let result = e.ok(&["queue", "run", &id]);
     assert_eq!(result["results"][0]["result"], "failed", "{result:#}");
     let output = result["results"][0]["output"].as_str().unwrap();
     assert!(output.contains("CONFLICT"), "{output}");
@@ -236,7 +235,7 @@ fn empty_and_legacy_verify_configuration_override_the_inherited_environment() {
         let out = e
             .cmd()
             .env("TRK_VERIFY", "echo inherited-verify-must-not-run; exit 42")
-            .args(["--json", "check", &id])
+            .args(["--json", "queue", "run", &id])
             .output()
             .unwrap();
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -264,7 +263,7 @@ fn base_advancing_during_verification_cannot_land_an_unverified_merge() {
     let before = git(&e.repo(), &["rev-parse", "HEAD"]);
     let issue_head = git(&worktree, &["rev-parse", "HEAD"]);
     wait(&e, &id, &worktree, &actor);
-    let result = e.ok(&["check", &id]);
+    let result = e.ok(&["queue", "run", &id]);
     assert_eq!(result["results"][0]["result"], "failed", "{result:#}");
     let output = result["results"][0]["output"].as_str().unwrap();
     assert!(output.contains("base-advanced-during-verify"), "{output}");

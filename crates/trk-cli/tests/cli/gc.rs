@@ -407,7 +407,7 @@ fn gc_success(mut command: Command, args: &[&str]) -> Value {
     });
     assert!(output.status.success(), "{args:?}: {value:#}");
     assert_eq!(value["ok"], true, "{value:#}");
-    assert_eq!(value["schema_version"], 5);
+    assert_eq!(value["schema_version"], 6);
     assert!(value["data"]["dry_run"].is_boolean(), "{value:#}");
     assert!(value["data"]["issues"].is_array(), "{value:#}");
     value["data"].clone()
@@ -458,7 +458,7 @@ fn check_gc_config(fixture: &GcEnv, settings: &str) {
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            in_check = trimmed == "[check]";
+            in_check = trimmed == "[queue]";
         }
         if in_check
             && trimmed
@@ -468,10 +468,10 @@ fn check_gc_config(fixture: &GcEnv, settings: &str) {
             continue;
         }
         lines.push(line);
-        if trimmed == "[check]" {
+        if trimmed == "[queue]" {
             lines.push(settings);
         }
     }
-    assert!(text.lines().any(|line| line.trim() == "[check]"));
+    assert!(text.lines().any(|line| line.trim() == "[queue]"));
     std::fs::write(path, lines.join("\n") + "\n").unwrap();
 }

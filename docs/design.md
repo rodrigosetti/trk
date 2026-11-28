@@ -18,15 +18,15 @@ They do not introduce different state machines or custom issue fields.
 - Treat completion as delivered work: landed repository changes, an answered research
   question, or a verified service operation with a record. Awaiting merge, review
   or a decision is waiting, not done. Waiting still blocks dependent work.
-- Return failed checks as actionable work, with evidence, rather than silently retrying
+- Return failed conditions as actionable work, with evidence, rather than silently retrying
   errors forever.
-- Share domain rules across CLI, MCP and the check runner through `trk-core`.
+- Share domain rules across CLI, MCP and the queue runner through `trk-core`.
 
 There are no configurable workflows, issue hierarchies, network synchronization,
 networked multi-user service or web issue editor. Types do not require evidence on
-close: completion requirements belong in instructions and checks, not a built-in
-review/CI model. External status is read by checks when needed, not mirrored into
-issue fields. Checks and agent identities are not security sandboxes.
+close: completion requirements belong in instructions and conditions, not a built-in
+review/CI model. External status is read by conditions when needed, not mirrored into
+issue fields. Conditions and agent identities are not security sandboxes.
 
 Type guidance is optional inline MiniJinja text in `types/<name>.toml`, rendered
 with the agent instruction context and appended under `## Type guidance`. It can
@@ -89,21 +89,21 @@ it is not a parent/child hierarchy or an implicit blocker.
 | --- | --- |
 | `open` | Unclaimed; eligible for claiming only when ready |
 | `claimed` | Exactly one active claim |
-| `waiting` | No active claim; waiting on a check or a person |
+| `waiting` | No active claim; waiting on a condition or a person |
 | `closed` | Finished with reason `done` or `abandoned` and a closing timestamp |
 
 | From | To | Cause |
 | --- | --- | --- |
 | `open` | `claimed` | Claim a ready issue |
 | `claimed` | `open` | Unclaim, agent hand-back, lease expiry, or reap of a confirmed-gone local session |
-| `claimed` | `waiting` | Claimant waits with a reason, check, or both |
+| `claimed` | `waiting` | Claimant waits with a reason, condition, or both |
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
-| `waiting` | `waiting` | Check returns 75, or a human replaces its waiting settings |
-| `waiting` | `claimed` | A successful check with `on_pass: wake` or a failed check restores its eligible live session, a human authorizes CLI resume, or the same waiting agent reports an actual human chat reply through MCP resume for an enabled no-check wait |
-| `waiting` | `open` | A successful or failed check cannot wake its session, or restored-claim delivery fails |
+| `waiting` | `waiting` | Condition returns 75, or a human replaces its waiting settings |
+| `waiting` | `claimed` | A successful condition with `on_pass: wake` or a failed condition restores its eligible live session, a human authorizes CLI resume, or the same waiting agent reports an actual human chat reply through MCP resume for an enabled conditionless wait |
+| `waiting` | `open` | A successful or failed condition cannot wake its session, or restored-claim delivery fails |
 | `waiting` or `closed` | `open` | Human reopens |
-| `waiting` | `closed` | Check passes with default `on_pass: close`, or passes again after a successful pass wake |
+| `waiting` | `closed` | Condition passes with default `on_pass: close`, or passes again after a successful pass wake |
 
 A human can force another actor's claimed issue through claimant-restricted
 operations; the override is recorded. Stealing a claim replaces its owner without
@@ -112,28 +112,28 @@ waiting metadata. Closing an issue does not delete it.
 
 ### Waiting is not ownership
 
-Entering waiting releases the claim with reason `waiting`. A check is initially
-due immediately and subsequently scheduled at its interval. No check means the
+Entering waiting releases the claim with reason `waiting`. A condition is initially
+due immediately and subsequently scheduled at its interval. No condition means the
 issue waits for a human rather than polling. The exit-code contract is deliberately
 small:
 
 - **0:** close as `done` by default; per-wait `on_pass: wake` instead restores the
   same eligible live session's claim with a fresh lease for the pending wait reason.
-- **75:** remain waiting and schedule another check; no history event or
+- **75:** remain waiting and schedule another condition; no history event or
   `updated_at` change is generated.
 - **Anything else, including timeout:** record the failure and output tail, then
   restore the original eligible session or reopen the issue.
 
-`on_pass` defaults to `close`; `wake` requires a check. A successful pass wake does
+`on_pass` defaults to `close`; `wake` requires a condition. A successful pass wake does
 not consume the failure-wake budget or change `wake_count`. The session finishes
-the pending work and explicitly closes; a subsequent passing check closes normally,
+the pending work and explicitly closes; a subsequent passing condition closes normally,
 and a second pass-wake request may be refused. Unavailable restoration or delivery
-reopens with a note that the check passed and its wait reason is still pending.
+reopens with a note that the condition passed and its wait reason is still pending.
 Expiry of the restored claim's lease also opens with a pending-work note. Until
 closure, dependents remain blocked. Direct close retains best-effort notification.
 
 Automatic restoration requires a confirmed-live terminal on the known local claim
-host and the original pinned launcher's send operation. Failed-check restoration
+host and the original pinned launcher's send operation. Failed-condition restoration
 also requires remaining automatic wake budget. Terminal liveness is separate from MCP liveness: a dormant MCP connection
 does not make a terminal dead, but must reconnect with the same identity before
 using tools. Unknown or remote liveness does not authorize restoration.
@@ -146,7 +146,7 @@ Human-authorized CLI resume and agent-reported chat resume neither increment nor
 only the exact restored claim, never a replacement claim or subsequent session
 state. Successful delivery is not proof that an agent read or executed a request.
 
-See [Waiting and checks](waiting-and-checks.md) for scheduling, wake limits,
+See [Waiting and queue](waiting-and-queue.md) for scheduling, wake limits,
 human CLI resume, same-session chat resume, failure recovery and landing recipes.
 
 ## Actors, claims and permissions
@@ -179,15 +179,15 @@ Core enforces agent authorization for the CLI as well as MCP:
 - Closing, reopening or replacement ownership ends the old waiting session's access.
 - Follow-ups may be created only from the agent's active or waiting session.
   Dependency edits require an active claim on at least one endpoint.
-- Only a human may authorize CLI resume. For a no-check wait with `[wait] chat_resume`
+- Only a human may authorize CLI resume. For a conditionless wait with `[wait] chat_resume`
   enabled (default), the same waiting agent may instead report an actual unmarked
   human chat reply, verbatim, through MCP `resume`. That report restores its claim;
   it is attributed to the agent, not recorded as human authorization.
 - Chat resume transactionally requires the issue still waiting, no active claim,
-  no check, and the latest waiting claim belonging to the caller. It restores the
+  no condition, and the latest waiting claim belonging to the caller. It restores the
   original metadata with a fresh lease, without terminal probing or delivery.
-- Checked waits and disabled chat resume refuse this path with `not_permitted`
-  and the human `trk resume` hint; chat resume cannot bypass `[check] max_wakes`.
+- Condition waits and disabled chat resume refuse this path with `not_permitted`
+  and the human `trk resume` hint; chat resume cannot bypass `[queue] max_wakes`.
   Agents must not impersonate a human or treat tracker deliveries as chat replies.
 
 Actor identifiers are attribution and application policy, not authenticated
@@ -204,10 +204,10 @@ previous note. SQLite triggers reject event updates/deletes and issue deletion.
 This is an application-level append-only record, not cryptographic tamper evidence
 against someone controlling the database file.
 
-Lifecycle events include creation, edits, claims/releases, waiting, check outcomes,
+Lifecycle events include creation, edits, claims/releases, waiting, condition outcomes,
 closure, reopening and dependency changes. Link changes use `set` events. Passing
-or failing checks record an outcome and the transition they cause; exit 75 only
-updates scheduling metadata to avoid flooding history. Failed checks retain the
+or failing conditions record an outcome and the transition they cause; exit 75 only
+updates scheduling metadata to avoid flooding history. Failed conditions retain the
 command and the last 4 KiB of output in a note for the next work cycle.
 
 Chat continuation records a distinct `resume_chat` event with
@@ -219,13 +219,13 @@ authorization and delivery records, distinguishable in `trk show` and the dashbo
 ## Architecture and storage
 
 `trk-core` owns domain rules and the `Store` write path. `trk-cli` implements human
-interfaces, project resolution, launch orchestration and the check runner;
+interfaces, project resolution, launch orchestration and the queue runner;
 `trk-agent` defines and executes agent tools and renders launch instructions;
 `trk-mcp` exposes a per-issue server and renews its claim. See
 [Development](development.md) for the crate layout and contributor commands.
 
 Project `.trk/` contains `trk.db`, configuration/resources, worktrees, session
-scratch files and check logs. Optional user configuration has no issue database or
+scratch files and condition logs. Optional user configuration has no issue database or
 session state. Settings merge **built-in defaults < user < project**; agent, type
 and prompt files resolve project-first then user by filename without merging
 contents. See [Configuration](configuration.md) for paths and precedence details.
@@ -236,29 +236,29 @@ also searches the corresponding path and ancestors in the primary checkout, so
 nested projects resolve correctly. The fallback is the primary Git checkout root,
 or the current directory outside Git. Normal commands require an installed database
 and configuration; they never implicitly create a new project database.
-Launched MCP sessions and checks receive `TRK_DIR` to preserve project identity.
+Launched MCP sessions and conditions receive `TRK_DIR` to preserve project identity.
 
-### Transactions and check ownership
+### Transactions and condition ownership
 
 - Connections use WAL, `synchronous=NORMAL`, foreign keys and a five-second busy
   timeout. Reads use deferred transactions.
 - A core write runs in one `BEGIN IMMEDIATE` transaction: register the actor,
   sweep expired leases, validate permissions/invariants, mutate rows and append
   events, then commit. Failure rolls it back; core dry-run writes also roll back.
-- Checks execute outside database transactions. Queue locking, durable process-group
+- Conditions execute outside database transactions. Queue locking, durable process-group
   registration and result recording are separate transactions. A spawned shell
-  cannot execute its check until its group has been durably registered.
-- The queue serializes checks, including merges. Shell exit, timeout and runner
+  cannot execute its condition until its group has been durably registered.
+- The queue serializes conditions, including merges. Shell exit, timeout and runner
   interruption stop remaining group members and reap the shell before releasing
   ownership. Cleanup failure retains the lock; interruption leaves the issue
-  waiting without recording a partial check outcome.
+  waiting without recording a partial condition outcome.
 - Crash recovery takes over only when the same-host runner and its live group
-  members are gone. Unknown ownership fails closed. Checks must not detach from
+  members are gone. Unknown ownership fails closed. Conditions must not detach from
   their process group.
 - Results validate the waiting command and lifecycle revision before changing an
   issue. Stale results cannot overwrite a newer wait or ownership change.
 - Commands can run again after a crash between execution and result recording:
-  checks must be non-interactive and repeat-safe, not assume exactly-once execution.
+  conditions must be non-interactive and repeat-safe, not assume exactly-once execution.
 
 Migrations apply on open using SQLite `user_version`; a database newer than the
 executable is refused, not downgraded or reset. Running MCP servers require an
@@ -290,15 +290,15 @@ alternative to core operations.
 
 ## Trust boundary
 
-Checks are shell commands, potentially written by an agent and executed later,
+Conditions are shell commands, potentially written by an agent and executed later,
 unattended, with the invoking user's privileges. They run outside any sandbox the
 harness may have used. Process-group ownership prevents overlapping managed
-checks; it does not sandbox commands or protect files and credentials. `trk check`
+conditions; it does not sandbox commands or protect files and credentials. `trk queue run`
 runs only when started by the user; inspect the full command in `trk show` or the
-queue with `trk check --dry-run` before execution.
+queue with `trk queue run --dry-run` before execution.
 
 Project and user configuration are trusted executable inputs, including launcher
 commands and templates; there is no separate trust gate between those layers.
 External-service credentials, permissions, query failures and status interpretation
-belong to the check command. `trk` interprets its exit code, not PR, CI or review
+belong to the condition command. `trk` interprets its exit code, not PR, CI or review
 semantics.

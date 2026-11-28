@@ -188,7 +188,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
                 )
             })
             .unwrap();
-        let recent = &snapshot(&store)["check_runs"][0];
+        let recent = &snapshot(&store)["condition_runs"][0];
         assert_eq!(recent["issue_id"], id);
         assert_eq!(recent["result"], expected);
         assert_eq!(recent["at"], "2026-11-20T10:00:00Z");
@@ -219,7 +219,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
     drop(store);
     let store = Store::open(&path, opts).unwrap();
     let dashboard = snapshot(&store);
-    let runs = dashboard["check_runs"].as_array().unwrap();
+    let runs = dashboard["condition_runs"].as_array().unwrap();
     assert_eq!(runs.len(), 100);
     assert_eq!(runs[0]["duration_ms"], 104);
     assert_eq!(runs[99]["duration_ms"], 5);
@@ -259,7 +259,7 @@ fn check_watch_is_visible_while_idle_and_uses_physical_time() {
         .unwrap();
     let after = jiff::Timestamp::now();
     let dashboard = snapshot(&store);
-    let runner = &dashboard["check_runner"];
+    let runner = &dashboard["queue_runner"];
     assert_eq!(runner["pid"], pid);
     assert_eq!(runner["host"], Value::Null);
     assert_eq!(runner["busy"], false);
@@ -279,11 +279,11 @@ fn check_watch_is_visible_while_idle_and_uses_physical_time() {
     store
         .write(HUMAN, false, |c| c.check_lock_take(pid + 1, None))
         .unwrap();
-    assert_eq!(snapshot(&store)["check_runner"]["busy"], true);
+    assert_eq!(snapshot(&store)["queue_runner"]["busy"], true);
     store
         .write(HUMAN, false, |c| c.check_watch_release(pid, None))
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert!(store.read(None, |c| c.check_lock()).unwrap().is_some());
 }
 
@@ -299,7 +299,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
         .conn()
         .execute("UPDATE check_watch SET heartbeat_at = ?1", [&expired])
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert_eq!(
         store
             .conn()
@@ -315,7 +315,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
             c.check_watch_release(42, None)
         })
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
 
     // Heartbeats must not use a far-future issue/test clock either.
     store.opts.now = Some("2099-01-01T00:00:00Z".parse().unwrap());
@@ -324,7 +324,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
         .write(HUMAN, false, |c| c.check_watch_heartbeat(41, None))
         .unwrap();
     let dashboard = snapshot(&store);
-    let heartbeat = dashboard["check_runner"]["heartbeat_at"]
+    let heartbeat = dashboard["queue_runner"]["heartbeat_at"]
         .as_str()
         .unwrap()
         .parse::<jiff::Timestamp>()
@@ -347,7 +347,7 @@ fn fresh_remote_and_unknown_host_watchers_do_not_probe_local_pids() {
         store
             .write(HUMAN, false, |c| c.check_watch_register(pid, host))
             .unwrap();
-        assert_eq!(snapshot(&store)["check_runner"]["pid"], pid);
+        assert_eq!(snapshot(&store)["queue_runner"]["pid"], pid);
     }
 }
 
@@ -367,7 +367,7 @@ fn fresh_known_local_watchers_reject_dead_and_reused_pids() {
     store
         .write(HUMAN, false, |c| c.check_watch_register(pid, Some(host)))
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     store
         .conn()
         .execute(
@@ -375,7 +375,7 @@ fn fresh_known_local_watchers_reject_dead_and_reused_pids() {
             [i64::from(std::process::id())],
         )
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
 }
 
 #[test]
@@ -393,25 +393,25 @@ fn multiple_watchers_prefer_queue_owner_then_oldest_with_stable_ties() {
             rusqlite::params![pid, host, started, now],
         ).unwrap();
     }
-    assert_eq!(snapshot(&store)["check_runner"]["pid"], 41);
+    assert_eq!(snapshot(&store)["queue_runner"]["pid"], 41);
     store
         .write(HUMAN, false, |c| {
             c.check_lock_take(43, Some("watch.remote.invalid"))
         })
         .unwrap();
     let dashboard = snapshot(&store);
-    assert_eq!(dashboard["check_runner"]["pid"], 43);
+    assert_eq!(dashboard["queue_runner"]["pid"], 43);
     // Holding the queue is busy even before a subprocess group exists.
-    assert_eq!(dashboard["check_runner"]["busy"], true);
+    assert_eq!(dashboard["queue_runner"]["busy"], true);
     store
         .write(HUMAN, false, |c| c.check_lock_take(43, None))
         .unwrap();
     // A PID match on a different host does not identify the owning watcher.
-    assert_eq!(snapshot(&store)["check_runner"]["pid"], 41);
+    assert_eq!(snapshot(&store)["queue_runner"]["pid"], 41);
     store
         .write(HUMAN, false, |c| c.check_lock_release(43))
         .unwrap();
-    assert_eq!(snapshot(&store)["check_runner"]["busy"], false);
+    assert_eq!(snapshot(&store)["queue_runner"]["busy"], false);
 }
 
 const SCHEDULE_NOW: &str = "2026-11-20T10:00:00Z";
@@ -478,7 +478,7 @@ fn waiting_without_runner_has_stalled_and_scheduled_phases_but_no_etas() {
     record_duration(&mut store, "trk-due", 100);
     record_duration(&mut store, "trk-due", 300);
     let dashboard = snapshot(&store);
-    assert!(dashboard["check_runner"].is_null());
+    assert!(dashboard["queue_runner"].is_null());
     let due = &row(&dashboard, "trk-due")["waiting"];
     assert_eq!(due["phase"], "stalled");
     assert_eq!(due["due"], true);
@@ -549,7 +549,7 @@ fn waiting_snapshot_accounts_for_elapsed_checks_medians_and_future_eligibility()
             .unwrap();
     }
     let dashboard = snapshot(&store);
-    let runner = &dashboard["check_runner"];
+    let runner = &dashboard["queue_runner"];
     assert_eq!(runner["current_issue_id"], "trk-current");
     assert_eq!(runner["current_started_at"], "2026-11-20T09:59:50Z");
     assert_eq!(runner["pause_seconds"], 20);
@@ -679,15 +679,15 @@ fn idle_runner_next_pass_and_pause_delay_stably_ordered_due_queue() {
         "2026-11-20T10:01:20Z"
     );
     assert_eq!(
-        dashboard["check_runner"]["last_pass_started_at"],
+        dashboard["queue_runner"]["last_pass_started_at"],
         "2026-11-20T09:59:00Z"
     );
     assert_eq!(
-        dashboard["check_runner"]["last_pass_finished_at"],
+        dashboard["queue_runner"]["last_pass_finished_at"],
         SCHEDULE_NOW
     );
     assert_eq!(
-        dashboard["check_runner"]["next_pass_at"],
+        dashboard["queue_runner"]["next_pass_at"],
         "2026-11-20T10:00:20Z"
     );
     store
@@ -723,8 +723,8 @@ fn only_live_queue_owners_can_report_a_current_check() {
         })
         .unwrap();
     let dashboard = snapshot(&store);
-    assert_eq!(dashboard["check_runner"]["pid"], pid);
-    assert_eq!(dashboard["check_runner"]["current_issue_id"], "trk-current");
+    assert_eq!(dashboard["queue_runner"]["pid"], pid);
+    assert_eq!(dashboard["queue_runner"]["current_issue_id"], "trk-current");
     assert_eq!(
         row(&dashboard, "trk-current")["waiting"]["phase"],
         "running"
@@ -735,7 +735,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
         "last_pass_finished_at",
         "next_pass_at",
     ] {
-        assert_eq!(dashboard["check_runner"].get(field), Some(&Value::Null));
+        assert_eq!(dashboard["queue_runner"].get(field), Some(&Value::Null));
     }
     // The same PID with an older lock is not proof that its process still owns it.
     store
@@ -745,7 +745,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
             [],
         )
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert_eq!(
         row(&snapshot(&store), "trk-current")["waiting"]["phase"],
         "stalled"
@@ -758,7 +758,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
         })
         .unwrap();
     let dashboard = snapshot(&store);
-    assert!(dashboard["check_runner"]["current_issue_id"].is_null());
+    assert!(dashboard["queue_runner"]["current_issue_id"].is_null());
     assert_eq!(row(&dashboard, "trk-current")["waiting"]["phase"], "queued");
     store
         .write(HUMAN, false, |c| c.check_watch_release(pid, Some(host)))
@@ -769,7 +769,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
             c.check_lock_current(pid, Some("watch.remote.invalid"), Some("trk-current"), 60)
         })
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     store
         .write(HUMAN, false, |c| {
             c.check_watch_register(pid, Some("watch.remote.invalid"))?;
@@ -785,7 +785,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
         .conn()
         .execute("UPDATE check_watch SET heartbeat_at = ?1", [&expired])
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert_eq!(
         row(&snapshot(&store), "trk-current")["waiting"]["phase"],
         "stalled"
@@ -798,7 +798,7 @@ fn only_live_queue_owners_can_report_a_current_check() {
         .unwrap();
     // A fresh but non-owning watcher's old current fields are not authoritative.
     let dashboard = snapshot(&store);
-    assert!(dashboard["check_runner"]["current_issue_id"].is_null());
+    assert!(dashboard["queue_runner"]["current_issue_id"].is_null());
     assert_eq!(row(&dashboard, "trk-current")["waiting"]["phase"], "queued");
 }
 
@@ -869,10 +869,17 @@ fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
     drop(store);
     let mut store = Store::open(&path, StoreOpts::default()).unwrap();
     let dashboard = snapshot(&store);
-    assert_eq!(dashboard["check_runs"][0]["result"], "failed");
+    assert!(dashboard.get("check_runs").is_none());
+    assert!(dashboard.get("check_runner").is_none());
+    assert!(dashboard.get("queue_runner").is_some());
+    assert_eq!(dashboard["condition_runs"][0]["result"], "failed");
     assert_eq!(
-        dashboard["check_runs"][0]["wake"]["status"],
+        dashboard["condition_runs"][0]["wake"]["status"],
         "send_unavailable"
+    );
+    assert_eq!(
+        dashboard["condition_runs"][0]["wake"],
+        serde_json::to_value(&wake).unwrap()
     );
     assert_eq!(
         row(&dashboard, &id)["wake"],
@@ -904,7 +911,7 @@ fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
     let dashboard = snapshot(&store);
     assert_eq!(row(&dashboard, &id)["group"], "ready");
     assert_eq!(row(&dashboard, &id)["wake"], Value::Null);
-    assert_eq!(dashboard["check_runs"][0]["wake"]["status"], "stale");
+    assert_eq!(dashboard["condition_runs"][0]["wake"]["status"], "stale");
     assert_eq!(store.read(None, |c| c.notes(&id)).unwrap().len(), 1);
 
     store

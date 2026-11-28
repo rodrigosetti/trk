@@ -173,7 +173,7 @@ fn gc_keeps_worktrees_outside_the_configured_directory() {
     let output = fixture
         .cmd()
         .env("TRK_NOW", "2026-11-20T12:00:00Z")
-        .arg("check")
+        .args(["queue", "run"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -522,7 +522,7 @@ fn gc_primary_checkout_claims_do_not_own_git_resources() {
         let output = fixture
             .cmd()
             .env("TRK_NOW", "2026-11-20T12:00:00Z")
-            .arg("check")
+            .args(["queue", "run"])
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -601,7 +601,7 @@ fn gc_absent_historical_worktrees_are_not_outside_directory_skips() {
         assert!(fixture.e.repo().is_dir());
 
         for _ in 0..2 {
-            let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+            let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
             if registered {
                 let issue = gc_issue(&data["gc"], &id);
                 gc_status(issue, "worktree", "absent");
@@ -663,7 +663,7 @@ fn gc_worktreeless_run_never_collects_a_coincidentally_named_branch() {
     }
     let collected_notes = fixture.notes(&id);
 
-    let sweep = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let sweep = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     assert!(sweep.get("gc").is_none(), "{sweep:#}");
     assert!(fixture.branch_exists(&id));
     assert!(fixture.e.repo().is_dir());

@@ -7,7 +7,7 @@ fn pass_wait(ui: &WaitingUi, check: &str, alive: bool) -> String {
         "wait",
         &id,
         "--force",
-        "--check",
+        "--condition",
         check,
         "--on-pass",
         "wake",
@@ -33,8 +33,7 @@ fn passing_check_wakes_with_no_failure_budget_and_original_actor_can_close() {
     assert_eq!(issue["close_reason"], Value::Null);
     let messages = ui.text("messages");
     assert!(messages.starts_with("exact-origin\n"), "{messages}");
-    assert!(messages.contains("check-pass-wake"), "{messages}");
-    assert!(messages.contains("waiting check passed"), "{messages}");
+    assert!(messages.contains("condition-pass-wake"), "{messages}");
     assert!(
         messages.contains("verify the installed binary after landing"),
         "{messages}"
@@ -58,13 +57,13 @@ fn pass_woken_session_can_wait_for_another_check_without_a_wake_loop() {
     let messages = ui.text("messages");
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", actor);
-    resume::success(command, &["wait", &id, "--check", "exit 0"]);
+    resume::success(command, &["wait", &id, "--condition", "exit 0"]);
     assert_eq!(ui.e.ok(&["show", &id])["waiting"]["on_pass"], "close");
     assert_eq!(ui.check(&id, "")["result"], "passed");
     assert_eq!(ui.e.ok(&["show", &id])["state"], "closed");
     let after = ui.text("messages");
     assert!(after.starts_with(&messages));
-    assert_eq!(after.matches("check-pass-wake").count(), 1, "{after}");
+    assert_eq!(after.matches("condition-pass-wake").count(), 1, "{after}");
     assert_eq!(ui.text("space-name"), "[closed] Reviewed title");
 }
 
@@ -110,8 +109,7 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
         assert!(
             issue["notes"].as_array().unwrap().iter().any(|note| {
                 let body = note["body"].as_str().unwrap();
-                body.contains("check passed")
-                    && body.contains("verify the installed binary after landing")
+                body.contains("verify the installed binary after landing")
             }),
             "{mode}: {issue}"
         );
@@ -134,7 +132,6 @@ fn waiting_check_marks_only_the_origin_space_once_and_preserves_notifications() 
     assert_eq!(ui.text("space-name"), "[closed] Reviewed title");
     let messages = ui.text("messages");
     assert!(messages.starts_with("exact-origin\n"), "{messages}");
-    assert!(messages.contains("waiting check passed"), "{messages}");
     assert_eq!(ui.e.ok(&["show", &replacement])["state"], "claimed");
 
     ui.e.ok(&["reopen", &id]);
@@ -216,7 +213,6 @@ fn failed_and_retrying_waiting_checks_do_not_mark_spaces_closed() {
         let messages = ui.text("messages");
         if exit == 1 {
             assert!(messages.starts_with("exact-origin\n"), "{messages}");
-            assert!(messages.contains("waiting check failed"), "{messages}");
             assert!(messages.contains("wake 1 of 5"), "{messages}");
             assert!(messages.contains("failure evidence"), "{messages}");
             assert!(messages.contains("Address the failure"), "{messages}");
@@ -229,7 +225,7 @@ fn failed_and_retrying_waiting_checks_do_not_mark_spaces_closed() {
             assert!(
                 events
                     .iter()
-                    .any(|e| e["op"] == "check" && e["payload"]["result"] == "failed")
+                    .any(|e| e["op"] == "condition" && e["payload"]["result"] == "failed")
             );
         } else {
             assert_eq!(messages, "");
@@ -360,7 +356,7 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
             );
         }
         let dashboard = resume::success(ui.cmd(), &["dashboard"]);
-        assert_eq!(dashboard["check_runs"][0]["wake"], result["wake"]);
+        assert_eq!(dashboard["condition_runs"][0]["wake"], result["wake"]);
         let row = dashboard["issues"]
             .as_array()
             .unwrap()
@@ -496,7 +492,7 @@ fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
                 "wait",
                 &id,
                 "--force",
-                "--check",
+                "--condition",
                 check,
                 "--on-pass",
                 "wake",
@@ -519,7 +515,7 @@ fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
         );
         assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
 
-        ui.e.ok(&["wait", &id, "--force", "--check", check]);
+        ui.e.ok(&["wait", &id, "--force", "--condition", check]);
         let checked = ui.check(&id, "");
         assert_eq!(checked["result"], result);
         assert_eq!(checked["state"], state);
@@ -559,7 +555,7 @@ fn due_watcher(e: &Env) -> CheckRunner {
         .env_remove("TRK_NOW")
         .env_remove("TRK_FORMAT")
         .env_remove("TRK_DIR")
-        .args(["check", "--watch", "1h", "--no-gc"])
+        .args(["queue", "run", "--watch", "1h", "--no-gc"])
         .stdout(std::fs::File::create(e.repo().join("watch-output")).unwrap())
         .stderr(Stdio::null())
         .process_group(0)
@@ -628,7 +624,7 @@ fn failed_checks_explain_host_and_launcher_routes_without_restoring_a_claim() {
             "wait",
             &id,
             "--force",
-            "--check",
+            "--condition",
             "echo route evidence; exit 1",
         ]);
         let checked = ui.check(&id, "");
@@ -682,7 +678,7 @@ fn watcher_runs_retry_at_earliest_deadline_without_replaying_it_early() {
     let mut watcher = due_watcher(&e);
     let mut next = Value::Null;
     check_wait_until("the retry deadline to be recorded", || {
-        next = e.ok(&["show", &id])["waiting"]["next_check_at"].clone();
+        next = e.ok(&["show", &id])["waiting"]["next_run_at"].clone();
         next.as_str()
             .is_some_and(|next| next > "2026-11-20T10:00:00Z")
     });

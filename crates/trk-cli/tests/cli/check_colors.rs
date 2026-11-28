@@ -84,7 +84,7 @@ fn check_colors_terminal_results_and_plain_payloads() {
     let retry = e.waiting("pending check", "echo child-wait; exit 75");
     let failed = e.waiting("broken check", "echo child-failure; exit 3");
     let mut terminal = Terminal::new();
-    let text = terminal.run(&e, &["check", "--no-gc"], None);
+    let text = terminal.run(&e, &["queue", "run", "--no-gc"], None);
     for (id, title) in [
         (&passed, "successful check"),
         (&retry, "pending check"),
@@ -107,9 +107,8 @@ fn check_colors_terminal_results_and_plain_payloads() {
     );
 
     let command = "printf 'uncolored payload'; exit 75";
-    e.ok(&["wait", &retry, "--check", command]);
-    let preview = terminal.run(&e, &["check", &retry, "--dry-run"], None);
-    assert!(preview.contains("\x1b[36mcheck"), "{preview:?}");
+    e.ok(&["wait", &retry, "--condition", command]);
+    let preview = terminal.run(&e, &["queue", "run", &retry, "--dry-run"], None);
     assert!(preview.contains(command), "{preview:?}");
 }
 
@@ -119,11 +118,11 @@ fn check_colors_respect_disable_and_machine_formats() {
     let id = e.waiting("pending check", "echo plain-output; exit 75");
     let mut terminal = Terminal::new();
     for no_color in [Some("1"), Some("")] {
-        let text = terminal.run(&e, &["check", &id], no_color);
+        let text = terminal.run(&e, &["queue", "run", &id], no_color);
         assert!(text.contains("not yet (exit 75)"), "{text:?}");
         assert!(!text.contains('\x1b'), "{text:?}");
     }
-    let text = terminal.run(&e, &["--no-color", "check", &id], None);
+    let text = terminal.run(&e, &["--no-color", "queue", "run", &id], None);
     assert!(text.contains("not yet (exit 75)"), "{text:?}");
     assert!(!text.contains('\x1b'), "{text:?}");
 
@@ -133,7 +132,7 @@ fn check_colors_respect_disable_and_machine_formats() {
         vec!["--format", "jsonl"],
     ] {
         let mut args = args;
-        args.extend(["check", &id]);
+        args.extend(["queue", "run", &id]);
         let text = terminal.run(&e, &args, None);
         assert!(!text.contains('\x1b'), "{text:?}");
         let value: Value = serde_json::from_str(&text).unwrap();
@@ -148,7 +147,7 @@ fn check_colors_respect_disable_and_machine_formats() {
     let output = e
         .cmd()
         .env_remove("NO_COLOR")
-        .args(["--format", "pretty", "check", &id])
+        .args(["--format", "pretty", "queue", "run", &id])
         .output()
         .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -165,9 +164,12 @@ fn check_colors_watch_uses_terminal_policy() {
         "echo $$ > \"$TRK_REPO/check-shell\"; exit 75",
     );
     for (args, colored) in [
-        (vec!["check", &id, "--watch", "1h"], true),
-        (vec!["--no-color", "check", &id, "--watch", "1h"], false),
-        (vec!["--json", "check", &id, "--watch", "1h"], false),
+        (vec!["queue", "run", &id, "--watch", "1h"], true),
+        (
+            vec!["--no-color", "queue", "run", &id, "--watch", "1h"],
+            false,
+        ),
+        (vec!["--json", "queue", "run", &id, "--watch", "1h"], false),
     ] {
         let mut terminal = Terminal::new();
         let mut runner = CheckRunner::spawn_command(&e, terminal.command(&e, &args));

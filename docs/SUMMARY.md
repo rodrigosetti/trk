@@ -3,7 +3,7 @@
 - [Issues and CLI basics](issues.md)
 - [Queries and saved views](queries.md)
 - [Installation and upgrades](install-upgrade.md)
-- [Waiting, checks, and resume](waiting-and-checks.md)
+- [Waiting, queue, and resume](waiting-and-queue.md)
 - [Agent sessions and skill](sessions.md)
 - [Launcher profiles](launchers.md)
 - [Configuration and harnesses](configuration.md)

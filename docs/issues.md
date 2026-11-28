@@ -8,14 +8,14 @@ An issue has a title, a description, notes, a priority, a required type (from `[
 
 ```
 open → claimed → closed
-                → waiting → closed   its check passed, or a human closed it
-                          → claimed  failed check, human CLI resume, or eligible same-session chat resume
+                → waiting → closed   its condition passed, or a human closed it
+                          → claimed  failed condition, human CLI resume, or eligible same-session chat resume
                           → open     no live session, wake delivery failed, or a human reopened it
 ```
 
 A session ends by closing the issue or leaving it **waiting**: the work is done once something
 outside the session happens (a merge, a review, a decision). A waiting issue may carry a shell
-command; `trk check` runs those commands until each one passes, fails, or says "not yet".
+command; `trk queue run` runs those commands until each one passes, fails, or says "not yet".
 
 ## Quick start
 
@@ -38,13 +38,13 @@ and launcher settings. It returns the run result (JSON `data.issue` is the new I
 the error identifies it so you can fix the cause and retry with `trk run <ID>`.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 5`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 6`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 Pretty output colors priorities consistently (P0 red, P1 yellow, P2 cyan, P3 dim) and states
 (open green, claimed yellow, waiting cyan, closed dim green). Full issue details (`trk show` and
 other commands displaying an issue) use bold cyan IDs and section headings, green ready indicators,
-and yellow blocked and check-due indicators. Metadata, timestamps, and field labels
+and yellow blocked and condition-due indicators. Metadata, timestamps, and field labels
 are dimmed; description and note bodies retain their existing rendering. Labels and state glyphs
 remain present without color. ANSI styling is enabled only for pretty output on a terminal;
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never

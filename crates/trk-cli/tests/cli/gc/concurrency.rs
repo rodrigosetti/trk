@@ -14,7 +14,7 @@ fn gc_paused_launcher_close_allows_unrelated_writes_but_reserves_its_target() {
             .busy_timeout(std::time::Duration::from_millis(100))
             .unwrap();
         let args = if automatic {
-            vec!["check"]
+            vec!["queue", "run"]
         } else {
             vec!["gc", id.as_str()]
         };
@@ -99,7 +99,7 @@ fn gc_revalidates_later_planned_issues_before_removing_their_resources() {
                 .busy_timeout(std::time::Duration::from_millis(100))
                 .unwrap();
             let args = if automatic {
-                vec!["check"]
+                vec!["queue", "run"]
             } else {
                 vec!["gc", first.as_str(), second.as_str()]
             };

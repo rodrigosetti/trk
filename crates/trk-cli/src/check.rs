@@ -1,9 +1,9 @@
-//! `trk check`: run the checks of waiting issues, one at a time.
+//! `trk queue run`: run waiting conditions, one at a time.
 //!
-//! A check is a shell command an agent left behind. Exit 0 closes the issue
+//! A condition is a shell command an agent left behind. Exit 0 closes the issue
 //! or wakes its session for post-pass work, 75 leaves it waiting, and anything
 //! else wakes its live session or returns it to open with the output as a note.
-//! Only one `trk check` runs at a time, so checks that merge never race each other.
+//! Only one queue runner runs at a time, so conditions that merge never race.
 
 mod restart;
 mod view;
@@ -44,7 +44,6 @@ pub struct CheckArgs {
     pub watch: Option<Option<String>>,
     pub dry_run: bool,
     pub no_gc: bool,
-    pub unlock: bool,
 }
 
 const WATCH_PAUSE: &str = "30s";
@@ -96,7 +95,9 @@ impl Lock<'_> {
             // If cleanup cannot establish safety, leave the durable lock for
             // recovery instead of ever starting another check.
             if grace.elapsed() >= Duration::from_secs(5) {
-                return Err(std::io::Error::other("check process group did not stop"));
+                return Err(std::io::Error::other(
+                    "condition process group did not stop",
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -123,18 +124,18 @@ impl Lock<'_> {
             match result {
                 Ok(()) => return Ok(()),
                 Err(error) if attempt < 2 => {
-                    eprintln!("trk check: retrying check queue cleanup in {backoff:?}: {error}");
+                    eprintln!("trk queue: retrying queue cleanup in {backoff:?}: {error}");
                     std::thread::sleep(backoff);
                     backoff *= 2;
                 }
                 Err(error) => {
                     return Err(Error::new(
                         Code::Internal,
-                        format!("could not release check queue ownership: {error}"),
+                        format!("could not release waiting queue ownership: {error}"),
                     )
-                    .with_detail("check_lock_release_failed", true)
+                    .with_detail("queue_lock_release_failed", true)
                     .with_hint(
-                        "stop the runner; ownership is retained until its check group is gone",
+                        "stop the runner; ownership is retained until its condition group is gone",
                     ));
                 }
             }
@@ -148,7 +149,7 @@ impl Drop for Lock<'_> {
         if !self.release_attempted
             && let Err(error) = self.release()
         {
-            eprintln!("trk check: {error}");
+            eprintln!("trk queue: {error}");
         }
     }
 }
@@ -195,9 +196,9 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let actor = env.actor()?.to_string();
     let mut lock = lock(env, &actor)?.map_err(|holder| {
-        Error::new(Code::InvalidState, "check queue is busy; resume refused")
+        Error::new(Code::InvalidState, "waiting queue is busy; resume refused")
             .with_detail("holder", holder)
-            .with_hint("wait for the in-flight check and retry `trk resume`; for a stale holder, ask a human to inspect it and run `trk check --unlock`")
+            .with_hint("wait for the in-flight condition and retry `trk resume`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
     })?;
     let result = f();
     lock.release()?;
@@ -213,9 +214,9 @@ pub(crate) fn with_gc_lock<T>(
 ) -> Result<T> {
     let actor = env.actor()?.to_string();
     let busy = |holder| {
-        Error::new(Code::InvalidState, "check queue is busy; gc refused")
+        Error::new(Code::InvalidState, "waiting queue is busy; gc refused")
             .with_detail("holder", holder)
-            .with_hint("wait for the in-flight check and retry `trk gc`; for a stale holder, ask a human to inspect it and run `trk check --unlock`")
+            .with_hint("wait for the in-flight condition and retry `trk gc`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
     };
     if dry_run {
         let host = hostname();
@@ -251,7 +252,7 @@ fn place(env: &Env, issue: &Issue) -> std::result::Result<Place, String> {
         Some(w) if Path::new(w).is_dir() => PathBuf::from(w),
         Some(w) => {
             return Err(format!(
-                "the check's directory {w} no longer exists, so the check cannot run"
+                "the condition's directory {w} no longer exists, so the condition cannot run"
             ));
         }
         None => match &repo {
@@ -327,7 +328,7 @@ impl Interrupt {
             0 => Ok(()),
             signal => Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
-                format!("check runner interrupted by signal {signal}"),
+                format!("queue runner interrupted by signal {signal}"),
             )),
         }
     }
@@ -465,7 +466,7 @@ fn run_check(
     cmd.args([
         "-c",
         "IFS= read -r start || exit 125; [ \"$start\" = run ] || exit 125; exec sh -c \"$1\"",
-        "trk-check",
+        "trk-condition",
         check,
     ])
     .current_dir(&p.cwd)
@@ -476,7 +477,7 @@ fn run_check(
     .env("TRK_WORKTREE", &p.cwd)
     .env("TRK_BRANCH", &p.branch)
     .env("TRK_BASE", env.base())
-    .env("TRK_VERIFY", &env.user.check.verify)
+    .env("TRK_VERIFY", &env.user.run.verify)
     .env("TRK_DIR", env.dir_env())
     // The check is not an agent: it must not inherit a session's identity.
     .env_remove("TRK_ACTOR")
@@ -510,7 +511,7 @@ fn run_check(
     output.drain()?;
     let diagnostic = if timed_out {
         format!(
-            "\n[trk] killed after {}s: the check timeout ([check] timeout in config.toml)\n",
+            "\n[trk] killed after {}s: the condition timeout ([queue] timeout in config.toml)\n",
             timeout.as_secs()
         )
     } else {
@@ -687,7 +688,7 @@ fn pass_locked(
                 return Err(Error::new(
                     Code::InvalidState,
                     format!(
-                        "{} is {}{}; there is no check to run",
+                        "{} is {}{}; there is no condition to run",
                         issue.id,
                         issue.state,
                         if issue.state == State::Waiting {
@@ -755,7 +756,7 @@ fn pass_locked(
                 Err(e) => CheckRun {
                     exit: None,
                     timed_out: false,
-                    output: format!("[trk] could not start the check: {e}\n"),
+                    output: format!("[trk] could not start the condition: {e}\n"),
                 },
             },
             Err(why) => CheckRun {
@@ -773,14 +774,14 @@ fn pass_locked(
         let failed = run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT));
         let mut wake = WakeDisposition {
             status: WakeStatus::NotRequested,
-            detail: "This check result does not request a session wake.".into(),
+            detail: "This condition result does not request a session wake.".into(),
             next_action: None,
         };
         let session = if failed && i.wake_count >= env.user.check.max_wakes {
             wake = WakeDisposition {
                 status: WakeStatus::WakeCapExhausted,
                 detail: format!(
-                    "The failed-check wake cap of {} is exhausted; no wake was attempted.",
+                    "The failed-condition wake cap of {} is exhausted; no wake was attempted.",
                     env.user.check.max_wakes
                 ),
                 next_action: Some(format!(
@@ -812,10 +813,10 @@ fn pass_locked(
         })?;
         if let CheckResult::PassWoken { claim } = result {
             let message = format!(
-                "The waiting check passed for {}. Your claim has been restored with a fresh lease. \
+                "The waiting condition passed for {}. Your claim has been restored with a fresh lease. \
                  Complete the post-pass work, then close the issue. It is not closed yet and \
-                 dependents remain blocked. A subsequent checked wait closes on pass; it cannot \
-                 pass-wake this session again.\n\nPending work: {}\n\nCheck:\n{check}",
+                 dependents remain blocked. A subsequent wait with a condition closes on pass; it cannot \
+                 pass-wake this session again.\n\nPending work: {}\n\nCondition:\n{check}",
                 i.id,
                 i.waiting_reason
                     .as_deref()
@@ -827,7 +828,7 @@ fn pass_locked(
                 claim,
                 session.as_ref(),
                 &actor,
-                "check-pass-wake",
+                "condition-pass-wake",
                 &message,
             ) {
                 wake = problem;
@@ -859,11 +860,11 @@ fn pass_locked(
                 start += 1;
             }
             let message = format!(
-                "The waiting check failed for {} ({reason}; wake {wake_count} of {}). Your claim has been restored. \
-                 Address the failure using the check output below and the issue's notes. \
-                 Then end the session again, normally by calling wait with a corrected check, \
+                "The waiting condition failed for {} ({reason}; wake {wake_count} of {}). Your claim has been restored. \
+                 Address the failure using the condition output below and the issue's notes. \
+                 Then end the session again, normally by calling wait with a corrected condition, \
                  or hand_back if the failure cannot be fixed by this session.\
-                 \n\nCheck:\n{check}\n\nOutput:\n{}",
+                 \n\nCondition:\n{check}\n\nOutput:\n{}",
                 i.id,
                 env.user.check.max_wakes,
                 if output.is_empty() {
@@ -878,7 +879,7 @@ fn pass_locked(
                 claim,
                 session.as_ref(),
                 &actor,
-                "check-wake",
+                "condition-wake",
                 &message,
             ) {
                 wake = problem;
@@ -898,7 +899,7 @@ fn pass_locked(
         } else if result == CheckResult::Passed {
             // Passing UI updates remain advisory, including the Herdr marker.
             let message = format!(
-                "Informational update: the waiting check passed for {}. The issue is closed; no further action is required.",
+                "Informational update: the waiting condition passed for {}. The issue is closed; no further action is required.",
                 i.id
             );
             let _ = crate::run::notify_waiting_session(env, &i.id, &message, true);
@@ -907,7 +908,7 @@ fn pass_locked(
             wake = WakeDisposition {
                 status: WakeStatus::Stale,
                 detail: format!(
-                    "{} changed while checking or delivering; newer state was left untouched. {}",
+                    "{} changed while running its condition or delivering; newer state was left untouched. {}",
                     i.id, wake.detail
                 ),
                 next_action: Some(format!(
@@ -1034,12 +1035,12 @@ fn line(v: &CheckView, r: &Renderer) -> String {
         CheckOutcome::Skipped(_) => format!(
             "{} {id}  {}  {title}",
             r.warning("-"),
-            r.warning("changed while checking or delivering its wake")
+            r.warning("changed while running its condition or delivering its wake")
         ),
         CheckOutcome::WouldRun(preview) => {
             let mut s = format!(
                 "{id}  {title}\n    {}  {}",
-                r.activity("check"),
+                r.activity("condition"),
                 preview.check.as_deref().unwrap_or("")
             );
             if let Some(c) = &preview.cwd {
@@ -1067,12 +1068,12 @@ fn busy_text(h: &Value) -> String {
         && hostname().is_some_and(|host| h["host"].as_str() == Some(host))
     {
         return format!(
-            "check queue ownership is retained by this runner (pid {}, pgid {}); its check process group may still be running. Stop this runner and inspect the group before recovery",
+            "waiting queue ownership is retained by this runner (pid {}, pgid {}); its condition process group may still be running. Stop this runner and inspect the group before recovery",
             h["pid"], h["pgid"],
         );
     }
     format!(
-        "check queue is busy (pid {}{}, since {}); nothing done. For a stale holder, ask a human to inspect it and run `trk check --unlock`",
+        "waiting queue is busy (pid {}{}, since {}); nothing done. For a stale holder, ask a human to inspect it and run `trk queue unlock`",
         h["pid"],
         h["host"]
             .as_str()
@@ -1082,14 +1083,14 @@ fn busy_text(h: &Value) -> String {
     )
 }
 
-fn unlock(env: &Env) -> Result<Out> {
+pub fn unlock(env: &Env) -> Result<Out> {
     let actor = env.actor()?;
     if ActorId::parse(actor)?.is_agent() {
         return Err(Error::new(
             Code::NotPermitted,
-            "only a human may unlock the check queue",
+            "only a human may unlock the waiting queue",
         )
-        .with_hint("ask the human to inspect the holder and run `trk check --unlock`"));
+        .with_hint("ask the human to inspect the holder and run `trk queue unlock`"));
     }
     let mut store = env.store()?;
     let holder = store.read(None, |c| c.check_lock())?;
@@ -1099,7 +1100,7 @@ fn unlock(env: &Env) -> Result<Out> {
     {
         return Err(Error::new(
             Code::InvalidState,
-            "check queue holder may still be running; unlock refused",
+            "waiting queue holder may still be running; unlock refused",
         )
         .with_detail(
             "holder",
@@ -1107,7 +1108,7 @@ fn unlock(env: &Env) -> Result<Out> {
                 "pid": pid, "host": host, "started_at": started, "pgid": pgid,
             }),
         )
-        .with_hint("stop the runner and its check process group before unlocking"));
+        .with_hint("stop the runner and its condition process group before unlocking"));
     }
     let unlocked = store.write(actor, false, |c| c.check_lock_unlock(holder.as_ref()))?;
     let holder = holder.map(|(pid, host, started, pgid)| {
@@ -1117,14 +1118,75 @@ fn unlock(env: &Env) -> Result<Out> {
     });
     let text = match &holder {
         Some(h) => format!(
-            "unlocked check queue (pid {}, host {}, since {}, pgid {})",
+            "unlocked waiting queue (pid {}, host {}, since {}, pgid {})",
             h["pid"], h["host"], h["started_at"], h["pgid"],
         ),
-        None => "check queue is not locked; nothing done".to_string(),
+        None => "waiting queue is not locked; nothing done".to_string(),
     };
     Ok(Out::Text(
         text,
         json!({"unlocked": unlocked, "holder": holder}),
+    ))
+}
+
+/// Read-only queue inspection, including human waits and independent lock status.
+pub fn list(env: &Env) -> Result<Out> {
+    let store = env.store()?;
+    let (issues, runner, lock) = store.read(env.actor.as_deref(), |c| {
+        Ok((
+            c.list("state=waiting", Some("next-run"), None)?,
+            c.queue_runner()?,
+            c.check_lock()?,
+        ))
+    })?;
+    let lock = lock.map(|(pid, host, started, pgid)| {
+        json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})
+    });
+    let mut text = match &runner {
+        Some(runner) => format!(
+            "queue: runner {} on {} ({})",
+            runner.pid,
+            runner.host.as_deref().unwrap_or("?"),
+            if runner.busy { "busy" } else { "idle" },
+        ),
+        None => "queue: runner not watching".to_owned(),
+    };
+    if let Some(lock) = &lock {
+        text.push_str(&format!(
+            "; locked by pid {} on {} since {} (pgid {})\n",
+            lock["pid"], lock["host"], lock["started_at"], lock["pgid"],
+        ));
+    } else {
+        text.push_str("; unlocked\n");
+    }
+    if issues.is_empty() {
+        text.push_str("no waiting issues");
+    } else {
+        let mut table = comfy_table::Table::new();
+        table.load_style(comfy_table::presets::NOTHING);
+        table.set_header(["ISSUE", "CONDITION", "REASON", "NEXT RUN", "LAST EXIT"]);
+        for issue in &issues {
+            let waiting = issue
+                .waiting
+                .as_ref()
+                .expect("waiting issue has waiting details");
+            table.add_row([
+                issue.id.as_str(),
+                waiting.check.as_deref().unwrap_or("(human decision)"),
+                waiting.reason.as_deref().unwrap_or(""),
+                waiting.next_check_at.as_deref().unwrap_or(""),
+                waiting
+                    .last_check_exit
+                    .map(|n| n.to_string())
+                    .as_deref()
+                    .unwrap_or(""),
+            ]);
+        }
+        text.push_str(&table.to_string());
+    }
+    Ok(Out::Text(
+        text,
+        json!({"issues": issues, "queue_runner": runner, "lock": lock}),
     ))
 }
 
@@ -1134,9 +1196,6 @@ pub fn check(
     mut completed: Vec<CheckView>,
     renderer: &Renderer,
 ) -> Result<Out> {
-    if a.unlock {
-        return unlock(env);
-    }
     let executable = Executable::new()?;
     let interrupt = Interrupt::new()?;
     let mut seen_skips = HashSet::new();
@@ -1181,7 +1240,7 @@ pub fn check(
                 }
                 Err(e) => {
                     failed = true;
-                    if matches!(&e, Error::Coded(error) if error.detail.get("check_lock_release_failed") == Some(&Value::Bool(true)))
+                    if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
                     {
                         return Err(e);
                     }
@@ -1260,9 +1319,9 @@ pub fn check(
             let results = completed;
             let mut text = if results.is_empty() {
                 if a.all || a.id.is_some() {
-                    renderer.activity("no waiting issue has a check")
+                    renderer.activity("no waiting issue has a condition")
                 } else {
-                    renderer.activity("no check is due")
+                    renderer.activity("no condition is due")
                 }
             } else {
                 results

@@ -20,7 +20,7 @@ fn layers_merge_keys_recursively_and_replace_arrays() {
 email = "global@example.com"
 [issues]
 prefix = "global"
-[check]
+[queue]
 interval = "2m"
 gc = false
 [harness]
@@ -46,7 +46,7 @@ query = "state=waiting"
 email = "project@example.com"
 [issues]
 prefix = "project"
-[check]
+[queue]
 timeout = "1m"
 [harness]
 prefer = ["codex"]
@@ -105,13 +105,13 @@ fn project_can_inherit_identity_and_prefix_without_changing_other_defaults() {
         &user,
         "[user]\nemail = 'global@example.com'\n[issues]\nprefix = 'global'\n",
     );
-    config(&project, "[check]\nverify = 'cargo test'\n");
+    config(&project, "[run]\nverify = 'cargo test'\n");
     let merged = ConfigDir::with_user_dir(project, Some(user))
         .user_config()
         .unwrap();
     assert_eq!(merged.user.email.as_deref(), Some("global@example.com"));
     assert_eq!(merged.issues.prefix, "global");
-    assert_eq!(merged.check.verify, "cargo test");
+    assert_eq!(merged.run.verify, "cargo test");
     assert_eq!(
         merged.claims.agent_lease,
         UserConfig::default().claims.agent_lease
@@ -185,4 +185,47 @@ fn malformed_user_config_is_not_silently_ignored() {
             .to_string()
             .contains(&user.join("config.toml").display().to_string())
     );
+}
+
+#[test]
+fn queue_and_run_settings_serialize_only_canonical_keys() {
+    let config: UserConfig = toml::from_str(
+        "[queue]\ninterval = '2m'\ntimeout = '3m'\nmax_wakes = 0\ngc = false\ngc_grace = '2h'\n[run]\nverify = 'cargo test'\n",
+    )
+    .unwrap();
+    assert_eq!(config.check.interval, "2m");
+    assert_eq!(config.check.timeout, "3m");
+    assert_eq!(config.check.max_wakes, 0);
+    assert!(!config.check.gc);
+    assert_eq!(config.check.gc_grace, "2h");
+    assert_eq!(config.run.verify, "cargo test");
+    let value = serde_json::to_value(&config).unwrap();
+    assert!(value.get("check").is_none());
+    assert!(value["queue"].get("verify").is_none());
+    assert_eq!(value["queue"]["interval"], "2m");
+    assert_eq!(value["run"]["verify"], "cargo test");
+}
+
+#[test]
+fn removed_check_config_is_rejected_even_when_queue_is_present() {
+    let legacy = "[check]\ninterval = '2m'\nverify = 'cargo test'\n";
+    assert!(toml::from_str::<UserConfig>(legacy).is_err());
+    for legacy_in_user in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let user = dir.path().join("user");
+        let canonical = "[queue]\ninterval = '1m'\n[run]\nverify = 'canonical'\n";
+        config(&user, if legacy_in_user { legacy } else { canonical });
+        config(&project, if legacy_in_user { canonical } else { legacy });
+        let error = ConfigDir::with_user_dir(project, Some(user))
+            .user_config()
+            .unwrap_err();
+        assert_eq!(error.code(), Code::ConfigInvalid);
+        let trk_core::error::Error::Coded(coded) = error else {
+            panic!("expected a coded configuration error");
+        };
+        let hint = coded.hint.unwrap();
+        assert!(hint.contains("[queue]"), "{hint}");
+        assert!(hint.contains("[run]"), "{hint}");
+    }
 }

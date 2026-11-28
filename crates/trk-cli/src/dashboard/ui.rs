@@ -248,7 +248,9 @@ pub fn describe(e: &Event) -> String {
     match e.op.as_str() {
         "create" => "created".into(),
         "resume_chat" => "session reported a human chat reply; resumed".into(),
-        "claim" if p["by_check"] == true => "resumed after a failed check".into(),
+        "claim" if (p["by_condition"] == true || p["by_check"] == true) => {
+            "resumed after a failed condition".into()
+        }
         "claim" => match p["agent"].as_str() {
             Some(a) => format!("claimed ({a})"),
             None => "claimed".into(),
@@ -261,21 +263,25 @@ pub fn describe(e: &Event) -> String {
             _ if p["reaped"] == true => "reaped, open again".into(),
             _ => "unclaimed, open again".into(),
         },
-        "wait" => match (p["check"].is_string(), reason) {
-            (true, Some(r)) => format!("waiting on a check: {}", first_line(r)),
-            (true, None) => "waiting on a check".into(),
+        "wait" => match (p["condition"].is_string() || p["check"].is_string(), reason) {
+            (true, Some(r)) => format!("waiting on a condition: {}", first_line(r)),
+            (true, None) => "waiting on a condition".into(),
             (false, Some(r)) => format!("waiting for a decision: {}", first_line(r)),
             (false, None) => "waiting for a decision".into(),
         },
-        "check" => match (p["result"].as_str(), p["exit"].as_i64()) {
-            (Some("passed"), _) => "check passed".into(),
-            (_, _) if p["timed_out"] == true => "check timed out".into(),
-            (_, Some(code)) => format!("check failed (exit {code})"),
-            _ => "check failed".into(),
+        "condition" | "check" => match (p["result"].as_str(), p["exit"].as_i64()) {
+            (Some("passed"), _) => "condition passed".into(),
+            (_, _) if p["timed_out"] == true => "condition timed out".into(),
+            (_, Some(code)) => format!("condition failed (exit {code})"),
+            _ => "condition failed".into(),
         },
-        "close" if p["by_check"] == true => "closed by its check".into(),
+        "close" if (p["by_condition"] == true || p["by_check"] == true) => {
+            "closed by its condition".into()
+        }
         "close" => format!("closed ({})", reason.unwrap_or("done")),
-        "reopen" if p["by_check"] == true => "open again after a failed check".into(),
+        "reopen" if (p["by_condition"] == true || p["by_check"] == true) => {
+            "open again after a failed condition".into()
+        }
         "reopen" => "reopened".into(),
         "note" => format!("note: {}", first_line(p["body"].as_str().unwrap_or(""))),
         "set" => match p["changes"].as_object() {
@@ -377,9 +383,9 @@ fn waiting_status(w: &Waiting, now: jiff::Timestamp) -> String {
             Some(t) if !w.due || w.eta_at.is_some() => {
                 let seconds = until(t, now).unwrap_or(0);
                 if seconds > 0 {
-                    format!("check in {}", span_secs(seconds))
+                    format!("condition in {}", span_secs(seconds))
                 } else {
-                    "check now".into()
+                    "condition now".into()
                 }
             }
             _ => "due · no runner".into(),
@@ -480,7 +486,7 @@ fn checks_status(ui: &Ui) -> Line<'static> {
     match &ui.snap.check_runner {
         Some(r) => {
             let mut status = format!(
-                "checks: runner {} (pid {})",
+                "queue: runner {} (pid {})",
                 if r.busy { "busy" } else { "idle" },
                 r.pid
             );
@@ -527,10 +533,10 @@ fn checks_status(ui: &Ui) -> Line<'static> {
             }
         }
         _ if checks > 0 => spans.push(Span::styled(
-            format!("checks: no runner, {due} due (trk check --watch)"),
+            format!("queue: no runner, {due} due (trk queue run --watch)"),
             Style::new().fg(Color::Yellow),
         )),
-        _ => spans.push(Span::styled("checks: none waiting", dim())),
+        _ => spans.push(Span::styled("queue: none waiting", dim())),
     }
     if !ui.busy.is_empty() {
         spans.push(Span::styled(
@@ -551,7 +557,7 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
             parts.push(format!("for {}", first_line(r)));
         }
         if let Some(check) = &w.check {
-            parts.push(format!("check `{}`", first_line(check)));
+            parts.push(format!("condition `{}`", first_line(check)));
             if i.group == Group::Attention {
                 parts.push(waiting_status(w, now));
             }
@@ -986,7 +992,10 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
             out.push(field("for", r.clone()));
         }
         match &w.check {
-            None => out.push(field("check", "none: a person decides (x close, o reopen)")),
+            None => out.push(field(
+                "condition",
+                "none: a person decides (x close, o reopen)",
+            )),
             Some(check) => {
                 out.push(field(
                     "pass",
@@ -997,7 +1006,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                 ));
                 let mut lines = check.lines();
                 out.push(Line::from(vec![
-                    Span::styled(format!("  {:<10}", "check"), dim()),
+                    Span::styled(format!("  {:<10}", "condition"), dim()),
                     Span::styled(
                         lines.next().unwrap_or("").to_string(),
                         Style::new().fg(Color::Cyan),
@@ -1038,7 +1047,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         out.push(field(
             "wakes",
             format!(
-                "{} of {} failed-check wakes used",
+                "{} of {} failed-condition wakes used",
                 i.wake_count, ui.snap.max_wakes
             ),
         ));
@@ -1062,10 +1071,10 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         .peekable();
     if runs.peek().is_some() {
         out.push(Line::default());
-        out.push(section("Check history · newest first"));
+        out.push(section("Condition history · newest first"));
         for run in runs {
             out.push(field(
-                "check",
+                "condition",
                 format!(
                     "{} · {} · {}ms",
                     run.result,
@@ -1080,7 +1089,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                 }
             }
             if !run.output.is_empty() {
-                markdown(&run.output, &mut out);
+                out.extend(run.output.lines().map(|line| Line::from(line.to_owned())));
             }
         }
     }
@@ -1172,8 +1181,8 @@ fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {
             let who = format!("  {}", short_actor(&e.actor));
             let room = width.saturating_sub(when.width() + id.width() + who.width());
             let color = match e.op.as_str() {
-                "check" if e.payload["result"] == "passed" => Color::Green,
-                "check" => Color::Red,
+                "condition" | "check" if e.payload["result"] == "passed" => Color::Green,
+                "condition" | "check" => Color::Red,
                 "close" => Color::Green,
                 "claim" => Color::Cyan,
                 "note" => Color::Yellow,
@@ -1353,7 +1362,10 @@ fn overlay(frame: &mut Frame, ui: &Ui) {
         Mode::Confirm(c) => {
             let (title, text) = match c {
                 Confirm::Run => ("Run", format!("Start an agent session on {id}?")),
-                Confirm::Reopen => ("Reopen", format!("Return {id} to open and drop its check?")),
+                Confirm::Reopen => (
+                    "Reopen",
+                    format!("Return {id} to open and drop its condition?"),
+                ),
                 Confirm::Unclaim => (
                     "Unclaim",
                     format!("Release the claim on {id}? Its session is not stopped."),
@@ -1461,7 +1473,7 @@ mod wake_tests {
                     &CheckRun {
                         exit: Some(1),
                         timed_out: false,
-                        output: "check evidence".into(),
+                        output: "**condition evidence**\n<raw output>".into(),
                     },
                     25,
                     Some(&WakeDisposition {
@@ -1485,8 +1497,8 @@ mod wake_tests {
         assert!(text.contains("Automation wake"));
         assert!(text.contains("Original terminal is gone"));
         assert!(text.contains("Start a new session"));
-        assert!(text.contains("Check history"));
-        assert!(text.contains("check evidence"));
+        assert!(text.contains("Condition history"));
+        assert!(text.contains("**condition evidence**\n<raw output>"));
         assert!(!text.contains("waiting for your decision"));
     }
 }

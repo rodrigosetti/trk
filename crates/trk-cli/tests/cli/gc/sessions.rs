@@ -184,21 +184,25 @@ fn check_gc_session_directories_preview_collect_and_retry_skipped_items() {
     std::fs::rename(&second, &outside).unwrap();
     symlink(&outside, &second).unwrap();
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
-    let preview = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check", "--dry-run"]);
+    let preview = check_gc_at(
+        &fixture,
+        "2026-11-20T12:00:00Z",
+        &["queue", "run", "--dry-run"],
+    );
     gc_status(gc_issue(&preview["gc"], &id), "session_dir", "removed");
     assert!(first.exists());
     assert!(second.is_symlink());
 
-    let first_pass = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let first_pass = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     gc_status(gc_issue(&first_pass["gc"], &id), "session_dir", "removed");
     assert!(!first.exists());
     assert!(outside.join("mcp.json").exists());
     std::fs::remove_file(&second).unwrap();
     std::fs::rename(&outside, &second).unwrap();
-    let retry = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["check"]);
+    let retry = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["queue", "run"]);
     gc_status(gc_issue(&retry["gc"], &id), "session_dir", "removed");
     assert!(!second.exists());
-    let completed = check_gc_at(&fixture, "2026-11-20T12:00:02Z", &["check"]);
+    let completed = check_gc_at(&fixture, "2026-11-20T12:00:02Z", &["queue", "run"]);
     assert!(completed.get("gc").is_none(), "{completed:#}");
 }
 

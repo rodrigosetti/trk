@@ -36,7 +36,7 @@ ready  blocked  due  stale-lease
 | `id`, `title`, `state`, `priority`, `type`, `reason` | Issue ID, authored fields, state, or close reason (`done`, `abandoned`) |
 | `epic` | Curated epic name (including archived epics); `epic=""` matches unassigned issues, `epic!=""` matches assigned issues |
 | `claimed-by`, `created-by` | Claimant or creator actor |
-| `created`, `updated`, `closed`, `next-check` | Timestamps |
+| `created`, `updated`, `closed`, `next-run` | Timestamps |
 | `text` | Full-text search over titles, descriptions, and notes |
 | `blocks`, `blocked-by` | Issues on either side of a dependency edge |
 
@@ -44,7 +44,7 @@ ready  blocked  due  stale-lease
 | --- | --- |
 | `ready` | Open issues with every blocker closed |
 | `blocked` | Nonclosed issues with at least one nonclosed blocker |
-| `due` | Waiting issues with a check due now |
+| `due` | Waiting issues with a condition due now |
 | `stale-lease` | Claims whose lease has expired; reading does not sweep them |
 
 Values can be words or quoted strings. Unquoted `me` resolves to the acting actor.
@@ -61,11 +61,11 @@ including unique suffixes, rather than matching arbitrary strings.
 Both commands default to priority, then oldest creation time, then ID.
 `--sort` accepts comma-separated keys; prefix a key with `-` for descending order.
 Keys are `id`, `state`, `title`, `priority`, `type`, `epic`, `created`, `updated`,
-`closed`, `claimed-by`, `lease`, and `next-check`. Issues without an epic sort last
+`closed`, `claimed-by`, `lease`, and `next-run`. Issues without an epic sort last
 for both `epic` and `-epic`. ID breaks remaining ties.
 
 ```sh
-trk list 'state=waiting' --sort next-check
+trk list 'state=waiting' --sort next-run
 trk list 'state!=closed' --sort priority,-updated --limit 20
 trk list --sort epic,priority --fields id,epic,title --json
 trk ready --fields id,priority,type,title --json
@@ -84,8 +84,8 @@ query = "claimed-by=me"
 
 [views.waiting]
 query = "state=waiting"
-fields = ["id", "priority", "waiting", "next-check", "title"]
-sort = "next-check"
+fields = ["id", "priority", "waiting", "next-run", "title"]
+sort = "next-run"
 ```
 
 Run `trk list @mine` or `trk list '@waiting priority<=P1'`. Extra terms narrow the

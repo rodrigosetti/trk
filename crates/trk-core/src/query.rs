@@ -9,7 +9,7 @@
 //! flag   := 'ready' | 'blocked' | 'due' | 'stale-lease'
 //! value  := word | quoted | 'me' | '.' | reltime
 //! name   := id | state | priority | type | epic | reason | claimed-by | created-by
-//!         | title | created | updated | closed | next-check | text | blocks | blocked-by
+//!         | title | created | updated | closed | next-run | text | blocks | blocked-by
 //! ```
 
 use rusqlite::types::Value as SqlValue;
@@ -243,7 +243,7 @@ enum Target {
     BlockedBy,
 }
 
-const NAMES: &str = "id state priority type epic reason claimed-by created-by title created updated closed next-check text blocks blocked-by";
+const NAMES: &str = "id state priority type epic reason claimed-by created-by title created updated closed next-run text blocks blocked-by";
 
 fn target(name: &str) -> Result<Target> {
     Ok(match name {
@@ -259,7 +259,7 @@ fn target(name: &str) -> Result<Target> {
         "created" => Target::Time("i.created_at"),
         "updated" => Target::Time("i.updated_at"),
         "closed" => Target::Time("i.closed_at"),
-        "next-check" => Target::Time("i.next_check_at"),
+        "next-run" => Target::Time("i.next_check_at"),
         "text" => Target::Text,
         "blocks" => Target::Blocks,
         "blocked-by" => Target::BlockedBy,
@@ -486,13 +486,13 @@ pub fn order_by(sort: Option<&str>) -> Result<String> {
             "closed" => "i.closed_at",
             "claimed-by" => "i.claimant",
             "lease" => "i.lease_until",
-            "next-check" => "i.next_check_at",
+            "next-run" => "i.next_check_at",
             f => {
                 return Err(Error::new(
                     Code::BadArgs,
                     format!("cannot sort by '{f}'"),
                 )
-                .with_hint("sort by: id state title priority type epic created updated closed claimed-by lease next-check"));
+                .with_hint("sort by: id state title priority type epic created updated closed claimed-by lease next-run"));
             }
         };
         out.push(format!(
@@ -553,6 +553,20 @@ mod tests {
         assert!(parse("bogus").is_err());
         assert!(parse("state=a\"b").is_err());
         assert!(parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn next_run_queries_and_sorting_use_existing_database_column() {
+        assert!(matches!(
+            target("next-run").unwrap(),
+            Target::Time("i.next_check_at")
+        ));
+        assert!(target("next-check").is_err());
+        assert_eq!(
+            order_by(Some("next-run,-priority")).unwrap(),
+            "i.next_check_at ASC, i.priority DESC, i.id"
+        );
+        assert!(order_by(Some("next-check")).is_err());
     }
 
     #[test]

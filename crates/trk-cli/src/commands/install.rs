@@ -312,8 +312,8 @@ pub(super) fn install(
     let mut warnings = skill.warnings.clone();
     if !minimal && from.is_none() {
         match env.user.run.landing.as_str() {
-            "merge" if env.user.check.verify.trim().is_empty() => warnings.push(
-                "local landing has no review or approval gate and [check] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
+            "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
+                "local landing has no review or approval gate and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
             ),
             "pr" => {
                 warnings.push(
@@ -350,7 +350,7 @@ pub(super) fn install(
         text.push_str(&format!("\nwarning: {w}"));
     }
     text.push_str(
-        "\n\nNext:\n  trk create \"…\" -d \"…\"\n  trk run                          (start an agent on the first ready issue)\n  trk check --watch                (in a spare terminal: runs waiting checks)",
+        "\n\nNext:\n  trk create \"…\" -d \"…\"\n  trk run                          (start an agent on the first ready issue)\n  trk queue run --watch            (in a spare terminal: runs waiting conditions)",
     );
     Ok(Out::Text(
         text,

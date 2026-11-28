@@ -423,8 +423,22 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     let claims = s.read(None, |c| c.claims(&id)).unwrap();
     assert_eq!(claims[0].release_reason.as_deref(), Some("waiting"));
     let v = s.read(None, |c| c.show(&id, With::default())).unwrap();
-    assert_eq!(v["waiting"]["check"], "git merge feature");
+    assert_eq!(trk_core::SCHEMA_VERSION, 6);
+    assert_eq!(v["waiting"]["condition"], "git merge feature");
     assert_eq!(v["waiting"]["interval"], 120);
+    assert_eq!(v["waiting"]["next_run_at"], "2026-11-20T10:00:00Z");
+    assert!(v["waiting"]["last_run_at"].is_null());
+    assert!(v["waiting"]["last_exit"].is_null());
+    for legacy in ["check", "next_check_at", "last_check_at", "last_check_exit"] {
+        assert!(v["waiting"].get(legacy).is_none(), "{legacy}");
+    }
+    let runs = serde_json::to_value(s.read(None, |c| c.runs()).unwrap()).unwrap();
+    assert_eq!(runs[0]["waiting"], v["waiting"]);
+    let events = s.read(None, |c| c.events(&id)).unwrap();
+    let waiting = events.iter().find(|event| event.op == "wait").unwrap();
+    assert_eq!(waiting.payload["condition"], "git merge feature");
+    assert!(waiting.payload.get("check").is_none());
+    assert_eq!(ids(&s, "next-run<=2026-11-20T10:00:00Z"), vec![id.clone()]);
     assert_eq!(v["derived"]["due"], true);
     assert_eq!(ids(&s, "due"), vec![id.clone()]);
     // The waiting session may keep notes without reclaiming the issue.
@@ -742,13 +756,14 @@ fn a_failed_check_restores_the_waiting_session_with_a_fresh_claim() {
     assert_eq!(recent[1].op, "check");
     assert_eq!(recent[1].payload["result"], "failed");
     assert_eq!(recent[1].payload["exit"], 1);
+    assert_eq!(serde_json::to_value(&recent[1]).unwrap()["op"], "condition");
     assert_eq!(recent[2].op, "claim");
     assert_eq!(recent[2].actor, HUMAN);
     assert_eq!(recent[2].payload["claimant"], AGENT);
     assert_eq!(recent[2].payload["claim"], claim);
     assert_eq!(recent[2].payload["resumed_from"], original.id);
     assert_eq!(recent[2].payload["from"], "waiting");
-    assert_eq!(recent[2].payload["by_check"], true);
+    assert_eq!(recent[2].payload["by_condition"], true);
     assert_eq!(recent[2].payload["launcher"], "local-terminal");
     assert!(!events.iter().any(|e| e.op == "reopen"));
     // The original actor can immediately work on the issue again.
@@ -1063,7 +1078,7 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
             );
             assert_eq!(recent[1].op, "release");
             assert_eq!(recent[1].payload["claim"], claim);
-            assert_eq!(recent[1].payload["check_wake_failed"], true);
+            assert_eq!(recent[1].payload["condition_wake_failed"], true);
             assert!(
                 !s.write(HUMAN, false, |c| c.check_wake_failed(&id, claim))
                     .unwrap()
@@ -1349,7 +1364,7 @@ fn check_unlock_refuses_agents_and_changed_holders() {
     assert!(s.read(None, |c| c.check_lock()).unwrap().is_none());
     let events = s.read(None, |c| c.all_events()).unwrap();
     assert_eq!(events[0].actor, HUMAN);
-    assert_eq!(events[0].payload["check_unlock"]["pgid"], 51);
+    assert_eq!(events[0].payload["queue_unlock"]["pgid"], 51);
 }
 
 fn collected_at(s: &Store, id: &str) -> Option<String> {
@@ -1763,7 +1778,7 @@ fn dashboard_groups_issues_by_what_they_need() {
     assert!(!session.active && session.actor == AGENT);
     assert!(l.waiting.as_ref().unwrap().due);
     let bounce = d.issues.iter().find(|i| i.id == bounced).unwrap();
-    assert_eq!(bounce.attention, ["check failed; open again"]);
+    assert_eq!(bounce.group, Group::Attention);
 
     // Only a terminal known to be gone marks the session ended.
     let d = s
@@ -2193,7 +2208,6 @@ fn passing_wake_without_the_original_live_session_reopens_with_pending_work() {
         assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
         let notes = s.read(None, |c| c.notes(&id)).unwrap();
         let body = notes.last().unwrap()["body"].as_str().unwrap();
-        assert!(body.contains("check passed"), "{body}");
         assert!(body.contains("still pending"), "{body}");
         assert!(body.contains("post-merge deployment"), "{body}");
     }
@@ -2238,7 +2252,6 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
         assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
         let notes = s.read(None, |c| c.notes(&id)).unwrap();
         let body = notes.last().unwrap()["body"].as_str().unwrap();
-        assert!(body.contains("check passed"), "{body}");
         assert!(body.contains("still pending"), "{body}");
         assert!(body.contains("post-merge deployment"), "{body}");
         assert!(

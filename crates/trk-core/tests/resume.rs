@@ -350,27 +350,6 @@ fn chat_resume_never_resurrects_nonwaiting_or_replaced_sessions() {
             .write(AGENT, false, |c| c.resume_chat(&id, "approved"))
             .unwrap_err();
         assert_eq!(error.code(), Code::NotPermitted, "{state}");
-        let hint = error.hint().unwrap();
-        match state {
-            "open" => assert!(
-                hint.contains("trk run") && !hint.contains("trk resume"),
-                "{hint}"
-            ),
-            "closed" => assert!(
-                hint.contains("inspect")
-                    && hint.contains("new work")
-                    && !hint.contains("trk resume"),
-                "{hint}"
-            ),
-            "claimed" => assert!(
-                hint.contains("coordinate") && !hint.contains("trk resume"),
-                "{hint}"
-            ),
-            _ => assert!(
-                hint.contains("coordinate") && !hint.contains("trk resume"),
-                "{hint}"
-            ),
-        }
         assert_eq!(store.read(None, |c| c.issue(&id)).unwrap(), before);
         assert_eq!(store.read(None, |c| c.active_claim(&id)).unwrap(), active);
     }

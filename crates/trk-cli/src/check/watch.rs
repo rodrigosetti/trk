@@ -52,7 +52,7 @@ impl<'a> Watch<'a> {
                                     .write(&actor, false, |c| c.check_watch_heartbeat(pid, host))
                                 {
                                     eprintln!(
-                                        "trk check: watcher heartbeat failed: {}",
+                                        "trk queue: watcher heartbeat failed: {}",
                                         error.message()
                                     );
                                 }
@@ -93,7 +93,7 @@ impl Drop for Watch<'_> {
                 c.check_watch_release(i64::from(std::process::id()), hostname())
             })
         }) {
-            eprintln!("trk check: watcher cleanup failed: {}", error.message());
+            eprintln!("trk queue: watcher cleanup failed: {}", error.message());
         }
     }
 }

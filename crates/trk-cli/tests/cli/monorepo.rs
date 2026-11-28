@@ -142,11 +142,11 @@ fn project_workflow(relative: &str, external: bool) {
             id,
             "--reason",
             "verify layout",
-            "--check",
+            "--condition",
             &check,
         ],
     );
-    let checked = success(e.cmd(), &project, &["check", id]);
+    let checked = success(e.cmd(), &project, &["queue", "run", id]);
     assert_eq!(checked["results"][0]["result"], "passed", "{checked:#}");
     assert_eq!(success(e.cmd(), &project, &["show", id])["state"], "closed");
 

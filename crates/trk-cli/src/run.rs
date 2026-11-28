@@ -340,7 +340,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             actor: &actor,
             harness: Some(&hname),
             base: &base,
-            verify: &env.user.check.verify,
+            verify: &env.user.run.verify,
         };
         let prompts = trk_agent::prompt::render_prompts(
             &resolved.config,
@@ -696,7 +696,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
             .with_issue(id)
-            .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; an eligible direct human chat reply may also resume a no-check wait through MCP"));
+            .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
     }
     let message = message.trim();
     if message.is_empty() {
@@ -886,7 +886,7 @@ fn session_terminal(claim: &Claim) -> std::result::Result<&str, WakeDisposition>
             issue,
             WakeStatus::NonlocalHost,
             format!(
-                "The original session is on nonlocal host {host}; run checks on that host to deliver there."
+                "The original session is on nonlocal host {host}; run the waiting queue on that host to deliver there."
             ),
         ));
     }
@@ -979,7 +979,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
         let _ = launcher.rename(name, &format!("[closed] {title}"));
     }
     if let Some(session) = live_waiting_session(&claim, launcher) {
-        session.send("check-notification", env.actor()?, text)?;
+        session.send("condition-notification", env.actor()?, text)?;
     }
     Ok(())
 }

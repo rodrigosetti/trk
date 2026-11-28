@@ -6,14 +6,13 @@ Project state stays in `.trk/` at its root, written by `trk install`:
 .trk/                     (found from the working directory; $TRK_DIR / --dir override it)
   .gitignore              "*": nothing here is tracked until you edit it
   trk.db                  the database
-  config.toml             user, issue id prefix, leases, check interval and timeout, worktrees,
+  config.toml             user, issue id prefix, leases, condition interval and timeout, worktrees,
                           launcher templates, harness profiles, saved views
   agents/*.toml           instructions, briefing, other MCP servers, harness preferences
   types/*.toml            name, description, agent routing, optional guidance
   prompts/*.j2            MiniJinja templates
   worktrees/<ID>/         git worktrees made by `trk run` ([run] worktrees)
   sessions/<uuid>/        per-session files
-  checks/                 logs of running checks
 ```
 
 Settings resolve in order: **built-in defaults < user < project**. The optional user
@@ -58,7 +57,7 @@ landing = "merge"
 When writing a new config, `trk install` detects the branch named by `origin/HEAD`,
 then the current branch of the primary checkout, and finally falls back to `main`.
 When `base` is omitted, runtime uses the same repository detection. An explicit `base`
-takes precedence. Waiting checks receive the resolved branch as `TRK_BASE`; instruction
+takes precedence. Waiting conditions receive the resolved branch as `TRK_BASE`; instruction
 and briefing prompt templates can use `{{ base }}`.
 
 `[run] landing` selects `prompts/_landing.<value>.md.j2`. The seed provides `"merge"`
@@ -68,17 +67,20 @@ New configs select `"merge"` with the implicit `local` preset or `"pr"` with
 `--preset github`. Existing configs are preserved: switching presets does not change
 their landing setting. Only the implementer includes the selected recipe; researchers
 and operators receive the generic tracker rules. Local landing has no review or approval gate:
-`[check] verify` is the sole verification gate, and an empty value skips verification
+`[run] verify` is the sole verification gate, and an empty value skips verification
 while still merging. GitHub landing requires installed, authenticated `gh`; install
 warns if it is missing.
 To add another workflow, create a template such as `.trk/prompts/_landing.gitlab.md.j2`
 and set `landing = "gitlab"`—no code change or edit to shared rules is needed.
 `trk agent check` reports a configured landing value with no matching template.
 
-| Check setting | Default, also when omitted | Meaning |
+| Queue setting | Default, also when omitted | Meaning |
 | --- | --- | --- |
-| `[check] gc` | `true` | Automatically sweep closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
-| `[check] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
+| `[queue] interval` | `"5m"` | Default interval between condition runs |
+| `[queue] timeout` | `"10m"` | Maximum duration of one shell condition |
+| `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables automatic failure waking |
+| `[queue] gc` | `true` | Automatically sweep closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
+| `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
 one dependency kind (`blocks`) are fixed. Agents and prompts are read when a session starts;
@@ -189,7 +191,7 @@ discovery-only exception: with literal `--tools ""`, Claude 2.1.331 can start it
 first turn without any MCP tools and cannot call `get_task` or `wait`. Both
 restricted levels retain discovery of the agent's trk MCP tools without relying
 on a delayed launcher briefing (which `--fg` does not send automatically).
-These levels restrict built-ins, not MCP side effects or shell checks submitted
+These levels restrict built-ins, not MCP side effects or shell conditions submitted
 through `wait`; they are not filesystem sandboxes.
 
 ### Models and launch arguments
@@ -229,8 +231,8 @@ context in `trk run`, the MCP server and `trk agent preview`:
 | `issue` | Issue object, including dependencies and derived fields; briefings also include notes |
 | `project.name`, `project.root`, `project.prefix` | Project root directory name, root path (not the session worktree), and configured issue ID prefix |
 | `type.name`, `type.description` | Resolved `types/<type>.toml` metadata, even with an agent override |
-| `config.check.interval`, `config.check.timeout`, `config.check.max_wakes` | Configured check durations and numeric wake cap |
-| `config.wait.chat_resume` | Boolean enabling same-session chat resume for waits without a check (default `true`) |
+| `config.queue.interval`, `config.queue.timeout`, `config.queue.max_wakes` | Configured condition durations and numeric wake cap |
+| `config.wait.chat_resume` | Boolean enabling same-session chat resume for waits without a condition (default `true`) |
 | `config.claims.agent_lease`, `config.run.worktrees` | Configured lease duration and worktree directory |
 | `config.run.landing` | Landing recipe name, used by the implementer's dynamic template include |
 | `agent.name`, `agent.description` | Selected agent metadata |
@@ -241,24 +243,24 @@ context in `trk run`, the MCP server and `trk agent preview`:
 
 Durations and `config.run.worktrees` retain their configured strings (for example `5m`
 and `.trk/worktrees`), without path expansion. Example: `{{ project.name }}:
-{{ type.description }}; wake cap {{ config.check.max_wakes }}`.
+{{ type.description }}; wake cap {{ config.queue.max_wakes }}`.
 `trk agent check` renders each actual routed type, including its guidance, with a
 sample issue and its resolved agent. It also retains the representative agent render
 with sample issue/type/project values (project root `/tmp/project`, type `change`
 with description `Sample type description`), using the project's configured settings.
 
-The `wait` tool advertises the configured check interval and wake cap; with
+The `wait` tool advertises the configured condition interval and wake cap; with
 `max_wakes = 0`, failures reopen the issue instead of waking the session.
 Seed waiting rules render these settings from the template context. Tool descriptions
-cover the check mechanism only; branch landing and pull-request policy live in the
+cover the condition mechanism only; branch landing and pull-request policy live in the
 instruction templates, where projects can change them.
 
 `[wait] chat_resume = true` is the default, including when `[wait]` is omitted.
 Set `chat_resume = false` under `[wait]` in `.trk/config.toml` to require human
 CLI resume instead of allowing the waiting agent to report an actual human chat
-reply. This applies only to no-check waits; checked waits always refuse MCP chat
-resume, preserving the automatic `[check] max_wakes` defense. Both chat and human
-CLI resume preserve `wake_count`. See [waiting and checks](waiting-and-checks.md#same-session-chat-resume).
+reply. This applies only to conditionless waits; condition waits always refuse MCP chat
+resume, preserving the automatic `[queue] max_wakes` defense. Both chat and human
+CLI resume preserve `wake_count`. See [waiting and queue](waiting-and-queue.md#same-session-chat-resume).
 
 Harness profiles in `config.toml` use a separate MiniJinja context. Every command,
 argument, environment value, file path/content and optional argument is
@@ -312,6 +314,13 @@ without replacing project settings.
 
 Launcher templates retain their existing single-brace syntax.
 
-There is no cross-project view: `trk list`, `trk runs` and `trk check --watch` act on the
-project of the working directory, so each project needs its own `trk check --watch`.
+There is no cross-project view: `trk list`, `trk runs` and `trk queue run --watch` act on the
+project of the working directory, so each project needs its own `trk queue run --watch`.
 
+
+### Migration: waiting settings
+
+The old `[check]` table is rejected with `config_invalid` and a migration hint;
+there is no fallback. Move `interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`
+to `[queue]`, move `verify` to `[run]`, and remove `[check]` entirely.
+Do not copy `verify` into `[queue]`.
