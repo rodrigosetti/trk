@@ -471,10 +471,6 @@ fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
         let ui = WaitingUi::new();
         let id = ui.e.create(&["Headless wait"]);
         ui.claim(&id, "exact-origin", true);
-        let original = ui.e.ok(&["show", &id])["claim"]["actor"]
-            .as_str()
-            .unwrap()
-            .to_owned();
         let mut store = trk_core::Store::open(
             &ui.e.trk_dir().join("trk.db"),
             trk_core::StoreOpts {
@@ -489,7 +485,9 @@ fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
             })
             .unwrap();
         let detached = store
-            .write(&original, false, |c| c.claim(&id, Default::default()))
+            .write("agent:omp:headless-replacement", false, |c| {
+                c.claim(&id, Default::default())
+            })
             .unwrap();
         let out = ui
             .cmd()
