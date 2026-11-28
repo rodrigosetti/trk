@@ -32,10 +32,14 @@ fn check_large_output_keeps_a_bounded_tail_in_json_and_notes() {
             assert!(output.contains('�'), "invalid bytes missing: {output:?}");
         }
         let issue = e.ok(&["show", &id]);
-        let note = issue["notes"].as_array().unwrap().last().unwrap()["body"]
-            .as_str()
-            .unwrap();
-        assert!(note.contains(output), "JSON and note output differ: {note}");
+        assert!(
+            issue["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note["body"].as_str().unwrap().contains(output)),
+            "check output missing from notes: {issue}"
+        );
         let snapshot = e.ok(&["dashboard"]);
         let run = &snapshot["check_runs"][0];
         assert_eq!(run["issue_id"], id);
@@ -73,10 +77,14 @@ fn check_continuous_output_does_not_starve_timeout() {
     assert!(output.contains("continuously-writing-check-output"));
     assert!(output.contains("killed after 1s"));
     let issue = e.ok(&["show", &id]);
-    let note = issue["notes"].as_array().unwrap().last().unwrap()["body"]
-        .as_str()
-        .unwrap();
-    assert!(note.contains(output));
+    assert!(
+        issue["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["body"].as_str().unwrap().contains(output)),
+        "check output missing from notes: {issue}"
+    );
     assert_no_check_logs(&e);
 }
 

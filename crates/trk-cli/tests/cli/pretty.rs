@@ -83,12 +83,14 @@ fn pretty_output() {
 #[test]
 fn checked_wait_surfaces_describe_the_pass_action_without_color() {
     for (policy, action) in [("close", "closes"), ("wake", "wakes")] {
-        let e = Env::new();
+        let ui = WaitingUi::new();
+        let e = &ui.e;
         let id = e.create(&["Checked waiting surface"]);
-        e.ok(&["claim", &id]);
+        ui.claim(&id, "exact-origin", false);
         let waiting = e.ok(&[
             "wait",
             &id,
+            "--force",
             "--check",
             "exit 75",
             "--on-pass",

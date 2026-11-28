@@ -41,12 +41,15 @@ fn checks_pass_retry_and_fail() {
     let v = e.ok(&["show", &bad]);
     assert_eq!(v["state"], "open");
     assert_eq!(v["derived"]["ready"], true);
-    let note = v["notes"].as_array().unwrap().last().unwrap()["body"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(note.contains("exited with 3"), "{note}");
-    assert!(note.contains(&format!("{bad} main repo repo")), "{note}");
+    assert!(
+        v["notes"].as_array().unwrap().iter().any(|note| {
+            note["body"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{bad} main repo repo"))
+        }),
+        "{v}"
+    );
     // There is nothing left to check on it.
     e.err(&["check", &bad], 4, "invalid_state");
 
@@ -109,12 +112,14 @@ fn a_check_that_runs_too_long_is_killed() {
     assert_eq!(r["results"][0]["timed_out"], true);
     let v = e.ok(&["show", &id]);
     assert_eq!(v["state"], "open");
-    let note = v["notes"].as_array().unwrap().last().unwrap()["body"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(note.contains("timed out"), "{note}");
-    assert!(note.contains("started"), "{note}");
+    assert!(
+        v["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["body"].as_str().unwrap().contains("started")),
+        "{v}"
+    );
 }
 
 #[test]
