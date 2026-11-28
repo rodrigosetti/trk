@@ -143,7 +143,7 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
                 "message": if has_check && on_pass == OnPass::Wake {
                     "The issue is waiting and your claim released. A successful check restores this same live session's claim and tools for a final work cycle, without consuming the failure wake budget. Dependents remain blocked. After waking, close the issue or wait with on_pass: close; a second pass wake is refused. If waking is unavailable or your restored lease expires, the issue opens with the passed check and pending reason recorded.".to_owned()
                 } else if has_check {
-                    "The issue is waiting and your claim released. trk runs the check on its schedule; a pass closes the issue. This work cycle is done.".to_owned()
+                    "The issue is waiting and your claim released. trk runs the check on its schedule; a pass closes the issue. A failed check wakes this same session only when its delivery route is available and the failure wake budget remains; otherwise the issue reopens with a diagnostic, without automatically starting a replacement. This work cycle is done.".to_owned()
                 } else if store.opts.chat_resume {
                         format!(
                             "The issue is waiting for a human and your claim released. This work cycle is done. \

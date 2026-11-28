@@ -167,15 +167,19 @@ impl Ctx<'_> {
 
     pub fn notes(&self, id: &str) -> Result<Vec<Value>> {
         let mut st = self.conn.prepare(
-            "SELECT seq, actor, at, body, amends
-             FROM note WHERE issue_id = ?1 ORDER BY seq",
+            "SELECT n.seq, n.actor, n.at, n.body, n.amends, json_extract(e.payload, '$.wake')
+             FROM note n JOIN event e ON e.seq = n.seq WHERE n.issue_id = ?1 ORDER BY n.seq",
         )?;
         let v = st
             .query_map([id], |r| {
-                Ok(json!({
+                let mut note = json!({
                     "seq": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?, "at": r.get::<_, String>(2)?,
                     "body": r.get::<_, Option<String>>(3)?, "amends": r.get::<_, Option<i64>>(4)?,
-                }))
+                });
+                if let Some(wake) = r.get::<_, Option<String>>(5)? {
+                    note["wake"] = serde_json::from_str(&wake).unwrap_or(Value::Null);
+                }
+                Ok(note)
             })?
             .collect::<std::result::Result<_, _>>()?;
         Ok(v)

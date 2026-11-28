@@ -16,6 +16,7 @@ use trk_core::model::{ActorId, Claim, State};
 use trk_core::ops::ClaimOpts;
 use trk_core::system::{Liveness, hostname, process_liveness};
 use trk_core::view::{ClaimView, IssueView, McpStatus, RunView, With};
+use trk_core::wake::{WakeDisposition, WakeStatus};
 
 use crate::env::{Env, git};
 use crate::render::Out;
@@ -773,9 +774,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
 pub struct WaitingSession {
     pub claim: i64,
     terminal: String,
-    send: Vec<String>,
-    send_retries: Option<u64>,
-    send_retry_delay: Option<u64>,
+    launcher: Launcher,
 }
 
 impl WaitingSession {
@@ -783,8 +782,12 @@ impl WaitingSession {
         let mut vars = BTreeMap::new();
         vars.insert("name", self.terminal.clone());
         vars.insert("text", delivery(source, actor, text));
-        let (ok, out) =
-            send_with_retry(&self.send, &vars, self.send_retries, self.send_retry_delay)?;
+        let (ok, out) = send_with_retry(
+            self.launcher.send.as_deref().expect("validated send route"),
+            &vars,
+            self.launcher.send_retries,
+            self.launcher.send_retry_delay,
+        )?;
         if !ok {
             return Err(Error::new(
                 Code::Internal,
@@ -792,6 +795,19 @@ impl WaitingSession {
             ));
         }
         Ok(())
+    }
+
+    /// The terminal may disappear between route selection and claim restoration.
+    pub fn deliver(
+        &self,
+        issue: &str,
+        source: &str,
+        actor: &str,
+        text: &str,
+    ) -> std::result::Result<(), WakeDisposition> {
+        terminal_ready(&self.launcher, &self.terminal, issue)?;
+        self.send(source, actor, text)
+            .map_err(|error| wake_problem(issue, WakeStatus::DeliveryFailed, error.to_string()))
     }
 }
 
@@ -802,37 +818,141 @@ fn waiting_claim(env: &Env, issue: &str) -> Result<Option<Claim>> {
     })
 }
 
-fn live_waiting_session(claim: &Claim, launcher: Launcher) -> Option<WaitingSession> {
-    let name = claim.terminal.as_ref()?;
-    let send = launcher.send.as_ref()?;
-    if send.is_empty() || session_alive(&launcher, claim.host.as_deref(), Some(name)) != Some(true)
-    {
-        return None;
+fn wake_problem(issue: &str, status: WakeStatus, detail: impl Into<String>) -> WakeDisposition {
+    WakeDisposition {
+        status,
+        detail: detail.into(),
+        next_action: Some(format!(
+            "Inspect `trk show {issue} --with notes`; a human may start a tracked replacement with `trk run {issue}` while it is open. No replacement was launched."
+        )),
     }
-    Some(WaitingSession {
+}
+
+fn terminal_ready(
+    launcher: &Launcher,
+    terminal: &str,
+    issue: &str,
+) -> std::result::Result<(), WakeDisposition> {
+    match launcher.exists(terminal) {
+        Some(true) => Ok(()),
+        Some(false) => Err(wake_problem(
+            issue,
+            WakeStatus::GoneTerminal,
+            format!("The original terminal {terminal} is gone."),
+        )),
+        None => Err(wake_problem(
+            issue,
+            WakeStatus::LivenessUnknown,
+            format!(
+                "Could not establish liveness of the original terminal {terminal}; restore launcher access before retrying."
+            ),
+        )),
+    }
+}
+
+fn session_terminal(claim: &Claim) -> std::result::Result<&str, WakeDisposition> {
+    let issue = &claim.issue_id;
+    let name = claim
+        .terminal
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| {
+            wake_problem(
+                issue,
+                WakeStatus::MissingTerminal,
+                "The latest waiting claim has no terminal; older sessions are not eligible.",
+            )
+        })?;
+    let host = claim
+        .host
+        .as_deref()
+        .filter(|host| !host.trim().is_empty())
+        .ok_or_else(|| {
+            wake_problem(
+                issue,
+                WakeStatus::UnknownHost,
+                "The original session's host is unknown.",
+            )
+        })?;
+    let local = hostname().ok_or_else(|| {
+        wake_problem(
+            issue,
+            WakeStatus::UnknownHost,
+            "The local host could not be identified.",
+        )
+    })?;
+    if host != local {
+        return Err(wake_problem(
+            issue,
+            WakeStatus::NonlocalHost,
+            format!(
+                "The original session is on nonlocal host {host}; run checks on that host to deliver there."
+            ),
+        ));
+    }
+    Ok(name)
+}
+
+fn routed_session(
+    claim: &Claim,
+    launcher: Launcher,
+    name: &str,
+) -> std::result::Result<WaitingSession, WakeDisposition> {
+    let issue = &claim.issue_id;
+    if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
+        return Err(wake_problem(
+            issue,
+            WakeStatus::SendUnavailable,
+            "The pinned launcher has no send operation.",
+        ));
+    }
+    terminal_ready(&launcher, name, issue)?;
+    Ok(WaitingSession {
         claim: claim.id,
-        terminal: name.clone(),
-        send: launcher.send?,
-        send_retries: launcher.send_retries,
-        send_retry_delay: launcher.send_retry_delay,
+        terminal: name.to_owned(),
+        launcher,
     })
 }
 
-pub fn waiting_session(env: &Env, issue: &str) -> Result<Option<WaitingSession>> {
+fn live_waiting_session(claim: &Claim, launcher: Launcher) -> Option<WaitingSession> {
+    routed_session(claim, launcher, session_terminal(claim).ok()?).ok()
+}
+
+pub fn waiting_session(
+    env: &Env,
+    issue: &str,
+) -> Result<std::result::Result<WaitingSession, WakeDisposition>> {
     let Some(claim) = waiting_claim(env, issue)? else {
-        return Ok(None);
+        return Ok(Err(wake_problem(
+            issue,
+            WakeStatus::MissingTerminal,
+            "There is no latest claim released for this wait; older sessions are not eligible.",
+        )));
     };
-    if claim
-        .terminal
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return Ok(None);
-    }
-    let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
-        return Ok(None);
+    // Diagnose claim metadata before launcher resolution, without falling back
+    // to an older claim or the currently configured default launcher.
+    let name = match session_terminal(&claim) {
+        Ok(name) => name,
+        Err(problem) => return Ok(Err(problem)),
     };
-    Ok(live_waiting_session(&claim, launcher))
+    let launcher = match launcher::for_claim(env, claim.launcher.as_deref()) {
+        Ok(Some(launcher)) => launcher,
+        Ok(None) => {
+            return Ok(Err(wake_problem(
+                issue,
+                WakeStatus::LauncherUnavailable,
+                "The latest waiting claim has no pinned launcher profile.",
+            )));
+        }
+        Err(error) => {
+            return Ok(Err(wake_problem(
+                issue,
+                WakeStatus::LauncherUnavailable,
+                error.to_string(),
+            )));
+        }
+    };
+    Ok(routed_session(&claim, launcher, name))
 }
 
 /// Best-effort UI update and notification to the session that left an issue waiting.

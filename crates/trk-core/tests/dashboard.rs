@@ -184,6 +184,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
                         output: "stdout\nstderr\n".into(),
                     },
                     123,
+                    None,
                 )
             })
             .unwrap();
@@ -210,6 +211,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
                         output: output.clone(),
                     },
                     n,
+                    None,
                 )
             })
             .unwrap();
@@ -410,4 +412,88 @@ fn multiple_watchers_prefer_queue_owner_then_oldest_with_stable_ties() {
         .write(HUMAN, false, |c| c.check_lock_release(43))
         .unwrap();
     assert_eq!(snapshot(&store)["check_runner"]["busy"], false);
+}
+
+#[test]
+fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
+    use trk_core::ops::{CheckResult, CheckRun};
+    use trk_core::wake::{WakeDisposition, WakeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trk.db");
+    let mut store = Store::install(&path, StoreOpts::default()).unwrap();
+    let id = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                title: "Missed wake".into(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    let wake = WakeDisposition {
+        status: WakeStatus::SendUnavailable,
+        detail: "Pinned launcher has no send command".into(),
+        next_action: Some("Configure send, then start a new session".into()),
+    };
+    let run = CheckRun {
+        exit: Some(1),
+        timed_out: false,
+        output: "failure".into(),
+    };
+    store
+        .write(HUMAN, false, |c| {
+            c.check_run_record(&id, CheckResult::Failed, &run, 10, Some(&wake))
+        })
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+    let dashboard = snapshot(&store);
+    assert_eq!(dashboard["check_runs"][0]["result"], "failed");
+    assert_eq!(
+        dashboard["check_runs"][0]["wake"]["status"],
+        "send_unavailable"
+    );
+    assert_eq!(
+        row(&dashboard, &id)["wake"],
+        serde_json::to_value(&wake).unwrap()
+    );
+    assert_eq!(row(&dashboard, &id)["group"], "attention");
+    assert!(
+        row(&dashboard, &id)["attention"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("automation:")
+    );
+    let notes = store.read(None, |c| c.notes(&id)).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]["body"].as_str().unwrap().contains("Next action:"));
+    assert_eq!(notes[0]["wake"], serde_json::to_value(&wake).unwrap());
+
+    // A newer lifecycle event, even within the same clock tick, invalidates attention.
+    store
+        .write(HUMAN, false, |c| {
+            c.event(Some(&id), "set", json!({"title": "New lifecycle"}))?;
+            let stale = WakeDisposition {
+                status: WakeStatus::Stale,
+                ..wake.clone()
+            };
+            c.check_run_record(&id, CheckResult::Skipped, &run, 11, Some(&stale))
+        })
+        .unwrap();
+    let dashboard = snapshot(&store);
+    assert_eq!(row(&dashboard, &id)["group"], "ready");
+    assert_eq!(row(&dashboard, &id)["wake"], Value::Null);
+    assert_eq!(dashboard["check_runs"][0]["wake"]["status"], "stale");
+    assert_eq!(store.read(None, |c| c.notes(&id)).unwrap().len(), 1);
+
+    store
+        .write(HUMAN, false, |c| {
+            let none = WakeDisposition {
+                status: WakeStatus::NotRequested,
+                ..wake.clone()
+            };
+            c.check_run_record(&id, CheckResult::Retry, &run, 12, Some(&none))
+        })
+        .unwrap();
+    assert_eq!(store.read(None, |c| c.notes(&id)).unwrap().len(), 1);
 }

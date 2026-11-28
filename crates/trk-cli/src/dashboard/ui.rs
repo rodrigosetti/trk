@@ -820,6 +820,14 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
         )));
     }
+    if let Some(wake) = &i.wake {
+        out.push(Line::default());
+        out.push(section("Automation wake"));
+        out.push(field("reason", wake.detail.clone()));
+        if let Some(action) = &wake.next_action {
+            out.push(field("next", action.clone()));
+        }
+    }
 
     if !i.links.is_empty() {
         out.push(Line::default());
@@ -968,6 +976,36 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         out.push(Line::default());
         out.push(section("Blocks"));
         out.extend(i.blocks.iter().map(edge));
+    }
+    let mut runs = ui
+        .snap
+        .check_runs
+        .iter()
+        .filter(|run| run.issue_id == i.id)
+        .peekable();
+    if runs.peek().is_some() {
+        out.push(Line::default());
+        out.push(section("Check history · newest first"));
+        for run in runs {
+            out.push(field(
+                "check",
+                format!(
+                    "{} · {} · {}ms",
+                    run.result,
+                    relative(&run.at, now),
+                    run.duration_ms
+                ),
+            ));
+            if let Some(wake) = &run.wake {
+                out.push(field("wake", wake.detail.clone()));
+                if let Some(action) = &wake.next_action {
+                    out.push(field("next", action.clone()));
+                }
+            }
+            if !run.output.is_empty() {
+                markdown(&run.output, &mut out);
+            }
+        }
     }
 
     let Some(d) = detail else {
@@ -1317,4 +1355,61 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
     }
     footer(frame, bottom, ui);
     overlay(frame, ui);
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use trk_core::ops::{CheckResult, CheckRun, NewIssue};
+    use trk_core::wake::{WakeDisposition, WakeStatus};
+    use trk_core::{Store, StoreOpts};
+
+    #[test]
+    fn issue_detail_explains_automation_and_check_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        let id = store
+            .write("human:test@example.com", false, |c| {
+                c.create(NewIssue {
+                    title: "Missed wake".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                c.check_run_record(
+                    &id,
+                    CheckResult::Failed,
+                    &CheckRun {
+                        exit: Some(1),
+                        timed_out: false,
+                        output: "check evidence".into(),
+                    },
+                    25,
+                    Some(&WakeDisposition {
+                        status: WakeStatus::GoneTerminal,
+                        detail: "Original terminal is gone".into(),
+                        next_action: Some("Start a new session".into()),
+                    }),
+                )
+            })
+            .unwrap();
+        let snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .unwrap();
+        let ui = Ui::new("test".into(), snap, store.now());
+        let lines = detail_lines(ui.issue().unwrap(), None, &ui);
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Automation wake"));
+        assert!(text.contains("Original terminal is gone"));
+        assert!(text.contains("Start a new session"));
+        assert!(text.contains("Check history"));
+        assert!(text.contains("check evidence"));
+        assert!(!text.contains("waiting for your decision"));
+    }
 }
