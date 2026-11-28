@@ -14,6 +14,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Published check-runner cadence, pass timing and current execution, with waiting-check phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Checks now shows an Upcoming queue above history.
 - Opt-in local Herdr check-watcher supervision with running/checking/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
 - Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing check for pending work, without consuming failure wakes; default checks still close, and unavailable continuation reopens with a pending-work note.
+- Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in check history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
 - Explicit ID-scoped `trk gc --legacy-hc` recovery for independently verified historical hc sessions missing launcher profiles, with finished-session identity checks and append-only GC receipts.
 - Replaced `default`/`minimal` presets with `local` (implicit merge) and `github` (PR), sharing implementer/researcher agents and `change` (default), `bug`, and `research` types. Existing config and legacy resources are preserved; see the upgrade manual for migration.
@@ -40,6 +41,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Fresh claims now refuse reuse of a launched actor on the same issue after expiry, reopen or replacement, with human recovery guidance instead of silently dropping wake routing; headless claims, active-claim idempotence and genuinely new sessions remain supported.
 - Restored the Herdr dashboard's compatibility with JSON schema 5, retaining incompatible-version warnings and covering real current CLI snapshots, issue details, and ordinary note submission.
 - Waiting checks now retain only a bounded 4096-byte stdout/stderr tail, mark truncated output in JSON and notes, avoid per-check log files on all exit paths, and remove legacy logs whose owner PID is gone.
 - Fixed Herdr Run confirmations silently refusing to launch after an earlier command completed across a project or fixed-tab context change; pending commands no longer arm another confirmation.

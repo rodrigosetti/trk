@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trk_core::error::Result;
 use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
@@ -67,6 +67,15 @@ impl<'a> Watch<'a> {
     pub(super) fn pass(&self, finished: bool) -> Result<()> {
         self.env.store()?.write(&self.actor, false, |c| {
             c.check_watch_pass(i64::from(std::process::id()), hostname(), finished)
+        })
+    }
+
+    pub(super) fn next_pass(&self, deadline: Instant) -> Result<()> {
+        let delay = deadline.saturating_duration_since(Instant::now());
+        let next =
+            jiff::Timestamp::now() + jiff::SignedDuration::from_millis(delay.as_millis() as i64);
+        self.env.store()?.write(&self.actor, false, |c| {
+            c.check_watch_next_pass(i64::from(std::process::id()), hostname(), next)
         })
     }
 }

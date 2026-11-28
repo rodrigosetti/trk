@@ -215,6 +215,7 @@ impl Ctx<'_> {
         result: CheckResult,
         run: &CheckRun,
         duration_ms: u64,
+        wake: Option<&crate::wake::WakeDisposition>,
     ) -> Result<()> {
         let result = match result {
             CheckResult::Passed | CheckResult::PassReopened => "passed",
@@ -226,8 +227,8 @@ impl Ctx<'_> {
             output.len() < run.output.len() || run.output.starts_with("[trk] output truncated;");
         self.conn.execute(
             "INSERT INTO check_run
-             (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated, wake)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 result,
@@ -236,9 +237,30 @@ impl Ctx<'_> {
                 run.exit,
                 run.timed_out,
                 output,
-                truncated
+                truncated,
+                wake.map(serde_json::to_string).transpose()?
             ],
         )?;
+        if let Some(wake) = wake.filter(|w| {
+            !matches!(
+                w.status,
+                crate::wake::WakeStatus::NotRequested | crate::wake::WakeStatus::Stale
+            )
+        }) {
+            let body = match &wake.next_action {
+                Some(action) => format!("{}\nNext action: {action}", wake.detail),
+                None => wake.detail.clone(),
+            };
+            self.event(
+                Some(id),
+                "note",
+                json!({
+                    "body": body,
+                    "wake": wake,
+                    "revision": self.issue_revision(id)?,
+                }),
+            )?;
+        }
         self.conn.execute(
             "DELETE FROM check_run WHERE seq NOT IN
              (SELECT seq FROM check_run ORDER BY seq DESC LIMIT 100)",
@@ -604,6 +626,45 @@ impl Ctx<'_> {
             self.ensure_actor(&me, Some(obo))?;
         }
         let existing = self.active_claim(&id)?;
+        if let Some(c) = &existing
+            && c.actor == me
+            && !opts.steal
+        {
+            return Ok(c.clone());
+        }
+        // A fresh claim is not session recovery: actor/worktree strings do not
+        // prove terminal ownership. Check all history so a replaced session cannot
+        // reclaim either, and do this before releasing a claim or resetting wakes.
+        if self.actor().is_agent() {
+            let launched_claim: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM claim WHERE issue_id = ?1 AND actor = ?2
+                     AND (agent IS NOT NULL OR terminal IS NOT NULL OR launcher IS NOT NULL)
+                     ORDER BY id DESC LIMIT 1",
+                    params![id, me],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(previous) = launched_claim {
+                let hint = if issue.state == State::Waiting {
+                    format!(
+                        "ask a human to run `trk resume {id} -m \"continuation instructions\"` to validate and restore the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
+                    )
+                } else {
+                    format!(
+                        "ask a human to inspect `trk show {id}` and start a tracked replacement with `trk run {id}` once the issue is open; do not reuse the old session identity with `trk claim`"
+                    )
+                };
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    format!("{id}: a launched session cannot acquire a fresh claim with the same actor; wake routing cannot be safely recovered by trk claim"),
+                )
+                .with_issue(&id)
+                .with_detail("previous_claim", previous)
+                .with_hint(hint));
+            }
+        }
         let lease = opts.lease.or(if self.actor().is_agent() {
             Some(self.opts.agent_lease)
         } else {
@@ -612,9 +673,6 @@ impl Ctx<'_> {
         let lease_until = lease.map(|d| fmt_ts(self.now + d));
         let mut stolen_from = None;
         if let Some(c) = &existing {
-            if c.actor == me && !opts.steal {
-                return Ok(c.clone());
-            }
             if !opts.steal {
                 return Err(Error::new(
                     Code::ClaimedByOther,
@@ -841,7 +899,50 @@ impl Ctx<'_> {
                 )
                 .with_issue(&id));
             }
-            if let Some(session) = self.session_claim(&id)?
+            let waiting_claim = if claim.is_none() && issue.state == State::Waiting {
+                self.latest_claim(&id)?.filter(|c| {
+                    c.release_reason.as_deref() == Some("waiting") && c.released_at.is_some()
+                })
+            } else {
+                None
+            };
+            let session = claim.as_ref().or(waiting_claim.as_ref());
+            let route_error = match session {
+                None => Some("the selected waiting session has no claim"),
+                Some(c) if c.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) => {
+                    Some("the selected session has no terminal")
+                }
+                Some(c) if c.host.as_deref().is_none_or(|h| h.trim().is_empty()) => {
+                    Some("the selected session has no known host")
+                }
+                Some(c)
+                    if crate::system::hostname()
+                        .is_none_or(|host| c.host.as_deref() != Some(host)) =>
+                {
+                    Some("the selected session host is unknown or nonlocal")
+                }
+                Some(c) if c.launcher.as_deref().is_none_or(|l| l.trim().is_empty()) => {
+                    Some("the selected session has no named launcher")
+                }
+                Some(c)
+                    if self.opts.routable_launchers.as_ref().is_some_and(|names| {
+                        !names
+                            .iter()
+                            .any(|name| Some(name.as_str()) == c.launcher.as_deref())
+                    }) =>
+                {
+                    Some("the selected launcher has no configured send route")
+                }
+                Some(_) => None,
+            };
+            if let Some(reason) = route_error {
+                return Err(Error::new(Code::InvalidField, format!("on_pass wake is unroutable: {reason}"))
+                    .with_issue(&id)
+                    .with_hint(format!(
+                        "your claim is retained; use --on-pass close (MCP on_pass: close) for a headless check, or hand back the claim before asking the human to start a tracked replacement with `trk run {id}`"
+                    )));
+            }
+            if let Some(session) = session
                 && self.pass_woken_pending(&id, session.id)?.is_some()
             {
                 return Err(Error::new(
@@ -988,12 +1089,24 @@ impl Ctx<'_> {
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
+        let hint = match issue.state {
+            State::Open => {
+                format!("ask the human to start a tracked replacement with `trk run {id}`")
+            }
+            State::Closed => format!(
+                "ask the human to inspect `trk show {id}`; reopen and run a replacement only if there is new work"
+            ),
+            State::Claimed => format!(
+                "inspect `trk show {id}` and coordinate with the current claimant; this is not a waiting session to resume"
+            ),
+            State::Waiting => format!(
+                "ask the human to explicitly authorize continuation with `trk resume {id} -m \"continuation instructions\"`"
+            ),
+        };
         let refused = |message: &str| {
             Error::new(Code::NotPermitted, message)
                 .with_issue(&id)
-                .with_hint(format!(
-                    "ask the human to run `trk resume {id} -m \"continuation instructions\"`"
-                ))
+                .with_hint(&hint)
         };
         if !self.opts.chat_resume {
             return Err(refused(
@@ -1022,7 +1135,11 @@ impl Ctx<'_> {
                     && c.release_reason.as_deref() == Some("waiting")
                     && c.released_at.is_some()
             })
-            .ok_or_else(|| refused("only the original waiting session may resume from chat"))?;
+            .ok_or_else(|| {
+                Error::new(Code::NotPermitted, "only the original waiting session may resume from chat")
+                    .with_issue(&id)
+                    .with_hint(format!("inspect `trk show {id}` and coordinate with the current waiting session; do not resume another claimant"))
+            })?;
         if message.trim().is_empty() {
             return Err(bad_args("resume needs a nonempty human chat message"));
         }
@@ -1203,6 +1320,33 @@ impl Ctx<'_> {
         Ok(v)
     }
 
+    /// Time until the earliest waiting check, without loading the issue queue.
+    /// A missing due time is immediately due; no checked waits means no deadline.
+    pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
+        let next: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT next_check_at FROM issue
+                 WHERE state = 'waiting' AND waiting_check IS NOT NULL
+                 ORDER BY next_check_at LIMIT 1",
+            )?
+            .query_row([], |row| row.get(0))
+            .optional()?;
+        match next {
+            None => Ok(None),
+            Some(None) => Ok(Some(std::time::Duration::ZERO)),
+            Some(Some(next)) => {
+                let next: jiff::Timestamp = next.parse().map_err(|e| {
+                    Error::new(Code::Internal, format!("invalid check deadline: {e}"))
+                })?;
+                Ok(Some(
+                    std::time::Duration::try_from(next.duration_since(self.now))
+                        .unwrap_or_default(),
+                ))
+            }
+        }
+    }
+
     /// Register a watcher independently of the serialized check queue.
     /// Preserve its start time across exec, but not across proven PID reuse.
     pub fn check_watch_register(&self, pid: i64, host: Option<&str>) -> Result<()> {
@@ -1289,6 +1433,20 @@ impl Ctx<'_> {
                 params![pid, host.unwrap_or(""), now.to_string()],
             )?;
         }
+        Ok(())
+    }
+
+    /// Update the announced pass when deadline-aware polling advances it.
+    pub fn check_watch_next_pass(
+        &self,
+        pid: i64,
+        host: Option<&str>,
+        next: jiff::Timestamp,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE check_watch SET next_pass_at = ?3 WHERE pid = ?1 AND host = ?2",
+            params![pid, host.unwrap_or(""), next.to_string()],
+        )?;
         Ok(())
     }
 

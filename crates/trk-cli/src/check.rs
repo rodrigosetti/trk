@@ -32,6 +32,7 @@ use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, CHECK_RETRY_EXIT, Issue, OnPass, State};
 use trk_core::ops::{CHECK_OUTPUT_TAIL, CheckResult, CheckRun};
 use trk_core::system::{Liveness, group_liveness, hostname, process_liveness};
+use trk_core::wake::{WakeDisposition, WakeStatus};
 
 use crate::env::{Env, git};
 use crate::render::{Out, Renderer, until};
@@ -39,7 +40,7 @@ use crate::render::{Out, Renderer, until};
 pub struct CheckArgs {
     pub id: Option<String>,
     pub all: bool,
-    /// `Some(None)`: watch with the default pause.
+    /// `Some(None)`: watch with the default maximum idle/GC interval.
     pub watch: Option<Option<String>>,
     pub dry_run: bool,
     pub no_gc: bool,
@@ -629,6 +630,7 @@ fn pass(
     interrupt: &Interrupt,
     executable: &Executable,
     completed: &[CheckView],
+    collect_gc: bool,
 ) -> Result<std::result::Result<Pass, Value>> {
     // Snapshot the queue only after ownership: a resume may have completed
     // between an earlier snapshot and lock acquisition.
@@ -647,6 +649,7 @@ fn pass(
         interrupt,
         executable,
         completed,
+        collect_gc,
         queue_lock.as_mut(),
     );
     if let Some(lock) = queue_lock.as_mut() {
@@ -662,6 +665,7 @@ fn pass_locked(
     interrupt: &Interrupt,
     executable: &Executable,
     completed: &[CheckView],
+    collect_gc: bool,
     mut queue_lock: Option<&mut Lock<'_>>,
 ) -> Result<std::result::Result<Pass, Value>> {
     let actor = env.actor()?.to_string();
@@ -720,7 +724,7 @@ fn pass_locked(
         }
         return Ok(Ok(Pass {
             results: out,
-            gc: sweep(env, a),
+            gc: collect_gc.then(|| sweep(env, a)).flatten(),
         }));
     }
     interrupt.check()?;
@@ -766,22 +770,45 @@ fn pass_locked(
         })?;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
-        let failure_wake = (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)))
-            && i.wake_count < env.user.check.max_wakes;
-        let session = if pass_wake || failure_wake {
-            // Unknown liveness is not enough to restore a claim.
-            crate::run::waiting_session(env, &i.id).unwrap_or(None)
+        let failed = run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT));
+        let mut wake = WakeDisposition {
+            status: WakeStatus::NotRequested,
+            detail: "This check result does not request a session wake.".into(),
+            next_action: None,
+        };
+        let session = if failed && i.wake_count >= env.user.check.max_wakes {
+            wake = WakeDisposition {
+                status: WakeStatus::WakeCapExhausted,
+                detail: format!(
+                    "The failed-check wake cap of {} is exhausted; no wake was attempted.",
+                    env.user.check.max_wakes
+                ),
+                next_action: Some(format!(
+                    "Inspect `trk show {} --with notes`; a human may run `trk run {}` to start a tracked replacement while it is open.",
+                    i.id, i.id
+                )),
+            };
+            None
+        } else if pass_wake || failed {
+            match crate::run::waiting_session(env, &i.id)? {
+                Ok(session) => Some(session),
+                Err(problem) => {
+                    wake = problem;
+                    None
+                }
+            }
         } else {
             None
         };
-        let mut result = store.write(&actor, false, |c| {
-            c.check_record(
+        let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
+            let result = c.check_record(
                 &i.id,
                 &check,
                 revision,
                 &run,
                 session.as_ref().map(|s| s.claim),
-            )
+            )?;
+            Ok((result, c.issue_revision(&i.id)?))
         })?;
         if let CheckResult::PassWoken { claim } = result {
             let message = format!(
@@ -794,15 +821,28 @@ fn pass_locked(
                     .as_deref()
                     .unwrap_or("(no reason supplied)"),
             );
-            let delivered = session
-                .as_ref()
-                .is_some_and(|s| s.send("check-pass-wake", &actor, &message).is_ok());
-            if !delivered {
-                result = if store.write(&actor, false, |c| c.check_wake_failed(&i.id, claim))? {
+            if let Err(problem) = deliver_wake(
+                &store,
+                i,
+                claim,
+                session.as_ref(),
+                &actor,
+                "check-pass-wake",
+                &message,
+            ) {
+                wake = problem;
+                let reopened = store.write(&actor, false, |c| {
+                    let reopened = c.check_wake_failed(&i.id, claim)?;
+                    recorded_revision = c.issue_revision(&i.id)?;
+                    Ok(reopened)
+                })?;
+                result = if reopened {
                     CheckResult::PassReopened
                 } else {
                     CheckResult::Skipped
                 };
+            } else {
+                wake = delivered_wake();
             }
         } else if let CheckResult::Woken { claim } = result {
             let wake_count = store.read(None, |c| Ok(c.issue(&i.id)?.wake_count))?;
@@ -832,15 +872,28 @@ fn pass_locked(
                     &output[start..]
                 },
             );
-            let delivered = session
-                .as_ref()
-                .is_some_and(|s| s.send("check-wake", &actor, &message).is_ok());
-            if !delivered {
-                result = if store.write(&actor, false, |c| c.check_wake_failed(&i.id, claim))? {
+            if let Err(problem) = deliver_wake(
+                &store,
+                i,
+                claim,
+                session.as_ref(),
+                &actor,
+                "check-wake",
+                &message,
+            ) {
+                wake = problem;
+                let reopened = store.write(&actor, false, |c| {
+                    let reopened = c.check_wake_failed(&i.id, claim)?;
+                    recorded_revision = c.issue_revision(&i.id)?;
+                    Ok(reopened)
+                })?;
+                result = if reopened {
                     CheckResult::Failed
                 } else {
                     CheckResult::Skipped
                 };
+            } else {
+                wake = delivered_wake();
             }
         } else if result == CheckResult::Passed {
             // Passing UI updates remain advisory, including the Herdr marker.
@@ -850,8 +903,30 @@ fn pass_locked(
             );
             let _ = crate::run::notify_waiting_session(env, &i.id, &message, true);
         }
+        if result == CheckResult::Skipped {
+            wake = WakeDisposition {
+                status: WakeStatus::Stale,
+                detail: format!(
+                    "{} changed while checking or delivering; newer state was left untouched. {}",
+                    i.id, wake.detail
+                ),
+                next_action: Some(format!(
+                    "Inspect `trk show {}` before further action.",
+                    i.id
+                )),
+            };
+        }
         store.write(&actor, false, |c| {
-            c.check_run_record(&i.id, result, &run, duration_ms)
+            if c.issue_revision(&i.id)? != recorded_revision {
+                wake.status = WakeStatus::Stale;
+                wake.detail
+                    .push_str(" Newer lifecycle state was left untouched.");
+                wake.next_action = Some(format!(
+                    "Inspect `trk show {}` before further action.",
+                    i.id
+                ));
+            }
+            c.check_run_record(&i.id, result, &run, duration_ms, Some(&wake))
         })?;
         let now = store.read(None, |c| c.issue(&i.id))?;
         out.push(CheckView {
@@ -865,20 +940,57 @@ fn pass_locked(
                     duration_ms,
                     state: now.state,
                     next_check_at: now.next_check_at,
-                    output: matches!(result, CheckResult::Failed | CheckResult::Woken { .. })
-                        .then(|| run.output.trim_end().to_owned()),
+                    output: failed.then(|| run.output.trim_end().to_owned()),
+                    wake: Some(wake),
                 },
             ),
         });
     }
-    let gc = sweep(env, a);
+    let gc = collect_gc.then(|| sweep(env, a)).flatten();
     Ok(Ok(Pass { results: out, gc }))
+}
+
+fn delivered_wake() -> WakeDisposition {
+    WakeDisposition {
+        status: WakeStatus::Delivered,
+        detail: "Continuation delivered to the original waiting session.".into(),
+        next_action: None,
+    }
+}
+
+fn deliver_wake(
+    store: &trk_core::Store,
+    issue: &Issue,
+    claim: i64,
+    session: Option<&crate::run::WaitingSession>,
+    actor: &str,
+    source: &str,
+    message: &str,
+) -> std::result::Result<(), WakeDisposition> {
+    let unchanged = store.read(None, |c| {
+        Ok(c.issue(&issue.id)?.state == State::Claimed
+            && c.active_claim(&issue.id)?
+                .is_some_and(|active| active.id == claim))
+    });
+    if !matches!(unchanged, Ok(true)) {
+        return Err(WakeDisposition {
+            status: WakeStatus::Stale,
+            detail: "The restored claim changed before delivery; no wake was sent.".into(),
+            next_action: Some(format!(
+                "Inspect `trk show {}` before further action.",
+                issue.id
+            )),
+        });
+    }
+    session
+        .expect("restoration requires selected session")
+        .deliver(&issue.id, source, actor, message)
 }
 
 fn line(v: &CheckView, r: &Renderer) -> String {
     let id = r.issue_id(&v.issue);
     let title = &v.title;
-    match &v.outcome {
+    let mut text = match &v.outcome {
         CheckOutcome::Passed(_) => format!(
             "{} {id}  {}  {title}",
             r.ready("✓"),
@@ -938,7 +1050,16 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             }
             s
         }
+    };
+    if let CheckOutcome::Failed(run) | CheckOutcome::PassReopened(run) = &v.outcome
+        && let Some(wake) = &run.wake
+    {
+        text.push_str(&format!("\n    {}", wake.detail));
+        if let Some(action) = &wake.next_action {
+            text.push_str(&format!("\n    {action}"));
+        }
     }
+    text
 }
 
 fn busy_text(h: &Value) -> String {
@@ -1023,15 +1144,24 @@ pub fn check(
         let pause = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?;
         let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
         let watch = watch::Watch::register(env, pause)?;
+        // Keep one read connection for cheap deadline/ownership polls.
+        let store = env.store()?;
+        let mut next_gc = Instant::now();
         // Runs until interrupted; each result is printed as it happens.
         loop {
             interrupt.check()?;
             if executable.changed()? {
                 executable.restart(env, &completed)?;
             }
+            let collect_gc = Instant::now() >= next_gc;
+            let mut busy = false;
+            let mut failed = false;
             watch.pass(false)?;
-            match pass(env, &a, &interrupt, &executable, &completed) {
+            match pass(env, &a, &interrupt, &executable, &completed, collect_gc) {
                 Ok(Ok(pass)) => {
+                    if collect_gc {
+                        next_gc = Instant::now() + pause;
+                    }
                     for r in &pass.results {
                         println!("{}", line(r, renderer));
                     }
@@ -1041,6 +1171,7 @@ pub fn check(
                     completed.extend(pass.results);
                 }
                 Ok(Err(holder)) => {
+                    busy = true;
                     if holder["pid"].as_i64() == Some(i64::from(std::process::id()))
                         && hostname().is_some_and(|host| holder["host"].as_str() == Some(host))
                     {
@@ -1049,6 +1180,7 @@ pub fn check(
                     eprintln!("{}", renderer.warning(&busy_text(&holder)));
                 }
                 Err(e) => {
+                    failed = true;
                     if matches!(&e, Error::Coded(error) if error.detail.get("check_lock_release_failed") == Some(&Value::Bool(true)))
                     {
                         return Err(e);
@@ -1057,13 +1189,50 @@ pub fn check(
                 }
             }
             watch.pass(true)?;
-            let until = Instant::now() + pause;
-            while Instant::now() < until {
+            // Forced/preview passes must not replay unchanged work at every poll.
+            // Busy holders are polled without repeatedly taking/probing the lock;
+            // the maximum idle interval still retries stale-holder recovery.
+            let due_driven = a.id.is_none() && !a.all && !a.dry_run && !failed;
+            let mut until = Instant::now() + pause;
+            if !busy && !failed {
+                until = until.min(next_gc);
+            }
+            let mut poll_at = Instant::now();
+            let mut due_at = until;
+            if due_driven {
+                watch.next_pass(until)?;
+            }
+            loop {
+                let now = Instant::now();
+                if now >= until {
+                    break;
+                }
                 interrupt.check()?;
                 if executable.changed()? {
                     executable.restart(env, &completed)?;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                if due_driven && now >= poll_at {
+                    let delay = store.read(None, |c| {
+                        if busy && c.check_lock()?.is_some() {
+                            return Ok(None);
+                        }
+                        c.check_delay()
+                    })?;
+                    let next = delay.map_or(until, |delay| now + delay).min(until);
+                    if next.duration_since(due_at).max(due_at.duration_since(next))
+                        > Duration::from_millis(50)
+                    {
+                        watch.next_pass(next)?;
+                    }
+                    due_at = next;
+                    poll_at = now + Duration::from_millis(250);
+                }
+                if now >= due_at {
+                    break;
+                }
+                std::thread::sleep(
+                    Duration::from_millis(50).min(due_at.saturating_duration_since(Instant::now())),
+                );
             }
             completed.clear();
         }
@@ -1071,7 +1240,7 @@ pub fn check(
     if executable.changed()? {
         executable.restart(env, &completed)?;
     }
-    match pass(env, &a, &interrupt, &executable, &completed)? {
+    match pass(env, &a, &interrupt, &executable, &completed, true)? {
         Err(holder) => {
             let mut text = completed
                 .iter()

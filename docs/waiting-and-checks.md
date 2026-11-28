@@ -72,6 +72,20 @@ the failure-wake budget nor changes `wake_count`, even when `[check] max_wakes =
 It is not a repeating pass-wake loop: a subsequent passing check closes normally;
 a second `on_pass: "wake"` request may be refused.
 
+Wake-on-pass admission rejects sessions with no statically routable wake target
+(missing terminal, unknown/nonlocal host, or unavailable launcher/send configuration).
+It does not probe live terminal availability at admission; a session can disappear
+before the check finishes.
+Rejected admission leaves the active claim intact. Use `--on-pass close` for an
+intentional headless wait: success closes; failure reopens with output and a wake
+diagnostic when no route is available.
+
+Check results and recorded executions carry a separate structured `wake` diagnostic:
+`status`, human-readable `detail`, and nullable `next_action`. Missed wakes explain
+the specific routing, liveness, budget or delivery problem rather than treating an
+automation failure as a human decision. Diagnostic notes survive check-history
+retention; dashboards apply them only to the matching lifecycle revision.
+
 If that session cannot be restored or delivery fails, the issue opens with a note
 that the check passed and the wait reason remains pending work. Expiry of the
 restored claim's lease also opens it with that pending-work note. No replacement
@@ -84,6 +98,15 @@ remain visible without color. Styling follows the CLI's terminal detection: `NO_
 `--watch` retains its human-readable progress stream even with a JSON format selected.
 Previewed shell commands and paths are not colored.
 
+`--watch` wakes for the earliest `next_check_at`, polling the store every 250ms
+to notice new or changed waits. On an idle watcher, due checks normally start
+within about a second, including the immediately due first check after `trk wait`.
+Checks remain serialized: work becoming due during a running check waits behind it.
+`--watch PAUSE` remains accepted (default `30s`, minimum `1s`): it bounds idle
+sleep and sets the automatic cleanup cadence, rather than delaying due checks.
+Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
+instead of continuously replaying unchanged work.
+
 Without a check, the human can close the issue if nothing remains, reopen it for a new
 session, run `trk resume <ID> -m "<your decision>"` to continue the live waiting
 session, or reply in that same session's chat for the agent to report through MCP
@@ -94,8 +117,15 @@ will not continue the work and end its chat question with that exact command.
 If the human replies only in chat while chat resume is disabled, the session repeats
 the command rather than only recording a note.
 
-After each non-ID pass, `trk check` automatically sweeps all eligible closed-as-done
-issues, including manual closes, under the same queue lock and safety gates as `trk gc`.
+Chat-resume refusals follow the current state: an open issue needs a human-started
+tracked replacement (`trk run ID`), not `trk resume`; a closed issue needs review
+and reopening only if work remains. A different claimant requires coordination.
+Checked waits still require explicit human CLI authorization to resume early.
+
+After each non-ID one-shot pass, `trk check` automatically sweeps all eligible
+closed-as-done issues, including manual closes, under the same queue lock and safety
+gates as `trk gc`. In watch mode it sweeps initially, then on its own `PAUSE` cadence;
+early check wakes do not trigger extra sweeps, and an empty queue does not stop cleanup.
 Abandoned issues are excluded. `[check] gc = true` and `gc_grace = "1h"` are the defaults,
 also when those keys are missing. The grace is a minimum age since closure, not a cleanup
 deadline: cleanup waits for a later pass and may skip unsafe resources. `trk check ID`

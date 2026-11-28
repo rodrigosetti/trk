@@ -79,6 +79,122 @@ fn recovery_hint(error: &Value, id: &str) {
 }
 
 #[test]
+fn reclaim_refuses_expired_and_reopened_sessions_without_losing_routing_or_budget() {
+    for trigger in ["expiry", "reopen"] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Recover a live launched session"]);
+        let original = original_claim(&ui, &id, Some("exact-origin"));
+        leave_waiting(&ui, &id, Some("exit 1"));
+        assert_eq!(ui.check(&id, "")["result"], "woken");
+        assert_eq!(
+            store(&ui).read(None, |c| c.issue(&id)).unwrap().wake_count,
+            1
+        );
+
+        if trigger == "expiry" {
+            // Sweep the restored claim after its lease, leaving its terminal live.
+            ui.e.at(
+                "2026-11-20T10:31:00Z",
+                &["note", &id, "Sweep the expired claim"],
+            );
+        } else {
+            leave_waiting(&ui, &id, None);
+            ui.e.ok(&["reopen", &id]);
+        }
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        assert_eq!(before["state"], "open");
+        let messages = ui.text("messages");
+        let worktree = ui.e.repo();
+        for steal in [false, true] {
+            let mut command = ui.cmd();
+            command.env("TRK_ACTOR", &original.actor);
+            let mut args = vec![
+                "claim",
+                &id,
+                "--worktree",
+                worktree.to_str().unwrap(),
+                "--lease",
+                "1h",
+            ];
+            if steal {
+                args.push("--steal");
+            }
+            let error = failure(command, &args, 5, "not_permitted");
+            let hint = error["hint"].as_str().unwrap();
+            assert!(hint.contains("human"), "{trigger}: {error:#}");
+            assert!(hint.contains(&format!("trk run {id}")), "{error:#}");
+            assert!(!hint.contains("trk resume"), "{error:#}");
+            assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+            assert_eq!(
+                store(&ui).read(None, |c| c.issue(&id)).unwrap().wake_count,
+                1
+            );
+            assert_eq!(ui.text("messages"), messages);
+        }
+        let claims = store(&ui).read(None, |c| c.claims(&id)).unwrap();
+        assert_eq!(claims.last().unwrap().terminal, original.terminal);
+        assert_eq!(claims.last().unwrap().launcher, original.launcher);
+        assert_eq!(claims.last().unwrap().agent, original.agent);
+
+        // A genuinely new tracked session can still claim, then receive a wake.
+        ui.claim(&id, "new-session", true);
+        leave_waiting(&ui, &id, Some("exit 1"));
+        assert_eq!(ui.check(&id, "")["result"], "woken");
+        let after = ui.e.ok(&["show", &id]);
+        assert_eq!(after["claim"]["terminal"], "new-session");
+        assert_ne!(after["claim"]["actor"], original.actor);
+        assert!(
+            ui.text("messages")
+                .starts_with(&format!("{messages}new-session\n"))
+        );
+    }
+}
+
+#[test]
+fn reclaim_cannot_steal_from_a_replacement_or_reuse_an_older_session() {
+    let ui = WaitingUi::new();
+    let id = ui.e.create(&["Replaced session"]);
+    let original = original_claim(&ui, &id, Some("exact-origin"));
+    leave_waiting(&ui, &id, None);
+    ui.e.ok(&["reopen", &id]);
+    ui.claim(&id, "new-session", true);
+    for replacement_active in [true, false] {
+        if !replacement_active {
+            ui.e.ok(&["unclaim", &id, "--force"]);
+        }
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &original.actor);
+        failure(command, &["claim", &id, "--steal"], 5, "not_permitted");
+        assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+        assert_eq!(ui.text("messages"), "");
+    }
+}
+
+#[test]
+fn reclaim_keeps_headless_claims_and_active_session_idempotence_supported() {
+    let ui = WaitingUi::new();
+    for actor in ["human:alice@example.com", "agent:omp:headless"] {
+        let id = ui.e.create(&["Headless work"]);
+        for _ in 0..2 {
+            let mut command = ui.cmd();
+            command.env("TRK_ACTOR", actor);
+            let claim = success(command, &["claim", &id]);
+            assert_eq!(claim["claim"]["actor"], actor);
+            assert_eq!(claim["claim"]["terminal"], Value::Null);
+            ui.e.ok(&["unclaim", &id, "--force"]);
+        }
+    }
+    let id = ui.e.create(&["Active session"]);
+    let original = original_claim(&ui, &id, Some("exact-origin"));
+    let before = ui.e.ok(&["show", &id, "--with", "all"]);
+    let mut command = ui.cmd();
+    command.env("TRK_ACTOR", &original.actor);
+    success(command, &["claim", &id]);
+    assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+}
+
+#[test]
 fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
     for check in [None, Some("exit 75")] {
         let ui = WaitingUi::new();

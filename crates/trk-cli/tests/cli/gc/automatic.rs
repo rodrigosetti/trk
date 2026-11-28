@@ -164,7 +164,7 @@ fi
 }
 
 #[test]
-fn check_gc_watch_sweeps_each_pass_and_keeps_skipped_resources_quiet() {
+fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
     let fixture = GcEnv::new();
     check_gc_config(&fixture, "gc_grace = \"0\"");
     let (first, first_path) = fixture.closed("done", "term-target");
@@ -291,6 +291,54 @@ fn check_gc_watch_sweeps_each_pass_and_keeps_skipped_resources_quiet() {
     assert!(skipped_path.exists());
     assert!(fixture.branch_exists(&skipped));
     assert_eq!(fixture.notes(&skipped), skipped_notes);
+}
+
+#[test]
+fn check_gc_watch_keeps_its_cadence_across_early_due_check_wakes() {
+    let fixture = GcEnv::new();
+    check_gc_config(&fixture, "gc_grace = \"0\"");
+    let id = fixture.e.create(&["Close after initial sweep"]);
+    let path = fixture.worktree(&id);
+    fixture.claim(&id, Some(&path), "missing-terminal", &fixture.host);
+    fixture
+        .e
+        .waiting("Initial pass", "touch \"$TRK_REPO/initial-pass\"; exit 75");
+    let path_env = std::env::join_paths(
+        std::iter::once(fixture.bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+    command
+        .args(["check", "--watch", "3s"])
+        .env("PATH", path_env)
+        .env("TRK_TEST_UI", fixture.e.dir.path())
+        .env_remove("HC_TERMINAL_ID")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut watcher = CheckRunner::spawn_command(&fixture.e, command);
+    check_wait_until("the initial check to run", || {
+        fixture.e.repo().join("initial-pass").exists()
+    });
+    check_watch::snapshot(&fixture.e, watcher.child.id(), false);
+
+    fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
+    let early = fixture.e.waiting(
+        "Wake before cleanup is due",
+        "touch \"$TRK_REPO/early-check\"",
+    );
+    check_wait_until("the early due check to finish", || {
+        fixture.e.ok(&["show", &early])["state"] == "closed"
+    });
+    assert!(
+        path.exists(),
+        "an early check wake must not trigger another GC sweep"
+    );
+    check_wait_until("cleanup on its own cadence without more checks", || {
+        !path.exists() && !fixture.branch_exists(&id)
+    });
+    watcher.signal("-TERM");
+    watcher.wait();
 }
 
 #[test]

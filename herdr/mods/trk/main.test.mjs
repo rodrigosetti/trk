@@ -920,6 +920,32 @@ test("Checks shows recorded results, expands literal output and filters failed w
   assert.ok(content(view.render()).includes("failed\n<raw output>"), "switching views retains expansion and filter");
 });
 
+test("Checks explains missed pass wakes independently of check success", async () => {
+  const { view } = await dashboard(spaceState());
+  view.view = "checks";
+  view.failedOnly = true;
+  view.data = {
+    issues: [],
+    check_runs: [
+      { ...checkRuns()[4], seq: 10, wake: {
+        status: "delivery_failed",
+        detail: "send to original failed: connection refused",
+        next_action: "Inspect notes; run a tracked replacement while open.",
+      } },
+      { ...checkRuns()[4], seq: 9, wake: {
+        status: "delivered", detail: "Continuation delivered", next_action: null,
+      } },
+    ],
+  };
+  const tree = view.render();
+  assert.ok(findElement(tree, "check-10"));
+  assert.equal(findElement(tree, "check-9"), undefined);
+  const text = content(tree);
+  assert.ok(text.includes("passed"));
+  assert.ok(text.includes("send to original failed: connection refused"));
+  assert.ok(text.includes("Inspect notes; run a tracked replacement while open."));
+});
+
 test("check IDs copy without selecting and row clicks open closed issues exactly once", async () => {
   for (const width of [400, 1000]) {
     const state = spaceState();

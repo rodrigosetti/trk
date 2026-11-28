@@ -272,7 +272,7 @@ enum Cmd {
         /// Run every check, due or not
         #[arg(long)]
         all: bool,
-        /// Keep running, pausing between passes (default 30s)
+        /// Keep running; PAUSE bounds idle sleep and sets cleanup cadence (default 30s)
         #[arg(long, value_name = "PAUSE", num_args = 0..=1)]
         watch: Option<Option<String>>,
         /// Show what would run and be cleaned up, without changing anything

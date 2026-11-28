@@ -30,6 +30,8 @@ pub struct StoreOpts {
     pub max_wakes: u32,
     /// Allow the original no-check waiting session to report a human chat reply.
     pub chat_resume: bool,
+    /// Installed launchers usable by automatic wake routing; None skips admission checks.
+    pub routable_launchers: Option<Vec<String>>,
     /// Prefix of new issue ids: `<prefix>-<base32>`.
     pub prefix: String,
     /// Type assigned to issues created without an explicit type.
@@ -47,6 +49,7 @@ impl Default for StoreOpts {
             check_interval: jiff::SignedDuration::from_mins(5),
             max_wakes: 5,
             chat_resume: true,
+            routable_launchers: None,
             prefix: "trk".into(),
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
@@ -280,7 +283,7 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 10] {
+fn migrations() -> [M<'static>; 11] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -293,6 +296,9 @@ fn migrations() -> [M<'static>; 10] {
         ),
         M::up(include_str!("check_watch.sql")),
         M::up(include_str!("check_runs.sql")),
+        M::up(
+            "ALTER TABLE check_run ADD COLUMN wake TEXT CHECK (wake IS NULL OR json_valid(wake));",
+        ),
         M::up(include_str!("check_schedule.sql")),
     ]
 }
@@ -862,6 +868,32 @@ mod tests {
         assert_eq!(dashboard.issues[0].id, "trk-old");
         assert!(dashboard.check_runs.is_empty());
         assert_eq!(dashboard.check_runner.unwrap().pid, 41);
+    }
+
+    #[test]
+    fn wake_migration_preserves_existing_check_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..9])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute(
+            "INSERT INTO check_run (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated)
+             VALUES ('trk-old', 'failed', '2026-11-20T10:00:00Z', 12, 1, 0, 'preserved output', 0)",
+            [],
+        ).unwrap();
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let dashboard = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .unwrap();
+        assert_eq!(dashboard.check_runs.len(), 1);
+        assert_eq!(dashboard.check_runs[0].result, "failed");
+        assert_eq!(dashboard.check_runs[0].output, "preserved output");
+        assert!(dashboard.check_runs[0].wake.is_none());
     }
 
     fn seed_legacy_database(conn: &Connection) {

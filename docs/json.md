@@ -136,9 +136,10 @@ ETAs include the estimated remaining duration of the current check, accounting
 for elapsed time and its timeout, and the watcher's announced next pass (or its
 last completed pass plus pause). Each pass selects only checks eligible when
 it starts, ordered by priority, next-check time and ID. Future high-priority
-work cannot jump ahead before it is eligible; checks becoming due while a pass
-drains wait for the following pass and its pause. These are estimates, not
-reservations: retries, queue changes, and command-duration variation can move them.
+work cannot jump ahead before it is eligible. Deadline-aware polling can advance
+the next pass by up to one pause; the announced next pass follows those polls.
+Estimates are not reservations: retries, queue changes, and command-duration
+variation can move them.
 
 `dashboard.check_runner` is null without a live watcher or a locally verified
 one-shot runner executing a check. Otherwise it contains `pid`, nullable `host`,
@@ -219,6 +220,17 @@ reopen for unavailable continuation map to `passed`. Failed wakes use `woken` wi
 a nonzero/null exit or `timed_out: true`. One-pass `check` results retain their
 more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
 final delivery/recovery outcome, not just the initial lifecycle transition.
+
+Check results may also include `wake`; recorded executions always expose nullable
+`wake` (older records are null). It is independent of `result` and contains `status`,
+`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`,
+`missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
+`launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
+`delivery_failed`, and `stale`. Existing result values are unchanged.
+Dashboard issues expose nullable `wake` from the latest diagnostic applicable to
+their lifecycle revision. Non-stale attempted wakes also append a structured note
+with `payload.wake`, a human-readable body, and `payload.revision`; stale outcomes
+remain in execution history without creating attention on a newer lifecycle.
 
 ## Errors and process exits
 
