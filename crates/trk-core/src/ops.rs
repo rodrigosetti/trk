@@ -1182,6 +1182,33 @@ impl Ctx<'_> {
         Ok(v)
     }
 
+    /// Time until the earliest waiting check, without loading the issue queue.
+    /// A missing due time is immediately due; no checked waits means no deadline.
+    pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
+        let next: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT next_check_at FROM issue
+                 WHERE state = 'waiting' AND waiting_check IS NOT NULL
+                 ORDER BY next_check_at LIMIT 1",
+            )?
+            .query_row([], |row| row.get(0))
+            .optional()?;
+        match next {
+            None => Ok(None),
+            Some(None) => Ok(Some(std::time::Duration::ZERO)),
+            Some(Some(next)) => {
+                let next: jiff::Timestamp = next.parse().map_err(|e| {
+                    Error::new(Code::Internal, format!("invalid check deadline: {e}"))
+                })?;
+                Ok(Some(
+                    std::time::Duration::try_from(next.duration_since(self.now))
+                        .unwrap_or_default(),
+                ))
+            }
+        }
+    }
+
     /// Register a watcher independently of the serialized check queue.
     /// Preserve its start time across exec, but not across proven PID reuse.
     pub fn check_watch_register(&self, pid: i64, host: Option<&str>) -> Result<()> {

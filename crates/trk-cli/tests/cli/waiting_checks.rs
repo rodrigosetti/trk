@@ -390,3 +390,154 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
         assert_eq!(!ui.text("messages").is_empty(), notified, "{mode}");
     }
 }
+
+fn due_watcher(e: &Env) -> CheckRunner {
+    // Unlike Env's usual frozen clock, retries must become due as time passes.
+    let child = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
+        .current_dir(e.repo())
+        .env("HOME", e.dir.path().join("home"))
+        .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_ACTOR", "human:alice@example.com")
+        .env_remove("TRK_NOW")
+        .env_remove("TRK_FORMAT")
+        .env_remove("TRK_DIR")
+        .args(["check", "--watch", "1h", "--no-gc"])
+        .stdout(std::fs::File::create(e.repo().join("watch-output")).unwrap())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    CheckRunner {
+        child,
+        group_file: e.repo().join("check-shell"),
+    }
+}
+
+fn assert_prompt_check(path: &Path, due: jiff::Timestamp) {
+    let deadline = due + jiff::SignedDuration::from_millis(1250);
+    while !path.exists() {
+        assert!(
+            jiff::Timestamp::now() < deadline,
+            "{} did not start within about a second of {due}",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn watcher_picks_up_new_and_changed_waits_without_waiting_for_pause() {
+    let e = Env::new();
+    let changed = e.create(&["Wait scheduled far in the future"]);
+    e.at("2099-01-01T00:00:00Z", &["claim", &changed]);
+    e.at("2099-01-01T00:00:00Z", &["wait", &changed, "-c", "exit 75"]);
+    let mut watcher = due_watcher(&e);
+    check_watch::snapshot(&e, watcher.child.id(), false);
+
+    e.waiting("New wait", "touch \"$TRK_REPO/new-started\"");
+    assert_prompt_check(&e.repo().join("new-started"), jiff::Timestamp::now());
+    e.ok(&[
+        "wait",
+        &changed,
+        "--force",
+        "-c",
+        "touch \"$TRK_REPO/changed-started\"",
+    ]);
+    assert_prompt_check(&e.repo().join("changed-started"), jiff::Timestamp::now());
+    check_wait_until("both due checks to finish", || {
+        e.ok(&["show", &changed])["state"] == "closed"
+    });
+    watcher.signal("-TERM");
+    watcher.wait();
+    let output = std::fs::read_to_string(e.repo().join("watch-output")).unwrap();
+    assert!(output.contains(&changed), "{output}");
+}
+
+#[test]
+fn watcher_runs_retry_at_earliest_deadline_without_replaying_it_early() {
+    let e = Env::new();
+    let later = e.create(&["Later deadline"]);
+    e.at("2099-01-01T00:00:00Z", &["claim", &later]);
+    e.at("2099-01-01T00:00:00Z", &["wait", &later, "-c", "exit 75"]);
+    let check = "if [ -f \"$TRK_REPO/first-run\" ]; then \
+                     touch \"$TRK_REPO/retried\"; exit 0; \
+                 fi; touch \"$TRK_REPO/first-run\"; exit 75";
+    let id = e.create(&["Retry soon"]);
+    e.ok(&["claim", &id]);
+    e.ok(&["wait", &id, "--every", "2s", "-c", check]);
+    let mut watcher = due_watcher(&e);
+    let mut next = Value::Null;
+    check_wait_until("the retry deadline to be recorded", || {
+        next = e.ok(&["show", &id])["waiting"]["next_check_at"].clone();
+        next.as_str()
+            .is_some_and(|next| next > "2026-11-20T10:00:00Z")
+    });
+    let due = next.as_str().unwrap().parse::<jiff::Timestamp>().unwrap();
+    let marker = e.repo().join("retried");
+    assert!(
+        !marker.exists(),
+        "a retry ran before its scheduled deadline"
+    );
+    // Queue comparisons round the issue clock to seconds; allow that half-second
+    // boundary, but reject immediate or poll-cadence retries.
+    while jiff::Timestamp::now() + jiff::SignedDuration::from_millis(500) < due {
+        assert!(
+            !marker.exists(),
+            "a retry ran before its scheduled deadline"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_prompt_check(&marker, due);
+    assert_eq!(e.ok(&["show", &later])["state"], "waiting");
+    watcher.signal("-TERM");
+    watcher.wait();
+}
+
+#[test]
+fn idle_watcher_does_not_churn_queue_ownership() {
+    let e = Env::new();
+    let mut watcher = due_watcher(&e);
+    check_watch::snapshot(&e, watcher.child.id(), false);
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    // Let the initial empty pass settle; observe before the five-second heartbeat.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let version = || {
+        store
+            .conn()
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    assert_eq!(
+        version(),
+        before,
+        "idle polling must not keep writing the store"
+    );
+    watcher.signal("-TERM");
+    watcher.wait();
+}
+
+#[test]
+fn busy_watcher_picks_up_due_work_promptly_after_queue_is_released() {
+    let e = Env::new();
+    e.waiting(
+        "Own the queue",
+        "echo $$ > \"$TRK_REPO/check-shell\"; \
+         while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done",
+    );
+    let mut holder = CheckRunner::spawn(&e);
+    holder.ready();
+    let mut watcher = due_watcher(&e);
+    check_watch::snapshot(&e, watcher.child.id(), true);
+    e.waiting("Queued behind holder", "touch \"$TRK_REPO/queued-started\"");
+    let marker = e.repo().join("queued-started");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!marker.exists(), "checks must remain serialized");
+    std::fs::write(e.repo().join("release"), "").unwrap();
+    assert_prompt_check(&marker, jiff::Timestamp::now());
+    assert!(holder.wait().success());
+    watcher.signal("-TERM");
+    watcher.wait();
+}
