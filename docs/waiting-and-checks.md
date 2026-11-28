@@ -98,6 +98,15 @@ remain visible without color. Styling follows the CLI's terminal detection: `NO_
 `--watch` retains its human-readable progress stream even with a JSON format selected.
 Previewed shell commands and paths are not colored.
 
+`--watch` wakes for the earliest `next_check_at`, polling the store every 250ms
+to notice new or changed waits. On an idle watcher, due checks normally start
+within about a second, including the immediately due first check after `trk wait`.
+Checks remain serialized: work becoming due during a running check waits behind it.
+`--watch PAUSE` remains accepted (default `30s`, minimum `1s`): it bounds idle
+sleep and sets the automatic cleanup cadence, rather than delaying due checks.
+Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
+instead of continuously replaying unchanged work.
+
 Without a check, the human can close the issue if nothing remains, reopen it for a new
 session, run `trk resume <ID> -m "<your decision>"` to continue the live waiting
 session, or reply in that same session's chat for the agent to report through MCP
@@ -113,8 +122,10 @@ tracked replacement (`trk run ID`), not `trk resume`; a closed issue needs revie
 and reopening only if work remains. A different claimant requires coordination.
 Checked waits still require explicit human CLI authorization to resume early.
 
-After each non-ID pass, `trk check` automatically sweeps all eligible closed-as-done
-issues, including manual closes, under the same queue lock and safety gates as `trk gc`.
+After each non-ID one-shot pass, `trk check` automatically sweeps all eligible
+closed-as-done issues, including manual closes, under the same queue lock and safety
+gates as `trk gc`. In watch mode it sweeps initially, then on its own `PAUSE` cadence;
+early check wakes do not trigger extra sweeps, and an empty queue does not stop cleanup.
 Abandoned issues are excluded. `[check] gc = true` and `gc_grace = "1h"` are the defaults,
 also when those keys are missing. The grace is a minimum age since closure, not a cleanup
 deadline: cleanup waits for a later pass and may skip unsafe resources. `trk check ID`

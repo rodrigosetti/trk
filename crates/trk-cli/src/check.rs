@@ -40,7 +40,7 @@ use crate::render::{Out, Renderer, until};
 pub struct CheckArgs {
     pub id: Option<String>,
     pub all: bool,
-    /// `Some(None)`: watch with the default pause.
+    /// `Some(None)`: watch with the default maximum idle/GC interval.
     pub watch: Option<Option<String>>,
     pub dry_run: bool,
     pub no_gc: bool,
@@ -629,6 +629,7 @@ fn pass(
     interrupt: &Interrupt,
     executable: &Executable,
     completed: &[CheckView],
+    collect_gc: bool,
 ) -> Result<std::result::Result<Pass, Value>> {
     // Snapshot the queue only after ownership: a resume may have completed
     // between an earlier snapshot and lock acquisition.
@@ -647,6 +648,7 @@ fn pass(
         interrupt,
         executable,
         completed,
+        collect_gc,
         queue_lock.as_mut(),
     );
     if let Some(lock) = queue_lock.as_mut() {
@@ -662,6 +664,7 @@ fn pass_locked(
     interrupt: &Interrupt,
     executable: &Executable,
     completed: &[CheckView],
+    collect_gc: bool,
     mut queue_lock: Option<&mut Lock<'_>>,
 ) -> Result<std::result::Result<Pass, Value>> {
     let actor = env.actor()?.to_string();
@@ -720,7 +723,7 @@ fn pass_locked(
         }
         return Ok(Ok(Pass {
             results: out,
-            gc: sweep(env, a),
+            gc: collect_gc.then(|| sweep(env, a)).flatten(),
         }));
     }
     interrupt.check()?;
@@ -936,7 +939,7 @@ fn pass_locked(
             ),
         });
     }
-    let gc = sweep(env, a);
+    let gc = collect_gc.then(|| sweep(env, a)).flatten();
     Ok(Ok(Pass { results: out, gc }))
 }
 
@@ -1134,14 +1137,23 @@ pub fn check(
         let pause = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?;
         let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
         let _watch = watch::Watch::register(env)?;
+        // Keep one read connection for cheap deadline/ownership polls.
+        let store = env.store()?;
+        let mut next_gc = Instant::now();
         // Runs until interrupted; each result is printed as it happens.
         loop {
             interrupt.check()?;
             if executable.changed()? {
                 executable.restart(env, &completed)?;
             }
-            match pass(env, &a, &interrupt, &executable, &completed) {
+            let collect_gc = Instant::now() >= next_gc;
+            let mut busy = false;
+            let mut failed = false;
+            match pass(env, &a, &interrupt, &executable, &completed, collect_gc) {
                 Ok(Ok(pass)) => {
+                    if collect_gc {
+                        next_gc = Instant::now() + pause;
+                    }
                     for r in &pass.results {
                         println!("{}", line(r, renderer));
                     }
@@ -1151,6 +1163,7 @@ pub fn check(
                     completed.extend(pass.results);
                 }
                 Ok(Err(holder)) => {
+                    busy = true;
                     if holder["pid"].as_i64() == Some(i64::from(std::process::id()))
                         && hostname().is_some_and(|host| holder["host"].as_str() == Some(host))
                     {
@@ -1159,6 +1172,7 @@ pub fn check(
                     eprintln!("{}", renderer.warning(&busy_text(&holder)));
                 }
                 Err(e) => {
+                    failed = true;
                     if matches!(&e, Error::Coded(error) if error.detail.get("check_lock_release_failed") == Some(&Value::Bool(true)))
                     {
                         return Err(e);
@@ -1166,13 +1180,41 @@ pub fn check(
                     eprintln!("{} {}", renderer.failure("error:"), e.message());
                 }
             }
-            let until = Instant::now() + pause;
-            while Instant::now() < until {
+            // Forced/preview passes must not replay unchanged work at every poll.
+            // Busy holders are polled without repeatedly taking/probing the lock;
+            // the maximum idle interval still retries stale-holder recovery.
+            let due_driven = a.id.is_none() && !a.all && !a.dry_run && !failed;
+            let mut until = Instant::now() + pause;
+            if !busy && !failed {
+                until = until.min(next_gc);
+            }
+            let mut poll_at = Instant::now();
+            let mut due_at = until;
+            loop {
+                let now = Instant::now();
+                if now >= until {
+                    break;
+                }
                 interrupt.check()?;
                 if executable.changed()? {
                     executable.restart(env, &completed)?;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                if due_driven && now >= poll_at {
+                    let delay = store.read(None, |c| {
+                        if busy && c.check_lock()?.is_some() {
+                            return Ok(None);
+                        }
+                        c.check_delay()
+                    })?;
+                    due_at = delay.map_or(until, |delay| now + delay).min(until);
+                    poll_at = now + Duration::from_millis(250);
+                }
+                if now >= due_at {
+                    break;
+                }
+                std::thread::sleep(
+                    Duration::from_millis(50).min(due_at.saturating_duration_since(Instant::now())),
+                );
             }
             completed.clear();
         }
@@ -1180,7 +1222,7 @@ pub fn check(
     if executable.changed()? {
         executable.restart(env, &completed)?;
     }
-    match pass(env, &a, &interrupt, &executable, &completed)? {
+    match pass(env, &a, &interrupt, &executable, &completed, true)? {
         Err(holder) => {
             let mut text = completed
                 .iter()
