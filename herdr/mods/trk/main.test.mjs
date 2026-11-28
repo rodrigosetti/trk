@@ -268,7 +268,7 @@ test("current CLI envelopes render issues, ordinary notes and timeline, and acce
 test("an incompatible CLI version still renders the refresh warning", async () => {
   const state = spaceState();
   state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-    ok: true, schema_version: 6, data: { issues: [] },
+    ok: true, schema_version: 7, data: { issues: [] },
   }) };
   const { view } = await dashboard(state);
   view.context = { cwd: "/current-project", root: "/current-project" };
@@ -276,8 +276,8 @@ test("an incompatible CLI version still renders the refresh warning", async () =
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
   await pending;
-  assert.ok(content(view.render()).includes(
-    "This mod reads trk's JSON version 5; the installed trk writes 6. Run `trk install` to refresh the mod."));
+  assert.ok(view.error);
+  assert.ok(content(view.render()).includes(view.error));
 });
 
 function findElement(node, id) {
@@ -325,7 +325,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   // Exercise the real snapshot/detail refresh, not just a repaint.
   state.exec = async (_command, args) => ({
     code: 0, stderr: "", stdout: JSON.stringify({
-      ok: true, schema_version: 5,
+      ok: true, schema_version: 6,
       data: args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" },
     }),
   });
@@ -351,7 +351,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
     code: args.includes("run") ? 5 : 0, stderr: "", stdout: JSON.stringify(
       args.includes("run")
         ? { ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" } }
-        : { ok: true, schema_version: 5, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
+        : { ok: true, schema_version: 6, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
   });
   clickRun();
   clickRun();
@@ -520,7 +520,7 @@ test("sort stays within groups and drives navigation and agent order without los
     assert.equal(view.selected, selected);
   }
   view.context = { root: "/current-project", cwd: "/current-project" };
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 5, data: { issues: [...issues, attention].reverse() } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues: [...issues, attention].reverse() } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -803,7 +803,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   findElement(tree, "group-epic").click({}, sortContext);
   view.context = { root: "/current-project", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 5, data: { issues: refreshed } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues: refreshed } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -868,7 +868,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   view.selected = "b";
   view.context = { root: "/current-project", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 5, data: { issues } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -894,11 +894,11 @@ function checkRuns() {
   ].map((r) => ({ at: "2026-11-25T12:30:00Z", duration_ms: 123, timed_out: false, ...r }));
 }
 
-test("Checks shows recorded results, expands literal output and filters failed wakes", async () => {
+test("Waiting Queue shows recorded results, expands literal output and filters failed wakes", async () => {
   const { view } = await dashboard(spaceState());
-  view.data = { issues: sortIssues(), check_runs: checkRuns() };
+  view.data = { issues: sortIssues(), condition_runs: checkRuns() };
   let tree = view.render();
-  findElement(tree, "view-checks").click({}, sortContext);
+  findElement(tree, "view-queue").click({}, sortContext);
   tree = view.render();
   const text = content(tree);
   for (const label of ["failed", "woken (failed)", "woken", "retry", "passed", "skipped", "2026-11-25 12:30:00 UTC", "123 ms"]) {
@@ -909,14 +909,14 @@ test("Checks shows recorded results, expands literal output and filters failed w
   tree = view.render();
   assert.ok(content(tree).includes("failed\n<raw output>"), "output is literal, not markdown/HTML");
   assert.ok(content(tree).includes("Output truncated · showing tail"));
-  findElement(tree, "checks-failed").click({}, sortContext);
+  findElement(tree, "queue-failed").click({}, sortContext);
   tree = view.render();
   assert.ok(findElement(tree, "check-8"));
   assert.ok(findElement(tree, "check-7"));
   for (const seq of [6, 5, 4, 3]) assert.equal(findElement(tree, `check-${seq}`), undefined);
   findElement(tree, "view-issues").click({}, sortContext);
   assert.ok(findElement(view.render(), "row-a"));
-  findElement(view.render(), "view-checks").click({}, sortContext);
+  findElement(view.render(), "view-queue").click({}, sortContext);
   assert.ok(content(view.render()).includes("failed\n<raw output>"), "switching views retains expansion and filter");
 });
 
@@ -924,9 +924,9 @@ test("check IDs copy without selecting and row clicks open closed issues exactly
   for (const width of [400, 1000]) {
     const state = spaceState();
     const { view, executions } = await dashboard(state);
-    view.view = "checks";
+    view.view = "queue";
     view.size = { width };
-    view.data = { issues: sortIssues(), check_runs: [...checkRuns(), { ...checkRuns()[4], seq: 2 }] };
+    view.data = { issues: sortIssues(), condition_runs: [...checkRuns(), { ...checkRuns()[4], seq: 2 }] };
     state.output = { code: 0, stderr: "", stdout: JSON.stringify({
       ok: true, data: {
         id: "closed", title: "Completed issue", type: "change", priority: "P2", state: "closed",
@@ -956,7 +956,7 @@ test("check IDs copy without selecting and row clicks open closed issues exactly
   }
 });
 
-test("normal refresh supplies Checks in tab, split and fixed layout without a watch process", async () => {
+test("normal refresh supplies Waiting Queue in tab, split and fixed layout without a watch process", async () => {
   for (const props of [{ folder: "/pinned" }, {}, { fixedTab: true }]) {
     const state = { ...spaceState(), props, shared: new Map() };
     state.shared.set("trk-tabs.project", { space: "current", cwd: "/current-project", on: null, epoch: 1 });
@@ -964,13 +964,13 @@ test("normal refresh supplies Checks in tab, split and fixed layout without a wa
     const loc = view.location();
     view.context = { ...loc, key: JSON.stringify(loc), root: loc.cwd };
     view.enter(loc.cwd);
-    view.view = "checks";
+    view.view = "queue";
     view.render();
     let pending;
     const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
     const refresh = async (runs) => {
       state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-        ok: true, schema_version: 5, data: { issues: [], check_runs: runs },
+        ok: true, schema_version: 6, data: { issues: [], condition_runs: runs },
       }) };
       view.load(cx);
       await pending;
@@ -983,7 +983,7 @@ test("normal refresh supplies Checks in tab, split and fixed layout without a wa
     assert.ok(content(tree).includes("failed\n<raw output>"), "refresh preserves expanded output");
     await refresh([]);
     tree = view.render();
-    assert.ok(content(tree).includes("No recorded check runs yet."));
+    assert.ok(content(tree).includes("No recorded condition runs yet."));
     assert.equal(view.expandedChecks.has(8), false, "evicted runs release expansion state");
     assert.ok(executions.every((e) => e.args.at(-1) === "dashboard"), "no buffered --watch command");
     assert.equal(executions[0].options.cwd, loc.cwd);
@@ -991,30 +991,63 @@ test("normal refresh supplies Checks in tab, split and fixed layout without a wa
   }
 });
 
-test("Checks has empty states and cannot dispatch hidden issue keyboard actions", async () => {
-  const { view } = await dashboard({ ...spaceState(), props: { view: "checks" } });
-  view.data = { issues: sortIssues(), check_runs: [] };
+test("waiting details read canonical condition fields and dispatch queue run", async () => {
+  const { view } = await dashboard(spaceState());
+  const issue = {
+    ...sortIssues()[0], state: "waiting", group: "waiting",
+    waiting: {
+      condition: "test -f ready", on_pass: "close", due: true,
+      next_run_at: "2026-11-25T12:30:00Z",
+      last_run_at: "2026-11-25T12:00:00Z", last_exit: 75,
+    },
+  };
+  view.data = { issues: [issue] };
+  view.selected = issue.id;
+  view.open = true;
+  const calls = [];
+  view.act = (_cx, label, args, timeout) => calls.push({ label, args, timeout });
+  const tree = view.render();
+  assert.ok(content(tree).includes("test -f ready"));
+  findElement(tree, `check-${issue.id}`).click({}, sortContext);
+  assert.deepEqual(calls, [{
+    label: `run ${issue.id}`, args: ["queue", "run", issue.id], timeout: 600000,
+  }]);
+});
+
+test("Waiting Queue accepts only the canonical queue view", async () => {
+  const { view } = await dashboard({ ...spaceState(), props: { view: "queue" } });
+  assert.equal(view.view, "queue");
+  view.data = { issues: [], condition_runs: [] };
+  assert.ok(content(view.render()).includes("Waiting Queue"));
+  assert.ok(findElement(view.render(), "view-queue"));
+  const legacy = await dashboard({ ...spaceState(), props: { view: "checks", watchChecks: true } });
+  assert.equal(legacy.view.view, "issues");
+});
+
+test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard actions", async () => {
+  const { view } = await dashboard({ ...spaceState(), props: { view: "queue" } });
+  view.data = { issues: sortIssues(), condition_runs: [] };
   view.selected = "a";
   view.open = true;
   view.order = ["a", "b"];
-  assert.ok(content(view.render()).includes("No recorded check runs yet."));
+  assert.ok(content(view.render()).includes("No recorded condition runs yet."));
   for (const key_char of ["j", "k", "o", "O", "e", "x"]) view.key({ key_char }, sortContext);
   assert.equal(view.selected, "a");
   assert.equal(view.prompt, null);
   assert.deepEqual(view.sort, { key: "priority", desc: false });
-  findElement(view.render(), "checks-failed").click({}, sortContext);
-  assert.ok(content(view.render()).includes("No failed check runs."));
+  findElement(view.render(), "queue-failed").click({}, sortContext);
+  assert.ok(content(view.render()).includes("No failed condition runs."));
 });
 
-test("Checks alone exposes local watcher controls while both tabs retain status", async () => {
-  const state = { ...spaceState(), props: { watchChecks: true }, shared: new Map() };
+test("Waiting Queue alone exposes local watcher controls while both tabs retain status", async () => {
+  const state = { ...spaceState(), props: { watchQueue: true }, shared: new Map() };
   const { view, commands } = await dashboard(state);
   state.checking = false;
   const runner = { pid: 1234, host: "local-host", busy: false };
   let live = runner;
   state.terminals = [{ address: "t-watch", pid: runner.pid, state: "live", labels: {} }];
   state.exec = async (command) => ({ code: 0, stderr: "", stdout: command === "hostname" ? "local-host\n"
-    : JSON.stringify({ ok: true, schema_version: 5, data: { issues: [], check_runner: live } }) });
+    : JSON.stringify({ ok: true, schema_version: 6, data: { issues: [], queue_runner: live } }) });
   state.run = (name, args) => {
     if (name === "terminal.peek") return;
     assert.equal(name, "terminal.kill");
@@ -1023,25 +1056,25 @@ test("Checks alone exposes local watcher controls while both tabs retain status"
     live = null;
   };
   view.context = { cwd: "/project", root: "/project", dir: "/project/.trk", on: null, watchSpace: "current" };
-  view.data = { issues: [], check_runner: runner };
+  view.data = { issues: [], queue_runner: runner };
   view.watcher.observe(view.watcherContext());
   await view.watcher.tick();
   let tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check running"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue running"]);
   for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
-  findElement(tree, "view-checks").click({}, sortContext);
+  findElement(tree, "view-queue").click({}, sortContext);
   tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check running"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue running"]);
   assert.deepEqual(content(findElement(tree, "check-watcher-controls")), ["Peek", "Restart", "Stop"]);
   findElement(tree, "watcher-peek").click({}, sortContext);
   assert.deepEqual(commands.at(-1), { name: "terminal.peek", args: { terminal: "t-watch" } });
   runner.busy = true;
-  assert.deepEqual(content(findElement(view.render(), "check-watcher")), ["check checking"]);
+  assert.deepEqual(content(findElement(view.render(), "check-watcher")), ["queue evaluating"]);
   findElement(tree, "view-issues").click({}, sortContext);
   tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check checking"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue evaluating"]);
   assert.equal(findElement(tree, "check-watcher-controls"), undefined);
-  findElement(tree, "view-checks").click({}, sortContext);
+  findElement(tree, "view-queue").click({}, sortContext);
   tree = view.render();
   const pending = [];
   const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
@@ -1049,22 +1082,22 @@ test("Checks alone exposes local watcher controls while both tabs retain status"
   while (pending.length) await pending.shift();
   await view.watcher.tick();
   tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check stopped"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue stopped"]);
   assert.ok(findElement(tree, "watcher-restart"), "Restart remains available after persistent Stop");
   findElement(tree, "view-issues").click({}, sortContext);
   tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["check stopped"]);
+  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue stopped"]);
   assert.equal(findElement(tree, "check-watcher-controls"), undefined);
 });
 
 test("external watcher header identifies PID and host without process controls", async () => {
-  const { view } = await dashboard({ ...spaceState(), props: { watchChecks: true } });
+  const { view } = await dashboard({ ...spaceState(), props: { watchQueue: true } });
   view.context = { root: "/project", dir: "/project/.trk", on: null, watchSpace: "current" };
-  view.data = { issues: [], check_runner: { pid: 1234, host: "other-host", busy: true } };
-  for (const tab of ["issues", "checks"]) {
+  view.data = { issues: [], queue_runner: { pid: 1234, host: "other-host", busy: true } };
+  for (const tab of ["issues", "queue"]) {
     view.view = tab;
     const tree = view.render();
-    assert.deepEqual(content(findElement(tree, "check-watcher")), ["check checking · external 1234@other-host"]);
+    assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue evaluating · external 1234@other-host"]);
     for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
   }
 });

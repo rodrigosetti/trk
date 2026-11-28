@@ -1,8 +1,11 @@
-## Waiting and `trk check`
+## Waiting and the waiting queue
+
+A wait may include a shell condition with `trk wait <ID> --condition COMMAND`
+(or `-c COMMAND`). `trk queue` defaults to `list`; only `queue run` executes it.
 
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
-local_check=$(cat <<'CHECK'
+local_condition=$(cat <<'CONDITION'
 cd "$TRK_WORKTREE" || exit 1
 git merge --no-edit "$TRK_BASE" || { git merge --abort 2>/dev/null; exit 1; }
 if [ -n "$TRK_VERIFY" ]; then
@@ -11,13 +14,13 @@ fi
 cd "$TRK_REPO" || exit 1
 [ "$(git branch --show-current)" = "$TRK_BASE" ] || exit 1
 git merge --ff-only "$TRK_BRANCH" || exit 1
-CHECK
+CONDITION
 )
-trk wait orch-4kq -r "verify and merge into base branch" -c "$local_check"
+trk wait orch-4kq -r "verify and merge into base branch" --condition "$local_condition"
 
 # Done once the PR is merged; wake for conflicts or failed head-commit CI.
 # gh's built-in jq filter reads the head commit's check runs and statuses.
-pr_check=$(cat <<'CHECK'
+pr_condition=$(cat <<'CONDITION'
 result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
   if .state == "MERGED" then "merged"
   elif .state == "CLOSED" then "PR closed without merging"
@@ -41,86 +44,87 @@ case "$result" in
   waiting) exit 75 ;;
   *) printf "%s\n" "$result"; exit 1 ;;
 esac
-CHECK
+CONDITION
 )
-trk wait orch-4kq -r "PR 12 merged" --every 10m -c "$pr_check"
+trk wait orch-4kq -r "PR 12 merged" --every 10m -c "$pr_condition"
 
-# Waiting on a person: no check. A human can close, resume the live session, or reopen.
+# Waiting on a person: no condition. A human can close, resume the live session, or reopen.
 trk wait orch-4kq -r "SQLite or Dolt?"
 
-trk check                 # run the checks that are due, one at a time
-trk check --watch         # keep doing that; leave it running in a spare terminal
-trk check orch-4kq        # run one now
-trk check --dry-run       # preview checks and eligible cleanup without changing anything
-trk check --no-gc         # run checks without automatic cleanup (also works with --watch)
-trk check --unlock        # human-only stale-lock recovery; inspect/stop old checks first
+trk queue                     # list waiting issues and their conditions
+trk queue run                 # run the conditions that are due, one at a time
+trk queue run --watch         # keep doing that; leave it running in a spare terminal
+trk queue run orch-4kq        # run one now
+trk queue run --dry-run       # preview conditions and eligible cleanup without changing anything
+trk queue run --no-gc         # run conditions without automatic cleanup (also works with --watch)
+trk queue unlock        # human-only stale-lock recovery; inspect/stop old conditions first
 trk list state=waiting    # what is waiting, on what, and when it is checked next
 ```
 
-To continue work after a successful check instead of closing immediately, set
+To continue work after a successful condition instead of closing immediately, set
 `--on-pass wake` on that wait (MCP: `on_pass: "wake"`):
 
 ```sh
-trk wait orch-4kq -r "PR merged; publish the release afterward" -c "$pr_check" --on-pass wake
+trk wait orch-4kq -r "PR merged; publish the release afterward" -c "$pr_condition" --on-pass wake
 ```
 
-`--on-pass close` is the default, including when omitted; `wake` requires a check.
+`--on-pass close` is the default, including when omitted; `wake` requires a condition.
 On exit 0, wake restores the same eligible live session's claim with a fresh lease
-before delivering the passed-check message and pending reason. Finish that pending
+before delivering the passed-condition message and pending reason. Finish that pending
 work, then explicitly close the issue. This successful continuation neither consumes
-the failure-wake budget nor changes `wake_count`, even when `[check] max_wakes = 0`.
-It is not a repeating pass-wake loop: a subsequent passing check closes normally;
+the failure-wake budget nor changes `wake_count`, even when `[queue] max_wakes = 0`.
+It is not a repeating pass-wake loop: a subsequent passing condition closes normally;
 a second `on_pass: "wake"` request may be refused.
 
 If that session cannot be restored or delivery fails, the issue opens with a note
-that the check passed and the wait reason remains pending work. Expiry of the
+that the condition passed and the wait reason remains pending work. Expiry of the
 restored claim's lease also opens it with that pending-work note. No replacement
 session is launched. Dependents remain blocked until the issue actually closes.
 
-Human-readable check output, including `--watch`, uses cyan issue IDs and activity/waiting
+Human-readable condition output, including `--watch`, uses cyan issue IDs and activity/waiting
 labels, green successes, yellow warnings/skips, and red failures. Status text and glyphs
 remain visible without color. Styling follows the CLI's terminal detection: `NO_COLOR`
 (even empty), `--no-color`, or redirected stdout disables it. JSON/JSONL remain unstyled;
 `--watch` retains its human-readable progress stream even with a JSON format selected.
 Previewed shell commands and paths are not colored.
 
-Without a check, the human can close the issue if nothing remains, reopen it for a new
+Without a condition, the human can close the issue if nothing remains, reopen it for a new
 session, run `trk resume <ID> -m "<your decision>"` to continue the live waiting
 session, or reply in that same session's chat for the agent to report through MCP
 `resume` when chat resume is enabled (the default; see below).
-The no-check MCP `wait` result includes the CLI command with the real issue id.
+The conditionless MCP `wait` result includes the CLI command with the real issue id.
 When `[wait] chat_resume = false`, the session must say plainly that a chat reply alone
 will not continue the work and end its chat question with that exact command.
 If the human replies only in chat while chat resume is disabled, the session repeats
 the command rather than only recording a note.
 
-After each non-ID pass, `trk check` automatically sweeps all eligible closed-as-done
+After each non-ID pass, `trk queue run` automatically sweeps all eligible closed-as-done
 issues, including manual closes, under the same queue lock and safety gates as `trk gc`.
-Abandoned issues are excluded. `[check] gc = true` and `gc_grace = "1h"` are the defaults,
+Abandoned issues are excluded. `[queue] gc = true` and `gc_grace = "1h"` are the defaults,
 also when those keys are missing. The grace is a minimum age since closure, not a cleanup
-deadline: cleanup waits for a later pass and may skip unsafe resources. `trk check ID`
+deadline: cleanup waits for a later pass and may skip unsafe resources. `trk queue run ID`
 never sweeps; `--no-gc` disables sweeping for the whole run or watch session.
 `--dry-run` previews cleanup without removals or cleanup notes. Cleanup errors are advisory
-and do not change check outcomes or exit status. JSON includes optional `data.gc` with
+and do not change condition outcomes or exit status. JSON includes optional `data.gc` with
 `dry_run`, manual-GC-shaped `issues`, and optional `errors` strings, omitted when there
 are no eligible issues or errors. Pretty output shows one line per issue with removals;
 skips and their reasons are shown once per issue per run, rather than on every watch pass.
 
 ### Watcher presence
 
-`trk check --watch` registers its PID, host, physical `started_at` and
+`trk queue run --watch` registers its PID, host, physical `started_at` and
 `heartbeat_at` independently of the per-pass queue lock. Its heartbeat refreshes
-every five seconds, including between passes and during long checks or cleanup.
+every five seconds, including between passes and during long conditions or cleanup.
 Normal exit and handled signals remove only that watcher's registration. Re-exec
 keeps the same PID and registration without an unregister/register gap, preserving
 the start time when local process identity can be established.
 
-`trk dashboard --json` reports `check_runner: null` when no live watcher is
+`trk dashboard --json` reports `queue_runner: null` when no live watcher is
 registered; otherwise it contains `pid`, `host`, `started_at`, `heartbeat_at` and
 `busy`. Both dashboards use this snapshot: an idle watcher remains “on”; `busy`
-means the queue lock is held, including by another watcher, a one-shot check,
-resume or cleanup. One-shot `trk check` never registers as a watcher.
-`--watch --dry-run` still advertises its presence, but previews checks and cleanup.
+means the queue lock is held, including by another watcher, a one-shot condition,
+resume or cleanup. One-shot `trk queue run` never registers as a watcher.
+`--watch --dry-run` still advertises its presence, but previews conditions and cleanup.
 
 A registration expires after 30 seconds without a heartbeat. On a known local
 host, a definitely dead or reused PID is filtered immediately on the next snapshot;
@@ -135,11 +139,11 @@ only its own presence; the unchanged queue lock permits just one pass at a time,
 and a competing pass reports busy. The snapshot selects the live lock-owning
 watcher when present, otherwise the oldest live watcher (host then PID break ties).
 Watcher expiry never releases or bypasses queue ownership: stale-lock recovery and
-`trk check --unlock` retain their separate safety rules.
+`trk queue unlock` retain their separate safety rules.
 
 ### Human-authorized resume
 
-A human can continue the original live waiting session, with or without a check:
+A human can continue the original live waiting session, with or without a condition:
 
 ```sh
 trk resume orch-4kq -m "Use SQLite; continue the implementation" --json
@@ -149,7 +153,7 @@ trk resume orch-4kq -m "Use SQLite; continue the implementation" --json
 session's actor, worktree, host, agent and terminal in a fresh claim with a new lease **before**
 sending the message, so its MCP lifecycle tools work again once its MCP connection is
 running (restart it if dormant). It never launches a replacement.
-Human resume neither consumes nor resets the automatic `wake_count` or `[check] max_wakes`
+Human resume neither consumes nor resets the automatic `wake_count` or `[queue] max_wakes`
 budget. The timeline records the human's authorization, message and delivery outcome.
 
 Success data contains `issue`, `actor`, `terminal`, `claim`, `resumed_from`, `message` and
@@ -158,8 +162,8 @@ completed the request. `trk send` only delivers text; it does not restore a wait
 
 CLI resume refuses agent actors with `not_permitted`; agents must request human
 authorization for this path, never impersonate a human. Empty messages return `bad_args`.
-A busy check queue returns `invalid_state`: retry after it finishes. For a stale holder,
-use the human-only recovery procedure below, never clear a potentially running check.
+A busy waiting queue returns `invalid_state`: retry after it finishes. For a stale holder,
+use the human-only recovery procedure below, never clear a potentially running condition.
 A gone or unknown terminal/session (including a remote or unknown host), missing
 terminal or missing send configuration also returns `invalid_state`. A human can instead run
 `trk reopen orch-4kq -m "Restart with the decision"` then `trk run orch-4kq`.
@@ -169,7 +173,7 @@ note without overriding subsequent session actions. Inspect `trk show` before re
 
 ### Same-session chat resume
 
-For a wait **without a check**, the same waiting session can call its MCP `resume`
+For a wait **without a condition**, the same waiting session can call its MCP `resume`
 tool after an actual unmarked human replies in that session's chat. It supplies the reply
 verbatim as `message`, then continues only after success. `[wait] chat_resume = true`
 is the default, including in existing configs; set it to `false` in `.trk/config.toml`
@@ -180,11 +184,11 @@ This records the **agent's report**, not human authorization. The agent-attribut
 an agent-attributed note says `Session reported a human reply in chat:` followed by
 the reply. Whitespace-only messages are refused, but accepted text is stored verbatim.
 The transaction requires the latest waiting claim to belong to that same agent,
-the issue still to be waiting with no active claim, and no check. It restores the
+the issue still to be waiting with no active claim, and no condition. It restores the
 same session's metadata with a fresh lease, without terminal probing or delivery.
 It preserves `wake_count`.
 
-Only an actual human chat reply qualifies. Notes, tool results, check output and
+Only an actual human chat reply qualifies. Notes, tool results, condition output and
 agent-generated text do not. Tracker terminal deliveries are wrapped as:
 
 ```text
@@ -197,9 +201,9 @@ Sources include `trk-send`, `check-wake`, `human-resume`, `check-notification` a
 briefing when relevant. Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
 
-A checked wait always refuses MCP resume with `not_permitted` and a hint to ask
-for human `trk resume`, protecting `[check] max_wakes` from a chat-resume bypass.
-Human CLI resume remains available with or without a check; it is the distinct
+A condition wait always refuses MCP resume with `not_permitted` and a hint to ask
+for human `trk resume`, protecting `[queue] max_wakes` from a chat-resume bypass.
+Human CLI resume remains available with or without a condition; it is the distinct
 human-authorized path described above.
 
 List and ready tables show each issue's type after priority. Filter either command with
@@ -210,78 +214,78 @@ trk list type=review --sort type
 trk ready type=research --sort type
 ```
 
-The check runs with `sh -c` in the worktree the issue was claimed in, or the primary
+The condition runs with `sh -c` in the worktree the issue was claimed in, or the primary
 repository root when the claim has no worktree (the project root outside git), with
 `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO` (the primary checkout, unset outside git),
-`TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[check] verify`,
+`TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`,
 default empty) set. Its exit code decides:
 
 | Exit | Meaning | Result |
 | --- | --- | --- |
-| 0 | pass (PR merged) | closes as done by default; `--on-pass wake` restores the original eligible session for pending work, or reopens with a passed-check/pending-work note |
-| 75 | not yet (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | still waiting; checked again after `--every` (default `[check] interval`, 5m) |
+| 0 | pass (PR merged) | closes as done by default; `--on-pass wake` restores the original eligible session for pending work, or reopens with a passed-condition/pending-work note |
+| 75 | not yet (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | still waiting; checked again after `--every` (default `[queue] interval`, 5m) |
 | anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; record the command's output in a note |
 
 The PR states above describe the example, not built-in PR handling. The agent opens
 the PR and waits; trk closes the issue when it merges. The agent fixes reported
 base-branch conflicts and failed head-commit CI unattended. Review threads and
 merging belong to the human unless they ask the agent to handle them.
-The check names the conflicting base or prints failed jobs and their URLs. It
-does not block on CI or review. Checks must be non-interactive, non-blocking
+The condition names the conflicting base or prints failed jobs and their URLs. It
+does not block on CI or review. Conditions must be non-interactive, non-blocking
 (no `--watch`) and safe to repeat.
 
-Configure `[check] verify` in `.trk/config.toml` as an opaque shell command, for example
+Configure `[run] verify` in `.trk/config.toml` as an opaque shell command, for example
 `verify = "npm ci && npm test"`. It is also available to prompt templates as `{{ verify }}`.
 The local recipe merges the current base into the issue worktree, aborts merge conflicts,
 then runs the command there if nonempty. Any verification failure (including exit 75)
-fails the check and leaves the primary checkout untouched. Only the verified result is
+fails the condition and leaves the primary checkout untouched. Only the verified result is
 fast-forwarded into the primary checkout after checking its branch. Empty verification
 skips only the command. This local gate applies only when the issue type uses an issue
 worktree and branch; a type opting out has no issue branch to merge or test. The PR recipe is unchanged.
 Include dependency setup in the command if the worktree needs it. Verification uses the
-whole check's `[check] timeout` (default 10m) and holds the serialized queue; choose a fast
+whole condition's `[queue] timeout` (default 10m) and holds the serialized queue; choose a fast
 subset or increase the timeout for slow suites.
 
-A failed check restores the original session's claim with a fresh lease when its terminal
+A failed condition restores the original session's claim with a fresh lease when its terminal
 is confirmed live on the claim's known local host, its pinned launcher provides `send`,
-and its wake count is below `[check] max_wakes`. MCP liveness is not a prerequisite.
+and its wake count is below `[queue] max_wakes`. MCP liveness is not a prerequisite.
 The cap defaults to `5`; `0` disables waking.
 Each restored claim increments the session's persistent count, even if sending fails.
 Entering or updating `wait` preserves it. A fresh explicit claim (including `--steal`)
 resets it to zero; repeating a claim as its current owner does not.
 The session receives `wake N of M`, the output and a prompt to fix only what the
-check reported, then end the new work cycle, normally with the same `wait`. Its
+condition reported, then end the new work cycle, normally with the same `wait`. Its
 MCP tools work again once its MCP connection is running; restart a dormant connection
 first. If the same failure keeps returning, it should `hand_back` with the evidence
 instead of repeating indefinitely. While waiting, it can still add notes and
 receive requests from the human.
 If the cap is reached, the issue reopens with a note saying `wake cap of M reached`
-and retaining the check output. A gone session or failed send also reopens the issue.
+and retaining the condition output. A gone session or failed send also reopens the issue.
 `trk show` displays a `wakes` line for a nonzero count while claimed or waiting;
 issue JSON includes top-level `wake_count` only in those cases.
-`trk check --json` distinguishes `woken` from `failed` (reopened); both include output.
-trk interprets only the check's exit code, not PRs or CI.
+`trk queue run --json` distinguishes `woken` from `failed` (reopened); both include output.
+trk interprets only the condition's exit code, not PRs or CI.
 
-A passing check with the default `on_pass: "close"` still best-effort sends an
+A passing condition with the default `on_pass: "close"` still best-effort sends an
 informational message that the issue is closed. Exit 75 does not notify or restore a claim.
 
-With the Herdr driver, a passing check that closes the issue also best-effort prepends `[closed] `
+With the Herdr driver, a passing condition that closes the issue also best-effort prepends `[closed] `
 to the current name of the space containing the original waiting session's exact
 terminal, keeping the marker visible even when a long title is truncated. User
 renames and embedded literal `[closed]` text are preserved. An existing leading
 marker is not duplicated; old trailing ` [closed]` markers are moved to the front.
 This does not require a live agent or successful notification; missing UI/spaces
-or rename failures never change the check result. Failed and retrying checks leave
+or rename failures never change the condition result. Failed and retrying conditions leave
 titles unchanged.
 
-`trk check` detects replacement of its executable, including same-version builds.
-It finishes the active check, records the outcome and stops its remaining process
+`trk queue run` detects replacement of its executable, including same-version builds.
+It finishes the active condition, records the outcome and stops its remaining process
 group, then releases the queue lock and re-executes the installed binary with the
 original arguments and environment. Replacement is checked before each queued
 issue and while idle in `--watch`; no manual watcher restart is needed. Before
 re-executing, it logs an executable-update notice and the binary path to stderr,
 leaving JSON stdout unchanged. One-shot results survive the restart, and completed
-checks (including exit 75 with `--all` or an explicit ID) are not replayed within
+conditions (including exit 75 with `--all` or an explicit ID) are not replayed within
 that pass. Already-printed watch results
 are not printed again. A temporarily missing executable is retried until it returns;
 an exec failure reports an error without undoing recorded outcomes.
@@ -290,17 +294,17 @@ Three properties follow from that:
 
 - **A waiting issue still blocks.** What depends on it becomes ready when the work has landed, not
   when the session stopped.
-- **Checks are a merge queue.** Only one `trk check` runs at a time and it runs checks one after
+- **Conditions are a merge queue.** Only one `trk queue run` runs at a time and it runs conditions one after
   another, so two sessions never merge into the base branch at once.
-- **Failures come back as work.** A failed check wakes its live session to fix it; otherwise
+- **Failures come back as work.** A failed condition wakes its live session to fix it; otherwise
   the issue reopens and the next session reads the output in the notes. A command that
-  is missing or times out (`[check] timeout`, 10m) fails rather than waiting forever.
+  is missing or times out (`[queue] timeout`, 10m) fails rather than waiting forever.
 
-`trk check` owns each check's process group as well as the queue lock. On shell exit,
+`trk queue run` owns each condition's process group as well as the queue lock. On shell exit,
 timeout, SIGINT, SIGTERM or SIGHUP, it stops remaining group members (SIGTERM, then
 SIGKILL after two seconds) and reaps the shell before releasing ownership. Interrupting
 the runner stops the pass/watch loop and leaves the interrupted issue waiting without
-recording a partial result. Checks must not detach from their process group.
+recording a partial result. Conditions must not detach from their process group.
 
 After SIGKILL or a runner crash, a new runner reports busy while the previous runner
 or any live member of its recorded group survives. Once both are gone, it recovers
@@ -308,29 +312,37 @@ automatically; zombie group members do not block recovery. A recycled PID is not
 runner: elapsed process time from `ps` must establish that it started after the lock's
 `started_at`. Ambiguous/subsecond timing or failed probes retain ownership. Lock timestamps
 use physical time, independently of the issue clock (`TRK_NOW`).
-`trk whoami` shows `check_running.pid`, `.host`, `.started_at` and `.pgid`.
+`trk whoami` shows `queue_running.pid`, `.host`, `.started_at` and `.pgid`.
 A different/unknown host or unavailable process information prevents automatic takeover.
 
 Queue cleanup makes three attempts with 100ms then 200ms backoff (in addition to
 SQLite's busy timeout). If ownership still cannot be released, `--watch` exits
-non-zero instead of advertising a healthy watcher that cannot run checks. A later
-pass can reclaim this process's own local lock only when no recorded check group
+non-zero instead of advertising a healthy watcher that cannot run conditions. A later
+pass can reclaim this process's own local lock only when no recorded condition group
 survives; a surviving or uncertain group retains ownership and stops the watcher.
 
 For a stale lock that cannot recover automatically (for example, after a hostname change),
-a **human** can run `trk check --unlock`. First inspect the recorded holder and verify
-on the owning host that both the runner and its check group have stopped. Never unlock
-while a check can still run: unknown/remote hosts cannot be verified locally, so this
+a **human** can run `trk queue unlock`. First inspect the recorded holder and verify
+on the owning host that both the runner and its condition group have stopped. Never unlock
+while a condition can still run: unknown/remote hosts cannot be verified locally, so this
 command trusts the human's inspection. It refuses a possibly live local runner or group,
 and refuses agent actors with `not_permitted`; agents must ask the human, not impersonate one.
 Unlock cannot be combined with an issue ID, `--all`, `--watch`, `--dry-run` or `--no-gc`.
-It runs no checks and performs no GC. It displays the cleared holder and records a global
+It runs no conditions and performs no GC. It displays the cleared holder and records a global
 `note` in `trk log`, attributed to the human, with `payload.check_unlock` containing the
 holder's PID, host, timestamp and process group. JSON returns `unlocked` and `holder`.
 A changed holder is refused rather than clearing a new lock; an already unlocked queue
-returns `unlocked: false` without an audit event. Retry the original check, resume or GC
+returns `unlocked: false` without an audit event. Retry the original condition, resume or GC
 command after recovery.
 
-A check is written by an agent and runs later, unattended, as you. `trk show` always prints it in
-full, and `trk check --dry-run` shows the queue before anything runs.
+A condition is written by an agent and runs later, unattended, as you. `trk show` always prints it in
+full, and `trk queue run --dry-run` shows the queue before anything runs.
 
+
+### Migration: waiting commands
+
+Replace `trk check` with `trk queue run`, and `trk check --unlock` with
+`trk queue unlock`. Replace `trk wait --check` with `--condition` (`-c` is
+unchanged). MCP callers must send `condition`, not `check`. These old command
+and parameter spellings are no longer accepted; there are no aliases.
+`--reason` and `--on-pass` are unchanged.

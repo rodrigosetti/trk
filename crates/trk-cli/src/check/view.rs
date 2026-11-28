@@ -47,6 +47,7 @@ pub(crate) struct CheckExecution {
     pub timed_out: bool,
     pub duration_ms: u64,
     pub state: State,
+    #[serde(rename = "next_run_at")]
     pub next_check_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
@@ -54,6 +55,7 @@ pub(crate) struct CheckExecution {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CheckPreview {
+    #[serde(rename = "condition")]
     pub check: Option<String>,
     pub reason: Option<String>,
     pub cwd: Option<PathBuf>,

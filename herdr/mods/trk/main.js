@@ -1,16 +1,16 @@
 // trk dashboard for Herdr: the issues of the shown space's project, what needs
-// you, live sessions and waiting checks. The data is `trk dashboard --json`
+// you, live sessions and waiting conditions. The data is `trk dashboard --json`
 // (the snapshot the terminal dashboard draws); every action runs `trk` itself.
 //
-// Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "checks", watchChecks?: boolean }
+// Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue", watchQueue?: boolean }
 //   folder  show this project instead of the shown space's.
 //   select  the issue to start on, with its detail open.
 //   focus   "agent": selecting an issue shows its session in an agent block.
 //   sort  priority (default), updated, created or type; "-" reverses the natural direction.
 //   group  "epic": bucket issues by epic inside each state group; flat by default.
-//   view  "checks": start on recorded check executions; issues by default.
+//   view  "queue": start on recorded condition executions; issues by default.
 //   fixedTab  layout-owned dashboard; project/machine come from trk-tabs, never discovery.
-//   watchChecks  true: supervise local check watchers; off by default (checks can land merges).
+//   watchQueue  true: supervise local queue watchers; off by default (conditions can land merges).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel, InputState, Input, TextView, Tabs, Tab } from "gpui-base";
@@ -21,7 +21,7 @@ import {
 import { WatcherSupervisor } from "./watcher.js";
 
 /** The envelope version of `trk --json` this mod was written against. */
-const SCHEMA = 5;
+const SCHEMA = 6;
 const GROUPS = [
   { id: "attention", label: "Needs you", color: "blocked" },
   { id: "running", label: "In flight", color: "working" },
@@ -116,7 +116,8 @@ function eventText(e) {
     case "claim": return "claimed";
     case "release": return `released${p.reason ? ` (${p.reason})` : ""}`;
     case "wait": return "started waiting";
-    case "check": return `check ${p.result ?? ""}`.trim();
+    case "condition":
+    case "check": return `condition ${p.result ?? ""}`.trim();
     case "close": return `closed ${p.reason ?? ""}`.trim();
     case "reopen": return "reopened";
     case "note": return (p.body ?? "note").split("\n")[0];
@@ -143,7 +144,7 @@ export default class Trk extends View {
     this.foldedEpics = new Set();
     this.sort = initialSort(props()?.sort);
     this.group = props()?.group === "epic" ? "epic" : null;
-    this.view = props()?.view === "checks" ? "checks" : "issues";
+    this.view = props()?.view === "queue" ? "queue" : "issues";
     this.failedOnly = false;
     this.expandedChecks = new Set();
     this.busy = null;
@@ -289,7 +290,7 @@ export default class Trk extends View {
           this.watch(cx, context);
         }
         this.data = out.data;
-        const runs = new Set((this.data.check_runs ?? []).map((r) => r.seq));
+        const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
         this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
         this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
         this.loadedAt = Date.now();
@@ -329,7 +330,7 @@ export default class Trk extends View {
   supervise(cx) {
     if (checking()) return;
     const context = this.watcherContext();
-    if (props()?.watchChecks === true && context?.dir) this.watcher.observe(context);
+    if (props()?.watchQueue === true && context?.dir) this.watcher.observe(context);
     cx.spawn(async (cx) => {
       await this.watcher.tick();
       cx.notify();
@@ -342,13 +343,13 @@ export default class Trk extends View {
 
   watcherAction(cx, action) {
     const context = this.watcherContext();
-    const runner = this.data?.check_runner;
+    const runner = this.data?.queue_runner;
     cx.spawn(async (cx) => {
       try {
         await this.watcher[action](context, runner);
         this.load(cx);
       } catch (e) {
-        this.status = { level: "error", text: `Check watcher: ${e.message}` };
+        this.status = { level: "error", text: `Queue watcher: ${e.message}` };
       }
       cx.notify();
     });
@@ -551,7 +552,7 @@ export default class Trk extends View {
       return;
     }
     if (e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt) return;
-    if (this.view === "checks") {
+    if (this.view === "queue") {
       if (e.key === "escape") { this.status = null; this.hideDetail(cx); cx.stop_propagation(); }
       return;
     }
@@ -653,7 +654,7 @@ export default class Trk extends View {
     }
     if (issue.state === "waiting") {
       const w = issue.waiting;
-      const text = !w?.check ? "decision" : w.due ? "check due" : w.next_check_at ? `check ${ago(w.next_check_at, now)}` : "check";
+      const text = !w?.condition ? "decision" : w.due ? "condition due" : w.next_run_at ? `condition ${ago(w.next_run_at, now)}` : "condition";
       return div().flex_none().text_size(10.5).text_color(w?.due ? t.done : t.dim).child(text);
     }
     if (issue.group === "blocked") {
@@ -710,7 +711,7 @@ export default class Trk extends View {
     if (this.runnable(issue)) list.push(this.button(t, `run-${id}`, "Run", (cx) => { if (this.confirmed(`run-${id}`, cx)) this.act(cx, `run ${id}`, ["run", id], 120000); }, { primary: true, tip: "Start an agent session on this issue" }));
     if (reachable) list.push(this.button(t, `send-${id}`, "Send…", ask("send"), { tip: "Type text into the session's terminal (s)" }));
     if (issue.state === "waiting") list.push(this.button(t, `resume-${id}`, "Resume…", ask("resume"), { tip: "Authorize the waiting session to continue (v)" }));
-    if (issue.state === "waiting" && issue.waiting?.check) list.push(this.button(t, `check-${id}`, "Check now", (cx) => this.act(cx, `check ${id}`, ["check", id], 600000), { tip: "Run this issue's check, due or not" }));
+    if (issue.state === "waiting" && issue.waiting?.condition) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's condition, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
     list.push(this.button(t, `edit-${id}`, "Edit", () => run("terminal.open", { argv: ["trk", "edit", id], folder: this.context.root, place: "down" }), { tip: "Open trk edit in a pane below" }));
     if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `unclaim ${id}`, ["unclaim", id]); }, { danger: true }));
@@ -759,8 +760,8 @@ export default class Trk extends View {
       ].filter(Boolean).join(" · "))))
       .when(Boolean(w), (el) => el
         .when(Boolean(w?.reason), (el) => el.child(line("waiting", w.reason)))
-        .when(Boolean(w?.check), (el) => el.child(line("check", w.check, t.dim))
-          .child(line("", [w.due ? "due now" : w.next_check_at ? `next ${ago(w.next_check_at, now)}` : null, w.last_check_at ? `last ${ago(w.last_check_at, now)} ago, exit ${w.last_check_exit}` : "never run"].filter(Boolean).join(" · ")))))
+        .when(Boolean(w?.condition), (el) => el.child(line("condition", w.condition, t.dim))
+          .child(line("", [w.due ? "due now" : w.next_run_at ? `next ${ago(w.next_run_at, now)}` : null, w.last_run_at ? `last ${ago(w.last_run_at, now)} ago, exit ${w.last_exit}` : "never run"].filter(Boolean).join(" · ")))))
       .when(Boolean(issue.links?.length), (el) => el.child(h_flex().gap(8).items_start()
         .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("links"))
         .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).children(issue.links.map((_l, n) => this.link(t, issue, n, "detail"))))))
@@ -784,19 +785,19 @@ export default class Trk extends View {
 
   watcherChip(t) {
     const context = this.watcherContext();
-    const runner = this.data?.check_runner;
-    const optIn = props()?.watchChecks === true;
+    const runner = this.data?.queue_runner;
+    const optIn = props()?.watchQueue === true;
     if (!runner && !optIn) return null;
     const state = this.watcher.status(context, runner);
     return div().id("check-watcher").flex_none().text_size(10.5)
-      .text_color(state.label === "checking" ? t.working : state.label === "running" ? t.done : t.dim)
-      .tooltip(state.detail).child(state.external ? `check ${state.label} · external ${runner?.pid ?? ""}@${runner?.host ?? "unknown"}` : `check ${state.label}`);
+      .text_color(state.label === "evaluating" ? t.working : state.label === "running" ? t.done : t.dim)
+      .tooltip(state.detail).child(state.external ? `queue ${state.label} · external ${runner?.pid ?? ""}@${runner?.host ?? "unknown"}` : `queue ${state.label}`);
   }
 
   watcherControls(t) {
     const context = this.watcherContext();
-    const runner = this.data?.check_runner;
-    const optIn = props()?.watchChecks === true;
+    const runner = this.data?.queue_runner;
+    const optIn = props()?.watchQueue === true;
     if (!runner && !optIn) return null;
     const state = this.watcher.status(context, runner);
     const supported = optIn && context?.dir && !context.on && spaces().some((s) => s.id === context.space && !s.machine);
@@ -804,8 +805,8 @@ export default class Trk extends View {
     return h_flex().id("check-watcher-controls").flex_none().gap(3).items_center()
       .when(Boolean(state.terminal), (el) => el.child(this.button(t, "watcher-peek", "Peek", () => run("terminal.peek", { terminal: state.terminal }), { tip: "Peek at the watcher's raw terminal log" })))
       .when(Boolean(supported) && !state.external, (el) => el
-        .child(this.button(t, "watcher-restart", "Restart", (cx) => this.watcherAction(cx, "restart"), { tip: "Restart trk check --watch; checks can land queued merges" }))
-        .child(this.button(t, "watcher-stop", "Stop", (cx) => this.watcherAction(cx, "stop"), { tip: "Stop check supervision for this project in every panel until Restart" })));
+        .child(this.button(t, "watcher-restart", "Restart", (cx) => this.watcherAction(cx, "restart"), { tip: "Restart trk queue run --watch; conditions can land queued merges" }))
+        .child(this.button(t, "watcher-stop", "Stop", (cx) => this.watcherAction(cx, "stop"), { tip: "Stop queue supervision for this project in every panel until Restart" })));
   }
 
   header(t, title) {
@@ -815,7 +816,7 @@ export default class Trk extends View {
     return h_flex().min_h(40).py(4).flex_wrap().flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(title))
       .when(Boolean(watcher), (el) => el.child(watcher))
-      .when(Boolean(c) && !watcher && c.waiting > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.done).tooltip("Waiting issues have checks, and no `trk check --watch` is running").child("no check runner")))
+      .when(Boolean(c) && !watcher && c.waiting > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.done).tooltip("Waiting issues have conditions, and no `trk queue run --watch` is running").child("no queue runner")))
       .when(Boolean(c), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${c.closed} closed`)))
       .when(reapable, (el) => el.child(this.button(t, "reap", "Reap", (cx) => { if (this.confirmed("reap", cx)) this.act(cx, "reap", ["reap"]); }, { tip: "Release the claims of ended sessions" })))
       .child(this.button(t, "new", "New", (cx) => { this.ask({ kind: "create" }); cx.notify(); }, { tip: "New issue (c)" }));
@@ -842,13 +843,13 @@ export default class Trk extends View {
   }
 
   viewRow(t) {
-    const controls = this.view === "checks" ? this.watcherControls(t) : null;
+    const controls = this.view === "queue" ? this.watcherControls(t) : null;
     return h_flex().id("views").min_h(32).px(8).py(4).gap(6).flex_wrap().flex_none().items_center()
-      .child(Tabs.new("view-tabs").flex().flex_row().flex_none().border_b(1).border_color(t.border).children(["issues", "checks"].map((view) =>
+      .child(Tabs.new("view-tabs").flex().flex_row().flex_none().border_b(1).border_color(t.border).children(["issues", "queue"].map((view) =>
         Tab.new(`view-${view}`).selected(this.view === view).h(28).px(10).flex().items_center()
           .border_b(2).border_color(this.view === view ? t.accent : t.border)
           .text_size(12).font_medium().text_color(this.view === view ? t.foreground : t.muted)
-          .cursor_pointer().child(view === "issues" ? "Issues" : "Checks")
+          .cursor_pointer().child(view === "issues" ? "Issues" : "Waiting Queue")
           .on_click((_e, cx) => {
             cx.stop_propagation();
             this.view = view;
@@ -857,7 +858,7 @@ export default class Trk extends View {
             this.handle.focus();
             cx.notify();
           }))))
-      .when(this.view === "checks", (el) => el.child(this.button(t, "checks-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
+      .when(this.view === "queue", (el) => el.child(this.button(t, "queue-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
         this.failedOnly = !this.failedOnly;
         cx.notify();
       }, { primary: this.failedOnly })))
@@ -889,7 +890,7 @@ export default class Trk extends View {
 
   checksView(t, now) {
     this.order = [];
-    const runs = this.data.check_runs ?? [];
+    const runs = this.data.condition_runs ?? [];
     const shown = this.failedOnly ? runs.filter((r) => r.result === "failed" || (r.result === "woken" && (r.timed_out || r.exit !== 0))) : runs;
     const detailSeq = shown.find((r) => r.issue_id === this.selected)?.seq;
     // Passed issues are closed and deliberately absent from dashboard.issues.
@@ -902,7 +903,7 @@ export default class Trk extends View {
     const list = v_flex().id("trk-checks").w_full().flex_1().min_w(0).min_h(0).px(6).pb(8).overflow_y_scrollbar()
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.blocked).child(this.error)))
-      .when(!shown.length, (el) => el.child(div().p(10).text_color(t.dim).child(this.failedOnly ? "No failed check runs." : "No recorded check runs yet.")))
+      .when(!shown.length, (el) => el.child(div().p(10).text_color(t.dim).child(this.failedOnly ? "No failed condition runs." : "No recorded condition runs yet.")))
       .children(shown.flatMap((r) => [this.checkRow(t, r), ...(!this.wide && details && r.seq === detailSeq ? [details] : [])]));
     if (!this.wide || !details) return list;
     return h_resizable("trk-checks-details").w_full().flex_1().min_h(0)
@@ -949,7 +950,7 @@ export default class Trk extends View {
         .when(Boolean(this.error) && missing, (el) => el.child(div().text_size(12).text_color(t.dim).child("Run `trk install` in the project's root to start tracking work here."))));
     }
 
-    if (this.view === "checks") {
+    if (this.view === "queue") {
       const footer = this.statusFooter(t);
       return root.child(this.checksView(t, now)).when(Boolean(footer), (el) => el.child(footer));
     }

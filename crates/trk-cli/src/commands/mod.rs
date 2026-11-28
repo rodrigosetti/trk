@@ -20,7 +20,7 @@ use trk_core::view::With;
 
 use crate::env::Env;
 use crate::render::{Out, Renderer};
-use crate::{AgentCmd, Cmd, Global, HerdrCmd, check, dashboard, gc, herdr_ui, run};
+use crate::{AgentCmd, Cmd, Global, HerdrCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
 
 pub(super) use mcp::serve as mcp;
 
@@ -99,13 +99,18 @@ pub(super) fn dispatch(
         Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd),
         Cmd::Dep { .. } | Cmd::Link { .. } | Cmd::Unlink { .. } => relations::run(&env, cmd),
         Cmd::Resume { id, message } => run::resume(&env, &id, message.as_deref().unwrap_or("")),
-        Cmd::Check {
-            id,
-            all,
-            watch,
-            dry_run,
-            no_gc,
-            unlock,
+        Cmd::Queue {
+            cmd: None | Some(QueueCmd::List),
+        } => check::list(&env),
+        Cmd::Queue {
+            cmd:
+                Some(QueueCmd::Run {
+                    id,
+                    all,
+                    watch,
+                    dry_run,
+                    no_gc,
+                }),
         } => check::check(
             &env,
             check::CheckArgs {
@@ -114,11 +119,13 @@ pub(super) fn dispatch(
                 watch,
                 dry_run,
                 no_gc,
-                unlock,
             },
             completed,
             r,
         ),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Unlock),
+        } => check::unlock(&env),
         Cmd::Gc {
             ids,
             dry_run,

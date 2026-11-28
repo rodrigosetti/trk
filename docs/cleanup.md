@@ -10,7 +10,7 @@ trk gc --older-than 7d --abandoned --json # include abandoned issues closed over
 
 `trk gc [ID...] [--legacy-hc] [--dry-run] [--abandoned] [--older-than DURATION] [--json]` defaults to
 closed-as-done issues; `--abandoned` also includes abandoned issues. It never collects open,
-claimed or waiting issues, and serializes cleanup with the check queue.
+claimed or waiting issues, and serializes cleanup with the waiting queue.
 All historical claims are considered, but only resources on this host are eligible.
 
 GC snapshots candidates in a short database transaction, then revalidates each issue
@@ -23,7 +23,7 @@ short transaction. Reservations are released with queue ownership, including whe
 later runner recovers a dead owner's lock.
 
 Once every recorded resource is removed or proven absent, GC records completion.
-Automatic `trk check` sweeps skip completed issues without probing their resources
+Automatic `trk queue run` sweeps skip completed issues without probing their resources
 again. Any skipped resource or failed operation keeps the issue eligible for retry;
 reopening clears completion. Explicit `trk gc ID` still re-inspects completed issues.
 Dry runs do not record completion or reserve issues.
@@ -33,7 +33,7 @@ issues with agent claims are made eligible for one more automatic sweep.
 
 Sessions use each historical claim's pinned launcher, never today's selection order.
 Terminals without a recorded launcher profile are normally skipped, including during
-`trk check --watch` sweeps; their independently owned Git resources remain eligible.
+`trk queue run --watch` sweeps; their independently owned Git resources remain eligible.
 GC invokes the profile's optional `close` operation; Herdr finds the exact recorded
 terminal and closes its containing space, protecting your current space and other issues' active or
 waiting sessions. Historical claims whose working directory canonically resolves to the
@@ -98,7 +98,7 @@ skipped; recovery never kills a live session.
 A successful real removal or proven absence appends a structured, GC-only note receipt:
 `gc_session: {claim: ID, terminal: ADDRESS, host: HOST, backend: "hc"}`.
 The receipt is bound to that historical claim; its original launcher and all other claim
-data remain unchanged. Later ordinary GC and pending check sweeps consult the receipt
+data remain unchanged. Later ordinary GC and pending condition sweeps consult the receipt
 and recheck `hc`, allowing an absent session to be reported without repeating the
 missing-profile warning. Completed issues are omitted from automatic sweeps as above.
 A receipt is not proof of continued absence or a general launcher override.

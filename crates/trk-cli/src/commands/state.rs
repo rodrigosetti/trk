@@ -28,7 +28,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Wait {
             id,
-            check,
+            condition,
             on_pass,
             every,
             reason,
@@ -37,7 +37,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         } => {
             let actor = env.actor()?.to_string();
             let opts = WaitOpts {
-                check: check.as_deref().map(read_value).transpose()?,
+                check: condition.as_deref().map(read_value).transpose()?,
                 on_pass: match on_pass.as_str() {
                     "wake" => OnPass::Wake,
                     "close" => OnPass::Close,

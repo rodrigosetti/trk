@@ -23,7 +23,7 @@ const ID_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
 /// How much of a failed check's output is kept in the note.
 pub const CHECK_OUTPUT_TAIL: usize = 4096;
 
-/// Physical-time heartbeat cadence and expiry for `trk check --watch`.
+/// Physical-time heartbeat cadence and expiry for `trk queue --watch`.
 pub const CHECK_WATCH_HEARTBEAT_SECS: u64 = 5;
 pub const CHECK_WATCH_EXPIRY_SECS: i64 = 30;
 
@@ -94,7 +94,7 @@ pub struct ClaimOpts {
 
 #[derive(Debug, Clone, Default)]
 pub struct WaitOpts {
-    /// Shell command run by `trk check`. `None` waits on a human.
+    /// Shell condition run by `trk queue`. `None` waits on a human.
     pub check: Option<String>,
     pub interval: Option<jiff::SignedDuration>,
     /// Successful checks close by default, or resume the original session.
@@ -332,7 +332,7 @@ impl Ctx<'_> {
                 c.actor == self.actor_str() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
-                    "waiting released your claim; for a no-check wait with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} -m \"continuation instructions\"`; restored access and marked trk deliveries never restore ownership"
+                    "waiting released your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} -m \"continuation instructions\"`; restored access and marked trk deliveries never restore ownership"
                 ));
             }
             return Err(error);
@@ -805,18 +805,18 @@ impl Ctx<'_> {
         if check.is_none() && reason.is_none() {
             return Err(Error::new(
                 Code::InvalidField,
-                "waiting needs a check command, a reason, or both",
+                "waiting needs a condition command, a reason, or both",
             )
             .with_issue(&id)
             .with_hint(format!(
-                "trk wait {id} --check 'CMD' [--every 5m] [--reason TEXT]"
+                "trk wait {id} --condition 'CMD' [--every 5m] [--reason TEXT]"
             )));
         }
         if opts.on_pass == OnPass::Wake {
             if check.is_none() {
                 return Err(Error::new(
                     Code::InvalidField,
-                    "on_pass wake requires a check command",
+                    "on_pass wake requires a condition command",
                 )
                 .with_issue(&id));
             }
@@ -825,7 +825,7 @@ impl Ctx<'_> {
             {
                 return Err(Error::new(
                     Code::InvalidState,
-                    "this session already woke after a successful check; close it or wait with on_pass close",
+                    "this session already woke after a successful condition; close it or wait with on_pass close",
                 ).with_issue(&id));
             }
         }
@@ -834,7 +834,7 @@ impl Ctx<'_> {
         {
             return Err(Error::new(
                 Code::InvalidField,
-                "the check interval must be positive",
+                "the condition interval must be positive",
             ));
         }
         let interval = match (&check, opts.interval) {
@@ -860,7 +860,7 @@ impl Ctx<'_> {
         issue.waiting_check = check;
         issue.waiting_on_pass = opts.on_pass;
         issue.check_interval = interval;
-        // The first check is due at once: a merge should not wait an interval.
+        // The first condition is due at once: a merge should not wait an interval.
         issue.next_check_at = issue.waiting_check.as_ref().map(|_| self.ts());
         issue.last_check_at = None;
         issue.last_check_exit = None;
@@ -869,7 +869,7 @@ impl Ctx<'_> {
             Some(&id),
             "wait",
             json!({
-                "from": from, "reason": issue.waiting_reason, "check": issue.waiting_check,
+                "from": from, "reason": issue.waiting_reason, "condition": issue.waiting_check,
                 "interval": interval, "cwd": issue.wait_cwd, "forced": forced,
                 "on_pass": issue.waiting_on_pass,
             }),
@@ -991,7 +991,7 @@ impl Ctx<'_> {
         }
         if issue.waiting_check.is_some() {
             return Err(refused(
-                "waiting checks require human-authorized CLI resume",
+                "waits with a condition require human-authorized CLI resume",
             ));
         }
         let previous = self
@@ -1027,7 +1027,7 @@ impl Ctx<'_> {
         if self.actor().is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
-                .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; only an eligible no-check waiting session may instead report a human chat reply through the MCP resume tool"));
+                .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool"));
         }
         Ok(())
     }
@@ -1102,7 +1102,7 @@ impl Ctx<'_> {
         let mut payload = json!({
             "claim": claim, "claimant": previous.actor, "lease_until": lease_until,
             "worktree": previous.worktree, "host": previous.host, "agent": previous.agent,
-            "terminal": previous.terminal, "from": "waiting", "by_check": by_check,
+            "terminal": previous.terminal, "from": "waiting", "by_condition": by_check,
             "resumed_from": previous.id,
         });
         if let Some(launcher) = &previous.launcher {
@@ -1152,13 +1152,16 @@ impl Ctx<'_> {
 
     pub(crate) fn pass_pending_note(pending: &Value, why: &str) -> String {
         let mut body = format!(
-            "The waiting check passed, but {why}; the issue is open again. Follow-up work is still pending.\n",
+            "The waiting condition passed, but {why}; the issue is open again. Follow-up work is still pending.\n",
         );
         if let Some(reason) = pending["reason"].as_str() {
             body.push_str(&format!("\nPending wait reason: {reason}\n"));
         }
-        if let Some(check) = pending["check"].as_str() {
-            body.push_str(&format!("\nPassed check:\n\n```sh\n{check}\n```\n"));
+        if let Some(check) = pending["condition"]
+            .as_str()
+            .or_else(|| pending["check"].as_str())
+        {
+            body.push_str(&format!("\nPassed condition:\n\n```sh\n{check}\n```\n"));
         }
         body
     }
@@ -1167,7 +1170,7 @@ impl Ctx<'_> {
     // The waiting queue
     // ------------------------------------------------------------------
 
-    /// Waiting issues with a check, in the order `trk check` runs them:
+    /// Waiting issues with a condition, in the order `trk queue` runs them:
     /// priority, then due time. `all` ignores the due time.
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
@@ -1309,15 +1312,15 @@ impl Ctx<'_> {
         if self.actor().is_agent() {
             return Err(Error::new(
                 Code::NotPermitted,
-                "only a human may unlock the check queue",
+                "only a human may unlock the waiting queue",
             )
-            .with_hint("ask the human to inspect the holder and run `trk check --unlock`"));
+            .with_hint("ask the human to inspect the holder and run `trk queue --unlock`"));
         }
         let holder = self.check_lock()?;
         if holder.as_ref() != expected {
             return Err(Error::new(
                 Code::InvalidState,
-                "check queue holder changed; inspect it and retry",
+                "waiting queue holder changed; inspect it and retry",
             ));
         }
         let Some((pid, host, started, pgid)) = holder else {
@@ -1327,8 +1330,8 @@ impl Ctx<'_> {
             None,
             "note",
             json!({
-                "body": format!("Human unlocked the check queue (pid {pid}, host {host:?}, since {started}, pgid {pgid:?})."),
-                "check_unlock": {"pid": pid, "host": host, "started_at": started, "pgid": pgid},
+                "body": format!("Human unlocked the waiting queue (pid {pid}, host {host:?}, since {started}, pgid {pgid:?})."),
+                "queue_unlock": {"pid": pid, "host": host, "started_at": started, "pgid": pgid},
             }),
         )?;
         self.check_lock_release(pid)?;
@@ -1443,7 +1446,7 @@ impl Ctx<'_> {
                     }),
                     None => None,
                 };
-                let pending = json!({"reason": reason, "check": check});
+                let pending = json!({"reason": reason, "condition": check});
                 issue.state = if previous.is_some() {
                     State::Claimed
                 } else {
@@ -1456,14 +1459,14 @@ impl Ctx<'_> {
                     "check",
                     json!({
                         "result": if previous.is_some() { "pass_woken" } else { "pass_reopened" },
-                        "exit": 0, "check": check, "reason": reason, "on_pass": "wake",
+                        "exit": 0, "condition": check, "reason": reason, "on_pass": "wake",
                     }),
                 )?;
                 if let Some(previous) = previous {
                     let claim = self.restore_waiting_claim(id, &previous, true, Some(&pending))?;
                     self.note(
                         id,
-                        "The waiting check passed; the original session has been resumed for follow-up work.",
+                        "The waiting condition passed; the original session has been resumed for follow-up work.",
                         None,
                     )?;
                     return Ok(CheckResult::PassWoken { claim });
@@ -1479,7 +1482,7 @@ impl Ctx<'_> {
                 self.event(
                     Some(id),
                     "reopen",
-                    json!({"from": "waiting", "by_check": true, "passed": true}),
+                    json!({"from": "waiting", "by_condition": true, "passed": true}),
                 )?;
                 return Ok(CheckResult::PassReopened);
             }
@@ -1491,12 +1494,12 @@ impl Ctx<'_> {
             self.event(
                 Some(id),
                 "check",
-                json!({"result": "passed", "exit": 0, "check": check, "reason": reason}),
+                json!({"result": "passed", "exit": 0, "condition": check, "reason": reason}),
             )?;
             self.event(
                 Some(id),
                 "close",
-                json!({"from": "waiting", "reason": "done", "by_check": true}),
+                json!({"from": "waiting", "reason": "done", "by_condition": true}),
             )?;
             return Ok(CheckResult::Passed);
         }
@@ -1524,7 +1527,7 @@ impl Ctx<'_> {
         } else {
             "the issue is open again"
         };
-        let mut body = format!("The waiting check {what}; {outcome}.\n");
+        let mut body = format!("The waiting condition {what}; {outcome}.\n");
         if capped {
             body.push_str(&format!(
                 "\nSession wake cap of {} reached; no further wake was sent.\n",
@@ -1537,7 +1540,7 @@ impl Ctx<'_> {
         if let Some(cwd) = &issue.wait_cwd {
             body.push_str(&format!("\nDirectory: `{cwd}`\n"));
         }
-        body.push_str(&format!("\nCheck:\n\n```sh\n{check}\n```\n"));
+        body.push_str(&format!("\nCondition:\n\n```sh\n{check}\n```\n"));
         if out.is_empty() {
             body.push_str("\nIt printed nothing.\n");
         } else {
@@ -1559,7 +1562,7 @@ impl Ctx<'_> {
             "check",
             json!({
                 "result": "failed", "exit": run.exit, "timed_out": run.timed_out,
-                "check": check, "reason": reason,
+                "condition": check, "reason": reason,
             }),
         )?;
         if let Some(previous) = resume {
@@ -1569,7 +1572,7 @@ impl Ctx<'_> {
         self.event(
             Some(id),
             "reopen",
-            json!({"from": "waiting", "by_check": true}),
+            json!({"from": "waiting", "by_condition": true}),
         )?;
         Ok(CheckResult::Failed)
     }
@@ -1585,9 +1588,9 @@ impl Ctx<'_> {
             id,
             claim_id,
             Some(note.as_deref().unwrap_or(
-                "The failed waiting check could not be delivered to the resumed session; the issue is open again.",
+                "The failed waiting condition could not be delivered to the resumed session; the issue is open again.",
             )),
-            json!({"check_wake_failed": true, "passed": pending.is_some()}),
+            json!({"condition_wake_failed": true, "passed": pending.is_some()}),
         )
     }
 
@@ -1845,4 +1848,20 @@ fn check_link_label(label: Option<&str>) -> Result<Option<String>> {
         ));
     }
     Ok(Some(label.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_pass_notes_accept_legacy_and_canonical_condition_metadata() {
+        for key in ["condition", "check"] {
+            let pending = json!({"reason": "review pending", (key): "exit 0"});
+            let note = Ctx::pass_pending_note(&pending, "the session ended");
+            assert!(note.contains("waiting condition passed"));
+            assert!(note.contains("review pending"));
+            assert!(note.contains("```sh\nexit 0\n```"));
+        }
+    }
 }

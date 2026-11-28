@@ -7,9 +7,9 @@ otherwise JSON. JSON and JSONL do not contain ANSI styling. Pretty output is a
 view of the same command result, not a separate query.
 
 This chapter covers ordinary CLI command results. The [MCP server](mcp.md) owns
-its stdio transport and does not use this envelope. `trk check --watch` prints
-human-readable progress lines as checks finish, even with a JSON format selected;
-use a single `trk check --json` pass for machine-readable results, or
+its stdio transport and does not use this envelope. `trk queue run --watch` prints
+human-readable progress lines as conditions finish, even with a JSON format selected;
+use a single `trk queue run --json` pass for machine-readable results, or
 `trk dashboard --json` for bounded, persisted execution history.
 
 ## Envelope and version
@@ -19,7 +19,7 @@ A successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 5,
+  "schema_version": 6,
   "data": [
     {"id": "orch-4kq", "state": "open", "type": "code-change"}
   ]
@@ -46,9 +46,10 @@ The type of `data` depends on the command:
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic changes with null `issue_id`. |
 | `epic new`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic ls [--all]` | Array of epic objects; active by default. |
-| `check` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
+| `queue` / `queue list` | Object with waiting `issues` and `queue_runner` status. |
+| `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
-| `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `check_runs`; see below. |
+| `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 
 `--fields` changes object keys as well as pretty table columns. Saved views can
 also supply fields. For example, `--fields id,claimed-by,ready` emits exactly
@@ -56,7 +57,7 @@ those keys, using `null` where the selected value is unavailable. Field aliases
 include `status` → `state`, `reason` → `close_reason`, `created`/`updated`/`closed`
 → their `_at` timestamps, `claimed-by` → `claim.actor`, `lease` →
 `claim.lease_until`, `ready`/`due`/`blocked-by` → the corresponding `derived`
-fields, and `check`/`next-check` → the corresponding waiting fields. See
+fields, and `condition`/`next-run` → the corresponding waiting fields. See
 [queries](queries.md) for filtering and [configuration](configuration.md) for views.
 
 ## JSONL
@@ -92,7 +93,7 @@ The normal issue representation contains:
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
-| `waiting` | Null unless waiting. Otherwise an object with `reason`, `check`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_check_at`, `last_check_at`, `last_check_exit` and `cwd`; individual nullable values can be null. A human wait has no check; `"wake"` requires a check. |
+| `waiting` | Null unless waiting. Otherwise an object with `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit` and `cwd`; individual nullable values can be null. A human wait has no condition; `"wake"` requires a condition. |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's released claim is not an active claim. |
 | `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, priority, epic}`; `epic` is the other issue's epic name or null. List/ready and ordinary show include dependencies. |
 | `derived` | Computed read-time state: `ready`, `blocked_by` (unclosed blocker IDs), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`, including closed blockers in the total. |
@@ -112,15 +113,15 @@ Additional fields depend on context:
 Timestamps are RFC 3339 UTC with second precision, such as
 `2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
 Derived fields are not stored. See [sessions](sessions.md) for claim metadata and
-[waiting and checks](waiting-and-checks.md) for waiting state.
+[waiting and queue](waiting-and-queue.md) for waiting state.
 
 `dashboard --json` includes `epic` (name or null) on each issue and on every
 `blocked_by` / `blocks` edge, where it refers to the other issue. The snapshot
 remains ordered by group, priority, then age; core does not bucket by epic.
 
-## Check results
+## Queue run results
 
-A normal single `trk check --json` pass returns data shaped like:
+A normal single `trk queue run --json` pass returns data shaped like:
 
 ```json
 {
@@ -134,7 +135,7 @@ A normal single `trk check --json` pass returns data shaped like:
       "timed_out": false,
       "duration_ms": 12,
       "state": "waiting",
-      "next_check_at": "2026-11-21T18:07:11Z"
+      "next_run_at": "2026-11-21T18:07:11Z"
     }
   ]
 }
@@ -142,32 +143,32 @@ A normal single `trk check --json` pass returns data shaped like:
 
 | `result` | Outcome |
 | --- | --- |
-| `passed` | The check exited 0 without timing out; the issue closed as done. |
-| `pass_woken` | The check passed with `on_pass: "wake"`; the same live session's claim and lease were restored and the continuation message delivered. The issue remains claimed for pending work, not closed. |
-| `pass_reopened` | The check passed with `on_pass: "wake"`, but restoration or delivery was unavailable; the issue reopened with the passed result and pending wait reason recorded in a note. |
-| `retry` | The check exited 75 without timing out; the issue stays waiting and another check is scheduled. |
-| `failed` | The check failed, timed out or could not run, and the issue reopened rather than waking its previous session. |
-| `woken` | A failed check restored the waiting session's claim and delivered the wake message. |
+| `passed` | The condition exited 0 without timing out; the issue closed as done. |
+| `pass_woken` | The condition passed with `on_pass: "wake"`; the same live session's claim and lease were restored and the continuation message delivered. The issue remains claimed for pending work, not closed. |
+| `pass_reopened` | The condition passed with `on_pass: "wake"`, but restoration or delivery was unavailable; the issue reopened with the passed result and pending wait reason recorded in a note. |
+| `retry` | The condition exited 75 without timing out; the issue stays waiting and another condition is scheduled. |
+| `failed` | The condition failed, timed out or could not run, and the issue reopened rather than waking its previous session. |
+| `woken` | A failed condition restored the waiting session's claim and delivered the wake message. |
 | `skipped` | Concurrent changes made the result inapplicable, so trk did not apply it; this can also occur during wake recovery. |
 
 Each normal result includes `issue`, `title`, `result`, `exit`, `timed_out`,
-`duration_ms`, `state` and `next_check_at`. `exit` can be null if the command was
+`duration_ms`, `state` and `next_run_at`. `exit` can be null if the command was
 killed or could not start. `failed` and `woken` also include `output` (combined
-stdout and stderr with trailing whitespace trimmed). `state` and `next_check_at`
+stdout and stderr with trailing whitespace trimmed). `state` and `next_run_at`
 are the issue's values read after processing, not a promise that another actor
 will not subsequently change them.
 
 `--dry-run` instead returns result entries with `result: "would_run"`, `issue`,
-`title`, `check`, `reason`, `cwd` and `problem`; it does not run commands.
+`title`, `condition`, `reason`, `cwd` and `problem`; it does not run commands.
 A busy queue is a successful result with `busy: true`, `holder` and `results`, not
 a `busy` error. Optional `gc` describes the advisory cleanup sweep and its errors.
-A failed check is also a **result**, not a command error: a completed pass exits
+A failed condition is also a **result**, not a command error: a completed pass exits
 0 even if it reports `failed`, `woken`, or cleanup errors. Errors such as an
-invalid explicit issue/check request still use the error protocol below.
+invalid explicit issue/condition request still use the error protocol below.
 
 ### Recorded executions
 
-`trk dashboard --json` includes `check_runs`, a persisted journal separate from
+`trk dashboard --json` includes `condition_runs`, a persisted journal separate from
 append-only issue activity. It contains the latest 100 completed executions across
 the project, ordered by descending `seq`, including retries and skipped/stale runs.
 Every entry has `seq`, `issue_id`, `result`, `at` (completion timestamp, RFC 3339 UTC),
@@ -178,9 +179,9 @@ Truncation is explicit; empty output is `""`. Dry runs and busy queue responses
 do not create records. Runs from before this journal was installed are not backfilled.
 
 Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
-Successful continuation wakes map to `woken` with exit 0; successful checks that
+Successful continuation wakes map to `woken` with exit 0; successful conditions that
 reopen for unavailable continuation map to `passed`. Failed wakes use `woken` with
-a nonzero/null exit or `timed_out: true`. One-pass `check` results retain their
+a nonzero/null exit or `timed_out: true`. One-pass `queue run` results retain their
 more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
 final delivery/recovery outcome, not just the initial lifecycle transition.
 
@@ -192,7 +193,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 5,
+  "schema_version": 6,
   "error": {
     "code": "blocked",
     "message": "orch-9xa is blocked by orch-4kq",
@@ -226,5 +227,14 @@ separate. The MCP server has its own [tool error behavior](mcp.md#tool-results-a
 
 Implementation: [renderer](https://github.com/rodrigosetti/trk/blob/main/crates/trk-cli/src/render.rs),
 [read models](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/view.rs),
-[check runner](https://github.com/rodrigosetti/trk/blob/main/crates/trk-cli/src/check.rs),
+[queue runner](https://github.com/rodrigosetti/trk/blob/main/crates/trk-cli/src/check.rs),
 and [error codes](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/error.rs).
+
+## Schema 6 migration
+
+Schema 6 renames `waiting.check` to `waiting.condition`, `next_check_at` to
+`next_run_at`, `last_check_at` to `last_run_at`, and `last_check_exit` to
+`last_exit`. `whoami.check_running` becomes `queue_running`; dashboard
+`check_runner` and `check_runs` become `queue_runner` and `condition_runs`.
+Sort/query projection uses `condition` and `next-run`, not `check` and
+`next-check`. Queue execution result names are unchanged.

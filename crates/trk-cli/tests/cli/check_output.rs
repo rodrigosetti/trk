@@ -21,7 +21,7 @@ fn check_large_output_keeps_a_bounded_tail_in_json_and_notes() {
                  printf '\\nstdout-tail-λ\\n'; printf 'stderr-tail\\n' >&2; exit 3"
             ),
         );
-        let r = e.ok(&["check", &id, "--no-gc"]);
+        let r = e.ok(&["queue", "run", &id, "--no-gc"]);
         assert_eq!(r["results"][0]["result"], "failed");
         assert_eq!(r["results"][0]["exit"], 3);
         let output = r["results"][0]["output"].as_str().unwrap();
@@ -37,7 +37,7 @@ fn check_large_output_keeps_a_bounded_tail_in_json_and_notes() {
             .unwrap();
         assert!(note.contains(output), "JSON and note output differ: {note}");
         let snapshot = e.ok(&["dashboard"]);
-        let run = &snapshot["check_runs"][0];
+        let run = &snapshot["condition_runs"][0];
         assert_eq!(run["issue_id"], id);
         assert_eq!(run["result"], "failed");
         assert_eq!(run["output"].as_str().unwrap().trim_end(), output);
@@ -58,7 +58,7 @@ fn check_continuous_output_does_not_starve_timeout() {
     let json = tempfile::NamedTempFile::new().unwrap();
     let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
     command
-        .args(["--json", "check", &id, "--no-gc"])
+        .args(["--json", "queue", "run", &id, "--no-gc"])
         .stdout(json.reopen().unwrap())
         .stderr(Stdio::null());
     let mut runner = CheckRunner::spawn_command(&e, command);
@@ -100,11 +100,11 @@ fn check_removes_only_dead_owner_logs_on_real_passes() {
         std::fs::write(path, "keep unless stale").unwrap();
     }
     std::fs::create_dir(&directory).unwrap();
-    e.ok(&["check", "--dry-run", "--no-gc"]);
+    e.ok(&["queue", "run", "--dry-run", "--no-gc"]);
     assert!(stale.exists(), "dry run removed a file");
     // Even an empty queue cleans up logs, on every pass.
     for _ in 0..2 {
-        e.ok(&["check", "--no-gc"]);
+        e.ok(&["queue", "run", "--no-gc"]);
         assert!(!stale.exists());
         for path in [&live, &unrelated, &unknown] {
             assert_eq!(std::fs::read_to_string(path).unwrap(), "keep unless stale");
@@ -148,17 +148,21 @@ fn dashboard_records_external_watch_runs_across_restarts() {
     for count in [2, 3] {
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         command
-            .args(["check", "--all", "--watch", "1h", "--no-gc"])
+            .args(["queue", "run", "--all", "--watch", "1h", "--no-gc"])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let mut watcher = CheckRunner::spawn_command(&e, command);
         check_wait_until("external watcher runs in the dashboard snapshot", || {
-            e.ok(&["dashboard"])["check_runs"].as_array().unwrap().len() == count
+            e.ok(&["dashboard"])["condition_runs"]
+                .as_array()
+                .unwrap()
+                .len()
+                == count
         });
         watcher.signal("-TERM");
         watcher.wait();
         let snapshot = e.ok(&["dashboard"]);
-        let runs = snapshot["check_runs"].as_array().unwrap();
+        let runs = snapshot["condition_runs"].as_array().unwrap();
         assert_eq!(runs.len(), count);
         let pending = runs.iter().find(|r| r["issue_id"] == retry).unwrap();
         assert_eq!(pending["result"], "retry");

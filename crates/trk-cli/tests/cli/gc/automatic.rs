@@ -7,14 +7,14 @@ fn check_gc_missing_keys_default_to_enabled_with_one_hour_grace() {
     let (id, path) = fixture.closed("done", "term-target");
     let notes = fixture.notes(&id);
 
-    let before = check_gc_at(&fixture, "2026-11-20T10:59:59Z", &["check"]);
+    let before = check_gc_at(&fixture, "2026-11-20T10:59:59Z", &["queue", "run"]);
     assert!(before.get("gc").is_none(), "{before:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
     assert!(fixture.closed_spaces().is_empty());
     assert_eq!(fixture.notes(&id), notes);
 
-    let after = check_gc_at(&fixture, "2026-11-20T11:00:00Z", &["check"]);
+    let after = check_gc_at(&fixture, "2026-11-20T11:00:00Z", &["queue", "run"]);
     assert_eq!(after["gc"]["dry_run"], false);
     for resource in ["session", "worktree", "branch"] {
         gc_status(gc_issue(&after["gc"], &id), resource, "removed");
@@ -33,9 +33,9 @@ fn check_gc_zero_grace_collects_issues_closed_in_the_same_pass() {
     fixture.claim(&id, Some(&path), "term-target", &fixture.host);
     fixture
         .e
-        .ok(&["wait", &id, "--check", "exit 0", "--reason", "testing"]);
+        .ok(&["wait", &id, "--condition", "exit 0", "--reason", "testing"]);
 
-    let data = check_gc_at(&fixture, "2026-11-20T10:00:00Z", &["check"]);
+    let data = check_gc_at(&fixture, "2026-11-20T10:00:00Z", &["queue", "run"]);
     assert_eq!(data["results"][0]["issue"], id);
     assert_eq!(data["results"][0]["result"], "passed");
     gc_status(gc_issue(&data["gc"], &id), "worktree", "removed");
@@ -52,9 +52,9 @@ fn check_gc_can_be_disabled_without_disabling_manual_gc() {
         let (id, path) = fixture.closed("done", "term-target");
         let notes = fixture.notes(&id);
         let args: &[&str] = if settings == "gc = false" {
-            &["check"]
+            &["queue", "run"]
         } else {
-            &["check", "--no-gc"]
+            &["queue", "run", "--no-gc"]
         };
         let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", args);
         assert!(data.get("gc").is_none(), "{data:#}");
@@ -78,7 +78,11 @@ fn check_gc_explicit_id_does_not_sweep_other_closed_issues() {
     let (id, path) = fixture.closed("done", "term-target");
     let waiting = fixture.e.waiting("Selected check", "exit 0");
     let notes = fixture.notes(&id);
-    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check", &waiting]);
+    let data = check_gc_at(
+        &fixture,
+        "2026-11-20T12:00:00Z",
+        &["queue", "run", &waiting],
+    );
     assert_eq!(data["results"][0]["result"], "passed");
     assert!(data.get("gc").is_none(), "{data:#}");
     assert!(path.exists());
@@ -92,7 +96,7 @@ fn check_gc_ignores_abandoned_issues() {
     let fixture = GcEnv::new();
     let (id, path) = fixture.closed("abandoned", "term-target");
     let notes = fixture.notes(&id);
-    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     assert!(data.get("gc").is_none(), "{data:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
@@ -110,7 +114,11 @@ fn check_gc_dry_run_previews_without_changing_resources_notes_or_database() {
     let database = fixture.e.trk_dir().join("trk.db");
     let bytes = std::fs::read(&database).unwrap();
 
-    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check", "--dry-run"]);
+    let data = check_gc_at(
+        &fixture,
+        "2026-11-20T12:00:00Z",
+        &["queue", "run", "--dry-run"],
+    );
     assert_eq!(data["gc"]["dry_run"], true);
     let issue = gc_issue(&data["gc"], &id);
     for resource in ["session", "worktree", "branch"] {
@@ -147,7 +155,7 @@ fi
     .unwrap();
     let waiting = fixture.e.waiting("Still closes", "exit 0");
 
-    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     assert_eq!(data["results"][0]["issue"], waiting);
     assert_eq!(data["results"][0]["result"], "passed");
     assert_eq!(fixture.e.ok(&["show", &waiting])["state"], "closed");
@@ -218,7 +226,7 @@ fn check_gc_watch_sweeps_each_pass_and_keeps_skipped_resources_quiet() {
     let watch_command = || {
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         command
-            .args(["check", "--all", "--watch", "1s"])
+            .args(["queue", "run", "--all", "--watch", "1s"])
             .env("PATH", &path)
             .env("TRK_TEST_UI", fixture.e.dir.path())
             .env_remove("HC_TERMINAL_ID")
@@ -299,7 +307,7 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
     check_gc_config(&fixture, "gc_grace = \"0\"");
     let (id, path) = fixture.closed("done", "term-target");
     fixture.log_git_calls();
-    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     for resource in ["session", "worktree", "branch"] {
         gc_status(gc_issue(&first["gc"], &id), resource, "removed");
     }
@@ -308,7 +316,11 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
     assert!(fixture.calls("git").contains(&id));
     let notes = fixture.notes(&id);
     fixture.clear_calls();
-    let without_gc = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["check", "--no-gc"]);
+    let without_gc = check_gc_at(
+        &fixture,
+        "2026-11-20T12:00:01Z",
+        &["queue", "run", "--no-gc"],
+    );
     assert!(without_gc.get("gc").is_none(), "{without_gc:#}");
     // Environment discovery lists worktrees even without GC. A collected
     // sweep must add no probes beyond that same command's discovery calls.
@@ -316,7 +328,7 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
     assert_eq!(fixture.calls("herdr"), "");
     fixture.clear_calls();
 
-    let second = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["check"]);
+    let second = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["queue", "run"]);
     assert!(second.get("gc").is_none(), "{second:#}");
     assert_eq!(fixture.calls("herdr"), "");
     let git_calls = fixture.calls("git");
@@ -327,7 +339,7 @@ fn check_gc_collected_targets_skip_resource_probes_until_reopened_and_closed() {
     fixture.e.ok(&["reopen", &id]);
     fixture.close_at(&id, "done", "2026-11-20T12:00:02Z");
     fixture.clear_calls();
-    let reopened = check_gc_at(&fixture, "2026-11-20T12:00:03Z", &["check"]);
+    let reopened = check_gc_at(&fixture, "2026-11-20T12:00:03Z", &["queue", "run"]);
     for resource in ["session", "worktree", "branch"] {
         gc_status(gc_issue(&reopened["gc"], &id), resource, "absent");
     }
@@ -346,7 +358,7 @@ fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
     fixture.claim(&id, Some(&path), "term-target", &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
 
-    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["check"]);
+    let first = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     let issue = gc_issue(&first["gc"], &id);
     for resource in ["session", "worktree", "branch"] {
         gc_status(issue, resource, "removed");
@@ -358,7 +370,7 @@ fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
     assert!(!fixture.branch_exists(&id));
     assert_eq!(fixture.closed_spaces(), ["target"]);
 
-    let second = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["check"]);
+    let second = check_gc_at(&fixture, "2026-11-20T12:00:01Z", &["queue", "run"]);
     gc_status(gc_issue(&second["gc"], &id), "session", "skipped");
     fixture
         .store_at("2026-11-20T12:00:02Z")
@@ -368,9 +380,9 @@ fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
             (fixture.host.as_str(), id.as_str()),
         )
         .unwrap();
-    let third = check_gc_at(&fixture, "2026-11-20T12:00:03Z", &["check"]);
+    let third = check_gc_at(&fixture, "2026-11-20T12:00:03Z", &["queue", "run"]);
     gc_status(gc_issue(&third["gc"], &id), "session", "removed");
     assert_eq!(fixture.closed_spaces(), ["target", "history"]);
-    let fourth = check_gc_at(&fixture, "2026-11-20T12:00:04Z", &["check"]);
+    let fourth = check_gc_at(&fixture, "2026-11-20T12:00:04Z", &["queue", "run"]);
     assert!(fourth.get("gc").is_none(), "{fourth:#}");
 }

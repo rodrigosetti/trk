@@ -23,31 +23,31 @@ default_type = "{{DEFAULT_TYPE}}"
 agent_lease = "30m"
 
 [wait]
-# Let a no-check waiting session report a human reply from its own chat.
+# Let a conditionless waiting session report a human reply from its own chat.
 # This is agent-reported continuation, not human-authorized CLI resume.
 chat_resume = true
 
-[check]
-# How often `trk check` runs a waiting issue's check when the issue does not say.
+[queue]
+# How often `trk queue run` runs a waiting issue's condition when the issue does not say.
 interval = "5m"
-# How long one check may run before it counts as a failure.
+# How long one condition may run before it counts as a failure.
 timeout  = "10m"
-# Verify the merged tree before local landing; empty skips verification.
-# Runs in the issue worktree: include dependency setup here if needed.
-# Holds the check queue and must fit timeout; use a fast subset or raise timeout.
-verify = ""
-# Maximum failed-check wakes per session. 0 disables waking and always reopens.
+# Maximum failed-condition wakes per session. 0 disables waking and always reopens.
 max_wakes = 5
-# Sweep closed, done issues after each full `trk check` pass.
+# Sweep closed, done issues after each full `trk queue run` pass.
 gc = true
 # Minimum time closed before cleanup. "0" removes immediately; --no-gc skips it.
 gc_grace = "1h"
 
 [run]
+# Verify the merged tree before local landing; empty skips verification.
+# Runs in the issue worktree: include dependency setup here if needed.
+# Holds the waiting queue and must fit timeout; use a fast subset or raise timeout.
+verify = ""
 # Where `trk run` creates git worktrees: absolute, ~/…, or relative to the
 # project root.
 worktrees = ".trk/worktrees"
-# Branch new issue branches start from and checks land on.
+# Branch new issue branches start from and conditions land on.
 # Detected at install: origin/HEAD, then the primary checkout's branch, then main.
 base = {{BASE}}
 # Implementer landing recipe: prompts/_landing.<landing>.md.j2.
@@ -69,7 +69,7 @@ links = []
 use = ["herdr", "hc", "tmux"]
 # Seconds to wait before sending the briefing to harnesses that take it by `send`.
 send_delay = 5
-# Total attempts for all sends (briefing, trk send, resume, check wakes/notifications).
+# Total attempts for all sends (briefing, trk send, resume, condition wakes/notifications).
 # 0 means a single attempt.
 send_retries = 10
 # Seconds between failed send attempts; separate from the initial send_delay.
@@ -206,5 +206,5 @@ sort  = "priority,-updated"
 
 [views.waiting]
 query  = "state=waiting"
-fields = ["id", "priority", "waiting", "next-check", "title"]
-sort   = "next-check"
+fields = ["id", "priority", "waiting", "next-run", "title"]
+sort   = "next-run"

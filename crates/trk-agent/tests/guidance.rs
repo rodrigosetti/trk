@@ -26,7 +26,7 @@ fn guidance_keeps_type_context_and_layered_includes_with_agent_overrides() {
         "types/bug.toml",
         r#"description = 'Fix a bug'
 agent = 'mapped'
-guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ agent.name }} / {{ base }} / {{ verify }} / {{ actor }} / {{ harness }} / {{ worktree }} / {{ config.check.interval }} / {{ tools[0].name }}: {% include 'prompts/reproduce.j2' %}'''
+guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ agent.name }} / {{ base }} / {{ verify }} / {{ actor }} / {{ harness }} / {{ worktree }} / {{ config.queue.interval }} / {{ tools[0].name }}: {% include 'prompts/reproduce.j2' %}'''
 "#,
     );
     for name in ["mapped", "override"] {

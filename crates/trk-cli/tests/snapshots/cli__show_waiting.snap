@@ -14,12 +14,12 @@ expression: snap
   "close_reason": null,
   "waiting": {
     "reason": "merge into main",
-    "check": "true",
+    "condition": "true",
     "on_pass": "close",
     "interval": 120,
-    "next_check_at": "<ts>",
-    "last_check_at": null,
-    "last_check_exit": null,
+    "next_run_at": "<ts>",
+    "last_run_at": null,
+    "last_exit": null,
     "cwd": "<path>"
   },
   "claim": null,
@@ -148,7 +148,7 @@ expression: snap
       "payload": {
         "from": "claimed",
         "reason": "merge into main",
-        "check": "true",
+        "condition": "true",
         "interval": 120,
         "cwd": "<path>",
         "forced": false,

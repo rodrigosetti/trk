@@ -117,7 +117,12 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
         }
         Action::Wait => {
             let reason = str_arg(&a, "reason")?.to_string();
-            let check = opt_arg(&a, "check").map(String::from);
+            if a.contains_key("check") {
+                return Err(bad_args(
+                    "wait argument 'check' is no longer supported; use 'condition'",
+                ));
+            }
+            let check = opt_arg(&a, "condition").map(String::from);
             let interval = opt_arg(&a, "interval").map(parse_duration).transpose()?;
             let on_pass = match a.get("on_pass") {
                 None => OnPass::Close,
@@ -141,9 +146,9 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
             return Ok(json!({
                 "waiting": id, "reason": reason, "on_pass": on_pass,
                 "message": if has_check && on_pass == OnPass::Wake {
-                    "The issue is waiting and your claim released. A successful check restores this same live session's claim and tools for a final work cycle, without consuming the failure wake budget. Dependents remain blocked. After waking, close the issue or wait with on_pass: close; a second pass wake is refused. If waking is unavailable or your restored lease expires, the issue opens with the passed check and pending reason recorded.".to_owned()
+                    "The issue is waiting and your claim released. A successful condition restores this same live session's claim and tools for a final work cycle, without consuming the failure wake budget. Dependents remain blocked. After waking, close the issue or wait with on_pass: close; a second pass wake is refused. If waking is unavailable or your restored lease expires, the issue opens with the passed condition and pending reason recorded.".to_owned()
                 } else if has_check {
-                    "The issue is waiting and your claim released. trk runs the check on its schedule; a pass closes the issue. This work cycle is done.".to_owned()
+                    "The issue is waiting and your claim released. trk runs the condition on its schedule; a pass closes the issue. This work cycle is done.".to_owned()
                 } else if store.opts.chat_resume {
                         format!(
                             "The issue is waiting for a human and your claim released. This work cycle is done. \

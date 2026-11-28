@@ -141,7 +141,7 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
             .cmd()
             .current_dir(&wt)
             .env("TRK_ACTOR", spec["actor"].as_str().unwrap())
-            .args(["--json", "wait", &id, "--check", &check])
+            .args(["--json", "wait", &id, "--condition", &check])
             .output()
             .unwrap();
         assert!(
@@ -149,7 +149,7 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
             "{}",
             String::from_utf8_lossy(&out.stdout)
         );
-        let result = e.ok(&["check", &id]);
+        let result = e.ok(&["queue", "run", &id]);
         assert_eq!(result["results"][0]["result"], "passed", "{result:#}");
         assert_eq!(git(&repo, &["rev-parse", "HEAD"]), issue_commit);
         assert_eq!(e.ok(&["show", &id])["state"], "closed");
@@ -176,7 +176,7 @@ fn legacy_config_uses_primary_branch_from_linked_worktree() {
     );
     let id = e.create(&["Check the runtime primary branch fallback"]);
     e.ok(&["claim", &id, "--worktree", linked.to_str().unwrap()]);
-    e.ok(&["wait", &id, "--check", "[ \"$TRK_BASE\" = develop ]"]);
-    let result = e.ok(&["check", &id]);
+    e.ok(&["wait", &id, "--condition", "[ \"$TRK_BASE\" = develop ]"]);
+    let result = e.ok(&["queue", "run", &id]);
     assert_eq!(result["results"][0]["result"], "passed", "{result:#}");
 }

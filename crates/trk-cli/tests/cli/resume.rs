@@ -15,7 +15,7 @@ pub(super) fn success(command: Command, args: &[&str]) -> Value {
     let (code, value) = response(command, args);
     assert_eq!(code, 0, "{args:?}: {value:#}");
     assert_eq!(value["ok"], true, "{args:?}: {value:#}");
-    assert_eq!(value["schema_version"], 5);
+    assert_eq!(value["schema_version"], 6);
     value["data"].clone()
 }
 
@@ -67,7 +67,7 @@ fn original_claim(ui: &WaitingUi, id: &str, terminal: Option<&str>) -> trk_core:
 fn leave_waiting(ui: &WaitingUi, id: &str, check: Option<&str>) {
     let mut args = vec!["wait", id, "--force", "--reason", "human decision"];
     if let Some(check) = check {
-        args.extend(["--check", check]);
+        args.extend(["--condition", check]);
     }
     ui.e.ok(&args);
 }
@@ -384,7 +384,7 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
     });
     success(ui.cmd(), &["resume", &id, "-m", "The check is now gone"]);
     assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
-    assert_eq!(ui.e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
     let messages = ui.text("messages");
     assert!(messages.starts_with("exact-origin\n"), "{messages}");
     assert!(
@@ -432,7 +432,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
             "{issue:#}"
         );
         assert!(ui.e.ok(&["runs"]).as_array().unwrap().is_empty());
-        assert_eq!(ui.e.ok(&["whoami"])["check_running"], Value::Null);
+        assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
         assert_eq!(ui.text("messages"), "");
     }
 }

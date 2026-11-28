@@ -72,7 +72,7 @@ The installer also supplies the built-in `.gitignore`.
 Preset `landing.txt` metadata selects `merge` for `local` or `pr` for `github` and
 is not installed. A preset's files replace common files at matching paths.
 
-`local` has no review or approval gate: `[check] verify` is its sole verification
+`local` has no review or approval gate: `[run] verify` is its sole verification
 gate, and an empty value skips verification, not the merge. Set it explicitly for
 your project. `github` requires GitHub CLI (`gh`) installed and authenticated;
 installation warns when `gh` is missing. Authenticate with `gh auth login` before use.
@@ -127,7 +127,7 @@ To adopt the new built-in types and landing workflow:
 2. After `types/change.toml` exists, manually set `[issues] default_type = "change"`
    in `.trk/config.toml`. Existing `default_type` is kept until you change it.
 3. Manually choose `[run] landing = "merge"` for local or `"pr"` for GitHub, since
-   the existing config is kept. Set `[check] verify` to the desired local verification
+   the existing config is kept. Set `[run] verify` to the desired local verification
    command; an empty value skips verification and there is no local approval gate.
 4. Keep legacy definitions until their issues are migrated with
    `trk edit <ID> --type change` or an appropriate custom equivalent. Consider blocker

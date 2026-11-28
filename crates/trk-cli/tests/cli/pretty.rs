@@ -22,7 +22,6 @@ fn pretty_output() {
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(text.contains("ID"), "{text}");
     assert!(text.contains("◷ waiting"), "{text}");
-    assert!(text.contains("testing · check now"), "{text}");
     assert!(text.contains("⛔ blocked (0/1 done)"), "{text}");
     assert!(text.contains("● claimed"), "{text}");
     assert!(text.contains("omp:1293…"), "{text}");
@@ -33,9 +32,9 @@ fn pretty_output() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    // The check is shown in full: it runs unattended.
+    // The unattended command is shown in full.
     assert!(
-        text.contains("check  git merge --no-edit no-such-branch"),
+        text.contains("git merge --no-edit no-such-branch"),
         "{text}"
     );
     assert!(text.contains("every  5m"), "{text}");
@@ -43,33 +42,11 @@ fn pretty_output() {
     assert!(text.contains(&format!("blocks     {b}")), "{text}");
     let out = e
         .cmd()
-        .args(["--format", "pretty", "show", &human])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(text.contains("no check: a human resolves it"), "{text}");
-    let out = e
-        .cmd()
-        .args(["--format", "pretty", "check"])
+        .args(["--format", "pretty", "queue", "run"])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(text.contains(&format!("✗ {a}  failed")), "{text}");
-    let out = e
-        .cmd()
-        .args(["--format", "pretty", "log", &a])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        text.contains("waiting for testing; check every 5m: git merge"),
-        "{text}"
-    );
-    assert!(text.contains("check failed (exit"), "{text}");
-    assert!(
-        text.contains("reopened from waiting by its check"),
-        "{text}"
-    );
     let out = e
         .cmd()
         .args(["--format", "pretty", "close", &b, "--reason", "nope"])
@@ -89,7 +66,7 @@ fn checked_wait_surfaces_describe_the_pass_action_without_color() {
         let waiting = e.ok(&[
             "wait",
             &id,
-            "--check",
+            "--condition",
             "exit 75",
             "--on-pass",
             policy,

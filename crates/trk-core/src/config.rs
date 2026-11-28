@@ -54,14 +54,14 @@ impl Diagnostic {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct UserConfig {
     #[serde(default)]
     pub user: UserSection,
     pub issues: IssuesSection,
     pub claims: ClaimsSection,
     pub wait: WaitSection,
+    #[serde(rename = "queue")]
     pub check: CheckSection,
     pub run: RunSection,
     /// CLI skill locations; absent settings use the standard path without links.
@@ -75,6 +75,47 @@ pub struct UserConfig {
     pub harness: BTreeMap<String, toml::Value>,
     #[serde(default)]
     pub views: BTreeMap<String, View>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ConfigInput {
+    user: UserSection,
+    issues: IssuesSection,
+    claims: ClaimsSection,
+    wait: WaitSection,
+    queue: CheckSection,
+    check: Option<serde::de::IgnoredAny>,
+    run: RunSection,
+    skill: SkillSection,
+    launcher: Option<toml::Value>,
+    harness: BTreeMap<String, toml::Value>,
+    views: BTreeMap<String, View>,
+}
+
+impl<'de> Deserialize<'de> for UserConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let input = ConfigInput::deserialize(deserializer)?;
+        if input.check.is_some() {
+            return Err(serde::de::Error::custom(
+                "[check] is no longer supported; rename it to [queue] and move verify to [run]",
+            ));
+        }
+        Ok(Self {
+            user: input.user,
+            issues: input.issues,
+            claims: input.claims,
+            wait: input.wait,
+            check: input.queue,
+            run: input.run,
+            skill: input.skill,
+            launcher: input.launcher,
+            harness: input.harness,
+            views: input.views,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -140,7 +181,7 @@ fn default_lease() -> String {
     "30m".into()
 }
 
-/// Settings for session continuation after a no-check wait.
+/// Settings for session continuation after a wait without a condition.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WaitSection {
@@ -154,21 +195,18 @@ impl Default for WaitSection {
     }
 }
 
-/// Settings for waiting checks and `trk check`.
+/// Settings for waiting conditions and `trk queue`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CheckSection {
-    /// How often a waiting issue is checked when it does not say, e.g. "5m".
+    /// How often a waiting condition runs when it does not say, e.g. "5m".
     pub interval: String,
-    /// How long one check may run before it counts as an error, e.g. "10m".
+    /// How long one condition may run before it counts as an error, e.g. "10m".
     pub timeout: String,
-    /// Shell command for verifying the merged tree before local landing.
-    #[serde(default)]
-    pub verify: String,
-    /// Maximum failed-check wakes per session; zero disables waking.
+    /// Maximum failed-condition wakes per session; zero disables waking.
     #[serde(default = "default_max_wakes")]
     pub max_wakes: u32,
-    /// Sweep closed, done issues after each full check pass.
+    /// Sweep closed, done issues after each full queue pass.
     #[serde(default = "default_check_gc")]
     pub gc: bool,
     /// Minimum time closed before automatic cleanup; zero means immediately.
@@ -181,7 +219,6 @@ impl Default for CheckSection {
         CheckSection {
             interval: default_check_interval(),
             timeout: default_check_timeout(),
-            verify: String::new(),
             max_wakes: default_max_wakes(),
             gc: default_check_gc(),
             gc_grace: default_gc_grace(),
@@ -215,12 +252,15 @@ pub struct RunSection {
     /// Where `trk run` creates worktrees: absolute, `~/…`, or relative to the
     /// project root.
     pub worktrees: String,
-    /// Branch new issue branches start from and checks land on; detected when absent.
+    /// Branch new issue branches start from and conditions land on; detected when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Selects `prompts/_landing.<landing>.md.j2` for implementer instructions.
     #[serde(default = "default_landing")]
     pub landing: String,
+    /// Shell command for verifying the merged tree before local landing.
+    #[serde(default)]
+    pub verify: String,
 }
 
 impl Default for RunSection {
@@ -229,6 +269,7 @@ impl Default for RunSection {
             worktrees: ".trk/worktrees".into(),
             base: None,
             landing: default_landing(),
+            verify: String::new(),
         }
     }
 }
@@ -349,6 +390,10 @@ impl ConfigDir {
             }
         }
         merge(&mut merged, parse_toml::<toml::Value>(&p, &read(&p)?)?);
+        if merged.get("check").is_some() {
+            return Err(Error::new(Code::ConfigInvalid, "[check] is no longer supported")
+                .with_hint("rename [check] to [queue] and move verify to [run] in your user and project config.toml"));
+        }
         merged.try_into().map_err(|e| {
             Error::new(
                 Code::ConfigInvalid,

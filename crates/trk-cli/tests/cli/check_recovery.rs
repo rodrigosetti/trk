@@ -26,15 +26,15 @@ fn check_recovers_a_recycled_pid_without_touching_the_unrelated_process() {
     );
     // Previews use the same identity rules without mutating the lock.
     e.ok(&["gc", "--dry-run"]);
-    assert_ne!(e.ok(&["whoami"])["check_running"], Value::Null);
-    let recovered = e.ok(&["check", &id]);
+    assert_ne!(e.ok(&["whoami"])["queue_running"], Value::Null);
+    let recovered = e.ok(&["queue", "run", &id]);
     assert_eq!(recovered["busy"], false);
     assert_eq!(recovered["results"][0]["result"], "retry");
     assert_eq!(
         std::fs::read_to_string(e.repo().join("recovered")).unwrap(),
         "ran\n"
     );
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }
 
 #[test]
@@ -58,8 +58,8 @@ fn check_keeps_ambiguous_process_identity_and_live_groups_locked() {
         ("2000-01-01T00:00:00Z", Some(pgid)),
     ] {
         seed_check_holder(&e, pid, Some(&local_host()), started, group);
-        assert_eq!(e.ok(&["check", &id])["busy"], true);
-        e.err(&["check", "--unlock"], 4, "invalid_state");
+        assert_eq!(e.ok(&["queue", "run", &id])["busy"], true);
+        e.err(&["queue", "unlock"], 4, "invalid_state");
         assert!(!e.repo().join("unsafe").exists());
     }
 }
@@ -81,39 +81,42 @@ fn check_unlock_is_human_only_audited_and_recovers_unknown_hosts() {
         };
         seed_check_holder(&e, pid, host, "2000-01-01T00:00:00Z", None);
         let before = e.ok(&["log"]);
-        let holder = e.ok(&["whoami"])["check_running"].clone();
+        let holder = e.ok(&["whoami"])["queue_running"].clone();
         e.err(
-            &["check", "--unlock", "--as", "agent:omp:unlock"],
+            &["queue", "unlock", "--as", "agent:omp:unlock"],
             5,
             "not_permitted",
         );
-        assert_eq!(e.ok(&["whoami"])["check_running"], holder);
+        assert_eq!(e.ok(&["whoami"])["queue_running"], holder);
         assert_eq!(e.ok(&["log"]), before);
         if host != Some(here.as_str()) {
-            assert_eq!(e.ok(&["check", &id])["busy"], true);
+            assert_eq!(e.ok(&["queue", "run", &id])["busy"], true);
             assert!(!e.repo().join("unlocked").exists());
         }
-        let unlocked = e.ok(&["check", "--unlock"]);
+        let unlocked = e.ok(&["queue", "unlock"]);
         assert_eq!(unlocked["unlocked"], true);
         assert_eq!(unlocked["holder"], holder);
-        assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+        assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
         let log = e.ok(&["log"]);
         let event = log.as_array().unwrap().last().unwrap();
         assert_eq!(event["actor"], "human:alice@example.com");
         assert_eq!(event["issue_id"], Value::Null);
-        assert_eq!(event["payload"]["check_unlock"], holder);
+        assert_eq!(event["payload"]["queue_unlock"], holder);
     }
     let before = e.ok(&["log"]);
-    assert_eq!(e.ok(&["check", "--unlock"])["unlocked"], false);
+    assert_eq!(e.ok(&["queue", "unlock"])["unlocked"], false);
     assert_eq!(e.ok(&["log"]), before);
-    assert_eq!(e.ok(&["check", &id])["results"][0]["result"], "retry");
+    assert_eq!(
+        e.ok(&["queue", "run", &id])["results"][0]["result"],
+        "retry"
+    );
     assert!(e.repo().join("unlocked").exists());
 }
 
 fn recovery_watcher(e: &Env) -> CheckRunner {
     let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
     command
-        .args(["check", "--all", "--no-gc", "--watch", "1s"])
+        .args(["queue", "run", "--all", "--no-gc", "--watch", "1s"])
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(e.repo().join("watch-errors")).unwrap());
     CheckRunner::spawn_command(e, command)
@@ -152,7 +155,7 @@ fn watcher_recovers_its_own_abandoned_lock_after_the_group_is_gone() {
         assert!(e.repo().join("recovered").exists());
         watcher.signal("-TERM");
         assert!(!watcher.wait().success());
-        assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+        assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
     }
 }
 
@@ -175,7 +178,7 @@ fn watcher_exits_instead_of_bypassing_its_own_live_check_group() {
     watcher.signal("-CONT");
     assert!(!watcher.wait().success());
     assert!(!e.repo().join("unsafe").exists());
-    assert_eq!(e.ok(&["whoami"])["check_running"]["pid"], pid);
+    assert_eq!(e.ok(&["whoami"])["queue_running"]["pid"], pid);
 }
 
 fn watcher_release_contention(permanent: bool) {
@@ -198,7 +201,7 @@ fn watcher_release_contention(permanent: bool) {
     recovery_wait_until("a failed queue cleanup attempt", || {
         std::fs::read_to_string(e.repo().join("watch-errors"))
             .unwrap()
-            .contains("retrying check queue cleanup")
+            .contains("retrying queue cleanup")
     });
     if permanent {
         let mut status = None;
@@ -209,11 +212,14 @@ fn watcher_release_contention(permanent: bool) {
         assert!(!status.unwrap().success());
         store.conn().execute_batch("ROLLBACK").unwrap();
         assert_eq!(
-            e.ok(&["whoami"])["check_running"]["pid"],
+            e.ok(&["whoami"])["queue_running"]["pid"],
             watcher.child.id()
         );
         // A replacement runner recovers the dead owner's row without --unlock.
-        assert_eq!(e.ok(&["check", &id])["results"][0]["result"], "passed");
+        assert_eq!(
+            e.ok(&["queue", "run", &id])["results"][0]["result"],
+            "passed"
+        );
     } else {
         store.conn().execute_batch("ROLLBACK").unwrap();
         check_wait_until("a later watcher pass to run its check", || {
@@ -224,7 +230,7 @@ fn watcher_release_contention(permanent: bool) {
         assert!(!watcher.wait().success());
     }
     assert!(e.repo().join("recovered").exists());
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }
 
 #[test]

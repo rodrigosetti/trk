@@ -94,6 +94,9 @@ mod session_delivery;
 #[path = "cli/waiting_checks.rs"]
 mod waiting_checks;
 
+#[path = "cli/queue.rs"]
+mod queue;
+
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()
 }
@@ -236,7 +239,7 @@ send       = ["hc", "send", "{name}", "{text}"]
     fn waiting(&self, title: &str, check: &str) -> String {
         let id = self.create(&[title]);
         self.ok(&["claim", &id]);
-        self.ok(&["wait", &id, "--check", check, "--reason", "testing"]);
+        self.ok(&["wait", &id, "--condition", check, "--reason", "testing"]);
         id
     }
 
@@ -264,7 +267,7 @@ send       = ["hc", "send", "{name}", "{text}"]
         let (code, v) = self.run(args);
         assert_eq!(code, 0, "{args:?} failed: {v:#}");
         assert_eq!(v["ok"], true);
-        assert_eq!(v["schema_version"], 5);
+        assert_eq!(v["schema_version"], 6);
         v["data"].clone()
     }
 
@@ -348,7 +351,7 @@ fn issue_lifecycle_and_json_format() {
     let v = e.ok(&[
         "wait",
         &a,
-        "--check",
+        "--condition",
         "true",
         "--every",
         "2m",
@@ -357,7 +360,7 @@ fn issue_lifecycle_and_json_format() {
     ]);
     assert_eq!(v["state"], "waiting");
     assert_eq!(v["claim"], Value::Null);
-    assert_eq!(v["waiting"]["check"], "true");
+    assert_eq!(v["waiting"]["condition"], "true");
     assert_eq!(v["waiting"]["interval"], 120);
     assert!(v["waiting"]["cwd"].as_str().unwrap().ends_with("/repo"));
     assert_eq!(v["derived"]["due"], true);
@@ -373,7 +376,7 @@ fn issue_lifecycle_and_json_format() {
     insta::assert_json_snapshot!("show_waiting", snap);
 
     // The check passes: closed as done, and the dependent is ready.
-    let r = e.ok(&["check"]);
+    let r = e.ok(&["queue", "run"]);
     assert_eq!(r["busy"], false);
     assert_eq!(r["results"][0]["result"], "passed");
     let v = e.ok(&["show", &a]);
@@ -438,7 +441,7 @@ impl CheckRunner {
     fn spawn(e: &Env) -> Self {
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         command
-            .args(["--json", "check", "--all"])
+            .args(["--json", "queue", "run", "--all"])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         Self::spawn_command(e, command)
@@ -561,12 +564,12 @@ fn check_group_alive(pgid: i64) -> bool {
 }
 
 fn assert_check_busy(e: &Env, pid: u32, pgid: i64) {
-    let second = e.ok(&["check", "--all"]);
+    let second = e.ok(&["queue", "run", "--all"]);
     assert_eq!(second["busy"], true, "{second:#}");
     assert!(second["results"].as_array().unwrap().is_empty());
     assert_eq!(second["holder"]["pid"], pid);
     assert_eq!(second["holder"]["pgid"], pgid);
-    let holder = &e.ok(&["whoami"])["check_running"];
+    let holder = &e.ok(&["whoami"])["queue_running"];
     assert_eq!(holder["pid"], pid);
     assert_eq!(holder["pgid"], pgid);
 }
@@ -697,7 +700,7 @@ esac
         let out = self
             .cmd()
             .env("TRK_TEST_UI_FAILURE", failure)
-            .args(["--json", "check", id])
+            .args(["--json", "queue", "run", id])
             .output()
             .unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();

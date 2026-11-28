@@ -211,29 +211,29 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// End work without closing: claimed → waiting, until a check passes or a human decides
+    /// End work without closing: claimed → waiting, until a condition passes or a human decides
     #[command(
-        after_help = "The check runs later, by `trk check`, with `sh -c` in the claim's worktree.\n\
+        after_help = "The condition runs later, by `trk queue run`, with `sh -c` in the claim's worktree.\n\
         Exit 0 closes the issue as done by default; --on-pass wake restores the same live session\n\
-        for a final work cycle instead. Exit 75 means not yet, check again after --every;\n\
+        for a final work cycle instead. Exit 75 means not yet, retry after --every;\n\
         any other exit or timeout wakes the original live session, otherwise reopens the issue;\n\
         the output is kept in a note. Failed wake delivery also reopens the issue.\n\
-        [check] max_wakes caps failure wakes per session (default 5; 0 disables failure waking).\n\
+        [queue] max_wakes caps failure wakes per session (default 5; 0 disables failure waking).\n\
         At the cap, failures reopen with an output note. A fresh claim resets the count.\n\
         Pass wakes do not consume that budget. If waking is unavailable, the issue reopens\n\
         with the pending reason. A pass-woken session must close or use a close-on-pass wait.\n\
-        Without --check the issue waits for a human to close, reopen, or explicitly resume it.\n\
-        On an issue that is already waiting, this replaces its check, on-pass action, interval and reason."
+        Without --condition the issue waits for a human to close, reopen, or explicitly resume it.\n\
+        On an issue that is already waiting, this replaces its condition, on-pass action, interval and reason."
     )]
     Wait {
         id: String,
         /// Shell command that decides the issue's fate (text, @file, or @-)
-        #[arg(short = 'c', long)]
-        check: Option<String>,
-        /// On success, close or wake the same live session for a final work cycle (wake requires --check)
+        #[arg(short = 'c', long = "condition")]
+        condition: Option<String>,
+        /// On success, close or wake the same live session for a final work cycle (wake requires --condition)
         #[arg(long, value_parser = ["close", "wake"], default_value = "close")]
         on_pass: String,
-        /// Time between checks, e.g. 2m, 1h (default: [check] interval, 5m)
+        /// Time between runs, e.g. 2m, 1h (default: [queue] interval, 5m)
         #[arg(long, value_name = "DURATION")]
         every: Option<String>,
         /// What the issue is waiting for
@@ -255,7 +255,7 @@ enum Cmd {
     #[command(
         after_help = "Requires a human actor and a nonempty continuation message. Restores the original\n\
         live session's claim with a fresh lease before sending instructions; never starts a replacement.\n\
-        Works with or without a waiting check and does not consume or reset automatic check wakes.\n\
+        Works with or without a waiting condition and does not consume or reset automatic failure wakes.\n\
         If the session is gone, a human must reopen the issue and use `trk run`.\n\
         `trk send` only delivers text; it never restores tracker ownership."
     )]
@@ -265,25 +265,10 @@ enum Cmd {
         #[arg(short = 'm', long, num_args = 0..=1, default_missing_value = "")]
         message: Option<String>,
     },
-    /// Run the checks of waiting issues that are due, one at a time
-    Check {
-        /// Run only this issue's check, due or not
-        id: Option<String>,
-        /// Run every check, due or not
-        #[arg(long)]
-        all: bool,
-        /// Keep running, pausing between passes (default 30s)
-        #[arg(long, value_name = "PAUSE", num_args = 0..=1)]
-        watch: Option<Option<String>>,
-        /// Show what would run and be cleaned up, without changing anything
-        #[arg(long)]
-        dry_run: bool,
-        /// Skip automatic closed-issue cleanup for this run or watch loop
-        #[arg(long)]
-        no_gc: bool,
-        /// Human-only recovery after verifying that the old checks have stopped
-        #[arg(long, conflicts_with_all = ["id", "all", "watch", "dry_run", "no_gc"])]
-        unlock: bool,
+    /// Inspect and run the waiting queue
+    Queue {
+        #[command(subcommand)]
+        cmd: Option<QueueCmd>,
     },
     /// Append a note (text, or - / nothing for stdin)
     Note {
@@ -336,7 +321,7 @@ enum Cmd {
     },
     /// Active and waiting agent sessions with state, terminal and lease
     Runs,
-    /// Live overview: what needs you, sessions, waiting checks, ready and blocked work
+    /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
     #[command(
         visible_alias = "dash",
         after_help = "Opens a full-screen view that follows the database. Press ? for the keys.\n\
@@ -397,6 +382,31 @@ enum Cmd {
     Whoami,
     /// Consistent copy via VACUUM INTO
     Backup { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum QueueCmd {
+    /// List waiting issues, their conditions, and runner status (the default)
+    List,
+    /// Run due conditions serially
+    Run {
+        /// Run only this issue's condition, due or not
+        id: Option<String>,
+        /// Run every condition, due or not
+        #[arg(long)]
+        all: bool,
+        /// Keep running, pausing between passes (default 30s)
+        #[arg(long, value_name = "PAUSE", num_args = 0..=1)]
+        watch: Option<Option<String>>,
+        /// Show what would run and be cleaned up, without changing anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip automatic closed-issue cleanup for this run or watch loop
+        #[arg(long)]
+        no_gc: bool,
+    },
+    /// Human-only recovery after verifying that the old conditions have stopped
+    Unlock,
 }
 
 #[derive(Subcommand)]
@@ -475,7 +485,7 @@ enum AgentCmd {
 fn main() {
     // Restore the exec handoff before any threads or environment readers start.
     let completed = check::resume().unwrap_or_else(|e| {
-        eprintln!("trk: cannot resume check after restart: {e}");
+        eprintln!("trk: cannot resume queue runner after restart: {e}");
         std::process::exit(1);
     });
     let cli = Cli::parse();

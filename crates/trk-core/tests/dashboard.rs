@@ -187,7 +187,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
                 )
             })
             .unwrap();
-        let recent = &snapshot(&store)["check_runs"][0];
+        let recent = &snapshot(&store)["condition_runs"][0];
         assert_eq!(recent["issue_id"], id);
         assert_eq!(recent["result"], expected);
         assert_eq!(recent["at"], "2026-11-20T10:00:00Z");
@@ -217,7 +217,7 @@ fn check_run_json_survives_reopen_and_bounds_retained_output() {
     drop(store);
     let store = Store::open(&path, opts).unwrap();
     let dashboard = snapshot(&store);
-    let runs = dashboard["check_runs"].as_array().unwrap();
+    let runs = dashboard["condition_runs"].as_array().unwrap();
     assert_eq!(runs.len(), 100);
     assert_eq!(runs[0]["duration_ms"], 104);
     assert_eq!(runs[99]["duration_ms"], 5);
@@ -257,7 +257,7 @@ fn check_watch_is_visible_while_idle_and_uses_physical_time() {
         .unwrap();
     let after = jiff::Timestamp::now();
     let dashboard = snapshot(&store);
-    let runner = &dashboard["check_runner"];
+    let runner = &dashboard["queue_runner"];
     assert_eq!(runner["pid"], pid);
     assert_eq!(runner["host"], Value::Null);
     assert_eq!(runner["busy"], false);
@@ -277,11 +277,11 @@ fn check_watch_is_visible_while_idle_and_uses_physical_time() {
     store
         .write(HUMAN, false, |c| c.check_lock_take(pid + 1, None))
         .unwrap();
-    assert_eq!(snapshot(&store)["check_runner"]["busy"], true);
+    assert_eq!(snapshot(&store)["queue_runner"]["busy"], true);
     store
         .write(HUMAN, false, |c| c.check_watch_release(pid, None))
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert!(store.read(None, |c| c.check_lock()).unwrap().is_some());
 }
 
@@ -297,7 +297,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
         .conn()
         .execute("UPDATE check_watch SET heartbeat_at = ?1", [&expired])
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     assert_eq!(
         store
             .conn()
@@ -313,7 +313,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
             c.check_watch_release(42, None)
         })
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
 
     // Heartbeats must not use a far-future issue/test clock either.
     store.opts.now = Some("2099-01-01T00:00:00Z".parse().unwrap());
@@ -322,7 +322,7 @@ fn expired_watchers_are_filtered_without_mutating_reads() {
         .write(HUMAN, false, |c| c.check_watch_heartbeat(41, None))
         .unwrap();
     let dashboard = snapshot(&store);
-    let heartbeat = dashboard["check_runner"]["heartbeat_at"]
+    let heartbeat = dashboard["queue_runner"]["heartbeat_at"]
         .as_str()
         .unwrap()
         .parse::<jiff::Timestamp>()
@@ -345,7 +345,7 @@ fn fresh_remote_and_unknown_host_watchers_do_not_probe_local_pids() {
         store
             .write(HUMAN, false, |c| c.check_watch_register(pid, host))
             .unwrap();
-        assert_eq!(snapshot(&store)["check_runner"]["pid"], pid);
+        assert_eq!(snapshot(&store)["queue_runner"]["pid"], pid);
     }
 }
 
@@ -365,7 +365,7 @@ fn fresh_known_local_watchers_reject_dead_and_reused_pids() {
     store
         .write(HUMAN, false, |c| c.check_watch_register(pid, Some(host)))
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
     store
         .conn()
         .execute(
@@ -373,7 +373,7 @@ fn fresh_known_local_watchers_reject_dead_and_reused_pids() {
             [i64::from(std::process::id())],
         )
         .unwrap();
-    assert!(snapshot(&store)["check_runner"].is_null());
+    assert!(snapshot(&store)["queue_runner"].is_null());
 }
 
 #[test]
@@ -391,23 +391,23 @@ fn multiple_watchers_prefer_queue_owner_then_oldest_with_stable_ties() {
             rusqlite::params![pid, host, started, now],
         ).unwrap();
     }
-    assert_eq!(snapshot(&store)["check_runner"]["pid"], 41);
+    assert_eq!(snapshot(&store)["queue_runner"]["pid"], 41);
     store
         .write(HUMAN, false, |c| {
             c.check_lock_take(43, Some("watch.remote.invalid"))
         })
         .unwrap();
     let dashboard = snapshot(&store);
-    assert_eq!(dashboard["check_runner"]["pid"], 43);
+    assert_eq!(dashboard["queue_runner"]["pid"], 43);
     // Holding the queue is busy even before a subprocess group exists.
-    assert_eq!(dashboard["check_runner"]["busy"], true);
+    assert_eq!(dashboard["queue_runner"]["busy"], true);
     store
         .write(HUMAN, false, |c| c.check_lock_take(43, None))
         .unwrap();
     // A PID match on a different host does not identify the owning watcher.
-    assert_eq!(snapshot(&store)["check_runner"]["pid"], 41);
+    assert_eq!(snapshot(&store)["queue_runner"]["pid"], 41);
     store
         .write(HUMAN, false, |c| c.check_lock_release(43))
         .unwrap();
-    assert_eq!(snapshot(&store)["check_runner"]["busy"], false);
+    assert_eq!(snapshot(&store)["queue_runner"]["busy"], false);
 }

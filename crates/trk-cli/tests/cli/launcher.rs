@@ -342,7 +342,7 @@ fn runs_describes_checked_wait_pass_actions_without_color() {
             "wait",
             &id,
             "--force",
-            "--check",
+            "--condition",
             "exit 75",
             "--on-pass",
             policy,
@@ -382,23 +382,23 @@ fn named_tmux_resume_wake_notify_rename_and_gc_keep_the_pinned_profile() {
         "-c",
         "echo named wake evidence; exit 1",
     ]);
-    let checked = tmux.ok(&["check", &id]);
+    let checked = tmux.ok(&["queue", "run", &id]);
     assert_eq!(checked["results"][0]["result"], "woken");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
     assert!(tmux.text("messages").contains("named wake evidence"));
     assert!(
         tmux.text("messages")
-            .contains("[trk-delivery source=check-wake actor=\"human:alice@example.com\"]\n")
+            .contains("[trk-delivery source=condition-wake actor=\"human:alice@example.com\"]\n")
     );
 
     tmux.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
-    assert_eq!(tmux.ok(&["check", &id])["results"][0]["result"], "passed");
-    assert!(tmux.text("messages").contains("waiting check passed"));
-    assert!(
-        tmux.text("messages").contains(
-            "[trk-delivery source=check-notification actor=\"human:alice@example.com\"]\n"
-        )
+    assert_eq!(
+        tmux.ok(&["queue", "run", &id])["results"][0]["result"],
+        "passed"
     );
+    assert!(tmux.text("messages").contains(
+        "[trk-delivery source=condition-notification actor=\"human:alice@example.com\"]\n"
+    ));
     assert_eq!(tmux.text("renames"), "$41\n[closed] Named launcher issue\n");
     tmux.ok(&["gc", &id]);
     assert_eq!(tmux.text("closes"), "$41\n");
@@ -467,7 +467,10 @@ fn named_missing_operations_are_skipped_and_do_not_borrow_other_profiles() {
     assert_eq!(tmux.text("attachments"), "");
     assert_eq!(tmux.text("messages"), "");
     tmux.e.ok(&["wait", &id, "--force", "-c", "exit 1"]);
-    assert_eq!(tmux.ok(&["check", &id])["results"][0]["result"], "failed");
+    assert_eq!(
+        tmux.ok(&["queue", "run", &id])["results"][0]["result"],
+        "failed"
+    );
     assert_eq!(tmux.e.ok(&["show", &id])["state"], "open");
     tmux.e.ok(&["close", &id]);
     tmux.ok(&["gc", &id]);
@@ -643,7 +646,10 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
                 );
             }
 
-            assert_eq!(tmux.ok(&["check", &id])["results"][0]["result"], result);
+            assert_eq!(
+                tmux.ok(&["queue", "run", &id])["results"][0]["result"],
+                result
+            );
             assert_eq!(tmux.e.ok(&["show", &id])["state"], state);
             if state == "open" {
                 tmux.e.ok(&["close", &id]);

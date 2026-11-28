@@ -2,7 +2,7 @@
 
 A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
 in `.trk/`; humans use the CLI, and agents use a per-issue MCP server. `trk run` claims
-an issue, prepares its Git worktree, and starts an agent session. Waiting checks form
+an issue, prepares its Git worktree, and starts an agent session. Waiting conditions form
 a serialized queue that can verify and land the work.
 
 **Beta software.** Keep backups of project state. The versioned JSON envelope
@@ -38,19 +38,19 @@ The binary goes in `~/.cargo/bin`; put that directory on `PATH`.
 ```sh
 cd /path/to/your/git-repo
 trk install                            # implicit --preset local
-# Set [check] verify in .trk/config.toml to your project's test command.
+# Set [run] verify in .trk/config.toml to your project's test command.
 trk create "Fix the login timeout" --type bug -d "Reproduce the timeout and fix its cause." --run
 trk runs
-trk check --watch
+trk queue run --watch
 ```
 
 Installation detects available launchers and harnesses. `--run` saves the issue and
-starts its agent in a dedicated worktree. Leave `trk check --watch` running in a spare
-terminal: it runs waiting checks and returns failures to the session when possible.
+starts its agent in a dedicated worktree. Leave `trk queue run --watch` running in a spare
+terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
 
 The `local` preset merges into the base branch with no review or approval gate;
-`[check] verify` is its sole verification gate, and empty skips verification.
+`[run] verify` is its sole verification gate, and empty skips verification.
 Use `trk install --preset github` for PR landing; it requires installed,
 authenticated `gh` (installation warns if missing). Both presets provide `change`
 (default) and `bug` through the implementer in worktrees, `research` through
@@ -63,19 +63,19 @@ operation's outcome, without a landing recipe.
 Existing configurations and legacy types are kept; follow the
 [migration procedure](docs/install-upgrade.md#upgrading-existing-projects) to change
 the default type and landing setting manually.
-For a no-check wait on a decision, the same session can continue after reporting an
-actual human chat reply; [chat resume](docs/waiting-and-checks.md#same-session-chat-resume)
+For a conditionless wait on a decision, the same session can continue after reporting an
+actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-chat-resume)
 is enabled by default and can be disabled with `[wait] chat_resume = false`.
 
-Without a check, a human can also close the issue, reopen it for a new session,
+Without a condition, a human can also close the issue, reopen it for a new session,
 or run `trk resume <ID> -m "<your decision>"` to continue the live waiting session.
 When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.
 
-**Safety:** agents write checks that run later, unattended, **as you**. Inspect an
+**Safety:** agents write conditions that run later, unattended, **as you**. Inspect an
 issue's full command with `trk show <ID>` or preview the queue with
-`trk check --dry-run` before running it.
+`trk queue run --dry-run` before running it.
 
 For Claude Code, see the [unattended permission policy](docs/configuration.md#claude-code-permissions)
 and [live verification notes](docs/development.md#notes-on-the-implementation).
@@ -88,7 +88,7 @@ or browse the chapter sources below.
 - [Issues and CLI basics](docs/issues.md)
 - [Queries and saved views](docs/queries.md)
 - [Installation and upgrades](docs/install-upgrade.md)
-- [Waiting, checks, and session resume](docs/waiting-and-checks.md)
+- [Waiting, queue, and session resume](docs/waiting-and-queue.md)
 - [Sessions and the agent skill](docs/sessions.md)
 - [Launcher profiles](docs/launchers.md)
 - [Configuration, harnesses, and templates](docs/configuration.md)

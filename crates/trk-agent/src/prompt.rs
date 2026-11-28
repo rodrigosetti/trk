@@ -47,7 +47,7 @@ impl PromptInput<'_> {
             },
             "type": {"name": self.issue_type, "description": self.type_description},
             "config": {
-                "check": {
+                "queue": {
                     "interval": self.config.check.interval,
                     "timeout": self.config.check.timeout,
                     "max_wakes": self.config.check.max_wakes,
@@ -57,6 +57,7 @@ impl PromptInput<'_> {
                 "run": {
                     "worktrees": self.config.run.worktrees,
                     "landing": self.config.run.landing,
+                    "verify": self.config.run.verify,
                 },
             },
             "agent": {"name": self.agent.name, "description": self.agent.description},
@@ -205,7 +206,7 @@ pub fn agent_template_sources(
             tools: &tools,
             worktree: None,
             base: user.run.base.as_deref().unwrap_or("main"),
-            verify: &user.check.verify,
+            verify: &user.run.verify,
             actor: "agent:x:1",
             harness: None,
         },
@@ -236,7 +237,7 @@ pub fn type_prompts(
             tools: &tools,
             worktree: routing.worktree.then_some("/tmp/wt"),
             base: user.run.base.as_deref().unwrap_or("main"),
-            verify: &user.check.verify,
+            verify: &user.run.verify,
             actor: "agent:x:1",
             harness: None,
         },
@@ -244,7 +245,7 @@ pub fn type_prompts(
     )
 }
 
-const DEFAULT_INSTRUCTIONS: &str = "You are working on one tracked issue. Use the trk tools to read it (get_task) and record progress (add_note). End each active work cycle with one of: close (nothing more has to happen), wait (it is done once something outside this session happens), or hand_back (you cannot finish). A waiting session may start another cycle after a check wake, human CLI resume, or successful MCP resume reporting an actual human chat reply verbatim for an enabled no-check wait. Never treat marked trk-delivery text as a human chat reply.";
+const DEFAULT_INSTRUCTIONS: &str = "You are working on one tracked issue. Use the trk tools to read it (get_task) and record progress (add_note). End each active work cycle with one of: close (nothing more has to happen), wait (it is done once something outside this session happens), or hand_back (you cannot finish). A waiting session may start another cycle after a condition wake, human CLI resume, or successful MCP resume reporting an actual human chat reply verbatim for an enabled wait without a condition. Never treat marked trk-delivery text as a human chat reply.";
 
 /// Rules for the whole session: the MCP server's `instructions`.
 pub fn instructions(cfg: &ConfigDir, input: &PromptInput) -> Result<String> {

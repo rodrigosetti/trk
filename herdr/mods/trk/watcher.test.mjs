@@ -30,8 +30,8 @@ function harness() {
     const runner = { pid, host, busy: false };
     h.runners.set(context.dir, runner);
     h.terminals.push({ address, pid: foreground ? ++h.nextPid : pid,
-      foreground: foreground ? { pid, argv: ["trk", "check", "--watch"] } : null,
-      argv: ["trk", "check", "--watch"], cwd: context.root, labels: {}, state: "live" });
+      foreground: foreground ? { pid, argv: ["trk", "queue", "run", "--watch"] } : null,
+      argv: ["trk", "queue", "run", "--watch"], cwd: context.root, labels: {}, state: "live" });
     return runner;
   };
   h.copy = async () => {
@@ -60,7 +60,7 @@ function harness() {
           assert.ok(args.includes("dashboard"), "supervision queries fresh dashboard liveness");
           const index = args.indexOf("--dir");
           const dir = index < 0 ? options.cwd : args[index + 1];
-          return ok(JSON.stringify({ ok: true, data: h.missingLiveness ? {} : { check_runner: h.runners.get(dir) ?? null } }));
+          return ok(JSON.stringify({ ok: true, data: h.missingLiveness ? {} : { queue_runner: h.runners.get(dir) ?? null } }));
         }
         assert.equal(command, "hc");
         assert.equal(args[0], "--json");
@@ -105,10 +105,10 @@ function assertManagedLaunch(h, context) {
   const { args } = h.launches.at(-1);
   assert.ok(args.includes("--bg"));
   assert.ok(args.includes("--no-parent"));
-  assert.deepEqual(args.slice(args.indexOf("--") + 1), ["trk", "--dir", context.dir, "check", "--watch"]);
+  assert.deepEqual(args.slice(args.indexOf("--") + 1), ["trk", "--dir", context.dir, "queue", "run", "--watch"]);
   const terminal = h.terminals.at(-1);
-  assert.equal(terminal.labels["trk.check.dir"], context.dir);
-  assert.equal(terminal.labels["trk.check.space"], context.space);
+  assert.equal(terminal.labels["trk.queue.dir"], context.dir);
+  assert.equal(terminal.labels["trk.queue.space"], context.space);
   assert.ok(!Object.keys(terminal.labels).some((key) => key.startsWith("herdr.")));
 }
 
@@ -129,7 +129,7 @@ test("watching is opt-in, local, and explicitly bound to the observed project", 
   assertManagedLaunch(h, context);
   assert.equal(supervisor.status(context, h.runners.get(context.dir)).label, "running");
   h.runners.get(context.dir).busy = true;
-  assert.equal(supervisor.status(context, h.runners.get(context.dir)).label, "checking");
+  assert.equal(supervisor.status(context, h.runners.get(context.dir)).label, "evaluating");
 });
 
 test("independent copies and coalesced same-copy ticks start one watcher", async () => {
@@ -304,14 +304,14 @@ test("context switches retain prior projects until their owning space disappears
   supervisor.observe(second);
   await supervisor.tick();
   assert.equal(h.terminals.length, 2);
-  h.remove(h.terminals.find((t) => t.labels["trk.check.dir"] === first.dir).address);
+  h.remove(h.terminals.find((t) => t.labels["trk.queue.dir"] === first.dir).address);
   h.advance();
   await supervisor.tick();
   assert.equal(h.terminals.length, 2);
   h.spaces = [{ id: "two" }];
   await supervisor.tick();
   assert.equal(h.terminals.length, 1);
-  assert.equal(h.terminals[0].labels["trk.check.dir"], second.dir);
+  assert.equal(h.terminals[0].labels["trk.queue.dir"], second.dir);
   h.advance();
   await supervisor.tick();
   assert.equal(h.terminals.length, 1);
@@ -364,7 +364,7 @@ test("close kills only terminals launched by that instance and prevents new work
   await a.tick();
   b.observe(project("/projects/two/.trk", "two"));
   await b.tick();
-  const own = h.terminals.find((t) => t.labels["trk.check.dir"] === project().dir).address;
+  const own = h.terminals.find((t) => t.labels["trk.queue.dir"] === project().dir).address;
   a.close();
   assert.ok(!h.terminals.some((t) => t.address === own));
   assert.equal(h.terminals.length, 1);
@@ -395,7 +395,7 @@ test("a deterministic-name collision never adopts or kills a differently owned t
   await supervisor.tick();
   const terminal = h.terminals[0];
   h.runners.set(context.dir, null);
-  terminal.labels = { "trk.check.dir": "/unrelated/.trk", "trk.check.space": "two" };
+  terminal.labels = { "trk.queue.dir": "/unrelated/.trk", "trk.queue.space": "two" };
   h.advance();
   await supervisor.tick();
   await supervisor.stop(context, null);

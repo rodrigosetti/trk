@@ -293,7 +293,7 @@ fn mcp_server_over_stdio() {
                 .success()
         );
     }
-    let (err, v) = call(&mut req, "wait", json!({"check": "true"}));
+    let (err, v) = call(&mut req, "wait", json!({"condition": "true"}));
     assert!(err, "a reason is required: {v}");
     let (err, v) = call(
         &mut req,
@@ -301,7 +301,7 @@ fn mcp_server_over_stdio() {
         json!({
             "reason": "merge into the base branch",
             "interval": "1m",
-            "check": "cd \"$TRK_REPO\" && [ \"$(git branch --show-current)\" = \"$TRK_BASE\" ] && git -c user.email=t@e.st -c user.name=t merge --no-edit \"$TRK_BRANCH\"",
+            "condition": "cd \"$TRK_REPO\" && [ \"$(git branch --show-current)\" = \"$TRK_BASE\" ] && git -c user.email=t@e.st -c user.name=t merge --no-edit \"$TRK_BRANCH\"",
         }),
     );
     assert!(!err, "{v}");
@@ -321,7 +321,7 @@ fn mcp_server_over_stdio() {
     assert_eq!(runs[0]["issue"], id);
     assert_eq!(runs[0]["state"], "waiting");
     assert!(!e.repo().join("hello.txt").exists());
-    let r = e.ok(&["check"]);
+    let r = e.ok(&["queue", "run"]);
     assert_eq!(r["results"][0]["result"], "passed", "{r:#}");
     assert!(e.repo().join("hello.txt").exists(), "the branch was merged");
     assert_eq!(e.ok(&["show", &id])["close_reason"], "done");

@@ -75,7 +75,7 @@ impl Installation {
         let lock: Value =
             serde_json::from_slice(&std::fs::read(e.repo().join("restart-lock.json")).unwrap())
                 .unwrap();
-        assert_eq!(lock["data"]["check_running"], Value::Null);
+        assert_eq!(lock["data"]["queue_running"], Value::Null);
         let stderr = std::fs::read_to_string(&self.stderr).unwrap();
         assert_eq!(stderr.matches("executable updated").count(), 1, "{stderr}");
         assert!(stderr.contains("restarting"), "{stderr}");
@@ -107,7 +107,8 @@ fn active_restart(exit: i32, targeted: bool) {
         "--json",
         "--as",
         "human:restart@example.com",
-        "check",
+        "queue",
+        "run",
         if targeted { &first } else { "--all" },
     ];
     let mut runner = install.spawn(&e, &args);
@@ -151,8 +152,8 @@ fn active_restart(exit: i32, targeted: bool) {
         assert_eq!(e.ok(&["show", &first])["state"], "open");
     } else if exit == 75 {
         let issue = e.ok(&["show", &first]);
-        assert_eq!(issue["waiting"]["last_check_exit"], 75);
-        assert_eq!(issue["waiting"]["next_check_at"], "2026-11-20T10:05:00Z");
+        assert_eq!(issue["waiting"]["last_exit"], 75);
+        assert_eq!(issue["waiting"]["next_run_at"], "2026-11-20T10:05:00Z");
     } else {
         assert_eq!(e.ok(&["show", &first])["state"], "closed");
     }
@@ -173,7 +174,7 @@ fn active_restart(exit: i32, targeted: bool) {
             [0xff, b'x']
         );
     }
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }
 
 #[test]
@@ -198,7 +199,7 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
         "echo $$ > \"$TRK_REPO/check-shell\"; exit 75",
     );
     let install = Installation::new(&e);
-    let args = ["check", "--all", "--watch", "1h"];
+    let args = ["queue", "run", "--all", "--watch", "1h"];
     let mut runner = install.spawn(&e, &args);
     runner.ready();
     check_wait_until("the watcher to print its completed result", || {
@@ -213,7 +214,7 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
     );
     install.replace();
     check_wait_until("idle watcher restart without waiting one hour", || {
-        let watcher = e.ok(&["dashboard"])["check_runner"].clone();
+        let watcher = e.ok(&["dashboard"])["queue_runner"].clone();
         assert_eq!(watcher["pid"], runner.child.id(), "{watcher}");
         assert_eq!(watcher["started_at"], before_restart["started_at"]);
         assert!(
@@ -242,6 +243,6 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
         std::fs::read(e.repo().join("restart-env")).unwrap(),
         [0xff, b'x']
     );
-    assert_eq!(e.ok(&["show", &id])["waiting"]["last_check_exit"], 75);
-    assert_eq!(e.ok(&["whoami"])["check_running"], Value::Null);
+    assert_eq!(e.ok(&["show", &id])["waiting"]["last_exit"], 75);
+    assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }

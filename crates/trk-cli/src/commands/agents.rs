@@ -224,7 +224,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                 actor: "agent:<harness>:<session>",
                 harness: None,
                 base: &env.base(),
-                verify: &env.user.check.verify,
+                verify: &env.user.run.verify,
             };
             let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, false)?;
             let instructions = prompts.instructions;

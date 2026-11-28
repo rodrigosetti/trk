@@ -46,12 +46,16 @@ pub struct ClaimHistory {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaitingView {
     pub reason: Option<String>,
+    #[serde(rename = "condition")]
     pub check: Option<String>,
     #[serde(default)]
     pub on_pass: OnPass,
     pub interval: Option<i64>,
+    #[serde(rename = "next_run_at")]
     pub next_check_at: Option<String>,
+    #[serde(rename = "last_run_at")]
     pub last_check_at: Option<String>,
+    #[serde(rename = "last_exit")]
     pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
 }

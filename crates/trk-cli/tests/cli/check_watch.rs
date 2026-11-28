@@ -3,7 +3,7 @@ use super::*;
 fn spawn(e: &Env) -> CheckRunner {
     let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
     command
-        .args(["--json", "check", "--all", "--watch", "1h"])
+        .args(["--json", "queue", "run", "--all", "--watch", "1h"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     CheckRunner::spawn_command(e, command)
@@ -12,7 +12,7 @@ fn spawn(e: &Env) -> CheckRunner {
 pub(super) fn snapshot(e: &Env, pid: u32, busy: bool) -> Value {
     let mut watcher = Value::Null;
     check_wait_until("the expected watcher dashboard state", || {
-        watcher = e.ok(&["dashboard"])["check_runner"].clone();
+        watcher = e.ok(&["dashboard"])["queue_runner"].clone();
         watcher["pid"] == pid && watcher["busy"] == busy
     });
     assert_eq!(watcher["host"], local_host());
@@ -80,7 +80,7 @@ fn idle_watcher_is_visible_refreshes_heartbeat_and_cleans_up_on_signal() {
         rows(&e).is_empty(),
         "clean shutdown must delete the registration"
     );
-    assert_eq!(e.ok(&["dashboard"])["check_runner"], Value::Null);
+    assert_eq!(e.ok(&["dashboard"])["queue_runner"], Value::Null);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn killed_watcher_is_filtered_despite_fresh_heartbeat() {
     runner.signal("-KILL");
     assert!(!runner.wait().success());
     // No expiry sleep: the heartbeat is still fresh, but the local pid is dead.
-    assert_eq!(e.ok(&["dashboard"])["check_runner"], Value::Null);
+    assert_eq!(e.ok(&["dashboard"])["queue_runner"], Value::Null);
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn one_shot_lock_holder_is_not_a_watcher() {
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
     assert_check_busy(&e, runner.child.id(), pgid);
-    assert_eq!(e.ok(&["dashboard"])["check_runner"], Value::Null);
+    assert_eq!(e.ok(&["dashboard"])["queue_runner"], Value::Null);
     assert!(rows(&e).is_empty());
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert!(runner.wait().success());

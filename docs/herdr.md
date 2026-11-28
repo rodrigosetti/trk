@@ -11,36 +11,36 @@ trk herdr open                   # the panel for this project, as a tab in this 
 trk herdr open --split right     # beside this terminal's pane instead (or: down)
 ```
 
-Native **Issues / Checks** tabs switch views in tabs, splits, and the fixed first tab in the **trk**
-layout. **Checks** lists the latest 100 completed executions, newest first: UTC timestamp,
+Native **Issues / Waiting Queue** tabs switch views in tabs, splits, and the fixed first tab in the **trk**
+layout. **Waiting Queue** lists the latest 100 completed executions, newest first: UTC timestamp,
 copyable issue ID, result, and duration in milliseconds. **Output** expands the captured
-combined stdout/stderr as literal text, including successful checks and retries.
+combined stdout/stderr as literal text, including successful conditions and retries.
 Truncated output is marked. Click the row to open issue details, including closed issues;
 ID and Output clicks do not select the issue. **Failed only** includes failed runs and
 failure wakes, but not successful wakes, retries, or stale/skipped results.
 
-The panel reads `check_runs` from the store-backed `trk dashboard --json` snapshot,
+The panel reads `condition_runs` from the store-backed `trk dashboard --json` snapshot,
 on its normal database-change/10-second refresh (remote panels use the timer).
 Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
 earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
-memory; set `"view": "checks"` in mod props to start on Checks.
+memory; set `"view": "queue"` in mod props to start on Waiting Queue.
 
-### Optional check watcher
+### Optional queue watcher
 
 By default the panel **never starts a watcher**. Explicitly opt a panel in with
-`"watchChecks": true`:
+`"watchQueue": true`:
 
 ```sh
-herdr-app do tab.new --mod trk --props '{"folder": "/path/to/project", "watchChecks": true}'
+herdr-app do tab.new --mod trk --props '{"folder": "/path/to/project", "watchQueue": true}'
 ```
 
 In a personal layout, add the same prop to its trk block's `content.props` (alongside
 `"fixedTab": true` for the installed trk layout). Installation never enables it.
 
-**This enables the check queue, including session-requested merges.** The noninteractive
-header chip stays visible on both tabs and shows **check running**, **check checking**
-(the queue is busy), or **check stopped**. Watcher controls appear only on **Checks**:
+**This enables the waiting queue, including session-requested merges.** The noninteractive
+header chip stays visible on both tabs and shows **queue running**, **queue working**
+(the queue is busy), or **queue stopped**. Watcher controls appear only on **Waiting Queue**:
 **Peek** opens the watcher's raw terminal log; **Restart** resumes supervision; **Stop**
 pauses that project across all panel copies until Restart, including after panel/app restarts.
 Failures and restart backoff appear in the status chip's tooltip.
@@ -70,7 +70,7 @@ restart the watcher if its owning space still exists. Closing the owning space a
 pauses that project until Restart, even if it is later opened in a new space.
 Cleanup on quit is bounded/best-effort: a crash or forced termination can leave a watcher
 running without a UI. Stop it with `hc kill <address>` (find it with `hc ls --json`, custom
-labels `trk.check.dir` / `trk.check.space`); do not rely on closing the app to stop merges.
+labels `trk.queue.dir` / `trk.queue.space`); do not rely on closing the app to stop merges.
 
 ### Dashboard controls
 
@@ -170,7 +170,7 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   **Needs you**; a working one shows a spinner. New needs-you issues post a toast, and the Dock
   badge counts them across the projects shown.
 - Select an issue for its description, notes and timeline, and to go to or peek at its session,
-  run it, send text, resume, check now, add notes, change priority, unclaim, reopen or close.
+  run it, send text, resume, Run condition now, add notes, change priority, unclaim, reopen or close.
   Run and destructive buttons ask for a second click on the same button. Confirmation
   survives dashboard refreshes and has no timed expiry; changing selection, hiding details,
   or opening a prompt cancels it. Pending commands show in the status footer and cannot

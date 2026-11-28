@@ -33,7 +33,7 @@ pub(crate) fn resume() -> std::io::Result<Vec<CheckView>> {
         .parse::<i32>()
         .ok()
         .filter(|fd| *fd >= 3)
-        .ok_or_else(|| std::io::Error::other("invalid check restart descriptor"))?;
+        .ok_or_else(|| std::io::Error::other("invalid queue restart descriptor"))?;
     // SAFETY: fcntl only inspects the descriptor; validate before taking ownership.
     if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
         return Err(std::io::Error::last_os_error());
@@ -100,7 +100,7 @@ impl Executable {
             .read(None, |c| c.check_lock())?
             .is_some_and(|(pid, _, _, _)| pid == i64::from(std::process::id()))
         {
-            return Err(std::io::Error::other("cannot restart while owning the check lock").into());
+            return Err(std::io::Error::other("cannot restart while owning the queue lock").into());
         }
         // Anonymous storage avoids argv/environment size limits and stale files.
         // Only this one descriptor survives exec; the new main consumes it.
@@ -121,7 +121,7 @@ impl Executable {
         }
         std::io::stdout().flush()?;
         eprintln!(
-            "trk check: executable updated; restarting with {}",
+            "trk queue: executable updated; restarting with {}",
             self.path.display()
         );
         std::io::stderr().flush()?;

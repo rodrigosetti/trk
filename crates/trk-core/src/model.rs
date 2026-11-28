@@ -217,8 +217,51 @@ pub struct Event {
     pub issue_id: Option<String>,
     pub actor: String,
     pub at: String,
+    #[serde(serialize_with = "serialize_event_op")]
     pub op: String,
+    #[serde(serialize_with = "serialize_event_payload")]
     pub payload: Value,
+}
+
+fn serialize_event_op<S: serde::Serializer>(op: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(if op == "check" { "condition" } else { op })
+}
+
+fn serialize_event_payload<S: serde::Serializer>(
+    payload: &Value,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    CanonicalEventPayload(payload).serialize(serializer)
+}
+
+struct CanonicalEventPayload<'a>(&'a Value);
+
+impl Serialize for CanonicalEventPayload<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let Some(object) = self.0.as_object() else {
+            return self.0.serialize(serializer);
+        };
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in object {
+            let canonical = match key.as_str() {
+                "check" => "condition",
+                "by_check" => "by_condition",
+                "check_unlock" => "queue_unlock",
+                "check_wake_failed" => "condition_wake_failed",
+                key => key,
+            };
+            if canonical != key.as_str() && object.contains_key(canonical) {
+                continue;
+            }
+            if key == "pass_woken" {
+                map.serialize_entry(canonical, &CanonicalEventPayload(value))?;
+            } else {
+                map.serialize_entry(canonical, value)?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// The other end of a `blocks` edge.
@@ -282,5 +325,29 @@ mod tests {
             ActorId::parse("human:r@x.com").unwrap().to_string(),
             "human:r@x.com"
         );
+    }
+
+    #[test]
+    fn historical_events_serialize_with_canonical_condition_vocabulary() {
+        let event = Event {
+            seq: 1,
+            issue_id: Some("trk-1".into()),
+            actor: "human:a@example.com".into(),
+            at: "2026-11-20T10:00:00Z".into(),
+            op: "check".into(),
+            payload: serde_json::json!({
+                "check": "exit 0",
+                "by_check": true,
+                "pass_woken": {"check": "exit 0", "reason": "review pending"},
+            }),
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["op"], "condition");
+        assert_eq!(value["payload"]["condition"], "exit 0");
+        assert_eq!(value["payload"]["by_condition"], true);
+        assert_eq!(value["payload"]["pass_woken"]["condition"], "exit 0");
+        assert!(value["payload"].get("check").is_none());
+        assert!(value["payload"].get("by_check").is_none());
+        assert!(value["payload"]["pass_woken"].get("check").is_none());
     }
 }

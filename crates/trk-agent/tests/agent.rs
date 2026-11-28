@@ -260,7 +260,7 @@ fn the_briefing_carries_description_notes_and_blockers() {
     let issue = serde_json::json!({
         "id": "orch-abc", "project": "orch", "title": "Add leases", "priority": "P1",
         "description": "Claims need leases.", "state": "claimed",
-        "notes": [{"at": "2026-11-20T10:00:00Z", "actor": "human:a@b.c", "body": "The waiting check exited with 1"}],
+        "notes": [{"at": "2026-11-20T10:00:00Z", "actor": "human:a@b.c", "body": "The waiting condition exited with 1"}],
         "deps": {"blocked_by": [], "blocks": [{"id": "orch-m1", "state": "open", "title": "MVP"}]},
     });
     let input = trk_agent::prompt::PromptInput {
@@ -290,7 +290,7 @@ fn the_briefing_carries_description_notes_and_blockers() {
     );
     let b = trk_agent::prompt::briefing(&seed, &input, None).unwrap();
     assert!(b.contains("Claims need leases."), "{b}");
-    assert!(b.contains("The waiting check exited with 1"), "{b}");
+    assert!(b.contains("The waiting condition exited with 1"), "{b}");
     assert!(b.contains("blocks orch-m1 (open): MVP"), "{b}");
     assert!(b.contains("priority P1"), "{b}");
     assert!(!b.contains("## Instructions"));
