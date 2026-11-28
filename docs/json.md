@@ -185,6 +185,17 @@ a nonzero/null exit or `timed_out: true`. One-pass `queue run` results retain th
 more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
 final delivery/recovery outcome, not just the initial lifecycle transition.
 
+Condition results may also include `wake`; recorded executions always expose nullable
+`wake` (older records are null). It is independent of `result` and contains `status`,
+`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`,
+`missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
+`launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
+`delivery_failed`, and `stale`. Existing result values are unchanged.
+Dashboard issues expose nullable `wake` from the latest diagnostic applicable to
+their lifecycle revision. Non-stale attempted wakes also append a structured note
+with `payload.wake`, a human-readable body, and `payload.revision`; stale outcomes
+remain in execution history without creating attention on a newer lifecycle.
+
 ## Errors and process exits
 
 After CLI argument parsing, command errors in JSON and JSONL modes are written to

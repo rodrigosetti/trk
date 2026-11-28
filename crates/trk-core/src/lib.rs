@@ -12,6 +12,7 @@ pub mod seed;
 pub mod store;
 pub mod system;
 pub mod view;
+pub mod wake;
 
 pub use error::{Code, Error, Result};
 pub use model::State;

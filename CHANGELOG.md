@@ -11,8 +11,9 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
 - Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
-- Opt-in local Herdr queue-watcher supervision with running/checking/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
+- Opt-in local Herdr queue-watcher supervision with running/working/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
 - Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
+- Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
 - Explicit ID-scoped `trk gc --legacy-hc` recovery for independently verified historical hc sessions missing launcher profiles, with finished-session identity checks and append-only GC receipts.
 - Replaced `default`/`minimal` presets with `local` (implicit merge) and `github` (PR), sharing implementer/researcher agents and `change` (default), `bug`, and `research` types. Existing config and legacy resources are preserved; see the upgrade manual for migration.

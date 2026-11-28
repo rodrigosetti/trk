@@ -257,6 +257,24 @@ impl Env {
             check_interval: parse_duration(&self.user.check.interval)?,
             max_wakes: self.user.check.max_wakes,
             chat_resume: self.user.wait.chat_resume,
+            routable_launchers: Some(
+                self.user
+                    .launcher
+                    .as_ref()
+                    .and_then(toml::Value::as_table)
+                    .into_iter()
+                    .flat_map(|profiles| profiles.iter())
+                    .filter(|(_, value)| value.is_table())
+                    .filter(|(name, _)| {
+                        crate::launcher::for_claim(self, Some(name.as_str()))
+                            .ok()
+                            .flatten()
+                            .and_then(|profile| profile.send)
+                            .is_some_and(|send| !send.is_empty() && !send[0].trim().is_empty())
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+            ),
             prefix: self.user.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
             known_types: self

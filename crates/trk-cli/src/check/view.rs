@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use trk_core::model::State;
 use trk_core::ops::CheckResult;
+use trk_core::wake::WakeDisposition;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CheckView {
@@ -51,6 +52,8 @@ pub(crate) struct CheckExecution {
     pub next_check_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<WakeDisposition>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

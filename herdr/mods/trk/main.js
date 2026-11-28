@@ -49,6 +49,12 @@ function initialSort(value) {
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
+function checkNeedsAttention(check) {
+  return check.result === "failed"
+    || (check.result === "woken" && (check.timed_out || check.exit !== 0))
+    || Boolean(check.wake && !["not_requested", "delivered", "stale"].includes(check.wake.status));
+}
+
 function issueComparator({ key, desc }) {
   const { value } = SORT_KEYS[key];
   return (a, b) => (desc ? -1 : 1) * compare(value(a), value(b))
@@ -867,7 +873,7 @@ export default class Trk extends View {
 
   checkRow(t, check) {
     const expanded = this.expandedChecks.has(check.seq);
-    const failed = check.result === "failed" || (check.result === "woken" && (check.timed_out || check.exit !== 0));
+    const failed = checkNeedsAttention(check);
     const color = failed ? t.blocked : check.result === "passed" || check.result === "woken" ? t.done : t.dim;
     return v_flex().id(`check-${check.seq}`).min_w(0).flex_none().rounded(7)
       .when(this.selected === check.issue_id && this.open, (el) => el.bg(t.selected))
@@ -882,6 +888,9 @@ export default class Trk extends View {
           expanded ? this.expandedChecks.delete(check.seq) : this.expandedChecks.add(check.seq);
           cx.notify();
         })))
+      .when(Boolean(check.wake) && check.wake.status !== "not_requested", (el) => el.child(v_flex().min_w(0).px(10).pb(6).gap(3)
+        .child(div().text_size(11.5).text_color(failed ? t.blocked : t.muted).child(check.wake.detail))
+        .when(Boolean(check.wake.next_action), (body) => body.child(div().text_size(11.5).text_color(t.muted).child(check.wake.next_action)))))
       .when(expanded, (el) => el.child(v_flex().id(`check-output-body-${check.seq}`).min_w(0).px(10).pb(8).gap(4)
         .when(check.output_truncated, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("Output truncated · showing tail")))
         .child(div().min_w(0).text_size(11.5).font_family("monospace").whitespace_normal().text_color(t.muted)
@@ -891,7 +900,7 @@ export default class Trk extends View {
   checksView(t, now) {
     this.order = [];
     const runs = this.data.condition_runs ?? [];
-    const shown = this.failedOnly ? runs.filter((r) => r.result === "failed" || (r.result === "woken" && (r.timed_out || r.exit !== 0))) : runs;
+    const shown = this.failedOnly ? runs.filter(checkNeedsAttention) : runs;
     const detailSeq = shown.find((r) => r.issue_id === this.selected)?.seq;
     // Passed issues are closed and deliberately absent from dashboard.issues.
     const d = this.detail?.id === this.selected ? this.detail : null;

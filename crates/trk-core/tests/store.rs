@@ -1987,8 +1987,23 @@ fn links_are_stored_shown_and_recorded_without_being_interpreted() {
     );
 }
 
-fn wait_for_pass_wake(s: &mut Store, id: &str) {
-    s.write(AGENT, false, |c| {
+fn routable_claim(s: &mut Store, id: &str, actor: &str) {
+    s.write(actor, false, |c| {
+        c.claim(
+            id,
+            ClaimOpts {
+                host: Some(trk_core::system::hostname().expect("local hostname").into()),
+                terminal: Some("terminal".into()),
+                launcher: Some("launcher".into()),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+}
+
+fn wait_for_pass_wake(s: &mut Store, id: &str, actor: &str) {
+    s.write(actor, false, |c| {
         c.wait(
             id,
             WaitOpts {
@@ -2020,7 +2035,7 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
                 &id,
                 ClaimOpts {
                     worktree: Some("/tmp/deploy".into()),
-                    host: Some("host".into()),
+                    host: Some(trk_core::system::hostname().expect("local hostname").into()),
                     agent: Some("implementer".into()),
                     terminal: Some("terminal".into()),
                     launcher: Some("launcher".into()),
@@ -2047,7 +2062,7 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
         panic!("{failed:?}")
     };
     s.opts.max_wakes = 0;
-    wait_for_pass_wake(&mut s, &id);
+    wait_for_pass_wake(&mut s, &id, AGENT);
     let revision = s.read(None, |c| c.issue_revision(&id)).unwrap();
     assert_eq!(
         record(&mut s, &id, "merge", &run(75, "pending")),
@@ -2134,7 +2149,7 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
 fn wake_requires_a_check_and_replacements_invalidate_check_snapshots() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
-    claim(&mut s, AGENT, &id);
+    routable_claim(&mut s, &id, AGENT);
     let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
     let error = s
         .write(AGENT, false, |c| {
@@ -2150,7 +2165,7 @@ fn wake_requires_a_check_and_replacements_invalidate_check_snapshots() {
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidField);
     assert_eq!(state(&s, &id), State::Claimed);
-    wait_for_pass_wake(&mut s, &id);
+    wait_for_pass_wake(&mut s, &id, AGENT);
     let revision = s.read(None, |c| c.issue_revision(&id)).unwrap();
     wait(&mut s, HUMAN, &id, Some("merge"), None);
     assert_eq!(
@@ -2180,8 +2195,8 @@ fn passing_wake_without_the_original_live_session_reopens_with_pending_work() {
     let (_d, mut s) = setup();
     for candidate in [None, Some(i64::MAX)] {
         let id = create(&mut s, "Work");
-        claim(&mut s, AGENT, &id);
-        wait_for_pass_wake(&mut s, &id);
+        routable_claim(&mut s, &id, AGENT);
+        wait_for_pass_wake(&mut s, &id, AGENT);
         let result = s
             .write(HUMAN, false, |c| {
                 c.check_record(&id, "merge", c.issue_revision(&id)?, &run(0, ""), candidate)
@@ -2203,9 +2218,9 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
     let (_d, mut s) = setup();
     for expire in [false, true] {
         let id = create(&mut s, "Work");
-        claim(&mut s, AGENT, &id);
+        routable_claim(&mut s, &id, AGENT);
         let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
-        wait_for_pass_wake(&mut s, &id);
+        wait_for_pass_wake(&mut s, &id, AGENT);
         let result = s
             .write(HUMAN, false, |c| {
                 c.check_record(
@@ -2254,9 +2269,9 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
 fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
-    claim(&mut s, AGENT, &id);
+    routable_claim(&mut s, &id, AGENT);
     let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
-    wait_for_pass_wake(&mut s, &id);
+    wait_for_pass_wake(&mut s, &id, AGENT);
     let result = s
         .write(HUMAN, false, |c| {
             c.check_record(
@@ -2299,7 +2314,99 @@ fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
     );
     s.write(AGENT, false, |c| c.unclaim(&id, false, None))
         .unwrap();
-    claim(&mut s, AGENT, &id);
-    wait_for_pass_wake(&mut s, &id);
+    routable_claim(&mut s, &id, AGENT2);
+    wait_for_pass_wake(&mut s, &id, AGENT2);
     assert_eq!(state(&s, &id), State::Waiting);
+}
+
+#[test]
+fn wake_admission_rejects_missing_routes_without_releasing_claim() {
+    for missing in [
+        "terminal",
+        "empty_terminal",
+        "host",
+        "nonlocal",
+        "launcher",
+        "send",
+    ] {
+        let (_dir, mut s) = setup();
+        s.opts.routable_launchers = Some(vec!["launcher".into()]);
+        let id = create(&mut s, "Route admission");
+        let original = s
+            .write(AGENT, false, |c| {
+                c.claim(
+                    &id,
+                    ClaimOpts {
+                        terminal: match missing {
+                            "terminal" => None,
+                            "empty_terminal" => Some("  ".into()),
+                            _ => Some("terminal".into()),
+                        },
+                        host: match missing {
+                            "host" => None,
+                            "nonlocal" => Some("nonlocal.invalid".into()),
+                            _ => Some(trk_core::system::hostname().expect("local hostname").into()),
+                        },
+                        launcher: match missing {
+                            "launcher" => None,
+                            "send" => Some("unconfigured".into()),
+                            _ => Some("launcher".into()),
+                        },
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let before = s.read(None, |c| c.issue(&id)).unwrap();
+        let events = s.read(None, |c| c.events(&id)).unwrap();
+        let error = s
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &id,
+                    WaitOpts {
+                        check: Some("exit 0".into()),
+                        on_pass: OnPass::Wake,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField, "{missing}");
+        assert_eq!(s.read(None, |c| c.issue(&id)).unwrap(), before);
+        assert_eq!(s.read(None, |c| c.events(&id)).unwrap(), events);
+        assert_eq!(
+            s.read(None, |c| c.active_claim(&id)).unwrap().unwrap().id,
+            original.id
+        );
+        // Headless close-on-pass waits remain valid.
+        wait(&mut s, AGENT, &id, Some("exit 0"), None);
+    }
+}
+
+#[test]
+fn wake_admission_does_not_fall_back_to_an_older_bound_claim() {
+    let (_dir, mut s) = setup();
+    let id = create(&mut s, "Replacement route");
+    routable_claim(&mut s, &id, AGENT);
+    wait(&mut s, AGENT, &id, None, Some("human decision"));
+    s.write(HUMAN, false, |c| c.reopen(&id, None)).unwrap();
+    claim(&mut s, AGENT2, &id);
+    wait(&mut s, AGENT2, &id, None, Some("new decision"));
+    let before = s.read(None, |c| c.issue(&id)).unwrap();
+    let events = s.read(None, |c| c.events(&id)).unwrap();
+    let error = s
+        .write(HUMAN, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    check: Some("exit 0".into()),
+                    on_pass: OnPass::Wake,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidField);
+    assert_eq!(s.read(None, |c| c.issue(&id)).unwrap(), before);
+    assert_eq!(s.read(None, |c| c.events(&id)).unwrap(), events);
 }

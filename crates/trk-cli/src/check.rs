@@ -32,6 +32,7 @@ use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, CHECK_RETRY_EXIT, Issue, OnPass, State};
 use trk_core::ops::{CHECK_OUTPUT_TAIL, CheckResult, CheckRun};
 use trk_core::system::{Liveness, group_liveness, hostname, process_liveness};
+use trk_core::wake::{WakeDisposition, WakeStatus};
 
 use crate::env::{Env, git};
 use crate::render::{Out, Renderer, until};
@@ -131,7 +132,7 @@ impl Lock<'_> {
                         Code::Internal,
                         format!("could not release waiting queue ownership: {error}"),
                     )
-                    .with_detail("check_lock_release_failed", true)
+                    .with_detail("queue_lock_release_failed", true)
                     .with_hint(
                         "stop the runner; ownership is retained until its condition group is gone",
                     ));
@@ -763,22 +764,45 @@ fn pass_locked(
         let duration_ms = started.elapsed().as_millis() as u64;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
-        let failure_wake = (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)))
-            && i.wake_count < env.user.check.max_wakes;
-        let session = if pass_wake || failure_wake {
-            // Unknown liveness is not enough to restore a claim.
-            crate::run::waiting_session(env, &i.id).unwrap_or(None)
+        let failed = run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT));
+        let mut wake = WakeDisposition {
+            status: WakeStatus::NotRequested,
+            detail: "This condition result does not request a session wake.".into(),
+            next_action: None,
+        };
+        let session = if failed && i.wake_count >= env.user.check.max_wakes {
+            wake = WakeDisposition {
+                status: WakeStatus::WakeCapExhausted,
+                detail: format!(
+                    "The failed-condition wake cap of {} is exhausted; no wake was attempted.",
+                    env.user.check.max_wakes
+                ),
+                next_action: Some(format!(
+                    "Inspect `trk show {} --with notes`; a human may run `trk run {}` to start a tracked replacement while it is open.",
+                    i.id, i.id
+                )),
+            };
+            None
+        } else if pass_wake || failed {
+            match crate::run::waiting_session(env, &i.id)? {
+                Ok(session) => Some(session),
+                Err(problem) => {
+                    wake = problem;
+                    None
+                }
+            }
         } else {
             None
         };
-        let mut result = store.write(&actor, false, |c| {
-            c.check_record(
+        let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
+            let result = c.check_record(
                 &i.id,
                 &check,
                 revision,
                 &run,
                 session.as_ref().map(|s| s.claim),
-            )
+            )?;
+            Ok((result, c.issue_revision(&i.id)?))
         })?;
         if let CheckResult::PassWoken { claim } = result {
             let message = format!(
@@ -791,15 +815,28 @@ fn pass_locked(
                     .as_deref()
                     .unwrap_or("(no reason supplied)"),
             );
-            let delivered = session
-                .as_ref()
-                .is_some_and(|s| s.send("condition-pass-wake", &actor, &message).is_ok());
-            if !delivered {
-                result = if store.write(&actor, false, |c| c.check_wake_failed(&i.id, claim))? {
+            if let Err(problem) = deliver_wake(
+                &store,
+                i,
+                claim,
+                session.as_ref(),
+                &actor,
+                "condition-pass-wake",
+                &message,
+            ) {
+                wake = problem;
+                let reopened = store.write(&actor, false, |c| {
+                    let reopened = c.check_wake_failed(&i.id, claim)?;
+                    recorded_revision = c.issue_revision(&i.id)?;
+                    Ok(reopened)
+                })?;
+                result = if reopened {
                     CheckResult::PassReopened
                 } else {
                     CheckResult::Skipped
                 };
+            } else {
+                wake = delivered_wake();
             }
         } else if let CheckResult::Woken { claim } = result {
             let wake_count = store.read(None, |c| Ok(c.issue(&i.id)?.wake_count))?;
@@ -829,15 +866,28 @@ fn pass_locked(
                     &output[start..]
                 },
             );
-            let delivered = session
-                .as_ref()
-                .is_some_and(|s| s.send("condition-wake", &actor, &message).is_ok());
-            if !delivered {
-                result = if store.write(&actor, false, |c| c.check_wake_failed(&i.id, claim))? {
+            if let Err(problem) = deliver_wake(
+                &store,
+                i,
+                claim,
+                session.as_ref(),
+                &actor,
+                "condition-wake",
+                &message,
+            ) {
+                wake = problem;
+                let reopened = store.write(&actor, false, |c| {
+                    let reopened = c.check_wake_failed(&i.id, claim)?;
+                    recorded_revision = c.issue_revision(&i.id)?;
+                    Ok(reopened)
+                })?;
+                result = if reopened {
                     CheckResult::Failed
                 } else {
                     CheckResult::Skipped
                 };
+            } else {
+                wake = delivered_wake();
             }
         } else if result == CheckResult::Passed {
             // Passing UI updates remain advisory, including the Herdr marker.
@@ -847,8 +897,30 @@ fn pass_locked(
             );
             let _ = crate::run::notify_waiting_session(env, &i.id, &message, true);
         }
+        if result == CheckResult::Skipped {
+            wake = WakeDisposition {
+                status: WakeStatus::Stale,
+                detail: format!(
+                    "{} changed while running its condition or delivering; newer state was left untouched. {}",
+                    i.id, wake.detail
+                ),
+                next_action: Some(format!(
+                    "Inspect `trk show {}` before further action.",
+                    i.id
+                )),
+            };
+        }
         store.write(&actor, false, |c| {
-            c.check_run_record(&i.id, result, &run, duration_ms)
+            if c.issue_revision(&i.id)? != recorded_revision {
+                wake.status = WakeStatus::Stale;
+                wake.detail
+                    .push_str(" Newer lifecycle state was left untouched.");
+                wake.next_action = Some(format!(
+                    "Inspect `trk show {}` before further action.",
+                    i.id
+                ));
+            }
+            c.check_run_record(&i.id, result, &run, duration_ms, Some(&wake))
         })?;
         let now = store.read(None, |c| c.issue(&i.id))?;
         out.push(CheckView {
@@ -862,8 +934,8 @@ fn pass_locked(
                     duration_ms,
                     state: now.state,
                     next_check_at: now.next_check_at,
-                    output: matches!(result, CheckResult::Failed | CheckResult::Woken { .. })
-                        .then(|| run.output.trim_end().to_owned()),
+                    output: failed.then(|| run.output.trim_end().to_owned()),
+                    wake: Some(wake),
                 },
             ),
         });
@@ -872,10 +944,47 @@ fn pass_locked(
     Ok(Ok(Pass { results: out, gc }))
 }
 
+fn delivered_wake() -> WakeDisposition {
+    WakeDisposition {
+        status: WakeStatus::Delivered,
+        detail: "Continuation delivered to the original waiting session.".into(),
+        next_action: None,
+    }
+}
+
+fn deliver_wake(
+    store: &trk_core::Store,
+    issue: &Issue,
+    claim: i64,
+    session: Option<&crate::run::WaitingSession>,
+    actor: &str,
+    source: &str,
+    message: &str,
+) -> std::result::Result<(), WakeDisposition> {
+    let unchanged = store.read(None, |c| {
+        Ok(c.issue(&issue.id)?.state == State::Claimed
+            && c.active_claim(&issue.id)?
+                .is_some_and(|active| active.id == claim))
+    });
+    if !matches!(unchanged, Ok(true)) {
+        return Err(WakeDisposition {
+            status: WakeStatus::Stale,
+            detail: "The restored claim changed before delivery; no wake was sent.".into(),
+            next_action: Some(format!(
+                "Inspect `trk show {}` before further action.",
+                issue.id
+            )),
+        });
+    }
+    session
+        .expect("restoration requires selected session")
+        .deliver(&issue.id, source, actor, message)
+}
+
 fn line(v: &CheckView, r: &Renderer) -> String {
     let id = r.issue_id(&v.issue);
     let title = &v.title;
-    match &v.outcome {
+    let mut text = match &v.outcome {
         CheckOutcome::Passed(_) => format!(
             "{} {id}  {}  {title}",
             r.ready("✓"),
@@ -935,7 +1044,16 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             }
             s
         }
+    };
+    if let CheckOutcome::Failed(run) | CheckOutcome::PassReopened(run) = &v.outcome
+        && let Some(wake) = &run.wake
+    {
+        text.push_str(&format!("\n    {}", wake.detail));
+        if let Some(action) = &wake.next_action {
+            text.push_str(&format!("\n    {action}"));
+        }
     }
+    text
 }
 
 fn busy_text(h: &Value) -> String {
@@ -1114,7 +1232,7 @@ pub fn check(
                 }
                 Err(e) => {
                     failed = true;
-                    if matches!(&e, Error::Coded(error) if error.detail.get("check_lock_release_failed") == Some(&Value::Bool(true)))
+                    if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
                     {
                         return Err(e);
                     }

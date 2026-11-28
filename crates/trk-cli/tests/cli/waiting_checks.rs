@@ -77,6 +77,7 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
         "send-rejected",
     ] {
         let ui = WaitingUi::new();
+        let id = pass_wait(&ui, "exit 0", false);
         match mode {
             "no-send" => ui.e.set_config(
                 "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
@@ -92,10 +93,16 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
             ),
             _ => {}
         }
-        let id = pass_wait(&ui, "exit 0", false);
         let result = ui.check(&id, mode);
         assert_eq!(result["result"], "pass_reopened", "{mode}: {result}");
         assert_eq!(result["state"], "open", "{mode}: {result}");
+        let expected = match mode {
+            "missing" => "gone_terminal",
+            "unavailable" => "liveness_unknown",
+            "no-send" => "send_unavailable",
+            _ => "delivery_failed",
+        };
+        assert_eq!(result["wake"]["status"], expected, "{mode}: {result}");
         let issue = ui.e.ok(&["show", &id, "--with", "notes,claims"]);
         assert_eq!(issue["claim"], Value::Null, "{mode}: {issue}");
         assert_eq!(issue["close_reason"], Value::Null, "{mode}: {issue}");
@@ -220,7 +227,6 @@ fn failed_and_retrying_waiting_checks_do_not_mark_spaces_closed() {
                     .iter()
                     .any(|e| e["op"] == "condition" && e["payload"]["result"] == "failed")
             );
-            assert_eq!(events.last().unwrap()["op"], "claim");
         } else {
             assert_eq!(messages, "");
         }
@@ -270,6 +276,7 @@ fn wake_budget_is_shown_in_both_active_states_and_caps_delivered_wakes() {
     let result = ui.check(&id, "");
     assert_eq!(result["result"], "failed");
     assert_eq!(result["state"], "open");
+    assert_eq!(result["wake"]["status"], "wake_cap_exhausted");
     assert_eq!(ui.text("messages"), messages);
     let issue = ui.e.ok(&["show", &id, "--with", "notes"]);
     assert!(issue.get("wake_count").is_none());
@@ -290,6 +297,7 @@ fn zero_wake_budget_never_delivers_to_a_live_waiting_session() {
     let result = ui.check(&id, "");
     assert_eq!(result["result"], "failed");
     assert_eq!(result["state"], "open");
+    assert_eq!(result["wake"]["status"], "wake_cap_exhausted");
     assert_eq!(ui.text("messages"), "");
     let issue = ui.e.ok(&["show", &id, "--with", "claims"]);
     assert!(issue.get("wake_count").is_none());
@@ -325,6 +333,40 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
         let result = ui.check(&id, mode);
         assert_eq!(result["result"], "failed", "{mode}: {result}");
         assert_eq!(result["state"], "open", "{mode}: {result}");
+        let expected = match mode {
+            "missing" => "gone_terminal",
+            "unavailable" => "liveness_unknown",
+            "no-send" => "send_unavailable",
+            _ => "delivery_failed",
+        };
+        assert_eq!(result["wake"]["status"], expected, "{mode}: {result}");
+        assert!(
+            result["wake"]["next_action"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("trk run {id}"))
+        );
+        if mode == "send-error" {
+            assert!(
+                result["wake"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("missing-send-program"),
+                "{result}"
+            );
+        }
+        let dashboard = resume::success(ui.cmd(), &["dashboard"]);
+        assert_eq!(dashboard["condition_runs"][0]["wake"], result["wake"]);
+        let row = dashboard["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["wake"], result["wake"]);
+        let attention = row["attention"].to_string();
+        assert!(!attention.contains("decision"), "{row}");
+        assert!(attention.contains("trk run"), "{row}");
         assert!(
             result["output"]
                 .as_str()
@@ -340,6 +382,13 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
                 .unwrap()
                 .iter()
                 .any(|n| { n["body"].as_str().unwrap().contains("failure evidence") })
+        );
+        assert!(
+            issue["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["wake"] == result["wake"])
         );
         let claims = issue["claims"].as_array().unwrap();
         if mode.starts_with("send-") {
@@ -409,6 +458,93 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
     }
 }
 
+#[test]
+fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
+    for (check, result, state) in [
+        ("exit 0", "passed", "closed"),
+        ("echo headless failure; exit 1", "failed", "open"),
+    ] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Headless wait"]);
+        ui.claim(&id, "exact-origin", true);
+        let mut store = trk_core::Store::open(
+            &ui.e.trk_dir().join("trk.db"),
+            trk_core::StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store
+            .write("human:alice@example.com", false, |c| {
+                c.unclaim(&id, true, None)
+            })
+            .unwrap();
+        let detached = store
+            .write("agent:omp:headless-replacement", false, |c| {
+                c.claim(&id, Default::default())
+            })
+            .unwrap();
+        let out = ui
+            .cmd()
+            .args([
+                "--json",
+                "wait",
+                &id,
+                "--force",
+                "--condition",
+                check,
+                "--on-pass",
+                "wake",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            error["error"]["hint"].as_str().unwrap().contains("close"),
+            "{error}"
+        );
+        assert_eq!(
+            store
+                .read(None, |c| c.active_claim(&id))
+                .unwrap()
+                .unwrap()
+                .id,
+            detached.id
+        );
+        assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
+
+        ui.e.ok(&["wait", &id, "--force", "--condition", check]);
+        let checked = ui.check(&id, "");
+        assert_eq!(checked["result"], result);
+        assert_eq!(checked["state"], state);
+        assert_eq!(
+            checked["wake"]["status"],
+            if state == "open" {
+                "missing_terminal"
+            } else {
+                "not_requested"
+            }
+        );
+        assert_eq!(ui.text("messages"), "");
+        if state == "open" {
+            assert!(
+                checked["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("headless failure")
+            );
+            assert!(
+                checked["wake"]["next_action"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("trk run {id}"))
+            );
+        }
+    }
+}
+
 fn due_watcher(e: &Env) -> CheckRunner {
     // Unlike Env's usual frozen clock, retries must become due as time passes.
     let child = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
@@ -440,6 +576,62 @@ fn assert_prompt_check(path: &Path, due: jiff::Timestamp) {
             path.display()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn failed_checks_explain_host_and_launcher_routes_without_restoring_a_claim() {
+    for (route, expected) in [
+        ("unknown-host", "unknown_host"),
+        ("nonlocal-host", "nonlocal_host"),
+        ("missing-launcher", "launcher_unavailable"),
+    ] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Route diagnostics"]);
+        let mut store = trk_core::Store::open(
+            &ui.e.trk_dir().join("trk.db"),
+            trk_core::StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store
+            .write("agent:omp:route", false, |c| {
+                c.claim(
+                    &id,
+                    trk_core::ops::ClaimOpts {
+                        terminal: Some("exact-origin".into()),
+                        host: match route {
+                            "unknown-host" => None,
+                            "nonlocal-host" => Some("remote.invalid".into()),
+                            _ => Some(local_host()),
+                        },
+                        launcher: Some(
+                            if route == "missing-launcher" {
+                                "deleted-profile"
+                            } else {
+                                "herdr"
+                            }
+                            .into(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        ui.e.ok(&[
+            "wait",
+            &id,
+            "--force",
+            "--condition",
+            "echo route evidence; exit 1",
+        ]);
+        let checked = ui.check(&id, "");
+        assert_eq!(checked["wake"]["status"], expected, "{route}: {checked}");
+        assert_eq!(checked["state"], "open");
+        assert_eq!(store.read(None, |c| c.active_claim(&id)).unwrap(), None);
+        assert_eq!(ui.text("messages"), "");
     }
 }
 

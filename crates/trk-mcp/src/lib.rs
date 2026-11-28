@@ -489,6 +489,16 @@ mod tests {
                 args["on_pass"] = json!(on_pass);
             }
             let (ok, out) = server.call_sync("wait", args);
+            if on_pass == Some("wake") {
+                assert!(!ok, "{out}");
+                assert_eq!(out["error"]["code"], "invalid_field");
+                assert!(active_claim(&store, &issue).is_some());
+                assert_eq!(
+                    store.read(None, |c| c.issue(&issue)).unwrap().state,
+                    State::Claimed
+                );
+                continue;
+            }
             assert!(ok, "{out}");
             let policy = on_pass.unwrap_or("close");
             assert_eq!(out["on_pass"], policy);
@@ -496,15 +506,6 @@ mod tests {
                 .read(None, |c| c.show(&issue, With::default()))
                 .unwrap();
             assert_eq!(shown["waiting"]["on_pass"], policy);
-            let message = out["message"].as_str().unwrap();
-            assert!(
-                message.contains(if policy == "wake" {
-                    "same live session"
-                } else {
-                    "pass closes"
-                }),
-                "{message}"
-            );
         }
         for args in [
             json!({"reason": "pending", "on_pass": "wake"}),
@@ -911,6 +912,10 @@ mod tests {
                             &issue,
                             ClaimOpts {
                                 terminal: Some("original-terminal".into()),
+                                host: Some(
+                                    trk_core::system::hostname().expect("local hostname").into(),
+                                ),
+                                launcher: Some("test-launcher".into()),
                                 ..Default::default()
                             },
                         )

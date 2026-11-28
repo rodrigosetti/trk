@@ -169,7 +169,8 @@ CREATE TABLE check_run (
   exit INTEGER,
   timed_out INTEGER NOT NULL,
   output TEXT NOT NULL,
-  output_truncated INTEGER NOT NULL
+  output_truncated INTEGER NOT NULL,
+  wake TEXT CHECK (wake IS NULL OR json_valid(wake))
 );
 
 -- Watchers remain visible between queue passes and do not own the queue lock.

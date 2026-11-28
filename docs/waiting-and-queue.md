@@ -58,7 +58,7 @@ trk queue run orch-4kq        # run one now
 trk queue run --dry-run       # preview conditions and eligible cleanup without changing anything
 trk queue run --no-gc         # run conditions without automatic cleanup (also works with --watch)
 trk queue unlock        # human-only stale-lock recovery; inspect/stop old conditions first
-trk list state=waiting    # what is waiting, on what, and when it is checked next
+trk list state=waiting    # what is waiting, on what, and when its condition runs next
 ```
 
 To continue work after a successful condition instead of closing immediately, set
@@ -75,6 +75,20 @@ work, then explicitly close the issue. This successful continuation neither cons
 the failure-wake budget nor changes `wake_count`, even when `[queue] max_wakes = 0`.
 It is not a repeating pass-wake loop: a subsequent passing condition closes normally;
 a second `on_pass: "wake"` request may be refused.
+
+Wake-on-pass admission rejects sessions with no statically routable wake target
+(missing terminal, unknown/nonlocal host, or unavailable launcher/send configuration).
+It does not probe live terminal availability at admission; a session can disappear
+before the condition finishes.
+Rejected admission leaves the active claim intact. Use `--on-pass close` for an
+intentional headless wait: success closes; failure reopens with output and a wake
+diagnostic when no route is available.
+
+Condition results and recorded executions carry a separate structured `wake` diagnostic:
+`status`, human-readable `detail`, and nullable `next_action`. Missed wakes explain
+the specific routing, liveness, budget or delivery problem rather than treating an
+automation failure as a human decision. Diagnostic notes survive condition-history
+retention; dashboards apply them only to the matching lifecycle revision.
 
 If that session cannot be restored or delivery fails, the issue opens with a note
 that the condition passed and the wait reason remains pending work. Expiry of the
@@ -106,6 +120,11 @@ When `[wait] chat_resume = false`, the session must say plainly that a chat repl
 will not continue the work and end its chat question with that exact command.
 If the human replies only in chat while chat resume is disabled, the session repeats
 the command rather than only recording a note.
+
+Chat-resume refusals follow the current state: an open issue needs a human-started
+tracked replacement (`trk run ID`), not `trk resume`; a closed issue needs review
+and reopening only if work remains. A different claimant requires coordination.
+Waits with conditions still require explicit human CLI authorization to resume early.
 
 After each non-ID one-shot pass, `trk queue run` automatically sweeps all eligible
 closed-as-done issues, including manual closes, under the same queue lock and safety
@@ -208,8 +227,8 @@ agent-generated text do not. Tracker terminal deliveries are wrapped as:
 [/trk-delivery]
 ```
 
-Sources include `trk-send`, `check-wake`, `human-resume`, `check-notification` and
-briefing when relevant. Marked text never counts, even when it quotes a human.
+Sources include `trk-send`, `condition-wake`, `condition-pass-wake`, `human-resume`,
+`condition-notification` and briefing when relevant. Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
 
 A condition wait always refuses MCP resume with `not_permitted` and a hint to ask

@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::error::Result;
 use crate::model::*;
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
+use crate::wake::{WakeDisposition, WakeStatus};
 
 /// Where an issue sits in the overview, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -106,6 +107,8 @@ pub struct DashIssue {
     pub blocks: Vec<Edge>,
     pub session: Option<Session>,
     pub waiting: Option<Waiting>,
+    /// Latest wake diagnostic applicable to the current lifecycle revision.
+    pub wake: Option<WakeDisposition>,
     /// Pointers the issue carries (a pull request, a preview), oldest first.
     pub links: Vec<Link>,
     pub wake_count: u32,
@@ -146,6 +149,7 @@ pub struct RecentCheckRun {
     pub timed_out: bool,
     pub output: String,
     pub output_truncated: bool,
+    pub wake: Option<WakeDisposition>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -312,6 +316,25 @@ impl Ctx<'_> {
             links.entry(id).or_default().push(link);
         }
         drop(st);
+        // Diagnostic notes survive the bounded check journal. Lifecycle revisions,
+        // not timestamps, prevent an old failure from flagging a newer session.
+        let mut st = self.conn.prepare(
+            "SELECT e.issue_id, e.payload FROM event e
+             WHERE e.op = 'note' AND json_type(e.payload, '$.wake') = 'object'
+             AND json_extract(e.payload, '$.revision') =
+                 (SELECT coalesce(max(l.seq), 0) FROM event l WHERE l.issue_id = e.issue_id
+                  AND l.op IN ('wait', 'claim', 'release', 'close', 'reopen', 'set'))
+             ORDER BY e.seq DESC",
+        )?;
+        let mut wakes = HashMap::new();
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, payload) = row?;
+            let payload: Value = serde_json::from_str(&payload)?;
+            if let Ok(wake) = serde_json::from_value::<WakeDisposition>(payload["wake"].clone()) {
+                wakes.entry(id).or_insert(wake);
+            }
+        }
+        drop(st);
 
         let mut out = Vec::with_capacity(issues.len());
         for i in issues {
@@ -323,6 +346,7 @@ impl Ctx<'_> {
                 .collect();
             let open_blockers = blocked_by.iter().any(|b| b.state != State::Closed);
             let session = sessions.remove(&i.id);
+            let wake = wakes.remove(&i.id);
             let waiting = (i.state == State::Waiting).then(|| Waiting {
                 due: i.waiting_check.is_some()
                     && i.next_check_at.as_deref().is_none_or(|t| t <= now.as_str()),
@@ -339,6 +363,17 @@ impl Ctx<'_> {
             let mut attention = vec![];
             match i.state {
                 State::Open => {
+                    if let Some(wake) = wake.as_ref().filter(|w| {
+                        !matches!(
+                            w.status,
+                            WakeStatus::NotRequested | WakeStatus::Delivered | WakeStatus::Stale
+                        )
+                    }) {
+                        attention.push(format!("automation: {}", wake.detail));
+                        if let Some(action) = &wake.next_action {
+                            attention.push(format!("Next action: {action}"));
+                        }
+                    }
                     if let Some(why) = returned.get(&i.id) {
                         attention.push(why.clone());
                     }
@@ -388,6 +423,7 @@ impl Ctx<'_> {
                 links,
                 session,
                 waiting,
+                wake,
                 wake_count: i.wake_count,
                 created_at: i.created_at,
                 updated_at: i.updated_at,
@@ -431,7 +467,7 @@ impl Ctx<'_> {
             .collect::<std::result::Result<_, _>>()?;
 
         let mut st = self.conn.prepare(
-            "SELECT seq, issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated
+            "SELECT seq, issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated, wake
              FROM check_run ORDER BY seq DESC LIMIT 100",
         )?;
         let check_runs = st
@@ -446,6 +482,9 @@ impl Ctx<'_> {
                     timed_out: r.get(6)?,
                     output: r.get(7)?,
                     output_truncated: r.get(8)?,
+                    wake: r
+                        .get::<_, Option<String>>(9)?
+                        .and_then(|s| serde_json::from_str(&s).ok()),
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;

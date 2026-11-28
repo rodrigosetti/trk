@@ -339,6 +339,12 @@ mod tests {
                 "check": "exit 0",
                 "by_check": true,
                 "pass_woken": {"check": "exit 0", "reason": "review pending"},
+                "wake": {
+                    "status": "send_unavailable",
+                    "detail": "The launcher has no delivery route.",
+                    "next_action": "trk run trk-1",
+                },
+                "result": "pass_reopened",
             }),
         };
         let value = serde_json::to_value(&event).unwrap();
@@ -349,5 +355,7 @@ mod tests {
         assert!(value["payload"].get("check").is_none());
         assert!(value["payload"].get("by_check").is_none());
         assert!(value["payload"]["pass_woken"].get("check").is_none());
+        assert_eq!(value["payload"]["wake"], event.payload["wake"]);
+        assert_eq!(value["payload"]["result"], "pass_reopened");
     }
 }

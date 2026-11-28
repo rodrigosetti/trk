@@ -346,14 +346,10 @@ fn chat_resume_never_resurrects_nonwaiting_or_replaced_sessions() {
         }
         let before = store.read(None, |c| c.issue(&id)).unwrap();
         let active = store.read(None, |c| c.active_claim(&id)).unwrap();
-        assert_eq!(
-            store
-                .write(AGENT, false, |c| c.resume_chat(&id, "approved"))
-                .unwrap_err()
-                .code(),
-            Code::NotPermitted,
-            "{state}"
-        );
+        let error = store
+            .write(AGENT, false, |c| c.resume_chat(&id, "approved"))
+            .unwrap_err();
+        assert_eq!(error.code(), Code::NotPermitted, "{state}");
         assert_eq!(store.read(None, |c| c.issue(&id)).unwrap(), before);
         assert_eq!(store.read(None, |c| c.active_claim(&id)).unwrap(), active);
     }
