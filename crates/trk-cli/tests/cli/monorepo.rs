@@ -127,14 +127,17 @@ fn project_workflow(relative: &str, external: bool) {
         id,
         if relative.is_empty() { "." } else { relative },
     );
-    let claim = success(e.cmd(), &cwd, &["--as", actor, "claim", id]);
+    // The foreground session has ended; a manual check cycle needs a new actor,
+    // not a metadata-less reclaim of the retired launched-session identity.
+    let checker = "agent:cwd-proof:manual-check";
+    let claim = success(e.cmd(), &cwd, &["--as", checker, "claim", id]);
     assert_eq!(claim["claim"]["worktree"], json!(worktree));
     success(
         e.cmd(),
         &cwd,
         &[
             "--as",
-            actor,
+            checker,
             "wait",
             id,
             "--reason",
