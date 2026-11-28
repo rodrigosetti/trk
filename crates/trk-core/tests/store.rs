@@ -315,6 +315,53 @@ fn unclaim_steal_and_cancel() {
 }
 
 #[test]
+fn launched_actor_cannot_bypass_reclaim_guard_with_metadata_or_steal() {
+    for binding in ["agent", "terminal", "launcher"] {
+        let (_d, mut s) = setup();
+        let id = create(&mut s, "Launched work");
+        let mut opts = ClaimOpts::default();
+        match binding {
+            "agent" => opts.agent = Some("implementer".into()),
+            "terminal" => opts.terminal = Some("original".into()),
+            "launcher" => opts.launcher = Some("herdr".into()),
+            _ => unreachable!(),
+        }
+        let original = s.write(AGENT, false, |c| c.claim(&id, opts)).unwrap();
+        // Even an explicit rebind may not silently replace the active route.
+        for released in [false, true] {
+            if released {
+                s.write(AGENT, false, |c| c.unclaim(&id, false, None))
+                    .unwrap();
+            }
+            let before = s.read(None, |c| c.issue_revision(&id)).unwrap();
+            let error = s
+                .write(AGENT, false, |c| {
+                    c.claim(
+                        &id,
+                        ClaimOpts {
+                            steal: true,
+                            agent: Some("implementer".into()),
+                            terminal: Some("unverified".into()),
+                            launcher: Some("herdr".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap_err();
+            assert_eq!(error.code(), Code::NotPermitted, "{binding}: {error}");
+            assert_eq!(s.read(None, |c| c.issue_revision(&id)).unwrap(), before);
+            let history = s.read(None, |c| c.claims(&id)).unwrap();
+            assert_eq!(history.last().unwrap().id, original.id);
+            assert_eq!(history.last().unwrap().terminal, original.terminal);
+        }
+        // The restriction is per issue, not a global ban on this actor.
+        let other = create(&mut s, "Unrelated headless work");
+        claim(&mut s, AGENT, &other);
+        assert_eq!(state(&s, &other), State::Claimed);
+    }
+}
+
+#[test]
 fn an_expired_lease_returns_the_issue_to_open() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");

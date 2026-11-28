@@ -583,6 +583,45 @@ impl Ctx<'_> {
             self.ensure_actor(&me, Some(obo))?;
         }
         let existing = self.active_claim(&id)?;
+        if let Some(c) = &existing
+            && c.actor == me
+            && !opts.steal
+        {
+            return Ok(c.clone());
+        }
+        // A fresh claim is not session recovery: actor/worktree strings do not
+        // prove terminal ownership. Check all history so a replaced session cannot
+        // reclaim either, and do this before releasing a claim or resetting wakes.
+        if self.actor().is_agent() {
+            let launched_claim: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM claim WHERE issue_id = ?1 AND actor = ?2
+                     AND (agent IS NOT NULL OR terminal IS NOT NULL OR launcher IS NOT NULL)
+                     ORDER BY id DESC LIMIT 1",
+                    params![id, me],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(previous) = launched_claim {
+                let hint = if issue.state == State::Waiting {
+                    format!(
+                        "ask a human to run `trk resume {id} -m \"continuation instructions\"` to validate and restore the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
+                    )
+                } else {
+                    format!(
+                        "ask a human to inspect `trk show {id}` and start a tracked replacement with `trk run {id}` once the issue is open; do not reuse the old session identity with `trk claim`"
+                    )
+                };
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    format!("{id}: a launched session cannot acquire a fresh claim with the same actor; wake routing cannot be safely recovered by trk claim"),
+                )
+                .with_issue(&id)
+                .with_detail("previous_claim", previous)
+                .with_hint(hint));
+            }
+        }
         let lease = opts.lease.or(if self.actor().is_agent() {
             Some(self.opts.agent_lease)
         } else {
@@ -591,9 +630,6 @@ impl Ctx<'_> {
         let lease_until = lease.map(|d| fmt_ts(self.now + d));
         let mut stolen_from = None;
         if let Some(c) = &existing {
-            if c.actor == me && !opts.steal {
-                return Ok(c.clone());
-            }
             if !opts.steal {
                 return Err(Error::new(
                     Code::ClaimedByOther,
@@ -1183,6 +1219,33 @@ impl Ctx<'_> {
             .query_map(params![all, self.ts()], row_to_issue)?
             .collect::<std::result::Result<_, _>>()?;
         Ok(v)
+    }
+
+    /// Time until the earliest waiting condition, without loading the issue queue.
+    /// A missing due time is immediately due; no waits with conditions means no deadline.
+    pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
+        let next: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT next_check_at FROM issue
+                 WHERE state = 'waiting' AND waiting_check IS NOT NULL
+                 ORDER BY next_check_at LIMIT 1",
+            )?
+            .query_row([], |row| row.get(0))
+            .optional()?;
+        match next {
+            None => Ok(None),
+            Some(None) => Ok(Some(std::time::Duration::ZERO)),
+            Some(Some(next)) => {
+                let next: jiff::Timestamp = next.parse().map_err(|e| {
+                    Error::new(Code::Internal, format!("invalid condition deadline: {e}"))
+                })?;
+                Ok(Some(
+                    std::time::Duration::try_from(next.duration_since(self.now))
+                        .unwrap_or_default(),
+                ))
+            }
+        }
     }
 
     /// Register a watcher independently of the serialized check queue.
