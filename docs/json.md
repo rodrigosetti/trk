@@ -92,7 +92,7 @@ The normal issue representation contains:
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
-| `waiting` | Null unless waiting. Otherwise an object with `reason`, `check`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_check_at`, `last_check_at`, `last_check_exit` and `cwd`; individual nullable values can be null. A human wait has no check; `"wake"` requires a check. |
+| `waiting` | Null unless waiting. Otherwise an object with `reason`, `check`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_check_at`, `last_check_at`, `last_check_exit`, `cwd`, `due`, and the schedule fields below; individual nullable values can be null. A human wait has no check; `"wake"` requires a check. |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's released claim is not an active claim. |
 | `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, priority, epic}`; `epic` is the other issue's epic name or null. List/ready and ordinary show include dependencies. |
 | `derived` | Computed read-time state: `ready`, `blocked_by` (unclosed blocker IDs), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`, including closed blockers in the total. |
@@ -117,6 +117,42 @@ Derived fields are not stored. See [sessions](sessions.md) for claim metadata an
 `dashboard --json` includes `epic` (name or null) on each issue and on every
 `blocked_by` / `blocks` edge, where it refers to the other issue. The snapshot
 remains ordered by group, priority, then age; core does not bucket by epic.
+
+### Waiting schedule and check runner
+
+`show`, `list`, `ready`, session `runs`, and `dashboard` share the waiting schedule.
+`due` retains its existing meaning: a check exists and its next-check time has
+arrived (or is unset). It can remain false while a check is already running.
+
+| Waiting field | Meaning |
+| --- | --- |
+| `phase` | `"running"` for the runner's current check, otherwise `"queued"` for due checks with a live runner, `"scheduled"` for future checks, or `"stalled"` for due checks without a live runner. Null for a human wait. |
+| `queue_position` | One-based position among due, non-running checks, ordered by priority, `next_check_at` (unset first), then ID. Null outside the queued phase. |
+| `eta_at` | Estimated check start, RFC 3339 UTC; an already-running check uses its actual start. Null without a live runner or for a human wait. |
+| `started_at` | Actual current check start, or null outside the running phase. |
+| `estimated_duration_ms` | Median of this issue's retained check durations (the integer midpoint for an even sample count), or 30000 when no history exists. Null for a human wait. |
+
+ETAs include the estimated remaining duration of the current check, accounting
+for elapsed time and its timeout, and the watcher's announced next pass (or its
+last completed pass plus pause). Each pass selects only checks eligible when
+it starts, ordered by priority, next-check time and ID. Future high-priority
+work cannot jump ahead before it is eligible; checks becoming due while a pass
+drains wait for the following pass and its pause. These are estimates, not
+reservations: retries, queue changes, and command-duration variation can move them.
+
+`dashboard.check_runner` is null without a live watcher or a locally verified
+one-shot runner executing a check. Otherwise it contains `pid`, nullable `host`,
+`started_at`, `heartbeat_at`, and `busy` (the queue lock exists), plus nullable
+`pause_seconds`, `last_pass_started_at`, `last_pass_finished_at`, `next_pass_at`,
+`current_issue_id`, `current_started_at`, and `timeout_seconds` (integer seconds).
+Watcher and lock timing uses physical time, independently of the issue clock.
+For a one-shot runner the watch/pass fields are null; `heartbeat_at` is its
+current-check start, not a periodic heartbeat. Among live watchers, the queue
+owner is preferred, then the oldest watcher, with stable host/PID ties.
+Only the live queue owner's current check is reported. Expired watchers,
+dead/reused local PIDs and unverified remote one-shot locks never establish a
+running check; reads do not remove their stored rows.
+
 
 ## Check results
 

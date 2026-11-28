@@ -122,9 +122,9 @@ fn two_watchers_coexist_and_releasing_one_preserves_the_other() {
 }
 
 #[test]
-fn one_shot_lock_holder_is_not_a_watcher() {
+fn one_shot_lock_holder_publishes_current_check_without_registering_a_watcher() {
     let e = Env::new();
-    e.waiting(
+    let id = e.waiting(
         "one shot",
         "echo $$ > \"$TRK_REPO/check-shell\"; \
         while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; exit 75",
@@ -132,16 +132,27 @@ fn one_shot_lock_holder_is_not_a_watcher() {
     let mut runner = CheckRunner::spawn(&e);
     let pgid = runner.ready();
     assert_check_busy(&e, runner.child.id(), pgid);
-    assert_eq!(e.ok(&["dashboard"])["check_runner"], Value::Null);
+    let current = snapshot(&e, runner.child.id(), true);
+    assert_eq!(current["current_issue_id"], id);
+    assert!(current["pause_seconds"].is_null());
+    assert!(current["next_pass_at"].is_null());
+    assert!(current["timeout_seconds"].as_i64().unwrap() > 0);
+    let shown = e.ok(&["show", &id]);
+    assert_eq!(shown["waiting"]["phase"], "running");
+    assert_eq!(
+        shown["waiting"]["started_at"],
+        current["current_started_at"]
+    );
     assert!(rows(&e).is_empty());
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert!(runner.wait().success());
+    assert!(e.ok(&["dashboard"])["check_runner"].is_null());
 }
 
 #[test]
 fn watcher_reports_busy_and_refreshes_heartbeat_during_a_long_check() {
     let e = Env::new();
-    e.waiting(
+    let id = e.waiting(
         "long watch check",
         "echo $$ > \"$TRK_REPO/check-shell\"; \
         while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; exit 75",
@@ -149,12 +160,30 @@ fn watcher_reports_busy_and_refreshes_heartbeat_during_a_long_check() {
     let mut runner = spawn(&e);
     runner.ready();
     let first = snapshot(&e, runner.child.id(), true);
+    assert_eq!(first["current_issue_id"], id);
+    assert_eq!(first["pause_seconds"], 3600);
+    assert!(first["last_pass_started_at"].is_string());
+    assert!(first["current_started_at"].is_string());
+    assert!(first["next_pass_at"].is_null());
     check_wait_until("a heartbeat while the check owns the queue lock", || {
         snapshot(&e, runner.child.id(), true)["heartbeat_at"] != first["heartbeat_at"]
     });
     std::fs::write(e.repo().join("release"), "").unwrap();
     let idle = snapshot(&e, runner.child.id(), false);
     assert_eq!(idle["started_at"], first["started_at"]);
+    assert!(idle["current_issue_id"].is_null());
+    let mut scheduled = Value::Null;
+    check_wait_until("the watcher to publish its next pass", || {
+        scheduled = snapshot(&e, runner.child.id(), false);
+        scheduled["next_pass_at"].is_string()
+    });
+    let finished: jiff::Timestamp = scheduled["last_pass_finished_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let next: jiff::Timestamp = scheduled["next_pass_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(next - finished, jiff::SignedDuration::from_secs(3600));
     runner.signal("-INT");
     assert!(!runner.wait().success());
 }

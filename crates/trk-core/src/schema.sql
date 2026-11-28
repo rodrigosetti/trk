@@ -156,7 +156,10 @@ CREATE TABLE check_lock (
   pid         INTEGER NOT NULL,
   host        TEXT,
   started_at  TEXT NOT NULL,
-  pgid        INTEGER
+  pgid        INTEGER,
+  current_issue_id TEXT,
+  current_started_at TEXT,
+  timeout_seconds INTEGER
 );
 
 -- Recent executions are a bounded journal, separate from append-only lifecycle events.
@@ -178,6 +181,12 @@ CREATE TABLE check_watch (
   host          TEXT NOT NULL DEFAULT '',
   started_at    TEXT NOT NULL,
   heartbeat_at  TEXT NOT NULL,
+  pause_seconds INTEGER,
+  last_pass_started_at TEXT,
+  last_pass_finished_at TEXT,
+  next_pass_at TEXT,
+  current_issue_id TEXT,
+  current_started_at TEXT,
   PRIMARY KEY (pid, host)
 );
 

@@ -117,10 +117,34 @@ the start time when local process identity can be established.
 
 `trk dashboard --json` reports `check_runner: null` when no live watcher is
 registered; otherwise it contains `pid`, `host`, `started_at`, `heartbeat_at` and
-`busy`. Both dashboards use this snapshot: an idle watcher remains “on”; `busy`
-means the queue lock is held, including by another watcher, a one-shot check,
-resume or cleanup. One-shot `trk check` never registers as a watcher.
+`busy`, plus nullable `pause_seconds`, `last_pass_started_at`,
+`last_pass_finished_at`, `next_pass_at`, `current_issue_id`, `current_started_at`
+and `timeout_seconds`. Both dashboards use this snapshot: an idle watcher remains
+“on”; `busy` means the queue lock is held, including by another watcher, a one-shot
+check, resume or cleanup. The terminal checks status line shows the running issue,
+next pass, pause and PID, followed by queued checks in order with approximate ETAs
+as space permits. Herdr's Upcoming queue shows the same schedule.
 `--watch --dry-run` still advertises its presence, but previews checks and cleanup.
+
+Waiting rows and details in `trk list`, `trk show` and the dashboards distinguish
+`running 12s`, `queued #2 · ~40s`, `check in 4m` and `due · no runner`. A check's
+due time is its earliest eligibility, not a promise that it starts then: checks
+run serially and a watcher may be paused between passes. Human waits without a
+check have no queue phase, position, ETA or running timestamp.
+
+The waiting JSON adds nullable `phase` (`scheduled`, `queued`, `running` or
+`stalled`), `queue_position` (1-based, queued checks only), `eta_at`, `started_at`
+(running checks only) and `estimated_duration_ms`; the existing `due` flag is
+unchanged. ETAs are approximate: each issue uses the median duration of its
+retained check runs, or 30 seconds with no history. Estimates account for the
+remaining expected duration of a running check, the next pass, each check's due
+time and preceding eligible checks. A check that takes longer than its estimate
+can push the queue back; the timeout is not the predicted duration.
+
+One-shot `trk check` never registers as a watcher. Without a live watcher, no
+automatic next pass or ETA is promised (`eta_at` is null), even if a one-shot
+check or cleanup currently holds the queue lock. Start `trk check --watch` to
+keep checks running automatically.
 
 A registration expires after 30 seconds without a heartbeat. On a known local
 host, a definitely dead or reused PID is filtered immediately on the next snapshot;

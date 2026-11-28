@@ -32,9 +32,30 @@ pub(crate) struct CheckWatch {
     pub host: String,
     pub started_at: String,
     pub heartbeat_at: String,
+    pub pause_seconds: Option<i64>,
+    pub last_pass_started_at: Option<String>,
+    pub last_pass_finished_at: Option<String>,
+    pub next_pass_at: Option<String>,
+    pub current_issue_id: Option<String>,
+    pub current_started_at: Option<String>,
 }
 
 impl CheckWatch {
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            pid: r.get(0)?,
+            host: r.get(1)?,
+            started_at: r.get(2)?,
+            heartbeat_at: r.get(3)?,
+            pause_seconds: r.get(4)?,
+            last_pass_started_at: r.get(5)?,
+            last_pass_finished_at: r.get(6)?,
+            next_pass_at: r.get(7)?,
+            current_issue_id: r.get(8)?,
+            current_started_at: r.get(9)?,
+        })
+    }
+
     fn fresh(&self, now: jiff::Timestamp) -> bool {
         self.heartbeat_at
             .parse::<jiff::Timestamp>()
@@ -1190,14 +1211,12 @@ impl Ctx<'_> {
         let previous = self
             .conn
             .query_row(
-                "SELECT pid, host, started_at, heartbeat_at FROM check_watch WHERE pid = ?1 AND host = ?2",
+                "SELECT pid, host, started_at, heartbeat_at, pause_seconds,
+                        last_pass_started_at, last_pass_finished_at, next_pass_at,
+                        current_issue_id, current_started_at
+                 FROM check_watch WHERE pid = ?1 AND host = ?2",
                 params![pid, host],
-                |r| Ok(CheckWatch {
-                    pid: r.get(0)?,
-                    host: r.get(1)?,
-                    started_at: r.get(2)?,
-                    heartbeat_at: r.get(3)?,
-                }),
+                CheckWatch::from_row,
             )
             .optional()?;
         let preserve = previous.is_some_and(|watch| {
@@ -1216,7 +1235,10 @@ impl Ctx<'_> {
              VALUES (?1, ?2, ?3, ?3)
              ON CONFLICT (pid, host) DO UPDATE SET
                started_at = CASE WHEN ?4 THEN check_watch.started_at ELSE excluded.started_at END,
-               heartbeat_at = excluded.heartbeat_at",
+               heartbeat_at = excluded.heartbeat_at,
+               pause_seconds = NULL, last_pass_started_at = NULL,
+               last_pass_finished_at = NULL, next_pass_at = NULL,
+               current_issue_id = NULL, current_started_at = NULL",
             params![pid, host, now, preserve],
         )?;
         Ok(())
@@ -1231,6 +1253,69 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Publish cadence using physical time, independently of issue clocks.
+    pub fn check_watch_pause(
+        &self,
+        pid: i64,
+        host: Option<&str>,
+        pause_seconds: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE check_watch SET pause_seconds = ?3 WHERE pid = ?1 AND host = ?2",
+            params![pid, host.unwrap_or(""), pause_seconds],
+        )?;
+        Ok(())
+    }
+
+    /// A pass starts immediately; its successor is scheduled after it finishes.
+    pub fn check_watch_pass(&self, pid: i64, host: Option<&str>, finished: bool) -> Result<()> {
+        let now = jiff::Timestamp::now();
+        if finished {
+            let pause = self.conn.query_row(
+                "SELECT pause_seconds FROM check_watch WHERE pid = ?1 AND host = ?2",
+                params![pid, host.unwrap_or("")],
+                |r| r.get::<_, i64>(0),
+            )?;
+            let next = now + jiff::SignedDuration::from_secs(pause);
+            self.conn.execute(
+                "UPDATE check_watch SET last_pass_finished_at = ?3,
+                    next_pass_at = ?4 WHERE pid = ?1 AND host = ?2",
+                params![pid, host.unwrap_or(""), now.to_string(), next.to_string()],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE check_watch SET last_pass_started_at = ?3, next_pass_at = NULL
+                 WHERE pid = ?1 AND host = ?2",
+                params![pid, host.unwrap_or(""), now.to_string()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Publish the current check for both one-shot runners and their watcher.
+    pub fn check_lock_current(
+        &self,
+        pid: i64,
+        host: Option<&str>,
+        issue_id: Option<&str>,
+        timeout_seconds: i64,
+    ) -> Result<()> {
+        let started = issue_id.map(|_| jiff::Timestamp::now().to_string());
+        let changed = self.conn.execute(
+            "UPDATE check_lock SET current_issue_id = ?3, current_started_at = ?4,
+                 timeout_seconds = ?5 WHERE id = 1 AND pid = ?1 AND host IS ?2",
+            params![pid, host, issue_id, started, timeout_seconds],
+        )?;
+        if changed != 0 {
+            self.conn.execute(
+                "UPDATE check_watch SET current_issue_id = ?3, current_started_at = ?4
+                 WHERE pid = ?1 AND host = ?2",
+                params![pid, host.unwrap_or(""), issue_id, started],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Remove only this watcher; the queue lock and other watchers are untouched.
     pub fn check_watch_release(&self, pid: i64, host: Option<&str>) -> Result<()> {
         self.conn.execute(
@@ -1241,18 +1326,13 @@ impl Ctx<'_> {
     }
 
     fn check_watches(&self) -> Result<Vec<CheckWatch>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT pid, host, started_at, heartbeat_at FROM check_watch")?;
+        let mut st = self.conn.prepare(
+            "SELECT pid, host, started_at, heartbeat_at, pause_seconds,
+                        last_pass_started_at, last_pass_finished_at, next_pass_at,
+                        current_issue_id, current_started_at FROM check_watch",
+        )?;
         Ok(st
-            .query_map([], |r| {
-                Ok(CheckWatch {
-                    pid: r.get(0)?,
-                    host: r.get(1)?,
-                    started_at: r.get(2)?,
-                    heartbeat_at: r.get(3)?,
-                })
-            })?
+            .query_map([], CheckWatch::from_row)?
             .collect::<std::result::Result<_, _>>()?)
     }
 

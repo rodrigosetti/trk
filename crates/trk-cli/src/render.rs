@@ -472,6 +472,7 @@ impl Renderer {
                     if let Some(cwd) = w["cwd"].as_str() {
                         s.push_str(&format!("  {}     {cwd}\n", self.dim("in")));
                     }
+                    s.push_str(&format!("  {}  {}\n", self.dim("state"), waiting_status(w)));
                     s.push_str(&format!(
                         "  {}  {}{}\n",
                         self.dim("every"),
@@ -572,9 +573,6 @@ impl Renderer {
                 p["closed"],
                 p["total"]
             ));
-        }
-        if d["due"].as_bool() == Some(true) {
-            flags.push(self.warning("check due: `trk check` will run it"));
         }
         if !flags.is_empty() {
             s.push_str(&format!("\n{}\n", self.heading("State")));
@@ -782,11 +780,7 @@ fn state_glyph(state: &str) -> &'static str {
 /// One line for a waiting issue: what it waits for and when it is checked next.
 fn waiting_summary(w: &Value) -> String {
     let reason = w["reason"].as_str().map(|r| short(r, 40));
-    let mut when = match (w["check"].as_str(), w["next_check_at"].as_str()) {
-        (Some(_), Some(t)) => format!("check {}", until(t)),
-        (Some(_), None) => "check due".to_string(),
-        (None, _) => "needs a human".to_string(),
-    };
+    let mut when = waiting_status(w);
     if w["check"].is_string() {
         when.push_str(if w["on_pass"] == "wake" {
             " · pass wakes"
@@ -797,6 +791,38 @@ fn waiting_summary(w: &Value) -> String {
     match reason {
         Some(r) => format!("{r} · {when}"),
         None => when,
+    }
+}
+
+fn waiting_status(w: &Value) -> String {
+    if !w["check"].is_string() {
+        return "needs a human".into();
+    }
+    match w["phase"].as_str() {
+        Some("running") => w["started_at"]
+            .as_str()
+            .map(|t| format!("running {}", age(t)))
+            .unwrap_or_else(|| "running".into()),
+        Some("queued") => {
+            let mut status = match w["queue_position"].as_u64() {
+                Some(n) => format!("queued #{n}"),
+                None => "queued".into(),
+            };
+            if let Some(t) = w["eta_at"]
+                .as_str()
+                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            {
+                status.push_str(&format!(" · ~{}", span((t - now()).as_secs().max(0))));
+            }
+            status
+        }
+        Some("stalled") => "due · no runner".into(),
+        _ => match w["eta_at"].as_str().or_else(|| w["next_check_at"].as_str()) {
+            Some(t) if !w["due"].as_bool().unwrap_or(false) || w["eta_at"].is_string() => {
+                format!("check {}", until(t))
+            }
+            _ => "due · no runner".into(),
+        },
     }
 }
 

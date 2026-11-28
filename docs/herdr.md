@@ -12,15 +12,26 @@ trk herdr open --split right     # beside this terminal's pane instead (or: down
 ```
 
 Native **Issues / Checks** tabs switch views in tabs, splits, and the fixed first tab in the **trk**
-layout. **Checks** lists the latest 100 completed executions, newest first: UTC timestamp,
+layout. **Checks** starts with **Upcoming**: the running check shows elapsed seconds and
+the runner's timeout, queued checks show their position and estimated-start countdown,
+and scheduled checks show a countdown. Stalled checks are marked explicitly; without
+a live runner the header says **no runner** and no start ETA is invented. The header
+otherwise shows **next pass in Ns · every Ns · runner pid N**. Countdowns tick each second.
+The same schedule phases appear on waiting issue rows and in their details, rather than
+treating every due check as immediately runnable. Human-decision waits are not queued.
+
+Below Upcoming, **Completed** lists the latest 100 executions, newest first: UTC timestamp,
 copyable issue ID, result, and duration in milliseconds. **Output** expands the captured
 combined stdout/stderr as literal text, including successful checks and retries.
-Truncated output is marked. Click the row to open issue details, including closed issues;
-ID and Output clicks do not select the issue. **Failed only** includes failed runs and
-failure wakes, but not successful wakes, retries, or stale/skipped results.
+Truncated output is marked. Click a queue or history row to open issue details, including
+closed issues; ID and Output clicks do not select the issue. **Failed only** filters history,
+including failed runs and failure wakes, but not successful wakes, retries, or stale/skipped
+results. It never hides Upcoming.
 
-The panel reads `check_runs` from the store-backed `trk dashboard --json` snapshot,
-on its normal database-change/10-second refresh (remote panels use the timer).
+The panel reads `check_runs`, waiting schedules and `check_runner` from the store-backed
+`trk dashboard --json` snapshot on its normal database-change/10-second refresh
+(remote panels use the timer). ETAs are estimates based on retained per-issue run durations,
+with a 30-second default for checks without history; earlier checks can change their timing.
 Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
 earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel

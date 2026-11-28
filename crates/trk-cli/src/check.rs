@@ -114,9 +114,10 @@ impl Lock<'_> {
         for attempt in 0..3 {
             let result = (|| {
                 self.finish()?;
-                self.env
-                    .store()?
-                    .write(&self.actor, false, |c| c.check_lock_release(self.pid))
+                self.env.store()?.write(&self.actor, false, |c| {
+                    c.check_lock_current(self.pid, hostname(), None, 0)?;
+                    c.check_lock_release(self.pid)
+                })
             })();
             match result {
                 Ok(()) => return Ok(()),
@@ -737,6 +738,9 @@ fn pass_locked(
         }
         let i = &current;
         let check = i.waiting_check.clone().unwrap_or_default();
+        store.write(&actor, false, |c| {
+            c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout.as_secs() as i64)
+        })?;
         let started = Instant::now();
         let run = match place(env, i) {
             Ok(p) => match run_check(env, i, &check, &p, timeout, lock, interrupt) {
@@ -757,6 +761,9 @@ fn pass_locked(
             },
         };
         let duration_ms = started.elapsed().as_millis() as u64;
+        store.write(&actor, false, |c| {
+            c.check_lock_current(lock.pid, hostname(), None, timeout.as_secs() as i64)
+        })?;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
         let failure_wake = (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)))
@@ -1015,13 +1022,14 @@ pub fn check(
     if let Some(pause) = &a.watch {
         let pause = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?;
         let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
-        let _watch = watch::Watch::register(env)?;
+        let watch = watch::Watch::register(env, pause)?;
         // Runs until interrupted; each result is printed as it happens.
         loop {
             interrupt.check()?;
             if executable.changed()? {
                 executable.restart(env, &completed)?;
             }
+            watch.pass(false)?;
             match pass(env, &a, &interrupt, &executable, &completed) {
                 Ok(Ok(pass)) => {
                     for r in &pass.results {
@@ -1048,6 +1056,7 @@ pub fn check(
                     eprintln!("{} {}", renderer.failure("error:"), e.message());
                 }
             }
+            watch.pass(true)?;
             let until = Instant::now() + pause;
             while Instant::now() < until {
                 interrupt.check()?;

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use serde_json::Value;
 use trk_core::State;
 use trk_core::config::fmt_duration;
-use trk_core::dashboard::{DashIssue, Dashboard, Detail, Group};
+use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, Waiting};
 use trk_core::model::{Edge, Event, OnPass, parse_ts};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -351,6 +351,42 @@ fn link_chip(i: &DashIssue) -> Option<String> {
     Some(format!("↗ {}{more}", fit(first.text(), 24)))
 }
 
+fn waiting_status(w: &Waiting, now: jiff::Timestamp) -> String {
+    if w.check.is_none() {
+        return "needs a human".into();
+    }
+    match w.phase {
+        Some(CheckPhase::Running) => w
+            .started_at
+            .as_deref()
+            .and_then(|t| until(t, now))
+            .map(|s| format!("running {}", span_secs((-s).max(0))))
+            .unwrap_or_else(|| "running".into()),
+        Some(CheckPhase::Queued) => {
+            let mut status = match w.queue_position {
+                Some(n) => format!("queued #{n}"),
+                None => "queued".into(),
+            };
+            if let Some(s) = w.eta_at.as_deref().and_then(|t| until(t, now)) {
+                status.push_str(&format!(" · ~{}", span_secs(s.max(0))));
+            }
+            status
+        }
+        Some(CheckPhase::Stalled) => "due · no runner".into(),
+        _ => match w.eta_at.as_deref().or(w.next_check_at.as_deref()) {
+            Some(t) if !w.due || w.eta_at.is_some() => {
+                let seconds = until(t, now).unwrap_or(0);
+                if seconds > 0 {
+                    format!("check in {}", span_secs(seconds))
+                } else {
+                    "check now".into()
+                }
+            }
+            _ => "due · no runner".into(),
+        },
+    }
+}
+
 /// The short status at the right of a list row.
 fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
     if let Some(why) = i.attention.first() {
@@ -370,15 +406,14 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
         }
         Group::Waiting => match i.waiting.as_ref() {
             Some(w) => {
+                if w.check.is_none() {
+                    return waiting_status(w, now);
+                }
                 let pass = match w.on_pass {
                     OnPass::Close => "pass closes",
                     OnPass::Wake => "pass wakes",
                 };
-                match w.next_check_at.as_deref() {
-                    _ if w.due => format!("check due · {pass}"),
-                    Some(t) => format!("check {} · {pass}", relative(t, now)),
-                    None => format!("check · {pass}"),
-                }
+                format!("{} · {pass}", waiting_status(w, now))
             }
             None => String::new(),
         },
@@ -424,6 +459,11 @@ fn header(ui: &Ui) -> Line<'static> {
         ));
     }
     spans.push(Span::styled(format!("✓ {} closed", c.closed), dim()));
+    Line::from(spans)
+}
+
+fn checks_status(ui: &Ui) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
 
     let due = ui
         .snap
@@ -437,16 +477,55 @@ fn header(ui: &Ui) -> Line<'static> {
         .iter()
         .filter(|i| i.waiting.as_ref().is_some_and(|w| w.check.is_some()))
         .count();
-    spans.push(Span::raw("   "));
     match &ui.snap.check_runner {
-        Some(r) => spans.push(Span::styled(
-            format!(
+        Some(r) => {
+            let mut status = format!(
                 "checks: runner {} (pid {})",
                 if r.busy { "busy" } else { "idle" },
                 r.pid
-            ),
-            Style::new().fg(Color::Green),
-        )),
+            );
+            if let Some(id) = &r.current_issue_id {
+                status.push_str(&format!(" · running {id}"));
+                if let Some(s) = r
+                    .current_started_at
+                    .as_deref()
+                    .and_then(|t| until(t, ui.now))
+                {
+                    status.push_str(&format!(" {}", span_secs((-s).max(0))));
+                }
+            }
+            if let Some(next) = &r.next_pass_at {
+                let seconds = until(next, ui.now).unwrap_or(0);
+                status.push_str(&format!(
+                    " · next pass {}",
+                    if seconds > 0 {
+                        format!("in {}", span_secs(seconds))
+                    } else {
+                        "now".into()
+                    }
+                ));
+            }
+            if let Some(pause) = r.pause_seconds {
+                status.push_str(&format!(" · pause {}", span_secs(pause)));
+            }
+            spans.push(Span::styled(status, Style::new().fg(Color::Green)));
+            let mut queued: Vec<_> = ui
+                .snap
+                .issues
+                .iter()
+                .filter_map(|i| {
+                    let w = i.waiting.as_ref()?;
+                    Some((w.queue_position?, i.id.as_str(), w))
+                })
+                .collect();
+            queued.sort_unstable_by_key(|(position, _, _)| *position);
+            for (_, id, waiting) in queued {
+                spans.push(Span::styled(
+                    format!(" · {id} {}", waiting_status(waiting, ui.now)),
+                    Style::new().fg(Color::Cyan),
+                ));
+            }
+        }
         _ if checks > 0 => spans.push(Span::styled(
             format!("checks: no runner, {due} due (trk check --watch)"),
             Style::new().fg(Color::Yellow),
@@ -474,10 +553,7 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
         if let Some(check) = &w.check {
             parts.push(format!("check `{}`", first_line(check)));
             if i.group == Group::Attention {
-                parts.push(match w.next_check_at.as_deref() {
-                    Some(t) if !w.due => format!("next {}", relative(t, now)),
-                    _ => "due now".into(),
-                });
+                parts.push(waiting_status(w, now));
             }
             if let Some(at) = &w.last_check_at {
                 parts.push(match w.last_check_exit {
@@ -925,6 +1001,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                         Style::new().fg(Color::Cyan),
                     )));
                 }
+                out.push(field("state", waiting_status(w, now)));
                 let next = match w.next_check_at.as_deref() {
                     _ if w.due => "due now".to_string(),
                     Some(t) => relative(t, now),
@@ -1300,13 +1377,13 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
             1
         };
     let [top, body, feed, bottom] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Min(3),
         Constraint::Length(activity_height),
         Constraint::Length(footer_height),
     ])
     .areas(area);
-    frame.render_widget(Paragraph::new(header(ui)), top);
+    frame.render_widget(Paragraph::new(vec![header(ui), checks_status(ui)]), top);
     if ui.zoom {
         detail(frame, body, ui);
     } else {

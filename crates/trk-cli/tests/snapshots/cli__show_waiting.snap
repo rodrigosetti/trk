@@ -20,7 +20,13 @@ expression: snap
     "next_check_at": "<ts>",
     "last_check_at": null,
     "last_check_exit": null,
-    "cwd": "<path>"
+    "cwd": "<path>",
+    "due": true,
+    "phase": "stalled",
+    "queue_position": null,
+    "eta_at": null,
+    "started_at": null,
+    "estimated_duration_ms": 30000
   },
   "claim": null,
   "deps": {

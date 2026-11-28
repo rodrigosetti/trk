@@ -1068,3 +1068,114 @@ test("external watcher header identifies PID and host without process controls",
     for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
   }
 });
+
+function waitingCheck(id, phase, waiting = {}) {
+  return {
+    ...sortIssues()[0], id, title: `Check ${id}`, state: "waiting", group: "waiting", session: null,
+    waiting: {
+      check: "true", reason: "Waiting for a check", phase, due: true, queue_position: null,
+      eta_at: null, started_at: null, next_check_at: null, estimated_duration_ms: 30000, ...waiting,
+    },
+  };
+}
+
+test("Checks Upcoming orders running, queued positions, scheduled times and stalled before history", async () => {
+  const { view } = await dashboard(spaceState());
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const at = (seconds) => new Date(now + seconds * 1000).toISOString();
+  const runner = { pid: 1234, host: "local-host", timeout_seconds: 90, pause_seconds: 10, next_pass_at: at(8) };
+  view.data = {
+    check_runner: runner, check_runs: checkRuns(), issues: [
+      waitingCheck("late", "scheduled", { eta_at: at(120) }),
+      waitingCheck("second", "queued", { queue_position: 2, eta_at: at(45) }),
+      waitingCheck("stuck", "stalled"),
+      waitingCheck("active", "running", { started_at: at(-12) }),
+      waitingCheck("early", "scheduled", { eta_at: at(60) }),
+      waitingCheck("first", "queued", { queue_position: 1, eta_at: at(15) }),
+      waitingCheck("human", null, { check: null }),
+    ],
+  };
+  const text = content(view.checksView({}, now));
+  assert.deepEqual(text.filter((s) => /^Check /.test(s)), ["Check active", "Check first", "Check second", "Check early", "Check late", "Check stuck"]);
+  for (const label of ["running 12s / 90s", "queued #1 · ETA in 15s", "queued #2 · ETA in 45s", "scheduled in 60s", "scheduled in 120s", "stalled"]) {
+    assert.ok(text.includes(label), label);
+  }
+  assert.ok(text.indexOf("Upcoming") < text.indexOf("Check active"));
+  assert.ok(text.indexOf("Check stuck") < text.indexOf("Completed"));
+  assert.ok(text.indexOf("Completed") < text.indexOf("failed"));
+  assert.equal(findElement(view.checksView({}, now), "upcoming-human"), undefined);
+  assert.deepEqual(content(findElement(view.header({}, "Project", now), "check-schedule")), ["next pass in 8s · every 10s · runner pid 1234"]);
+  const later = content(view.checksView({}, now + 5000));
+  assert.ok(later.includes("running 17s / 90s"));
+  assert.ok(later.includes("queued #1 · ETA in 10s"));
+  assert.ok(later.includes("scheduled in 55s"));
+  view.failedOnly = true;
+  const filtered = view.checksView({}, now);
+  assert.ok(findElement(filtered, "upcoming-first"), "Failed only filters history, not the queue");
+  assert.equal(findElement(filtered, "check-4"), undefined);
+});
+
+test("Checks visibly stalls without a runner and keeps scheduled deadlines distinct from ETA", async () => {
+  const { view } = await dashboard(spaceState());
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  view.data = { check_runner: null, check_runs: [], issues: [
+    waitingCheck("stuck", "stalled"),
+    waitingCheck("later", "scheduled", { due: false, next_check_at: "2026-11-28T12:01:00Z" }),
+    waitingCheck("human", null, { check: null }),
+  ] };
+  const text = content(view.checksView({}, now));
+  assert.ok(text.includes("stalled · no runner"));
+  assert.ok(text.includes("scheduled in 60s · no runner"));
+  assert.ok(!text.some((s) => s.includes("ETA")), "No estimated start is invented without a runner");
+  assert.deepEqual(content(view.badge({}, view.data.issues[2], now)), ["decision"]);
+  for (const tab of ["issues", "checks"]) {
+    view.view = tab;
+    assert.deepEqual(content(findElement(view.render(), "check-schedule")), ["no runner"]);
+  }
+  view.data.issues = [];
+  assert.ok(content(view.checksView({}, now)).includes("No upcoming checks."));
+});
+
+test("waiting row and detail use schedule phase even when a queued check is due", async () => {
+  const { view } = await dashboard(spaceState());
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const issue = waitingCheck("queued", "queued", { queue_position: 3, eta_at: "2026-11-28T12:00:45Z" });
+  view.data = { issues: [issue], check_runner: { pid: 12 } };
+  view.render();
+  assert.deepEqual(content(view.badge({}, issue, now)), ["queued #3 · ETA in 45s"]);
+  const text = content(view.detailView({}, issue, now));
+  assert.ok(text.includes("schedule"));
+  assert.ok(text.includes("queued #3 · ETA in 45s · never run"));
+  assert.ok(!text.some((s) => s.includes("due now") || s.includes("check due")));
+});
+
+test("Upcoming copies IDs without selecting and opens details once across queue and history", async () => {
+  for (const width of [400, 1000]) {
+    const state = spaceState();
+    const { view, executions } = await dashboard(state);
+    const issue = waitingCheck("a", "running", { started_at: new Date().toISOString() });
+    view.view = "checks";
+    view.size = { width };
+    view.data = { issues: [issue], check_runner: { pid: 12, timeout_seconds: 60 }, check_runs: checkRuns() };
+    state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, data: { ...issue, notes: [], events: [] } }) };
+    let copied, stopped = false, pending;
+    const cx = {
+      ...sortContext, write_to_clipboard: (id) => { copied = id; },
+      stop_propagation: () => { stopped = true; }, spawn: (run) => { pending = run(cx); },
+    };
+    let tree = view.render();
+    findElement(tree, "copy-upcoming-a").click({}, cx);
+    assert.equal(copied, "a");
+    assert.equal(stopped, true);
+    assert.equal(view.selected, null);
+    findElement(tree, "upcoming-a").click({}, cx);
+    await pending;
+    tree = view.render();
+    assert.equal(view.selected, "a");
+    assert.equal(view.open, true);
+    assert.equal(content(tree).filter((s) => s === issue.title).length, 2, "one queue title and one detail title, even with multiple recorded runs");
+    assert.deepEqual(executions[0].args, ["--json", "show", "a", "--with", "notes,events,deps"]);
+    findElement(tree, "hide-detail").click({}, cx);
+    assert.equal(findElement(view.render(), "detail-a"), undefined);
+  }
+});

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Claim, Edge, Event, Issue, Link, OnPass, State};
+use crate::model::{Claim, Edge, Event, Link, OnPass, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimView {
@@ -54,19 +54,32 @@ pub struct WaitingView {
     pub last_check_at: Option<String>,
     pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub due: bool,
+    pub phase: Option<crate::dashboard::CheckPhase>,
+    pub queue_position: Option<usize>,
+    pub eta_at: Option<String>,
+    pub started_at: Option<String>,
+    pub estimated_duration_ms: Option<u64>,
 }
 
-impl From<&Issue> for WaitingView {
-    fn from(issue: &Issue) -> Self {
+impl From<crate::dashboard::Waiting> for WaitingView {
+    fn from(waiting: crate::dashboard::Waiting) -> Self {
         Self {
-            reason: issue.waiting_reason.clone(),
-            check: issue.waiting_check.clone(),
-            on_pass: issue.waiting_on_pass,
-            interval: issue.check_interval,
-            next_check_at: issue.next_check_at.clone(),
-            last_check_at: issue.last_check_at.clone(),
-            last_check_exit: issue.last_check_exit,
-            cwd: issue.wait_cwd.clone(),
+            reason: waiting.reason,
+            check: waiting.check,
+            on_pass: waiting.on_pass,
+            interval: waiting.interval,
+            next_check_at: waiting.next_check_at,
+            last_check_at: waiting.last_check_at,
+            last_check_exit: waiting.last_check_exit,
+            cwd: waiting.cwd,
+            due: waiting.due,
+            phase: waiting.phase,
+            queue_position: waiting.queue_position,
+            eta_at: waiting.eta_at,
+            started_at: waiting.started_at,
+            estimated_duration_ms: waiting.estimated_duration_ms,
         }
     }
 }

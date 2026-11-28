@@ -22,7 +22,6 @@ fn pretty_output() {
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(text.contains("ID"), "{text}");
     assert!(text.contains("◷ waiting"), "{text}");
-    assert!(text.contains("testing · check now"), "{text}");
     assert!(text.contains("⛔ blocked (0/1 done)"), "{text}");
     assert!(text.contains("● claimed"), "{text}");
     assert!(text.contains("omp:1293…"), "{text}");

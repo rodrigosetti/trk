@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Result;
@@ -72,7 +73,27 @@ pub struct Session {
     pub mcp_alive: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckPhase {
+    Scheduled,
+    Queued,
+    Running,
+    Stalled,
+}
+
+impl CheckPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Stalled => "stalled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Waiting {
     pub reason: Option<String>,
     /// None: a person decides.
@@ -84,6 +105,11 @@ pub struct Waiting {
     pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
     pub due: bool,
+    pub phase: Option<CheckPhase>,
+    pub queue_position: Option<usize>,
+    pub eta_at: Option<String>,
+    pub started_at: Option<String>,
+    pub estimated_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,7 +145,7 @@ pub struct Counts {
     pub closed: usize,
 }
 
-/// A live watch process, including while it is between queue passes.
+/// A live watcher or a locally verified one-shot check runner.
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckRunner {
     pub pid: i64,
@@ -128,6 +154,13 @@ pub struct CheckRunner {
     pub heartbeat_at: String,
     /// The queue lock is held, possibly by another watcher or a one-shot runner.
     pub busy: bool,
+    pub pause_seconds: Option<i64>,
+    pub last_pass_started_at: Option<String>,
+    pub last_pass_finished_at: Option<String>,
+    pub next_pass_at: Option<String>,
+    pub current_issue_id: Option<String>,
+    pub current_started_at: Option<String>,
+    pub timeout_seconds: Option<i64>,
 }
 
 /// A completed check execution, including output even when it passed or retried.
@@ -170,7 +203,259 @@ pub struct Detail {
 /// Probe terminal liveness from its pinned launcher, host and terminal.
 pub type TerminalAlive<'a> = dyn Fn(Option<&str>, Option<&str>, Option<&str>) -> Option<bool> + 'a;
 
+impl From<&Issue> for Waiting {
+    fn from(issue: &Issue) -> Self {
+        Self {
+            reason: issue.waiting_reason.clone(),
+            check: issue.waiting_check.clone(),
+            on_pass: issue.waiting_on_pass,
+            interval: issue.check_interval,
+            next_check_at: issue.next_check_at.clone(),
+            last_check_at: issue.last_check_at.clone(),
+            last_check_exit: issue.last_check_exit,
+            cwd: issue.wait_cwd.clone(),
+            due: false,
+            phase: None,
+            queue_position: None,
+            eta_at: None,
+            started_at: None,
+            estimated_duration_ms: None,
+        }
+    }
+}
+
+pub(crate) struct CheckSchedule {
+    pub runner: Option<CheckRunner>,
+    pub waiting: HashMap<String, Waiting>,
+}
+
+fn timestamp(value: Option<&str>) -> Option<jiff::Timestamp> {
+    value?.parse().ok()
+}
+
+fn advance(at: jiff::Timestamp, millis: u64) -> jiff::Timestamp {
+    // SignedDuration has no calendar units, so saturating arithmetic cannot fail.
+    at.saturating_add(jiff::SignedDuration::from_millis(
+        millis.min(i64::MAX as u64) as i64,
+    ))
+    .expect("duration contains no calendar units")
+}
+
 impl Ctx<'_> {
+    /// Read runner identity once, keeping stale queue ownership distinct from a
+    /// live process. Remote one-shot locks have no heartbeat to establish life.
+    fn check_runner_snapshot(&self) -> Result<Option<CheckRunner>> {
+        let lock = self.check_lock()?;
+        let local_lock_live = lock.as_ref().and_then(|(pid, host, started, _)| {
+            let host = host.as_deref()?;
+            if host.is_empty() || crate::system::hostname() != Some(host) {
+                return None;
+            }
+            Some(
+                crate::system::process_liveness(*pid) == crate::system::Liveness::Alive
+                    && crate::system::process_started_before(*pid, started),
+            )
+        });
+        let owns_lock = |watch: &crate::ops::CheckWatch| {
+            lock.as_ref().is_some_and(|(pid, host, _, _)| {
+                watch.pid == *pid
+                    && watch.host == host.as_deref().unwrap_or("")
+                    && local_lock_live != Some(false)
+            })
+        };
+        let watch = self.check_watch_live()?.into_iter().min_by(|a, b| {
+            owns_lock(b)
+                .cmp(&owns_lock(a))
+                .then_with(|| timestamp(Some(&a.started_at)).cmp(&timestamp(Some(&b.started_at))))
+                .then_with(|| a.host.cmp(&b.host))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        let current: Option<(Option<String>, Option<String>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT current_issue_id, current_started_at, timeout_seconds
+                 FROM check_lock WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let one_shot =
+            local_lock_live == Some(true) && current.as_ref().is_some_and(|c| c.0.is_some());
+        if one_shot && watch.as_ref().is_none_or(|w| !owns_lock(w)) {
+            let (pid, host, started, _) = lock.unwrap();
+            let (issue, current_started, timeout) = current.unwrap_or_default();
+            let heartbeat_at = current_started.clone().unwrap_or_else(|| started.clone());
+            return Ok(Some(CheckRunner {
+                pid,
+                host,
+                started_at: started,
+                heartbeat_at,
+                busy: true,
+                pause_seconds: None,
+                last_pass_started_at: None,
+                last_pass_finished_at: None,
+                next_pass_at: None,
+                current_issue_id: issue,
+                current_started_at: current_started,
+                timeout_seconds: timeout,
+            }));
+        }
+        Ok(watch.map(|watch| {
+            let (issue, started, timeout) = if owns_lock(&watch) {
+                (
+                    watch.current_issue_id,
+                    watch.current_started_at,
+                    current.and_then(|(_, _, timeout)| timeout),
+                )
+            } else {
+                (None, None, None)
+            };
+            CheckRunner {
+                pid: watch.pid,
+                host: (!watch.host.is_empty()).then_some(watch.host),
+                started_at: watch.started_at,
+                heartbeat_at: watch.heartbeat_at,
+                busy: lock.is_some(),
+                pause_seconds: watch.pause_seconds,
+                last_pass_started_at: watch.last_pass_started_at,
+                last_pass_finished_at: watch.last_pass_finished_at,
+                next_pass_at: watch.next_pass_at,
+                current_issue_id: issue,
+                current_started_at: started,
+                timeout_seconds: timeout,
+            }
+        }))
+    }
+
+    /// Shared by dashboard, show and list. All waiting issues participate even
+    /// when the consumer filters its result, and retained history is read once.
+    pub(crate) fn check_schedule(&self) -> Result<CheckSchedule> {
+        // Queue eligibility uses the same second precision as persisted issue time.
+        let now = self.now.round(jiff::Unit::Second).unwrap_or(self.now);
+        let runner = self.check_runner_snapshot()?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'
+             ORDER BY i.priority, i.next_check_at, i.id"
+        ))?;
+        let issues: Vec<Issue> = st
+            .query_map([], row_to_issue)?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut durations: HashMap<String, Vec<u64>> = HashMap::new();
+        let mut st = self.conn.prepare(
+            "SELECT r.issue_id, r.duration_ms FROM check_run r
+             JOIN issue i ON i.id = r.issue_id
+             WHERE i.state = 'waiting' AND i.waiting_check IS NOT NULL",
+        )?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, duration) = row?;
+            durations
+                .entry(id)
+                .or_default()
+                .push(duration.max(0) as u64);
+        }
+        let mut waiting = HashMap::with_capacity(issues.len());
+        let mut queue_position = 0;
+        let mut pending = Vec::new();
+        for issue in &issues {
+            let mut wait = Waiting::from(issue);
+            if wait.check.is_some() {
+                let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {
+                    samples.sort_unstable();
+                    let middle = samples.len() / 2;
+                    if samples.len() % 2 == 0 {
+                        samples[middle - 1] + (samples[middle] - samples[middle - 1]) / 2
+                    } else {
+                        samples[middle]
+                    }
+                });
+                wait.estimated_duration_ms = Some(estimate);
+                let due = timestamp(wait.next_check_at.as_deref()).unwrap_or(now);
+                wait.due = due <= now;
+                let running = runner
+                    .as_ref()
+                    .is_some_and(|r| r.current_issue_id.as_deref() == Some(&issue.id));
+                if running {
+                    let r = runner.as_ref().unwrap();
+                    wait.phase = Some(CheckPhase::Running);
+                    wait.started_at = r.current_started_at.clone();
+                    wait.eta_at = Some(
+                        r.current_started_at
+                            .clone()
+                            .unwrap_or_else(|| now.to_string()),
+                    );
+                } else if wait.due {
+                    wait.phase = Some(if runner.is_some() {
+                        CheckPhase::Queued
+                    } else {
+                        CheckPhase::Stalled
+                    });
+                    queue_position += 1;
+                    if runner.is_some() {
+                        wait.queue_position = Some(queue_position);
+                    }
+                } else {
+                    wait.phase = Some(CheckPhase::Scheduled);
+                }
+                if !running {
+                    pending.push((issue.id.as_str(), due));
+                }
+            }
+            waiting.insert(issue.id.clone(), wait);
+        }
+        if let Some(runner) = &runner {
+            let mut cursor = now;
+            let pause_ms = (runner.pause_seconds.unwrap_or(0).max(0) as u64).saturating_mul(1000);
+            let pass_started = timestamp(runner.last_pass_started_at.as_deref());
+            let pass_finished = timestamp(runner.last_pass_finished_at.as_deref());
+            let mut active_pass = runner.current_issue_id.is_some()
+                || pass_started
+                    .is_some_and(|started| pass_finished.is_none_or(|end| started > end));
+            if let Some(id) = &runner.current_issue_id {
+                let estimate = waiting
+                    .get(id)
+                    .and_then(|w| w.estimated_duration_ms)
+                    .unwrap_or(30_000);
+                let estimate = runner
+                    .timeout_seconds
+                    .filter(|s| *s > 0)
+                    .map_or(estimate, |s| estimate.min((s as u64).saturating_mul(1000)));
+                let elapsed = timestamp(runner.current_started_at.as_deref()).map_or(0, |start| {
+                    (now.as_millisecond() - start.as_millisecond()).max(0) as u64
+                });
+                cursor = advance(cursor, estimate.saturating_sub(elapsed));
+            } else if !active_pass {
+                let next = timestamp(runner.next_pass_at.as_deref())
+                    .or_else(|| pass_finished.map(|finished| advance(finished, pause_ms)));
+                cursor = next.map_or(cursor, |next| cursor.max(next));
+            }
+            // Each pass snapshots eligible work once. Checks becoming due while
+            // that batch drains must wait for the next pass and its pause.
+            let mut eligibility = if active_pass { now } else { cursor };
+            while !pending.is_empty() {
+                let before = pending.len();
+                pending.retain(|(id, due)| {
+                    if *due > eligibility {
+                        return true;
+                    }
+                    let wait = waiting.get_mut(*id).unwrap();
+                    wait.eta_at = Some(cursor.to_string());
+                    cursor = advance(cursor, wait.estimated_duration_ms.unwrap());
+                    false
+                });
+                if pending.len() < before || active_pass {
+                    cursor = advance(cursor, pause_ms);
+                } else {
+                    // No command will execute on empty passes. The next due
+                    // time is a lower-bound ETA without inventing busy work.
+                    cursor = cursor.max(pending.iter().map(|(_, due)| *due).min().unwrap());
+                }
+                active_pass = false;
+                eligibility = cursor;
+            }
+        }
+        Ok(CheckSchedule { runner, waiting })
+    }
+
     /// The snapshot. The caller probes terminal liveness from the pinned
     /// launcher, host and terminal, and MCP liveness from actor metadata.
     pub fn dashboard(
@@ -293,6 +578,7 @@ impl Ctx<'_> {
         }
         drop(st);
 
+        let mut schedule = self.check_schedule()?;
         let mut out = Vec::with_capacity(issues.len());
         for i in issues {
             let blocked_by = self.edges(&i.id, false)?;
@@ -303,18 +589,7 @@ impl Ctx<'_> {
                 .collect();
             let open_blockers = blocked_by.iter().any(|b| b.state != State::Closed);
             let session = sessions.remove(&i.id);
-            let waiting = (i.state == State::Waiting).then(|| Waiting {
-                due: i.waiting_check.is_some()
-                    && i.next_check_at.as_deref().is_none_or(|t| t <= now.as_str()),
-                reason: i.waiting_reason.clone(),
-                check: i.waiting_check.clone(),
-                on_pass: i.waiting_on_pass,
-                interval: i.check_interval,
-                next_check_at: i.next_check_at.clone(),
-                last_check_at: i.last_check_at.clone(),
-                last_check_exit: i.last_check_exit,
-                cwd: i.wait_cwd.clone(),
-            });
+            let waiting = schedule.waiting.remove(&i.id);
 
             let mut attention = vec![];
             match i.state {
@@ -389,35 +664,6 @@ impl Ctx<'_> {
             }
         }
 
-        let lock = self.check_lock()?;
-        let owns_lock = |watch: &crate::ops::CheckWatch| {
-            lock.as_ref().is_some_and(|(pid, host, _, _)| {
-                watch.pid == *pid && watch.host == host.as_deref().unwrap_or("")
-            })
-        };
-        let check_runner = self
-            .check_watch_live()?
-            .into_iter()
-            .min_by(|a, b| {
-                owns_lock(b)
-                    .cmp(&owns_lock(a))
-                    .then_with(|| {
-                        a.started_at
-                            .parse::<jiff::Timestamp>()
-                            .ok()
-                            .cmp(&b.started_at.parse::<jiff::Timestamp>().ok())
-                    })
-                    .then_with(|| a.host.cmp(&b.host))
-                    .then_with(|| a.pid.cmp(&b.pid))
-            })
-            .map(|watch| CheckRunner {
-                pid: watch.pid,
-                host: (!watch.host.is_empty()).then_some(watch.host),
-                started_at: watch.started_at,
-                heartbeat_at: watch.heartbeat_at,
-                busy: lock.is_some(),
-            });
-
         let mut st = self.conn.prepare(
             "SELECT seq, issue_id, actor, at, op, payload FROM event
              WHERE issue_id IS NOT NULL ORDER BY seq DESC LIMIT ?1",
@@ -461,7 +707,7 @@ impl Ctx<'_> {
             max_wakes: self.opts.max_wakes,
             counts,
             issues: out,
-            check_runner,
+            check_runner: schedule.runner,
             check_runs,
             activity,
         })
