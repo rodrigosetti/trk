@@ -86,6 +86,7 @@ Pretty `trk show` displays the same nonzero count as a `wakes` line while claime
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
 | `trk resume <ID> MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
+| `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |
 | `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run waiting conditions, one at a time, then optionally clean up closed-as-done resources |
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
@@ -189,6 +190,29 @@ tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
 `[run] verify` is an opaque shell string, default `""` even when omitted. Conditions receive it as `TRK_VERIFY`; prompt templates receive `{{ verify }}`. It is the sole local verification command; no review or approval is required. The local recipe merges the base into the issue worktree (aborting conflicts), runs nonempty verification there, then guards the primary checkout's branch and fast-forwards it with `git merge --ff-only "$TRK_BRANCH"`. Verification failures are normalized to exit 1, including exit 75, so they cannot retry or fall through to landing. Empty verification skips only verification, not merging, with no fallback test command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test.
 
 Include dependency setup in the command when needed, for example `verify = "npm ci && npm test"`. Verification shares the whole condition's `[queue] timeout` (default 10m) and holds the serialized queue. Use a fast subset or increase the timeout for slow suites.
+
+`trk queue schedule` inspects the shared dashboard schedule without executing
+conditions or cleanup or acquiring the queue lock. Human waits are excluded.
+Pretty output shows runner PID/host, busy/idle state, next pass and pause, then
+Running with elapsed time, Queued with ordered one-based positions and ETAs,
+Scheduled with future `next_run_at` and ETAs, and Stalled for due conditions
+without a live runner. Scheduled entries sort by next-run time then ID; stalled
+entries retain queue priority order. No runner means no running/queued conditions
+or ETAs, but future conditions remain scheduled.
+
+`trk queue schedule --json` uses the normal envelope with
+`data: {at, runner, running, queued, scheduled, stalled}`: `at` is an RFC 3339
+snapshot timestamp, `runner` is the dashboard runner object or null, `running`
+is one condition object or null, and the remaining groups are arrays.
+Condition objects contain `issue`, `title`, flattened waiting fields
+(`condition`, `next_run_at`, `last_run_at`, `last_exit`, `reason`, `on_pass`,
+`interval`, `cwd`, `due`, `phase`, `queue_position`, `eta_at`, `started_at`,
+`estimated_duration_ms`), and `elapsed_ms` (integer only when running, otherwise
+null). ETAs share the dashboards' median retained duration estimate, defaulting
+to 30 seconds without history, and account for current execution, pass timing
+and eligible work ahead; they are approximate, not reservations or timeout
+predictions. Plain `trk queue run --dry-run` instead previews only due conditions
+and eligible cleanup, not the full future schedule.
 
 `trk queue run --json` results: `passed` closes, `retry` keeps waiting, `woken` restores the live waiting session's claim and sends a repair prompt, `failed` reopens (no live session, wake cap reached or failed delivery), and `skipped` means the issue changed during the condition or wake delivery. `woken` and `failed` include output, also saved in a note. Liveness requires the original MCP server on this host, a terminal (present in Herdr when enabled), and `[launcher] send`. trk only interprets exit codes; timeout is failure, exit 75 is retry.
 

@@ -234,7 +234,8 @@ impl From<&Issue> for Waiting {
     }
 }
 
-pub(crate) struct CheckSchedule {
+/// Read-only runner and per-issue timing shared by schedule consumers.
+pub struct CheckSchedule {
     pub runner: Option<CheckRunner>,
     pub waiting: HashMap<String, Waiting>,
 }
@@ -362,9 +363,10 @@ impl Ctx<'_> {
         }))
     }
 
-    /// Shared by dashboard, show and list. All waiting issues participate even
-    /// when the consumer filters its result, and retained history is read once.
-    pub(crate) fn check_schedule(&self) -> Result<CheckSchedule> {
+    /// Shared by dashboard, show, list and queue schedule. All waiting issues
+    /// participate even when the consumer filters its result, and retained
+    /// history is read once. Reading never acquires queue ownership.
+    pub fn check_schedule(&self) -> Result<CheckSchedule> {
         // Queue eligibility uses the same second precision as persisted issue time.
         let now = self.now.round(jiff::Unit::Second).unwrap_or(self.now);
         let runner = self.queue_runner()?;

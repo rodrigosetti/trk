@@ -764,3 +764,202 @@ fn busy_watcher_picks_up_due_work_promptly_after_queue_is_released() {
     watcher.signal("-TERM");
     watcher.wait();
 }
+
+fn schedule_text(e: &Env) -> String {
+    let out = e
+        .cmd()
+        .args(["--format", "pretty", "queue", "schedule"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn assert_schedule_waiting(e: &Env, check: &Value) {
+    let show = e.ok(&["show", check["issue"].as_str().unwrap()]);
+    assert_eq!(check["title"], show["title"]);
+    for (field, value) in show["waiting"].as_object().unwrap() {
+        assert_eq!(&check[field], value, "shared waiting field {field}");
+    }
+}
+
+#[test]
+fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
+    let e = Env::new();
+    let empty = e.ok(&["queue", "schedule"]);
+    assert_eq!(empty["at"], "2026-11-20T10:00:00Z");
+    assert!(empty["runner"].is_null() && empty["running"].is_null());
+    for field in ["queued", "scheduled", "stalled"] {
+        assert_eq!(empty[field], serde_json::json!([]));
+    }
+    assert!(schedule_text(&e).contains("no runner"));
+
+    let future = e.waiting("Retry in the future", "exit 75");
+    e.ok(&["queue", "run", &future]);
+    let due = e.waiting(
+        "Due but not executed",
+        "touch \"$TRK_REPO/schedule-must-not-run\"",
+    );
+    let human = e.create(&["Human decision"]);
+    e.ok(&["claim", &human]);
+    e.ok(&["wait", &human, "--reason", "Choose an option"]);
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let version = || {
+        store
+            .conn()
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let schedule = e.ok(&["queue", "schedule"]);
+    assert!(schedule["runner"].is_null() && schedule["running"].is_null());
+    assert_eq!(schedule["queued"], serde_json::json!([]));
+    assert_eq!(schedule["stalled"].as_array().unwrap().len(), 1);
+    assert_eq!(schedule["stalled"][0]["issue"], due);
+    assert_eq!(schedule["stalled"][0]["phase"], "stalled");
+    assert_eq!(schedule["stalled"][0]["due"], true);
+    assert!(schedule["stalled"][0]["eta_at"].is_null());
+    assert!(schedule["stalled"][0]["elapsed_ms"].is_null());
+    assert_eq!(schedule["scheduled"].as_array().unwrap().len(), 1);
+    assert_eq!(schedule["scheduled"][0]["issue"], future);
+    assert_eq!(schedule["scheduled"][0]["phase"], "scheduled");
+    assert_eq!(schedule["scheduled"][0]["last_exit"], 75);
+    assert_eq!(schedule["scheduled"][0]["due"], false);
+    assert_eq!(
+        schedule["scheduled"][0]["next_run_at"],
+        "2026-11-20T10:05:00Z"
+    );
+    for field in ["stalled", "scheduled"] {
+        assert_schedule_waiting(&e, &schedule[field][0]);
+    }
+    let pretty = schedule_text(&e);
+    for text in [
+        "Stalled",
+        "Scheduled",
+        &due,
+        &future,
+        "2026-11-20T10:05:00Z",
+    ] {
+        assert!(pretty.contains(text), "{pretty}");
+    }
+    assert!(!pretty.contains(&human), "{pretty}");
+    assert!(!e.repo().join("schedule-must-not-run").exists());
+    assert_eq!(
+        version(),
+        before,
+        "schedule must not write or acquire the queue lock"
+    );
+}
+
+#[test]
+fn schedule_idle_watcher_uses_shared_positions_and_deterministic_etas() {
+    let e = Env::new();
+    let low = e.create(&["Low priority", "--priority", "p3"]);
+    let high = e.create(&["High priority", "--priority", "p0"]);
+    for id in [&low, &high] {
+        e.ok(&["claim", id]);
+        e.ok(&[
+            "wait",
+            id,
+            "-c",
+            "touch \"$TRK_REPO/idle-schedule-must-not-run\"",
+        ]);
+    }
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let pid = i64::from(std::process::id());
+    let host = local_host();
+    let next: jiff::Timestamp = "2026-11-20T10:01:00Z".parse().unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.check_watch_register(pid, Some(&host))?;
+            c.check_watch_pause(pid, Some(&host), 60)?;
+            c.check_watch_next_pass(pid, Some(&host), next)
+        })
+        .unwrap();
+    let schedule = e.ok(&["queue", "schedule"]);
+    assert_eq!(schedule, e.ok(&["queue", "schedule"]));
+    assert_eq!(schedule["runner"]["pid"], pid);
+    assert_eq!(schedule["runner"]["host"], host);
+    assert_eq!(schedule["runner"]["busy"], false);
+    assert_eq!(schedule["runner"]["pause_seconds"], 60);
+    assert_eq!(schedule["runner"]["next_pass_at"], next.to_string());
+    assert!(schedule["running"].is_null());
+    assert_eq!(schedule["queued"].as_array().unwrap().len(), 2);
+    for (index, id) in [&high, &low].into_iter().enumerate() {
+        let check = &schedule["queued"][index];
+        assert_eq!(check["issue"], *id);
+        assert_eq!(check["phase"], "queued");
+        assert_eq!(check["queue_position"], index + 1);
+        assert!(check["elapsed_ms"].is_null());
+        assert_schedule_waiting(&e, check);
+    }
+    assert_eq!(schedule["queued"][0]["eta_at"], "2026-11-20T10:01:00Z");
+    assert_eq!(schedule["queued"][1]["eta_at"], "2026-11-20T10:01:30Z");
+    let pretty = schedule_text(&e);
+    for text in [
+        "Queued",
+        &pid.to_string(),
+        &host,
+        &high,
+        &low,
+        "2026-11-20T10:01:00Z",
+        "60s",
+    ] {
+        assert!(pretty.contains(text), "{pretty}");
+    }
+    assert!(pretty.to_lowercase().contains("idle"), "{pretty}");
+    assert!(!e.repo().join("idle-schedule-must-not-run").exists());
+}
+
+#[test]
+fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
+    let e = Env::new();
+    let future = e.waiting("Scheduled retry", "exit 75");
+    e.ok(&["queue", "run", &future]);
+    let running = e.waiting(
+        "Running check",
+        "echo $$ > \"$TRK_REPO/check-shell\"; \
+         while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done",
+    );
+    let mut runner = CheckRunner::spawn(&e);
+    runner.ready();
+    check_watch::snapshot(&e, runner.child.id(), true);
+    let queued = e.waiting(
+        "Queued check",
+        "touch \"$TRK_REPO/queued-schedule-must-not-run\"",
+    );
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    // Seed a physical start two seconds ago without sleeping. The frozen issue
+    // clock predates this runner and must not make its elapsed time zero.
+    let started = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(2)).to_string();
+    store
+        .conn()
+        .execute("UPDATE check_lock SET current_started_at = ?1", [&started])
+        .unwrap();
+    let schedule = e.ok(&["queue", "schedule"]);
+    assert_eq!(schedule["runner"]["pid"], runner.child.id());
+    assert_eq!(schedule["runner"]["busy"], true);
+    assert_eq!(schedule["running"]["issue"], running);
+    assert_eq!(schedule["running"]["phase"], "running");
+    assert!(schedule["running"]["elapsed_ms"].as_u64().unwrap() >= 2000);
+    assert_eq!(schedule["running"]["started_at"], started);
+    assert_eq!(schedule["queued"][0]["issue"], queued);
+    assert_eq!(schedule["queued"][0]["queue_position"], 1);
+    assert!(schedule["queued"][0]["eta_at"].as_str().is_some());
+    assert_eq!(schedule["scheduled"][0]["issue"], future);
+    assert!(schedule["scheduled"][0]["eta_at"].as_str().is_some());
+    assert_schedule_waiting(&e, &schedule["running"]);
+    assert_schedule_waiting(&e, &schedule["queued"][0]);
+    assert_schedule_waiting(&e, &schedule["scheduled"][0]);
+    let pretty = schedule_text(&e);
+    for text in ["Running", "Queued", "Scheduled", &running, &queued, &future] {
+        assert!(pretty.contains(text), "{pretty}");
+    }
+    assert!(pretty.to_lowercase().contains("busy"), "{pretty}");
+    assert!(!e.repo().join("queued-schedule-must-not-run").exists());
+    std::fs::write(e.repo().join("release"), "").unwrap();
+    assert!(runner.wait().success());
+}

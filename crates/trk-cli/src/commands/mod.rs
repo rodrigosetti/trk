@@ -103,6 +103,9 @@ pub(super) fn dispatch(
             cmd: None | Some(QueueCmd::List),
         } => check::list(&env),
         Cmd::Queue {
+            cmd: Some(QueueCmd::Schedule),
+        } => check::schedule(&env, r),
+        Cmd::Queue {
             cmd:
                 Some(QueueCmd::Run {
                     id,
