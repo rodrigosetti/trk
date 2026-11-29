@@ -47,6 +47,7 @@ The type of `data` depends on the command:
 | `epic new`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic ls [--all]` | Array of epic objects; active by default. |
 | `queue` / `queue list` | Object with waiting `issues` and `queue_runner` status. |
+| `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
@@ -154,6 +155,49 @@ owner is preferred, then the oldest watcher, with stable host/PID ties.
 Only the live queue owner's current condition is reported. Expired watchers,
 dead/reused local PIDs and unverified remote one-shot locks never establish a
 running condition; reads do not remove their stored rows.
+
+## Queue schedule
+
+`trk queue schedule --json` returns the standard success envelope with this
+`data` shape:
+
+```json
+{
+  "at": "2026-11-21T18:02:11Z",
+  "runner": null,
+  "running": null,
+  "queued": [],
+  "scheduled": [],
+  "stalled": []
+}
+```
+
+`at` is the RFC 3339 snapshot timestamp. `runner` has the same shape and liveness
+rules as `dashboard.queue_runner` above, or is null. `running` is one condition
+object or null; `queued`, `scheduled`, and `stalled` are arrays of condition
+objects. Human waits without a condition are excluded.
+
+Every condition object contains `issue` (issue ID), `title`, and the flattened
+waiting fields: `condition`, `next_run_at`, `last_run_at`, `last_exit`, `reason`,
+`on_pass`, `interval`, `cwd`, `due`, `phase`, `queue_position`, `eta_at`,
+`started_at`, and `estimated_duration_ms`. These retain the waiting-field
+semantics and nullability documented above; there is no nested `waiting` object.
+The additional `elapsed_ms` measures physical time since the running condition
+started, independently of `TRK_NOW`; it is null for non-running conditions.
+
+Queued entries are ordered by their one-based shared `queue_position`; scheduled
+entries by `next_run_at`, then issue ID; stalled entries by the shared queue
+priority order. Without a live runner, due conditions are stalled, `running` is
+null and `queued` is empty. Future conditions remain scheduled with null ETAs.
+ETAs use the same history-based estimates as the dashboards and can change with
+queue contents, retries or actual durations; they are not execution reservations.
+
+The command executes no conditions or cleanup and never acquires the queue lock.
+Unlike plain `trk queue run --dry-run`, which previews only conditions due for
+that pass and eligible cleanup, it includes future conditions and current
+execution. Pretty output groups Running (elapsed time), Queued (position and
+ETA), Scheduled (next-run time and ETA), and Stalled (no runner), with runner
+PID/host, busy/idle state, next pass and pause above them.
 
 ## Queue run results
 

@@ -52,6 +52,8 @@ trk wait orch-4kq -r "PR 12 merged" --every 10m -c "$pr_condition"
 trk wait orch-4kq -r "SQLite or Dolt?"
 
 trk queue                     # list waiting issues and their conditions
+trk queue schedule            # inspect running, queued, future and stalled conditions
+trk queue schedule --json     # the same read-only schedule snapshot for scripts
 trk queue run                 # run the conditions that are due, one at a time
 trk queue run --watch         # keep doing that; leave it running in a spare terminal
 trk queue run orch-4kq        # run one now
@@ -139,6 +141,37 @@ and do not change condition outcomes or exit status. JSON includes optional `dat
 `dry_run`, manual-GC-shaped `issues`, and optional `errors` strings, omitted when there
 are no eligible issues or errors. Pretty output shows one line per issue with removals;
 skips and their reasons are shown once per issue per run, rather than on every watch pass.
+
+### Inspecting the schedule
+
+`trk queue schedule` reads the same runner, condition phases and ETA estimates as
+the dashboards. It executes no conditions or cleanup and does not acquire the
+queue lock, so it can be used while another process runs the queue.
+Human waits without a condition are excluded.
+
+Pretty output shows the runner's PID and host, busy/idle status, next pass and
+pause, followed by Running (with elapsed time), Queued (one-based position and
+estimated start), Scheduled (future `next_run_at` and estimated start), and
+Stalled (due conditions with no runner). Queued conditions follow their shared
+queue positions; scheduled conditions sort by `next_run_at`, then issue ID;
+stalled conditions retain queue priority order. Without a live runner, the runner
+is absent and due conditions are stalled; future conditions remain scheduled,
+but have no ETA.
+
+`trk queue schedule --json` returns the normal envelope with
+`data: {at, runner, running, queued, scheduled, stalled}`. `at` is the RFC 3339
+snapshot timestamp; `runner` is the dashboard runner object or null; `running`
+is one condition object or null; the other groups are arrays. Each condition
+contains `issue`, `title`, the flattened waiting fields (not a nested `waiting`
+object), and `elapsed_ms`. Elapsed milliseconds are an integer only for the
+running condition and null otherwise. See the [JSON reference](json.md#queue-schedule)
+for the complete field contract.
+
+This is a schedule, not an execution preview: plain `trk queue run --dry-run`
+previews only conditions due for that pass, plus eligible cleanup; schedule also
+includes future conditions and the current execution. Its ETAs use the shared
+median-duration estimates described below, not reservations or timeout-based
+duration promises. Queue changes and long-running conditions can move them.
 
 ### Watcher presence
 

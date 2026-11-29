@@ -388,6 +388,8 @@ enum Cmd {
 enum QueueCmd {
     /// List waiting issues, their conditions, and runner status (the default)
     List,
+    /// Show the whole check schedule without acquiring the queue or running anything
+    Schedule,
     /// Run due conditions serially
     Run {
         /// Run only this issue's condition, due or not

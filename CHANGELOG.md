@@ -12,6 +12,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
 - Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
 - Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
+- Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 - Opt-in local Herdr queue-watcher supervision with running/working/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
 - Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
 - Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
@@ -37,7 +38,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 ### Changed
 
 - **Breaking (JSON schema 6):** waiting `check` becomes `condition`; `next_check_at`, `last_check_at`, and `last_check_exit` become `next_run_at`, `last_run_at`, and `last_exit`. Whoami exposes `queue_running`; dashboard exposes `queue_runner` and `condition_runs`. Execution result names are unchanged. Sort/query uses `next-run` and `condition`.
-- Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with canonical `watchQueue` and `view: "queue"` props.
+- Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|schedule|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with canonical `watchQueue` and `view: "queue"` props.
 - Waiting execution settings move to `[queue] interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`; verification moves to `[run] verify`.
 
 - Split CLI command implementations and integration tests into topic modules; run decisions and condition-result handoffs now use typed serde views without changing CLI output or JSON.

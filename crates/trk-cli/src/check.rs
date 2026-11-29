@@ -6,9 +6,11 @@
 //! Only one queue runner runs at a time, so conditions that merge never race.
 
 mod restart;
+mod schedule;
 mod view;
 mod watch;
 
+pub(crate) use schedule::schedule;
 pub(crate) use view::CheckView;
 use view::{CheckExecution, CheckOutcome, CheckPreview};
 
