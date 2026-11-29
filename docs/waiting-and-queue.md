@@ -149,12 +149,37 @@ Normal exit and handled signals remove only that watcher's registration. Re-exec
 keeps the same PID and registration without an unregister/register gap, preserving
 the start time when local process identity can be established.
 
-`trk dashboard --json` reports `queue_runner: null` when no live watcher is
-registered; otherwise it contains `pid`, `host`, `started_at`, `heartbeat_at` and
-`busy`. Both dashboards use this snapshot: an idle watcher remains “on”; `busy`
-means the queue lock is held, including by another watcher, a one-shot condition,
-resume or cleanup. One-shot `trk queue run` never registers as a watcher.
+`trk dashboard --json` reports `queue_runner: null` when no live watcher or
+locally verified one-shot runner is present; otherwise it contains
+`pid`, `host`, `started_at`, `heartbeat_at` and
+`busy`, plus nullable `pause_seconds`, `last_pass_started_at`,
+`last_pass_finished_at`, `next_pass_at`, `current_issue_id`, `current_started_at`
+and `timeout_seconds`. Both dashboards use this snapshot: an idle watcher remains
+“on”; `busy` means the queue lock is held, including by another watcher, a one-shot
+condition, resume or cleanup. The terminal queue status line shows the running issue,
+next pass, pause and PID, followed by queued conditions in order with approximate
+ETAs as space permits. Herdr's Upcoming queue shows the same schedule.
 `--watch --dry-run` still advertises its presence, but previews conditions and cleanup.
+
+Waiting rows and details in `trk list`, `trk show` and the dashboards distinguish
+`running 12s`, `queued #2 · ~40s`, `condition in 4m` and `due · no runner`.
+A condition's due time is its earliest eligibility, not a promise that it starts
+then: conditions run serially and a watcher may be paused between passes.
+Human waits without a condition have no queue phase, position, ETA or running timestamp.
+
+The waiting JSON adds nullable `phase` (`scheduled`, `queued`, `running` or
+`stalled`), `queue_position` (1-based, queued conditions only), `eta_at`, `started_at`
+(running conditions only) and `estimated_duration_ms`; the existing `due` flag is
+unchanged. ETAs are approximate: each issue uses the median duration of its
+retained condition runs, or 30 seconds with no history. Estimates account for the
+remaining expected duration of a running condition, the next pass, each condition's
+due time and preceding eligible conditions. A condition that takes longer than its estimate
+can push the queue back; the timeout is not the predicted duration.
+
+One-shot `trk queue run` never registers as a watcher, but a locally verified
+one-shot runner exposes its current condition and queued estimates while it runs.
+Without a live watcher, no automatic next pass is promised after it finishes.
+Start `trk queue run --watch` to keep conditions running automatically.
 
 A registration expires after 30 seconds without a heartbeat. On a known local
 host, a definitely dead or reused PID is filtered immediately on the next snapshot;

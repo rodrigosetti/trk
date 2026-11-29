@@ -414,6 +414,427 @@ fn multiple_watchers_prefer_queue_owner_then_oldest_with_stable_ties() {
     assert_eq!(snapshot(&store)["queue_runner"]["busy"], false);
 }
 
+const SCHEDULE_NOW: &str = "2026-11-20T10:00:00Z";
+
+fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>, check: bool) {
+    store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                id: Some(id.into()),
+                title: id.into(),
+                priority: Some(priority.into()),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE issue SET state = 'waiting', waiting_reason = 'waiting',
+         waiting_check = ?2, next_check_at = ?3 WHERE id = ?1",
+            rusqlite::params![id, check.then_some("true"), due],
+        )
+        .unwrap();
+}
+
+fn record_duration(store: &mut Store, id: &str, duration_ms: u64) {
+    store
+        .write(HUMAN, false, |c| {
+            c.check_run_record(
+                id,
+                trk_core::ops::CheckResult::Retry,
+                &trk_core::ops::CheckRun {
+                    exit: Some(75),
+                    timed_out: false,
+                    output: String::new(),
+                },
+                duration_ms,
+                None,
+            )
+        })
+        .unwrap();
+}
+
+#[test]
+fn waiting_without_runner_has_stalled_and_scheduled_phases_but_no_etas() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    waiting_issue(&mut store, "trk-due", "P1", None, true);
+    waiting_issue(
+        &mut store,
+        "trk-later",
+        "P0",
+        Some("2026-11-20T11:00:00Z"),
+        true,
+    );
+    waiting_issue(&mut store, "trk-human", "P0", None, false);
+    record_duration(&mut store, "trk-due", 100);
+    record_duration(&mut store, "trk-due", 300);
+    let dashboard = snapshot(&store);
+    assert!(dashboard["queue_runner"].is_null());
+    let due = &row(&dashboard, "trk-due")["waiting"];
+    assert_eq!(due["phase"], "stalled");
+    assert_eq!(due["due"], true);
+    assert_eq!(due["estimated_duration_ms"], 200);
+    let later = &row(&dashboard, "trk-later")["waiting"];
+    assert_eq!(later["phase"], "scheduled");
+    assert_eq!(later["due"], false);
+    assert_eq!(later["estimated_duration_ms"], 30000);
+    for id in ["trk-due", "trk-later", "trk-human"] {
+        let waiting = &row(&dashboard, id)["waiting"];
+        for field in ["eta_at", "queue_position", "started_at"] {
+            assert_eq!(waiting.get(field), Some(&Value::Null));
+        }
+        let shown = store.read(None, |c| c.show(id, With::default())).unwrap();
+        assert_eq!(shown["waiting"], *waiting);
+    }
+    let human = &row(&dashboard, "trk-human")["waiting"];
+    assert_eq!(human["due"], false);
+    for field in ["phase", "estimated_duration_ms"] {
+        assert_eq!(human.get(field), Some(&Value::Null));
+    }
+}
+
+#[test]
+fn waiting_snapshot_accounts_for_elapsed_checks_medians_and_future_eligibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (id, priority, due) in [
+        ("trk-current", "P3", "2026-11-20T12:00:00Z"),
+        ("trk-z", "P0", "2026-11-20T09:59:00Z"),
+        ("trk-b", "P1", "2026-11-20T09:59:00Z"),
+        ("trk-a", "P1", "2026-11-20T09:59:00Z"),
+        ("trk-future", "P0", "2026-11-20T10:00:01Z"),
+        ("trk-early", "P3", "2026-11-20T10:03:00Z"),
+        ("trk-late", "P0", "2026-11-20T11:00:00Z"),
+    ] {
+        waiting_issue(&mut store, id, priority, Some(due), true);
+    }
+    record_duration(&mut store, "trk-current", 60_000);
+    for ms in [5000, 15_000] {
+        record_duration(&mut store, "trk-a", ms);
+    }
+    for ms in [50_000, 10_000, 30_000] {
+        record_duration(&mut store, "trk-b", ms);
+    }
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(42, Some("watch.remote.invalid"))?;
+            c.check_watch_pause(42, Some("watch.remote.invalid"), 20)?;
+            c.check_lock_take(42, Some("watch.remote.invalid"))?;
+            c.check_lock_current(42, Some("watch.remote.invalid"), Some("trk-current"), 120)
+        })
+        .unwrap();
+    for table in ["check_lock", "check_watch"] {
+        store
+            .conn()
+            .execute(
+                &format!("UPDATE {table} SET current_started_at = '2026-11-20T09:59:50Z'"),
+                [],
+            )
+            .unwrap();
+    }
+    let dashboard = snapshot(&store);
+    let runner = &dashboard["queue_runner"];
+    assert_eq!(runner["current_issue_id"], "trk-current");
+    assert_eq!(runner["current_started_at"], "2026-11-20T09:59:50Z");
+    assert_eq!(runner["pause_seconds"], 20);
+    assert_eq!(runner["timeout_seconds"], 120);
+    let current = &row(&dashboard, "trk-current")["waiting"];
+    assert_eq!(current["phase"], "running");
+    assert_eq!(current["due"], false);
+    assert_eq!(current["started_at"], "2026-11-20T09:59:50Z");
+    assert_eq!(current["eta_at"], current["started_at"]);
+    assert!(current["queue_position"].is_null());
+    for (id, position, eta, duration) in [
+        ("trk-z", 1, "2026-11-20T10:00:50Z", 30_000),
+        ("trk-a", 2, "2026-11-20T10:01:20Z", 10_000),
+        ("trk-b", 3, "2026-11-20T10:01:30Z", 30_000),
+    ] {
+        let waiting = &row(&dashboard, id)["waiting"];
+        assert_eq!(waiting["phase"], "queued");
+        assert_eq!(waiting["queue_position"], position);
+        assert_eq!(waiting["eta_at"], eta);
+        assert_eq!(waiting["estimated_duration_ms"], duration);
+        assert!(waiting["started_at"].is_null());
+    }
+    for (id, eta) in [
+        ("trk-future", "2026-11-20T10:02:20Z"),
+        ("trk-early", "2026-11-20T10:03:10Z"),
+        ("trk-late", "2026-11-20T11:00:00Z"),
+    ] {
+        let waiting = &row(&dashboard, id)["waiting"];
+        assert_eq!(waiting["phase"], "scheduled");
+        assert_eq!(waiting["eta_at"], eta);
+        assert!(waiting["queue_position"].is_null());
+    }
+    // A filtered list still includes unlisted queue entries in its ETA.
+    let listed = store
+        .read(None, |c| c.list("id=trk-b", None, None))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&listed[0]).unwrap()["waiting"],
+        row(&dashboard, "trk-b")["waiting"]
+    );
+    store
+        .conn()
+        .execute("UPDATE check_lock SET timeout_seconds = 15", [])
+        .unwrap();
+    assert_eq!(
+        row(&snapshot(&store), "trk-z")["waiting"]["eta_at"],
+        "2026-11-20T10:00:05Z"
+    );
+    store
+        .conn()
+        .execute("UPDATE check_lock SET timeout_seconds = 120", [])
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE check_watch SET current_started_at = '2026-11-20T09:58:00Z'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        row(&snapshot(&store), "trk-z")["waiting"]["eta_at"],
+        SCHEDULE_NOW
+    );
+}
+
+#[test]
+fn idle_runner_next_pass_and_pause_delay_stably_ordered_due_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (id, priority, due) in [
+        ("trk-c", "P1", Some("2026-11-20T09:58:00Z")),
+        ("trk-b", "P1", Some("2026-11-20T09:58:00Z")),
+        ("trk-a", "P1", None),
+        ("trk-z", "P0", Some("2026-11-20T09:59:00Z")),
+        ("trk-future", "P0", Some("2026-11-20T10:00:10Z")),
+    ] {
+        waiting_issue(&mut store, id, priority, due, true);
+    }
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(42, Some("watch.remote.invalid"))
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE check_watch SET pause_seconds = 30,
+         last_pass_started_at = '2026-11-20T09:59:00Z',
+         last_pass_finished_at = '2026-11-20T10:00:00Z',
+         next_pass_at = '2026-11-20T10:00:20Z'",
+            [],
+        )
+        .unwrap();
+    let dashboard = snapshot(&store);
+    for (position, id) in ["trk-z", "trk-a", "trk-b", "trk-c"].into_iter().enumerate() {
+        assert_eq!(
+            row(&dashboard, id)["waiting"]["queue_position"],
+            position + 1
+        );
+    }
+    assert_eq!(
+        row(&dashboard, "trk-z")["waiting"]["eta_at"],
+        "2026-11-20T10:00:20Z"
+    );
+    assert_eq!(
+        row(&dashboard, "trk-c")["waiting"]["eta_at"],
+        "2026-11-20T10:02:20Z"
+    );
+    // It is not due now, but will be eligible for the announced idle pass.
+    assert_eq!(
+        row(&dashboard, "trk-future")["waiting"]["phase"],
+        "scheduled"
+    );
+    assert_eq!(
+        row(&dashboard, "trk-future")["waiting"]["eta_at"],
+        "2026-11-20T10:00:50Z"
+    );
+    assert_eq!(
+        row(&dashboard, "trk-a")["waiting"]["eta_at"],
+        "2026-11-20T10:01:20Z"
+    );
+    assert_eq!(
+        dashboard["queue_runner"]["last_pass_started_at"],
+        "2026-11-20T09:59:00Z"
+    );
+    assert_eq!(
+        dashboard["queue_runner"]["last_pass_finished_at"],
+        SCHEDULE_NOW
+    );
+    assert_eq!(
+        dashboard["queue_runner"]["next_pass_at"],
+        "2026-11-20T10:00:20Z"
+    );
+    store
+        .conn()
+        .execute("UPDATE check_watch SET next_pass_at = NULL", [])
+        .unwrap();
+    assert_eq!(
+        row(&snapshot(&store), "trk-z")["waiting"]["eta_at"],
+        "2026-11-20T10:00:30Z"
+    );
+}
+
+#[test]
+fn only_live_queue_owners_can_report_a_current_check() {
+    let Some(host) = trk_core::system::hostname() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    waiting_issue(&mut store, "trk-current", "P1", None, true);
+    let pid = i64::from(std::process::id());
+    store
+        .write(HUMAN, false, |c| {
+            c.check_lock_take(pid, Some(host))?;
+            c.check_lock_current(pid, Some(host), Some("trk-current"), 60)
+        })
+        .unwrap();
+    let dashboard = snapshot(&store);
+    assert_eq!(dashboard["queue_runner"]["pid"], pid);
+    assert_eq!(dashboard["queue_runner"]["current_issue_id"], "trk-current");
+    assert_eq!(
+        row(&dashboard, "trk-current")["waiting"]["phase"],
+        "running"
+    );
+    for field in [
+        "pause_seconds",
+        "last_pass_started_at",
+        "last_pass_finished_at",
+        "next_pass_at",
+    ] {
+        assert_eq!(dashboard["queue_runner"].get(field), Some(&Value::Null));
+    }
+    // The same PID with an older lock is not proof that its process still owns it.
+    store
+        .conn()
+        .execute(
+            "UPDATE check_lock SET started_at = '1970-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    assert!(snapshot(&store)["queue_runner"].is_null());
+    assert_eq!(
+        row(&snapshot(&store), "trk-current")["waiting"]["phase"],
+        "stalled"
+    );
+    // A fresh watcher with the same PID cannot legitimize a reused lock.
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(pid, Some(host))?;
+            c.check_lock_current(pid, Some(host), Some("trk-current"), 60)
+        })
+        .unwrap();
+    let dashboard = snapshot(&store);
+    assert!(dashboard["queue_runner"]["current_issue_id"].is_null());
+    assert_eq!(row(&dashboard, "trk-current")["waiting"]["phase"], "queued");
+    store
+        .write(HUMAN, false, |c| c.check_watch_release(pid, Some(host)))
+        .unwrap();
+    store
+        .write(HUMAN, false, |c| {
+            c.check_lock_take(pid, Some("watch.remote.invalid"))?;
+            c.check_lock_current(pid, Some("watch.remote.invalid"), Some("trk-current"), 60)
+        })
+        .unwrap();
+    assert!(snapshot(&store)["queue_runner"].is_null());
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(pid, Some("watch.remote.invalid"))?;
+            c.check_lock_current(pid, Some("watch.remote.invalid"), Some("trk-current"), 60)
+        })
+        .unwrap();
+    assert_eq!(
+        row(&snapshot(&store), "trk-current")["waiting"]["phase"],
+        "running"
+    );
+    let expired = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(31)).to_string();
+    store
+        .conn()
+        .execute("UPDATE check_watch SET heartbeat_at = ?1", [&expired])
+        .unwrap();
+    assert!(snapshot(&store)["queue_runner"].is_null());
+    assert_eq!(
+        row(&snapshot(&store), "trk-current")["waiting"]["phase"],
+        "stalled"
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_heartbeat(pid, Some("watch.remote.invalid"))?;
+            c.check_lock_release(pid)
+        })
+        .unwrap();
+    // A fresh but non-owning watcher's old current fields are not authoritative.
+    let dashboard = snapshot(&store);
+    assert!(dashboard["queue_runner"]["current_issue_id"].is_null());
+    assert_eq!(row(&dashboard, "trk-current")["waiting"]["phase"], "queued");
+}
+
+#[test]
+fn subsecond_snapshots_agree_with_queue_eligibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some("2026-11-20T10:00:00.750Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    waiting_issue(
+        &mut store,
+        "trk-rounded",
+        "P1",
+        Some("2026-11-20T10:00:01Z"),
+        true,
+    );
+    let queue = store.read(None, |c| c.check_queue(false)).unwrap();
+    assert_eq!(queue[0].id, "trk-rounded");
+    let dashboard = snapshot(&store);
+    let waiting = &row(&dashboard, "trk-rounded")["waiting"];
+    assert_eq!(waiting["due"], true);
+    assert_eq!(waiting["phase"], "stalled");
+    store
+        .write(HUMAN, false, |c| c.check_watch_register(42, None))
+        .unwrap();
+    let dashboard = snapshot(&store);
+    let waiting = &row(&dashboard, "trk-rounded")["waiting"];
+    assert_eq!(waiting["phase"], "queued");
+    assert_eq!(waiting["queue_position"], 1);
+}
+
 #[test]
 fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
     use trk_core::ops::{CheckResult, CheckRun};

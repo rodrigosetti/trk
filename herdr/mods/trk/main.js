@@ -109,6 +109,30 @@ function ago(iso, now) {
   return ms < 0 ? `in ${text}` : text;
 }
 
+function countdown(iso, now) {
+  const ms = Date.parse(iso) - now;
+  return Number.isFinite(ms) ? `in ${Math.max(0, Math.ceil(ms / 1000))}s` : null;
+}
+
+function conditionSchedule(waiting, runner, now) {
+  if (!waiting?.condition) return "decision";
+  const phase = waiting.phase ?? (runner ? "scheduled" : "stalled");
+  const eta = countdown(waiting.eta_at, now);
+  let text;
+  if (phase === "running") {
+    const elapsed = Math.max(0, Math.floor((now - Date.parse(waiting.started_at)) / 1000));
+    text = `running${Number.isFinite(elapsed) ? ` ${elapsed}s` : ""}${runner?.timeout_seconds != null ? ` / ${runner.timeout_seconds}s` : ""}`;
+  } else if (phase === "queued") {
+    text = `queued${waiting.queue_position != null ? ` #${waiting.queue_position}` : ""} · ${eta ? `ETA ${eta}` : "ETA unavailable"}`;
+  } else if (phase === "scheduled") {
+    const due = eta ?? countdown(waiting.next_run_at, now);
+    text = `scheduled${due ? ` ${due}` : ""}`;
+  } else {
+    text = "stalled";
+  }
+  return runner ? text : `${text} · no runner`;
+}
+
 // What a link shows: its label, else its address without the scheme.
 export const linkText = (link) => link.label || link.url.replace(/^https?:\/\//, "");
 
@@ -175,6 +199,9 @@ export default class Trk extends View {
     this.want = this.location();
     this.follow(cx);
     cx.timer.every(REFRESH_MS, (cx) => { this.load(cx); this.supervise(cx); });
+    cx.timer.every(1000, (cx) => {
+      if (this.data?.queue_runner || this.data?.issues.some((i) => i.waiting?.condition)) cx.notify();
+    });
     // render() only notes where the shown space is: work started from render's cx stalls.
     cx.timer.every(FOLLOW_MS, (cx) => this.follow(cx));
     cx.spawn(async (cx) => {
@@ -660,8 +687,8 @@ export default class Trk extends View {
     }
     if (issue.state === "waiting") {
       const w = issue.waiting;
-      const text = !w?.condition ? "decision" : w.due ? "condition due" : w.next_run_at ? `condition ${ago(w.next_run_at, now)}` : "condition";
-      return div().flex_none().text_size(10.5).text_color(w?.due ? t.done : t.dim).child(text);
+      const text = conditionSchedule(w, this.data?.queue_runner, now);
+      return div().flex_none().text_size(10.5).text_color(w?.phase === "stalled" ? t.blocked : w?.phase === "running" ? t.working : t.dim).child(text);
     }
     if (issue.group === "blocked") {
       const text = `by ${issue.blocked_by.filter((b) => b.state !== "closed").map((b) =>
@@ -767,7 +794,7 @@ export default class Trk extends View {
       .when(Boolean(w), (el) => el
         .when(Boolean(w?.reason), (el) => el.child(line("waiting", w.reason)))
         .when(Boolean(w?.condition), (el) => el.child(line("condition", w.condition, t.dim))
-          .child(line("", [w.due ? "due now" : w.next_run_at ? `next ${ago(w.next_run_at, now)}` : null, w.last_run_at ? `last ${ago(w.last_run_at, now)} ago, exit ${w.last_exit}` : "never run"].filter(Boolean).join(" · ")))))
+          .child(line("schedule", [conditionSchedule(w, this.data?.queue_runner, now), w.last_run_at ? `last ${ago(w.last_run_at, now)} ago, exit ${w.last_exit}` : "never run"].join(" · "), w.phase === "stalled" ? t.blocked : t.muted))))
       .when(Boolean(issue.links?.length), (el) => el.child(h_flex().gap(8).items_start()
         .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("links"))
         .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).children(issue.links.map((_l, n) => this.link(t, issue, n, "detail"))))))
@@ -815,14 +842,22 @@ export default class Trk extends View {
         .child(this.button(t, "watcher-stop", "Stop", (cx) => this.watcherAction(cx, "stop"), { tip: "Stop queue supervision for this project in every panel until Restart" })));
   }
 
-  header(t, title) {
+  header(t, title, now) {
     const c = this.data?.counts;
+    const runner = this.data?.queue_runner;
+    const schedule = runner ? [
+      runner.next_pass_at ? `next pass ${countdown(runner.next_pass_at, now)}` : "next pass pending",
+      runner.pause_seconds != null ? `every ${runner.pause_seconds}s` : null,
+      `runner pid ${runner.pid}`,
+    ].filter(Boolean).join(" · ") : "no runner";
     const watcher = this.watcherChip(t);
     const reapable = this.data?.issues.some((i) => i.attention.some((a) => a.startsWith("session ended")));
     return h_flex().min_h(40).py(4).flex_wrap().flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(title))
       .when(Boolean(watcher), (el) => el.child(watcher))
-      .when(Boolean(c) && !watcher && c.waiting > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.done).tooltip("Waiting issues have conditions, and no `trk queue run --watch` is running").child("no queue runner")))
+      .when(Boolean(this.data), (el) => el.child(div().id("check-schedule").flex_none().text_size(10.5).text_color(t.dim)
+        .when(!runner && Boolean(c?.waiting), (el) => el.tooltip("Waiting issues have conditions, and no `trk queue run --watch` is running"))
+        .child(schedule)))
       .when(Boolean(c), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${c.closed} closed`)))
       .when(reapable, (el) => el.child(this.button(t, "reap", "Reap", (cx) => { if (this.confirmed("reap", cx)) this.act(cx, "reap", ["reap"]); }, { tip: "Release the claims of ended sessions" })))
       .child(this.button(t, "new", "New", (cx) => { this.ask({ kind: "create" }); cx.notify(); }, { tip: "New issue (c)" }));
@@ -897,11 +932,32 @@ export default class Trk extends View {
           .child(check.output || "No output."))));
   }
 
-  checksView(t, now) {
+  upcomingRow(t, issue, now) {
+    const phase = issue.waiting.phase;
+    return h_flex().id(`upcoming-${issue.id}`).min_h(30).px(8).py(5).gap(7).items_center().flex_wrap().rounded(7)
+      .when(this.selected === issue.id && this.open, (el) => el.bg(t.selected))
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Open issue details")
+      .on_click((_e, cx) => this.select(issue.id, cx))
+      .child(this.issueId(t, issue.id, "upcoming"))
+      .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(issue.title))
+      .child(div().text_size(10.5).text_color(phase === "stalled" ? t.blocked : phase === "running" ? t.working : t.dim)
+        .child(conditionSchedule(issue.waiting, this.data.queue_runner, now)));
+  }
+
+  queueView(t, now) {
     this.order = [];
     const runs = this.data.condition_runs ?? [];
+    const rank = { running: 0, queued: 1, scheduled: 2, stalled: 3 };
+    const upcoming = this.data.issues.filter((i) => i.state === "waiting" && i.waiting?.condition).sort((a, b) => {
+      const x = a.waiting, y = b.waiting;
+      return compare(rank[x.phase] ?? 3, rank[y.phase] ?? 3)
+        || compare(x.queue_position ?? Infinity, y.queue_position ?? Infinity)
+        || compare(x.eta_at ?? x.next_run_at ?? "", y.eta_at ?? y.next_run_at ?? "")
+        || compare(a.id, b.id);
+    });
+    const detailUpcoming = upcoming.some((i) => i.id === this.selected);
     const shown = this.failedOnly ? runs.filter(checkNeedsAttention) : runs;
-    const detailSeq = shown.find((r) => r.issue_id === this.selected)?.seq;
+    const detailSeq = !detailUpcoming ? shown.find((r) => r.issue_id === this.selected)?.seq : null;
     // Passed issues are closed and deliberately absent from dashboard.issues.
     const d = this.detail?.id === this.selected ? this.detail : null;
     const issue = this.data.issues.find((i) => i.id === this.selected) ?? (d && !d.failed ? {
@@ -912,8 +968,13 @@ export default class Trk extends View {
     const list = v_flex().id("trk-checks").w_full().flex_1().min_w(0).min_h(0).px(6).pb(8).overflow_y_scrollbar()
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.blocked).child(this.error)))
+      .child(div().id("checks-upcoming").px(8).pt(8).pb(4).font_semibold().text_color(t.foreground).child("Upcoming"))
+      .when(!upcoming.length, (el) => el.child(div().px(8).py(6).text_color(t.dim).child("No upcoming conditions.")))
+      .children(upcoming.flatMap((issue) => [this.upcomingRow(t, issue, now), ...(!this.wide && details && issue.id === this.selected ? [details] : [])]))
+      .child(div().id("checks-history").px(8).pt(8).pb(4).font_semibold().text_color(t.foreground).child("Completed"))
       .when(!shown.length, (el) => el.child(div().p(10).text_color(t.dim).child(this.failedOnly ? "No failed condition runs." : "No recorded condition runs yet.")))
-      .children(shown.flatMap((r) => [this.checkRow(t, r), ...(!this.wide && details && r.seq === detailSeq ? [details] : [])]));
+      .children(shown.flatMap((r) => [this.checkRow(t, r), ...(!this.wide && details && r.seq === detailSeq ? [details] : [])]))
+      .when(!this.wide && Boolean(details) && !detailUpcoming && detailSeq == null, (el) => el.child(details));
     if (!this.wide || !details) return list;
     return h_resizable("trk-checks-details").w_full().flex_1().min_h(0)
       .child(resizable_panel().size_range(280).child(v_flex().w_full().h_full().min_w(0).min_h(0).child(list)))
@@ -948,7 +1009,7 @@ export default class Trk extends View {
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .size_full().min_h(0).bg(t.chrome).text_color(t.foreground).text_size(12.8);
     const name = (props()?.fixedTab ? this.want.cwd ?? "" : this.context?.root ?? this.context?.cwd ?? "").split("/").filter(Boolean).pop() ?? "";
-    root.child(this.header(t, name)).child(this.viewRow(t));
+    root.child(this.header(t, name, now)).child(this.viewRow(t));
     if (this.view === "issues") root.child(this.sortRow(t));
 
     if (!this.data) {
@@ -961,7 +1022,7 @@ export default class Trk extends View {
 
     if (this.view === "queue") {
       const footer = this.statusFooter(t);
-      return root.child(this.checksView(t, now)).when(Boolean(footer), (el) => el.child(footer));
+      return root.child(this.queueView(t, now)).when(Boolean(footer), (el) => el.child(footer));
     }
 
     const issues = this.data.issues;

@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trk_core::error::Result;
 use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
@@ -22,12 +22,15 @@ pub(super) struct Watch<'a> {
 }
 
 impl<'a> Watch<'a> {
-    pub(super) fn register(env: &'a Env) -> Result<Self> {
+    pub(super) fn register(env: &'a Env, pause: Duration) -> Result<Self> {
         let actor = env.actor()?.to_owned();
         let pid = i64::from(std::process::id());
         let host = hostname();
         let mut store = env.store()?;
-        store.write(&actor, false, |c| c.check_watch_register(pid, host))?;
+        store.write(&actor, false, |c| {
+            c.check_watch_register(pid, host)?;
+            c.check_watch_pause(pid, host, pause.as_secs() as i64)
+        })?;
         let mut watch = Self {
             env,
             actor: actor.clone(),
@@ -59,6 +62,21 @@ impl<'a> Watch<'a> {
                 })?,
         );
         Ok(watch)
+    }
+
+    pub(super) fn pass(&self, finished: bool) -> Result<()> {
+        self.env.store()?.write(&self.actor, false, |c| {
+            c.check_watch_pass(i64::from(std::process::id()), hostname(), finished)
+        })
+    }
+
+    pub(super) fn next_pass(&self, deadline: Instant) -> Result<()> {
+        let delay = deadline.saturating_duration_since(Instant::now());
+        let next =
+            jiff::Timestamp::now() + jiff::SignedDuration::from_millis(delay.as_millis() as i64);
+        self.env.store()?.write(&self.actor, false, |c| {
+            c.check_watch_next_pass(i64::from(std::process::id()), hostname(), next)
+        })
     }
 }
 

@@ -455,7 +455,6 @@ fn resume_never_falls_back_to_an_older_live_waiting_session() {
 fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
     let ui = WaitingUi::new();
     let id = ui.waiting(STUBBORN_CHECK, true);
-    let before = ui.e.ok(&["show", &id, "--with", "all"]);
     let mut runner = CheckRunner::spawn(&ui.e);
     let pgid = runner.ready();
     check_wait_until("the check descendant", || {
@@ -467,6 +466,13 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
             assert!(!runner.wait().success());
             assert!(check_group_alive(pgid));
         }
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        assert_eq!(before["state"], "waiting");
+        assert_eq!(before["waiting"]["condition"], STUBBORN_CHECK);
+        assert_eq!(
+            before["waiting"]["phase"],
+            if stale_runner { "stalled" } else { "running" }
+        );
         failure(
             ui.cmd(),
             &["resume", &id, "Not while checking"],

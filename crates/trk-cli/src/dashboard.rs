@@ -1034,6 +1034,100 @@ mod tests {
     }
 
     #[test]
+    fn waiting_phases_are_visible_in_rows_details_and_queue_order() {
+        use trk_core::dashboard::CheckPhase;
+        let (_dir, store) = sample();
+        for (phase, started_at, eta_at, position, label) in [
+            (
+                CheckPhase::Running,
+                Some("2026-11-20T09:59:48Z"),
+                None,
+                None,
+                "running 12s",
+            ),
+            (
+                CheckPhase::Queued,
+                None,
+                Some("2026-11-20T10:00:40Z"),
+                Some(2),
+                "queued #2 · ~40s",
+            ),
+            (
+                CheckPhase::Scheduled,
+                None,
+                Some("2026-11-20T10:04:00Z"),
+                None,
+                "condition in 4m",
+            ),
+            (CheckPhase::Stalled, None, None, None, "due · no runner"),
+        ] {
+            let mut ui = ui_of(&store);
+            let index = ui
+                .snap
+                .issues
+                .iter()
+                .position(|issue| issue.waiting.is_some())
+                .unwrap();
+            let waiting = ui.snap.issues[index].waiting.as_mut().unwrap();
+            waiting.phase = Some(phase);
+            waiting.started_at = started_at.map(str::to_string);
+            waiting.eta_at = eta_at.map(str::to_string);
+            waiting.queue_position = position;
+            ui.selected = ui.rows.iter().position(|row| *row == index).unwrap();
+            assert!(screen(&mut ui, 180, 50).contains(label));
+            ui.zoom = true;
+            assert!(screen(&mut ui, 180, 50).contains(label));
+        }
+
+        let mut ui = ui_of(&store);
+        let mut first = ui
+            .snap
+            .issues
+            .iter()
+            .find(|issue| issue.waiting.is_some())
+            .unwrap()
+            .clone();
+        first.id = "first-check".into();
+        let waiting = first.waiting.as_mut().unwrap();
+        waiting.phase = Some(CheckPhase::Queued);
+        waiting.queue_position = Some(1);
+        waiting.eta_at = Some("2026-11-20T10:00:20Z".into());
+        let mut second = first.clone();
+        second.id = "second-check".into();
+        second.waiting.as_mut().unwrap().queue_position = Some(2);
+        second.waiting.as_mut().unwrap().eta_at = Some("2026-11-20T10:00:40Z".into());
+        ui.snap.issues = vec![second, first];
+        ui.refilter(None);
+        ui.snap.check_runner = Some(trk_core::dashboard::CheckRunner {
+            pid: 42,
+            host: None,
+            started_at: "2026-11-20T09:00:00Z".into(),
+            heartbeat_at: "2026-11-20T10:00:00Z".into(),
+            busy: false,
+            pause_seconds: Some(5),
+            last_pass_started_at: None,
+            last_pass_finished_at: None,
+            next_pass_at: Some("2026-11-20T10:00:05Z".into()),
+            current_issue_id: None,
+            current_started_at: None,
+            timeout_seconds: Some(600),
+        });
+        let text = screen(&mut ui, 240, 50);
+        let status = text.lines().find(|line| line.contains("queue:")).unwrap();
+        assert!(status.contains("next pass in 5s"), "{status}");
+        assert!(status.contains("pause 5s"), "{status}");
+        assert!(
+            status.find("first-check queued #1").unwrap()
+                < status.find("second-check queued #2").unwrap(),
+            "{status}"
+        );
+        assert!(
+            status.contains("~20s") && status.contains("~40s"),
+            "{status}"
+        );
+    }
+
+    #[test]
     fn draws_groups_with_their_details_in_the_list_and_activity() {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
@@ -1055,7 +1149,6 @@ mod tests {
             "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
-            "condition due",
             "for the merge into main · condition `git merge --ff-only windows`",
             "unblocks 1",
             "blocked by t-",

@@ -283,7 +283,7 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 10] {
+fn migrations() -> [M<'static>; 11] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -299,6 +299,7 @@ fn migrations() -> [M<'static>; 10] {
         M::up(
             "ALTER TABLE check_run ADD COLUMN wake TEXT CHECK (wake IS NULL OR json_valid(wake));",
         ),
+        M::up(include_str!("check_schedule.sql")),
     ]
 }
 

@@ -108,6 +108,23 @@ impl Ctx<'_> {
 
     /// The issue object: the shape `show --json` emits.
     pub fn issue_view(&self, issue: &Issue, with: With) -> Result<IssueView> {
+        let waiting = if issue.state == State::Waiting {
+            self.check_schedule()?
+                .waiting
+                .remove(&issue.id)
+                .map(WaitingView::from)
+        } else {
+            None
+        };
+        self.issue_view_with_waiting(issue, with, waiting)
+    }
+
+    fn issue_view_with_waiting(
+        &self,
+        issue: &Issue,
+        with: With,
+        waiting: Option<WaitingView>,
+    ) -> Result<IssueView> {
         let claim = self.active_claim(&issue.id)?;
         let blocks = self.edges(&issue.id, true)?;
         let blockers = self.edges(&issue.id, false)?;
@@ -124,7 +141,7 @@ impl Ctx<'_> {
             wake_count: (issue.wake_count > 0
                 && matches!(issue.state, State::Waiting | State::Claimed))
             .then_some(issue.wake_count),
-            waiting: (issue.state == State::Waiting).then(|| WaitingView::from(issue)),
+            waiting,
             claim: claim.map(ClaimView::from),
             deps: with.deps.then_some(Dependencies {
                 blocked_by: blockers,
@@ -208,14 +225,20 @@ impl Ctx<'_> {
             .query_map(rusqlite::params_from_iter(params.iter()), row_to_issue)?
             .collect::<std::result::Result<_, _>>()?;
         drop(st);
+        let mut waiting = if issues.iter().any(|i| i.state == State::Waiting) {
+            self.check_schedule()?.waiting
+        } else {
+            Default::default()
+        };
         let mut out = vec![];
         for i in &issues {
-            out.push(self.issue_view(
+            out.push(self.issue_view_with_waiting(
                 i,
                 With {
                     deps: true,
                     ..Default::default()
                 },
+                waiting.remove(&i.id).map(WaitingView::from),
             )?);
         }
         Ok(out)
@@ -242,6 +265,7 @@ impl Ctx<'_> {
             Ok((c, harness, meta, title))
         })?;
         let mut out = vec![];
+        let mut waiting = self.check_schedule()?.waiting;
         for row in rows {
             let (mut c, harness, meta, title) = row?;
             let issue = std::mem::take(&mut c.issue_id);
@@ -250,11 +274,7 @@ impl Ctx<'_> {
             } else {
                 State::Claimed
             };
-            let waiting = if state == State::Waiting {
-                Some(WaitingView::from(&self.issue(&issue)?))
-            } else {
-                None
-            };
+            let waiting = waiting.remove(&issue).map(WaitingView::from);
             out.push(RunView {
                 claim: ClaimView::from(c),
                 issue,

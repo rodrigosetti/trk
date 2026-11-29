@@ -732,7 +732,7 @@ fn idle_watcher_does_not_churn_queue_ownership() {
 #[test]
 fn busy_watcher_picks_up_due_work_promptly_after_queue_is_released() {
     let e = Env::new();
-    e.waiting(
+    let owner = e.waiting(
         "Own the queue",
         "echo $$ > \"$TRK_REPO/check-shell\"; \
          while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done",
@@ -740,7 +740,20 @@ fn busy_watcher_picks_up_due_work_promptly_after_queue_is_released() {
     let mut holder = CheckRunner::spawn(&e);
     holder.ready();
     let mut watcher = due_watcher(&e);
-    check_watch::snapshot(&e, watcher.child.id(), true);
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    check_wait_until("the watcher to register behind the one-shot runner", || {
+        store
+            .conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM check_watch WHERE pid = ?1)",
+                [i64::from(watcher.child.id())],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    });
+    let running = check_watch::snapshot(&e, holder.child.id(), true);
+    assert_eq!(running["current_issue_id"], owner);
     e.waiting("Queued behind holder", "touch \"$TRK_REPO/queued-started\"");
     let marker = e.repo().join("queued-started");
     std::thread::sleep(std::time::Duration::from_millis(300));

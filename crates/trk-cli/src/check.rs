@@ -116,9 +116,10 @@ impl Lock<'_> {
         for attempt in 0..3 {
             let result = (|| {
                 self.finish()?;
-                self.env
-                    .store()?
-                    .write(&self.actor, false, |c| c.check_lock_release(self.pid))
+                self.env.store()?.write(&self.actor, false, |c| {
+                    c.check_lock_current(self.pid, hostname(), None, 0)?;
+                    c.check_lock_release(self.pid)
+                })
             })();
             match result {
                 Ok(()) => return Ok(()),
@@ -742,6 +743,9 @@ fn pass_locked(
         }
         let i = &current;
         let check = i.waiting_check.clone().unwrap_or_default();
+        store.write(&actor, false, |c| {
+            c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout.as_secs() as i64)
+        })?;
         let started = Instant::now();
         let run = match place(env, i) {
             Ok(p) => match run_check(env, i, &check, &p, timeout, lock, interrupt) {
@@ -762,6 +766,9 @@ fn pass_locked(
             },
         };
         let duration_ms = started.elapsed().as_millis() as u64;
+        store.write(&actor, false, |c| {
+            c.check_lock_current(lock.pid, hostname(), None, timeout.as_secs() as i64)
+        })?;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
         let failed = run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT));
@@ -1195,7 +1202,7 @@ pub fn check(
     if let Some(pause) = &a.watch {
         let pause = parse_duration(pause.as_deref().unwrap_or(WATCH_PAUSE))?;
         let pause = Duration::from_secs(pause.as_secs().max(1) as u64);
-        let _watch = watch::Watch::register(env)?;
+        let watch = watch::Watch::register(env, pause)?;
         // Keep one read connection for cheap deadline/ownership polls.
         let store = env.store()?;
         let mut next_gc = Instant::now();
@@ -1208,6 +1215,7 @@ pub fn check(
             let collect_gc = Instant::now() >= next_gc;
             let mut busy = false;
             let mut failed = false;
+            watch.pass(false)?;
             match pass(env, &a, &interrupt, &executable, &completed, collect_gc) {
                 Ok(Ok(pass)) => {
                     if collect_gc {
@@ -1239,6 +1247,7 @@ pub fn check(
                     eprintln!("{} {}", renderer.failure("error:"), e.message());
                 }
             }
+            watch.pass(true)?;
             // Forced/preview passes must not replay unchanged work at every poll.
             // Busy holders are polled without repeatedly taking/probing the lock;
             // the maximum idle interval still retries stale-holder recovery.
@@ -1249,6 +1258,9 @@ pub fn check(
             }
             let mut poll_at = Instant::now();
             let mut due_at = until;
+            if due_driven {
+                watch.next_pass(until)?;
+            }
             loop {
                 let now = Instant::now();
                 if now >= until {
@@ -1265,7 +1277,13 @@ pub fn check(
                         }
                         c.check_delay()
                     })?;
-                    due_at = delay.map_or(until, |delay| now + delay).min(until);
+                    let next = delay.map_or(until, |delay| now + delay).min(until);
+                    if next.duration_since(due_at).max(due_at.duration_since(next))
+                        > Duration::from_millis(50)
+                    {
+                        watch.next_pass(next)?;
+                    }
+                    due_at = next;
                     poll_at = now + Duration::from_millis(250);
                 }
                 if now >= due_at {
