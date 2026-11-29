@@ -58,6 +58,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Reconciled documentation with JSON schema 6, the seeded `change` default type, and MCP wait success actions and acknowledgements; no behavior changes.
 - Fresh claims now refuse reuse of a launched actor on the same issue after expiry, reopen or replacement, with human recovery guidance instead of silently dropping wake routing; headless claims, active-claim idempotence and genuinely new sessions remain supported.
 - Restored the Herdr dashboard's compatibility with JSON schema 5, retaining incompatible-version warnings and covering real current CLI snapshots, issue details, and ordinary note submission.
 - Herdr Resume now passes required positional instructions to the CLI, including dash-prefixed text, while retaining human-only authorization and original-session claim restoration.
