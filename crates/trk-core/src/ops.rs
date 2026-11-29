@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! open    → claimed            claim
-//! claimed → open               unclaim, reap, lease expiry
+//! claimed → open               release, reap, lease expiry
 //! claimed → closed | waiting   close, wait
 //! waiting → closed | claimed | open  check passes | wakes session | reopens
 //! open    → closed             close
@@ -88,7 +88,7 @@ pub struct ClaimOpts {
     pub agent: Option<String>,
     pub terminal: Option<String>,
     pub launcher: Option<String>,
-    pub steal: bool,
+    pub force: bool,
     pub on_behalf_of: Option<String>,
 }
 
@@ -324,9 +324,9 @@ impl Ctx<'_> {
             )
             .with_issue(&issue.id)
             .with_detail("claimant", c.actor.clone());
-            return Err(if what == "unclaim" && !self.actor().is_agent() {
+            return Err(if what == "release" && !self.actor().is_agent() {
                 error.with_hint(format!(
-                    "run `trk unclaim {} --force` to override (recorded)",
+                    "run `trk release {} --force` to override (recorded)",
                     issue.id
                 ))
             } else {
@@ -354,7 +354,7 @@ impl Ctx<'_> {
                 c.actor == self.actor_str() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
-                    "waiting released your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} -m \"continuation instructions\"`; restored access and marked trk deliveries never restore ownership"
+                    "waiting released your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} \"continuation instructions\"`; restored access and marked trk deliveries never restore ownership"
                 ));
             }
             return Err(error);
@@ -607,7 +607,7 @@ impl Ctx<'_> {
         let existing = self.active_claim(&id)?;
         if let Some(c) = &existing
             && c.actor == me
-            && !opts.steal
+            && !opts.force
         {
             return Ok(c.clone());
         }
@@ -628,7 +628,7 @@ impl Ctx<'_> {
             if let Some(previous) = launched_claim {
                 let hint = if issue.state == State::Waiting {
                     format!(
-                        "ask a human to run `trk resume {id} -m \"continuation instructions\"` to validate and restore the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
+                        "ask a human to run `trk resume {id} \"continuation instructions\"` to validate and restore the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
                     )
                 } else {
                     format!(
@@ -652,14 +652,14 @@ impl Ctx<'_> {
         let lease_until = lease.map(|d| fmt_ts(self.now + d));
         let mut stolen_from = None;
         if let Some(c) = &existing {
-            if !opts.steal {
+            if !opts.force {
                 return Err(Error::new(
                     Code::ClaimedByOther,
                     format!("{id} is claimed by {}", c.actor),
                 )
                 .with_issue(&id)
                 .with_detail("claimant", c.actor.clone())
-                .with_hint(format!("trk claim {id} --steal")));
+                .with_hint(format!("trk claim {id} --force")));
             }
             self.release(c, "stolen", json!({"from": "claimed", "to": "claimed"}))?;
             stolen_from = Some(c.actor.clone());
@@ -683,7 +683,7 @@ impl Ctx<'_> {
                 )
                 .with_issue(&id)
                 .with_detail("blocked_by", json!(blockers))
-                .with_hint("close its blockers first, or remove the edge with `trk dep rm`"));
+                .with_hint("close its blockers first, or remove the edge with `trk dep remove`"));
             }
             issue.state = State::Claimed;
         }
@@ -749,7 +749,7 @@ impl Ctx<'_> {
     }
 
     /// Release the active claim and return the issue to open.
-    pub fn unclaim(&self, id: &str, force: bool, note: Option<&str>) -> Result<()> {
+    pub fn release_claim(&self, id: &str, force: bool, note: Option<&str>) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
@@ -757,7 +757,7 @@ impl Ctx<'_> {
             return Err(self.invalid_state(&issue, "it is not claimed"));
         };
         self.agent_gate(&id, &claim)?;
-        let forced = self.claimant_check(&issue, &claim, force, "unclaim")?;
+        let forced = self.claimant_check(&issue, &claim, force, "release")?;
         // The note goes first: it is written while the claim still exists.
         if let Some(n) = note {
             self.note(&id, n, None)?;
@@ -918,7 +918,7 @@ impl Ctx<'_> {
                 return Err(Error::new(Code::InvalidField, format!("on_pass wake is unroutable: {reason}"))
                     .with_issue(&id)
                     .with_hint(format!(
-                        "your claim is retained; use --on-pass close (MCP on_pass: close) for a headless condition, or hand back the claim before asking the human to start a tracked replacement with `trk run {id}`"
+                        "your claim is retained; use --on-pass close (MCP on_pass: close) for a headless condition, or release the claim before asking the human to start a tracked replacement with `trk run {id}`"
                     )));
             }
             if let Some(session) = session

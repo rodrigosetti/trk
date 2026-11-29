@@ -141,7 +141,7 @@ fn run_releases_claim_when_briefing_template_is_broken() {
     std::fs::write(&template, "{% if %}").unwrap();
 
     let error = e.err(
-        &["run", &id, "--harness", "omp", "--fg"],
+        &["run", &id, "--harness", "omp", "--foreground"],
         4,
         "config_invalid",
     );
@@ -198,7 +198,7 @@ fn agent_preview_and_run_dry_run() {
             "add_note",
             "link",
             "report_followup",
-            "hand_back",
+            "release",
             "close",
             "wait",
             "resume"
@@ -262,7 +262,7 @@ fn agent_preview_and_run_dry_run() {
     let v = e.ok(&["show", &id]);
     assert_eq!(v["claim"]["agent"], "implementer");
     assert_eq!(v["state"], "claimed");
-    assert_eq!(e.ok(&["runs"])[0]["issue"], json!(id));
+    assert_eq!(e.ok(&["sessions"])[0]["issue"], json!(id));
     e.err(
         &["run", &id, "--harness", "omp", "--dry-run"],
         5,
@@ -304,7 +304,7 @@ builtin_tools = { no-network = ["--offline"] }
     )
     .unwrap();
     let id = e.create(&["Enforce custom tool policy"]);
-    for mode in ["--dry-run", "--print", "--fg"] {
+    for mode in ["--dry-run", "--print", "--foreground"] {
         for explicit in [false, true] {
             let mut args = vec!["run", &id, mode];
             if explicit {
@@ -489,7 +489,7 @@ args = { omp = ["--label", "review {{ issue }}: {{ model }}"], opencode = ["--la
         &["--label", &label],
         Some("cli-model"),
     );
-    let list = e.ok(&["agents"]);
+    let list = e.ok(&["agent", "list"]);
     let implementer = list
         .as_array()
         .unwrap()
@@ -508,7 +508,7 @@ args = { omp = ["--label", "review {{ issue }}: {{ model }}"], opencode = ["--la
     );
     let pretty = e
         .cmd()
-        .args(["--format", "pretty", "agents"])
+        .args(["--format", "pretty", "agent", "list"])
         .output()
         .unwrap();
     assert!(pretty.status.success());
@@ -574,7 +574,14 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
         let out = e
             .cmd()
             .current_dir(&linked)
-            .args(["--json", "run", &id, "--harness", "cwd-proof", "--fg"])
+            .args([
+                "--json",
+                "run",
+                &id,
+                "--harness",
+                "cwd-proof",
+                "--foreground",
+            ])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -665,7 +672,7 @@ fn printed_launches_do_not_record_an_owned_terminal_or_require_a_launcher() {
     let issue = e.ok(&["show", &id]);
     assert!(issue["claim"]["terminal"].is_null(), "{issue}");
     assert!(issue["claim"]["launcher"].is_null(), "{issue}");
-    let runs = e.ok(&["runs"]);
+    let runs = e.ok(&["sessions"]);
     assert_eq!(runs[0]["issue"], id);
     assert!(runs[0]["session_alive"].is_null(), "{runs}");
     assert!(e.ok(&["reap"]).as_array().unwrap().is_empty());

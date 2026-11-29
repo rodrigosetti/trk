@@ -133,7 +133,7 @@ pub fn choose(env: &Env) -> Result<Launcher> {
         }
     }
     Err(invalid("launcher.use: no available launcher").with_hint(format!(
-        "profiles tried: {}; install one of these launchers (Herdr, hc, or tmux), edit [launcher] use in config.toml, or run `trk run --fg`",
+        "profiles tried: {}; install one of these launchers (Herdr, hc, or tmux), edit [launcher] use in config.toml, or run `trk run --foreground`",
         if names.is_empty() {
             "(none; [launcher] use is empty)".to_owned()
         } else {

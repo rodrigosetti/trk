@@ -24,8 +24,8 @@ An omitted optional argument uses the default described below.
 | `get_task` | None (`{}`) | None | Read the issue, including epic membership, notes, dependencies and resolved routing. |
 | `add_note` | `body`: string, markdown | None | Append a note to the issue's memory. |
 | `link` | `url`: string, absolute HTTP(S) URL | `label`: string, at most 40 characters | Attach a link; using the same URL updates its label. Omitting the label leaves the URL as its display text, including when replacing an existing label. |
-| `report_followup` | `title`: string; `description`: string | `priority`: `P0`, `P1`, `P2` or `P3` (default `P2`); `type`: configured issue type (default `[issues] default_type`); `epic`: existing active epic name; `blocks_this`: boolean (default `false`) | Create a follow-up and append its ID and title as a note on this issue. If `blocks_this` is true, the new issue blocks this one; hand back if you cannot proceed. |
-| `hand_back` | `note`: string, explaining what remains and why | None | Release the claim and return the issue to `open`. |
+| `report_followup` | `title`: string; `description`: string | `priority`: `P0`, `P1`, `P2` or `P3` (default `P2`); `type`: configured issue type (default `[issues] default_type`); `epic`: existing active epic name; `blocks_this`: boolean (default `false`) | Create a follow-up and append its ID and title as a note on this issue. If `blocks_this` is true, the new issue blocks this one; release if you cannot proceed. |
+| `release` | `note`: string, explaining what remains and why | None | Release the claim and return the issue to `open`. |
 | `close` | `reason`: `done` or `abandoned`; `note`: string, the outcome | None | Close the issue and release the claim. |
 | `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`) | Enter `waiting` and release the claim. Without a condition, wait for a human decision. |
 | `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a conditionless wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
@@ -45,7 +45,7 @@ MCP tools: epic creation is rare and belongs to explicit user-requested curation
 not automatic follow-up filing.
 
 Without a condition, `wait` returns a message containing the issue-specific command
-`trk resume <ID> -m "<your decision>"`. The human can close the issue if nothing
+`trk resume <ID> "<your decision>"`. The human can close the issue if nothing
 remains, reopen it for a replacement session, or use that command to continue the
 live waiting session. With chat resume enabled, the same session can instead
 report an actual unmarked human chat reply through MCP `resume` and continue only
@@ -68,7 +68,7 @@ An agent definition may narrow the catalogue with `trk_tools.include`:
 
 ```toml
 [trk_tools]
-include = ["get_task", "add_note", "report_followup", "hand_back"]
+include = ["get_task", "add_note", "report_followup", "release"]
 ```
 
 An absent or empty include list selects all eight tools. Entries match names with
@@ -86,9 +86,9 @@ the issue remains waiting:
 - Report an actual human chat reply through `resume`, if included and the wait has
   no condition with `[wait] chat_resume` enabled.
 
-It cannot call `wait`, `close` or `hand_back` again without a restored claim.
+It cannot call `wait`, `close` or `release` again without a restored claim.
 Closing, reopening or claiming the issue for a replacement ends this waiting
-exception. After `close` or `hand_back`, further writes are refused. Human CLI resume,
+exception. After `close` or `release`, further writes are refused. Human CLI resume,
 an automatic failure wake, or eligible same-session MCP chat resume can restore
 ownership. A chat message alone does not restore it: MCP `resume` must succeed.
 Agents must not impersonate a human or use CLI resume autonomously.
@@ -123,13 +123,13 @@ MCP tool result's `isError` flag: the payload is **not** the CLI's versioned
 | `add_note` | `{"ok":true,"result":{"note":42},"task":{...}}`; `note` is the appended note's sequence number. |
 | `link` | `{"ok":true,"result":{"linked":"https://example.com/pr/12","changed":true},"task":{...}}`; `changed` is false if nothing changed. |
 | `report_followup` | `{"ok":true,"result":{"created":"orch-9xa","blocks_this":false},"task":{...}}`. |
-| `hand_back` | `{"handed_back":"orch-4kq","message":"..."}`. |
+| `release` | `{"released":"orch-4kq","message":"..."}`. |
 | `close` | `{"closed":"orch-4kq","reason":"done","message":"..."}`. |
 | `wait` | `{"waiting":"orch-4kq","reason":"PR 12 merged","message":"..."}`. |
 | `resume` | `{"ok":true,"result":{"resumed":"orch-4kq","claim":{...},"message":"..."},"task":{...}}`; `claim` is the restored claim. |
 
 Here `task` is a compact snapshot with `id`, `state`, `claimed` (boolean) and
-`blocked_by` (IDs). `wait`, `close` and `hand_back` return their direct
+`blocked_by` (IDs). `wait`, `close` and `release` return their direct
 acknowledgement, not this snapshot. Do not require a top-level `ok` key on every successful tool result.
 
 Domain failures normally set the MCP error flag and return:

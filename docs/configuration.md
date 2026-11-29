@@ -84,7 +84,7 @@ and set `landing = "gitlab"`—no code change or edit to shared rules is needed.
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
 one dependency kind (`blocks`) are fixed. Agents and prompts are read when a session starts;
-`trk agent check` validates them. `trk agents`, `trk agent check`, and `trk run --dry-run`
+`trk agent check` validates them. `trk agent list`, `trk agent check`, and `trk run --dry-run`
 report the project/user origins of agents, types and templates.
 
 ### Type guidance
@@ -190,7 +190,7 @@ only ToolSearch, not file, shell or delegation tools. ToolSearch is a deliberate
 discovery-only exception: with literal `--tools ""`, Claude 2.1.331 can start its
 first turn without any MCP tools and cannot call `get_task` or `wait`. Both
 restricted levels retain discovery of the agent's trk MCP tools without relying
-on a delayed launcher briefing (which `--fg` does not send automatically).
+on a delayed launcher briefing (which `--foreground` does not send automatically).
 These levels restrict built-ins, not MCP side effects or shell conditions submitted
 through `wait`; they are not filesystem sandboxes.
 
@@ -219,7 +219,7 @@ of built-in tool restrictions, model arguments, then agent arguments.
 Arguments remain separate argv entries; they are not shell-split.
 
 `trk run --dry-run --json` includes the resolved `model` (or null) and `argv`.
-`trk agents` shows effective models per profile; its JSON includes the agent's
+`trk agent list` shows effective models per profile; its JSON includes the agent's
 configured `model`, effective `models` by harness (null means harness default),
 and extra `args`.
 
@@ -314,7 +314,7 @@ without replacing project settings.
 
 Launcher templates retain their existing single-brace syntax.
 
-There is no cross-project view: `trk list`, `trk runs` and `trk queue run --watch` act on the
+There is no cross-project view: `trk list`, `trk sessions` and `trk queue run --watch` act on the
 project of the working directory, so each project needs its own `trk queue run --watch`.
 
 

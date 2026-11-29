@@ -73,7 +73,7 @@ fn briefing_resume_and_check_delivery_use_configured_attempts() {
             if delivery == "resume" {
                 let out = ui
                     .cmd()
-                    .args(["--json", "resume", &id, "-m", "continue"])
+                    .args(["--json", "resume", &id, "continue"])
                     .output()
                     .unwrap();
                 assert_eq!(out.status.code(), Some(1));
@@ -112,7 +112,7 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     );
     assert_eq!(ui.text("attachments"), "exact-origin\n");
 
-    let runs = resume::success(ui.cmd(), &["runs"]);
+    let runs = resume::success(ui.cmd(), &["sessions"]);
     let rows = runs.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for (id, state) in [(&waiting, "waiting"), (&active, "claimed")] {
@@ -123,7 +123,7 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     }
     let out = ui
         .cmd()
-        .args(["--format", "pretty", "runs"])
+        .args(["--format", "pretty", "sessions"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -154,7 +154,7 @@ fn send_and_attach_refuse_waiting_terminals_after_close_or_reopen() {
         }
         assert_eq!(ui.text("messages"), "");
         assert_eq!(ui.text("attachments"), "");
-        assert!(ui.e.ok(&["runs"]).as_array().unwrap().is_empty());
+        assert!(ui.e.ok(&["sessions"]).as_array().unwrap().is_empty());
     }
 }
 
@@ -219,7 +219,7 @@ fn reap_skips_waiting_sessions_even_when_their_mcp_server_has_exited() {
             .unwrap()
             .is_empty()
     );
-    let runs = ui.e.ok(&["runs"]);
+    let runs = ui.e.ok(&["sessions"]);
     assert_eq!(runs.as_array().unwrap().len(), 2);
     assert!(
         runs.as_array()

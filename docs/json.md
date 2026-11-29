@@ -44,8 +44,8 @@ The type of `data` depends on the command:
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic changes with null `issue_id`. |
-| `epic new`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
-| `epic ls [--all]` | Array of epic objects; active by default. |
+| `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
+| `epic list [--all]` | Array of epic objects; active by default. |
 | `queue` / `queue list` | Object with waiting `issues` and `queue_runner` status. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
@@ -210,7 +210,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
     "message": "orch-9xa is blocked by orch-4kq",
     "issue": "orch-9xa",
     "blocked_by": ["orch-4kq"],
-    "hint": "close its blockers first, or remove the edge with `trk dep rm`"
+    "hint": "close its blockers first, or remove the edge with `trk dep remove orch-4kq --blocks orch-9xa`"
   }
 }
 ```

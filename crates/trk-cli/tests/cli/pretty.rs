@@ -53,8 +53,8 @@ fn pretty_output() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(err.contains("error: invalid close reason 'nope'"), "{err}");
-    assert!(err.contains("allowed: done, abandoned"), "{err}");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(err.contains("unexpected argument '--reason'"), "{err}");
 }
 
 #[test]

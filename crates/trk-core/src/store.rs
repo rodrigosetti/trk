@@ -1529,7 +1529,7 @@ mod tests {
         );
         recovered
             .write(actor, false, |c| {
-                c.unclaim(&id, false, Some("Recovered handoff"))
+                c.release_claim(&id, false, Some("Recovered handoff"))
             })
             .unwrap();
         assert_eq!(

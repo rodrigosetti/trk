@@ -23,15 +23,25 @@ use trk_core::config::{ConfigDir, UserConfig};
 use trk_core::view::With;
 use trk_core::{Store, StoreOpts};
 
+/// Configuration for a per-issue MCP session.
 pub struct McpArgs {
+    /// Database containing the issue and its claim.
     pub db: PathBuf,
+    /// Layered configuration directories for agents, types, and templates.
     pub config: ConfigDir,
+    /// Project checkout root exposed to prompt templates.
     pub project_root: PathBuf,
+    /// Effective user configuration, including tool and wait policies.
     pub user: UserConfig,
+    /// Store runtime options, including lease and session recovery settings.
     pub opts: StoreOpts,
+    /// Issue served by this session; tools never accept another issue id.
     pub issue: String,
+    /// Claimant identity used for all tool operations.
     pub actor: String,
+    /// Selected agent definition.
     pub agent: String,
+    /// Landing branch exposed to prompt templates and condition checks.
     pub base: String,
 }
 
@@ -457,11 +467,11 @@ mod tests {
         for (tool, args) in [
             ("wait", json!({"reason": "must not wait again"})),
             ("close", json!({"reason": "done", "note": "must not close"})),
-            ("hand_back", json!({"note": "must not hand back"})),
+            ("release", json!({"note": "must not release"})),
         ] {
             let (ok, out) = server.call_sync(tool, args);
             assert!(!ok, "{tool}: {out}");
-            let code = if tool == "hand_back" {
+            let code = if tool == "release" {
                 "invalid_state"
             } else {
                 "not_permitted"
@@ -571,7 +581,7 @@ mod tests {
                     assert!(!message.contains("trk resume"), "{message}");
                 } else {
                     assert!(
-                        message.ends_with(&format!("trk resume {issue} -m \"<your decision>\"")),
+                        message.ends_with(&format!("trk resume {issue} \"<your decision>\"")),
                         "{message}"
                     );
                 }
@@ -883,7 +893,7 @@ mod tests {
                     State::Closed,
                 ),
                 (
-                    "hand_back",
+                    "release",
                     json!({"note": "need a different implementer"}),
                     State::Open,
                 ),
@@ -1107,13 +1117,31 @@ mod tests {
     }
 
     #[test]
+    fn release_replaces_hand_back_and_returns_released_issue() {
+        let (_dir, store, issue, server) = chat_resume_fixture(UserConfig::default());
+        assert!(server.tools().iter().any(|tool| tool.name == "release"));
+        assert!(!server.tools().iter().any(|tool| tool.name == "hand_back"));
+        let (ok, out) = server.call_sync("hand_back", json!({"note": "obsolete"}));
+        assert!(!ok, "{out}");
+        assert_eq!(out["code"], "not_found");
+        assert!(active_claim(&store, &issue).is_some());
+
+        let (ok, out) = server.call_sync("release", json!({"note": "another session must finish"}));
+        assert!(ok, "{out}");
+        assert_eq!(out["released"], issue);
+        assert!(out.get("handed_back").is_none());
+        assert!(active_claim(&store, &issue).is_none());
+        assert_released(&server, State::Open);
+    }
+
+    #[test]
     fn chat_resume_refuses_checked_waits_nonwaiting_and_other_sessions() {
         for scenario in ["checked", "claimed", "open", "closed", "different_session"] {
             let (_dir, store, issue, mut server) = chat_resume_fixture(UserConfig::default());
             match scenario {
                 "claimed" => {}
                 "open" => {
-                    let (ok, out) = server.call_sync("hand_back", json!({"note": "released"}));
+                    let (ok, out) = server.call_sync("release", json!({"note": "released"}));
                     assert!(ok, "{out}");
                 }
                 "closed" => {

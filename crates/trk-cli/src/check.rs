@@ -856,7 +856,7 @@ fn pass_locked(
                 "The waiting condition failed for {} ({reason}; wake {wake_count} of {}). Your claim has been restored. \
                  Address the failure using the condition output below and the issue's notes. \
                  Then end the session again, normally by calling wait with a corrected condition, \
-                 or hand_back if the failure cannot be fixed by this session.\
+                 or release if the failure cannot be fixed by this session.\
                  \n\nCondition:\n{check}\n\nOutput:\n{}",
                 i.id,
                 env.user.check.max_wakes,

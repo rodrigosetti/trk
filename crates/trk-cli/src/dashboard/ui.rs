@@ -28,7 +28,7 @@ pub enum Input {
 pub enum Confirm {
     Run,
     Reopen,
-    Unclaim,
+    Release,
     Reap,
 }
 
@@ -1148,7 +1148,7 @@ fn hints(ui: &Ui) -> String {
             keys.push("o reopen");
         }
         if i.state == State::Claimed {
-            keys.push("u unclaim");
+            keys.push("u release");
         }
         keys.push("p priority");
         keys.push("e edit");
@@ -1257,7 +1257,7 @@ const HELP: &[(&str, &str)] = &[
     ("m", "add a note"),
     ("x", "close as done or abandoned"),
     ("o", "reopen a waiting issue"),
-    ("u", "unclaim: release the claim, open again"),
+    ("u", "release: return the claim to open"),
     ("R", "reap: release claims whose session has ended"),
     ("p", "set the priority"),
     ("e  c", "edit this issue, create one ($EDITOR)"),
@@ -1289,8 +1289,8 @@ fn overlay(frame: &mut Frame, ui: &Ui) {
                     "Reopen",
                     format!("Return {id} to open and drop its condition?"),
                 ),
-                Confirm::Unclaim => (
-                    "Unclaim",
+                Confirm::Release => (
+                    "Release",
                     format!("Release the claim on {id}? Its session is not stopped."),
                 ),
                 Confirm::Reap => (

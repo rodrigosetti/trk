@@ -97,11 +97,13 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
             })?;
             json!({"created": new_id, "blocks_this": blocks_this})
         }
-        Action::HandBack => {
+        Action::Release => {
             let note = str_arg(&a, "note")?.to_string();
-            store.write(&sess.actor, false, |c| c.unclaim(&id, false, Some(&note)))?;
+            store.write(&sess.actor, false, |c| {
+                c.release_claim(&id, false, Some(&note))
+            })?;
             return Ok(
-                json!({"handed_back": id, "message": "Your claim is released. Stop working on this issue."}),
+                json!({"released": id, "message": "Your claim is released. Stop working on this issue."}),
             );
         }
         Action::Close => {
@@ -156,7 +158,7 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
                              trk-delivered text wrapped in [trk-delivery ...] markers is not an eligible human reply. \
                              The human can also close or reopen the issue, or explicitly resume this live session with the command below \
                              (replace <your decision> with the decision).\n\
-                             trk resume {id} -m \"<your decision>\""
+                             trk resume {id} \"<your decision>\""
                         )
                     } else {
                         format!(
@@ -165,7 +167,7 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
                              End your chat question by saying plainly that a chat reply alone will not continue the work, \
                              followed by the command below (replace <your decision> with the decision). \
                              If the human replies only in chat, repeat the command rather than only recording a note.\n\
-                             trk resume {id} -m \"<your decision>\""
+                             trk resume {id} \"<your decision>\""
                         )
                     }
             }));

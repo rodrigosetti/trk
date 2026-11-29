@@ -159,10 +159,10 @@ pub fn check_agents(cfg: &ConfigDir, user: &UserConfig) -> Vec<Diagnostic> {
         }
         let tools = agent_tools(a, user);
         let ends = |n: &str| tools.iter().any(|t| t.name == n);
-        if !ends("close") && !ends("wait") && !ends("hand_back") {
+        if !ends("close") && !ends("wait") && !ends("release") {
             d.push(Diagnostic::error(
                 Some(file),
-                "the agent has none of close, wait, hand_back: it could never end a session",
+                "the agent has none of close, wait, release: it could never end a session",
             ));
         }
         let issue = sample_issue(user);

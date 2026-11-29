@@ -428,7 +428,7 @@ impl App<'_> {
                     }
                     KeyCode::Char('o') => self.fail(format!("{id} is {state}: nothing to reopen")),
                     KeyCode::Char('u') if state == State::Claimed => {
-                        self.ui.mode = Mode::Confirm(Confirm::Unclaim)
+                        self.ui.mode = Mode::Confirm(Confirm::Release)
                     }
                     KeyCode::Char('u') => self.fail(format!("{id} is not claimed")),
                     KeyCode::Char('p') => self.ui.mode = Mode::Priority,
@@ -483,7 +483,7 @@ impl App<'_> {
             ),
             Input::Resume { .. } => self.background(
                 format!("resuming {id}"),
-                vec!["resume".into(), id.clone(), "-m".into(), text],
+                vec!["resume".into(), id.clone(), text],
                 format!("resumed {id}: original claim restored and instructions delivered"),
             ),
         }
@@ -511,9 +511,9 @@ impl App<'_> {
             Confirm::Reopen => {
                 self.write(format!("{id} is open again"), |c| c.reopen(&id, None));
             }
-            Confirm::Unclaim => {
+            Confirm::Release => {
                 self.write(format!("claim on {id} released"), |c| {
-                    c.unclaim(&id, true, None)
+                    c.release_claim(&id, true, None)
                 });
             }
             Confirm::Reap => {}

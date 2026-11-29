@@ -74,32 +74,41 @@ Pretty `trk show` displays the same nonzero count as a `wakes` line while claime
 | `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
 | `trk create [TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--dry-run]` | Create; type defaults to `[issues] default_type` (initially `change`); epic must already be active |
 | `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--dry-run]` | Change authored fields; a set type must exist in `.trk/types/` |
-| `trk epic new <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
-| `trk epic ls [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
+| `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
+| `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
 | `trk epic archive <name>` | Reject assignments and hide by default; retain existing members |
-| `trk claim <ID> [--lease 30m] [--worktree PATH] [--steal]` | open → claimed |
-| `trk unclaim <ID> [-m NOTE] [--force]` | claimed → open |
+| `trk claim <ID> [--lease 30m] [--worktree PATH] [--force]` | open → claimed |
+| `trk release <ID> [-m NOTE] [--force]` | claimed → open |
 | `trk renew <ID> [--lease 30m]` | Extend a lease |
-| `trk close <ID> [-r done or abandoned] [-m NOTE] [--force] [--dry-run]` | Close from open, claimed or waiting |
+| `trk close <ID> [--abandoned] [-m NOTE] [--force] [--dry-run]` | Close from open, claimed or waiting |
 | `trk wait <ID> [--condition CONDITION] [--on-pass close or wake] [--every 5m] [-r REASON] [--force] [--dry-run]` | claimed → waiting; on a waiting issue, replace its settings; `wake` requires a condition |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
-| `trk resume <ID> -m MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
+| `trk resume <ID> MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |
 | `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run waiting conditions, one at a time, then optionally sweep closed-as-done resources |
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
-| `trk dep add or rm <BLOCKER> <BLOCKED>` | Blocker edges |
+| `trk dep add <ID> --blocks <ID>`, `trk dep remove <ID> --blocks <ID>` | Add/remove blocker edges; use `--blocked-by` for the mirrored direction |
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
 | `trk log [ID]` | Issue timeline, or all project events including epic changes without an ID |
 | `trk run [ID] [--agent A] [--harness H] [--dry-run or --print]` | Start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
-| `trk runs`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
+| `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID]`, `trk agent check` | Inspect agents |
 | `trk install [--preset local or github] [--from DIR or --minimal] [--force] [--prefix P]`, `trk install --list-presets` | Install project state and skill (implicit preset `local`), or list presets without writes; source options are mutually exclusive |
 | `trk whoami`, `trk backup <PATH>` | Environment and backup |
 
 `-d` and `-c` take text, `@file`, or `@-` for stdin.
+
+`trk close` defaults to `done`; `--abandoned` selects `abandoned`. MCP close still
+accepts `reason`, and issue JSON retains `close_reason`.
+
+`trk claim --force` creates a fresh claim even for the current owner, resetting
+`wake_count`; claiming one's own active claim without force is idempotent and
+preserves it. Only humans can override another claimant with `release --force`,
+`close --force`, or `wait --force`. `claim --force` permits humans and agents to
+replace ownership, subject to launched-session identity protections.
 
 Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) restores the same eligible live
 session's claim with a fresh lease on condition success, without consuming the failure
@@ -121,7 +130,7 @@ assignments return `invalid_field` with active names in `error.allowed` and a hi
 one or omit the epic if none fits. An issue has at most one epic. Archiving keeps existing
 members; unrelated edits preserve that membership. In the interactive editor, `epic = ""`
 or removing the `epic` key clears it. Epic command JSON uses the standard envelope:
-mutations return one epic object and `ls` an array, with `name`, `description`,
+mutations return one epic object and `list` an array, with `name`, `description`,
 `created_by`, `created_at`, `archived_at` and `issue_count` (all states, including closed).
 `trk show` displays membership; `trk log` without an ID includes `epic_create`,
 `epic_rename` and `epic_archive` with null `issue_id`. Membership changes, including
@@ -129,7 +138,7 @@ initial assignment, are per-issue `set` events.
 
 Choose an existing active epic by its description only when it genuinely fits;
 otherwise omit `--epic` (or MCP `report_followup.epic`). Creating epics is rare:
-use `trk epic new` only on the user's explicit request, never automatically while
+use `trk epic create` only on the user's explicit request, never automatically while
 filing work. MCP exposes no epic-management tools. Its `report_followup.epic`
 schema lists active names and descriptions and uses the same assignment validation;
 `get_task` includes current membership. Briefings show membership and an active
@@ -175,7 +184,7 @@ order. They write `[launcher] use` and `[harness] prefer` accordingly (`claude` 
 to `claude-code`), report detection and warn for empty lists. All profile definitions
 remain. Existing configs are not rewritten unless `--force` is given; `--from` and
 `--minimal` do not filter preferences. A launcher selection error lists profiles
-tried; install a launcher, edit `[launcher] use`, or run `trk run --fg`.
+tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
 
 `[run] verify` is an opaque shell string, default `""` even when omitted. Conditions receive it as `TRK_VERIFY`; prompt templates receive `{{ verify }}`. It is the sole local verification gate; there is no review or approval gate. The local recipe merges the base into the issue worktree (aborting conflicts), runs nonempty verification there, then guards the primary checkout's branch and fast-forwards it with `git merge --ff-only "$TRK_BRANCH"`. Verification failures are normalized to exit 1, including exit 75, so they cannot retry or fall through to landing. Empty verification skips only verification, not merging, with no fallback test command. This local gate applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test.
 
@@ -183,7 +192,7 @@ Include dependency setup in the command when needed, for example `verify = "npm 
 
 `trk queue run --json` results: `passed` closes, `retry` keeps waiting, `woken` restores the live waiting session's claim and sends a repair prompt, `failed` reopens (no live session, wake cap reached or failed delivery), and `skipped` means the issue changed during the condition or wake delivery. `woken` and `failed` include output, also saved in a note. Liveness requires the original MCP server on this host, a terminal (present in Herdr when enabled), and `[launcher] send`. trk only interprets exit codes; timeout is failure, exit 75 is retry.
 
-`[queue] max_wakes` caps automatic failed-condition claim restorations per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--steal`, resets it to zero; an idempotent claim by the current owner does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
+`[queue] max_wakes` caps automatic failed-condition claim restorations per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current owner does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
 
 After each non-ID pass, including a pass with no due conditions, `trk queue run` sweeps all eligible
 closed-as-done issues, including manual closes; abandoned issues are excluded. `[queue] gc`
@@ -203,7 +212,7 @@ per issue per run, avoiding repeated watch noise.
 
 ### Human-authorized resume
 
-Only a human may authorize CLI `trk resume <ID> -m "Continue with this decision" --json`. It works for waits with or without a condition. `-m` is required; an empty or whitespace-only message returns `bad_args`. An agent actor receives `not_permitted` and must ask a human to authorize that CLI path, never impersonate a human. The separate MCP chat-report path below does not record human authorization.
+Only a human may authorize CLI `trk resume <ID> "Continue with this decision" --json`. It works for waits with or without a condition. The positional message is required; an empty or whitespace-only message returns `bad_args`. An agent actor receives `not_permitted` and must ask a human to authorize that CLI path, never impersonate a human. The separate MCP chat-report path below does not record human authorization.
 
 The original MCP server must be alive on this host, its terminal recorded (and present with Herdr), and `[launcher] send` configured. Resume restores the latest waiting claim's actor, worktree, host, agent and terminal in a new claim with a fresh lease before sending the message. It never launches a replacement. The timeline records human authorization, the message and delivery outcome. Human resume preserves `wake_count` unchanged: it neither consumes nor resets the automatic wake budget and does not require remaining `[queue] max_wakes`.
 

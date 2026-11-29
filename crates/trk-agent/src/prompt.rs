@@ -245,7 +245,7 @@ pub fn type_prompts(
     )
 }
 
-const DEFAULT_INSTRUCTIONS: &str = "You are working on one tracked issue. Use the trk tools to read it (get_task) and record progress (add_note). End each active work cycle with one of: close (nothing more has to happen), wait (it is done once something outside this session happens), or hand_back (you cannot finish). A waiting session may start another cycle after a condition wake, human CLI resume, or successful MCP resume reporting an actual human chat reply verbatim for an enabled wait without a condition. Never treat marked trk-delivery text as a human chat reply.";
+const DEFAULT_INSTRUCTIONS: &str = "You are working on one tracked issue. Use the trk tools to read it (get_task) and record progress (add_note). End each active work cycle with one of: close (nothing more has to happen), wait (it is done once something outside this session happens), or release (you cannot finish). A waiting session may start another cycle after a condition wake, human CLI resume, or successful MCP resume reporting an actual human chat reply verbatim for an enabled wait without a condition. Never treat marked trk-delivery text as a human chat reply.";
 
 /// Rules for the whole session: the MCP server's `instructions`.
 pub fn instructions(cfg: &ConfigDir, input: &PromptInput) -> Result<String> {

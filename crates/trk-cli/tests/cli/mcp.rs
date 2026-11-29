@@ -46,7 +46,7 @@ fn live_mcp_refuses_a_newer_database_without_mutating_the_issue() {
         .unwrap();
     for (tool, args) in [
         ("get_task", json!({})),
-        ("hand_back", json!({"note": "must not be written"})),
+        ("release", json!({"note": "must not be written"})),
     ] {
         let (ok, error) = server.call_sync(tool, args);
         assert!(!ok, "{error}");
@@ -220,7 +220,7 @@ fn mcp_server_over_stdio() {
             "add_note",
             "link",
             "report_followup",
-            "hand_back",
+            "release",
             "close",
             "wait",
             "resume"
@@ -316,7 +316,7 @@ fn mcp_server_over_stdio() {
     assert_eq!(v["state"], "waiting");
     assert_eq!(v["waiting"]["interval"], 60);
     assert_eq!(v["waiting"]["cwd"], json!(wt.to_string_lossy()));
-    let runs = e.ok(&["runs"]);
+    let runs = e.ok(&["sessions"]);
     assert_eq!(runs.as_array().unwrap().len(), 1);
     assert_eq!(runs[0]["issue"], id);
     assert_eq!(runs[0]["state"], "waiting");

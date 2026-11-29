@@ -101,7 +101,7 @@ fn minimal_install_writes_only_project_settings_and_keeps_existing_files() {
     }
     assert!(e.trk_dir().join("trk.db").is_file());
     assert_eq!(e.ok(&["whoami"])["prefix"], "orch");
-    assert_eq!(e.ok(&["agents"]), json!([]));
+    assert_eq!(e.ok(&["agent", "list"]), json!([]));
     e.err(&["create", "Minimal project"], 4, "invalid_field");
     shared_config(&e.user_dir());
     assert!(e.create(&["Minimal project"]).starts_with("orch-"));
@@ -209,7 +209,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     let who = e.ok(&["whoami"]);
     assert_eq!(who["user_dir"], json!(e.user_dir()));
     assert!(pretty(&e, &["whoami"]).contains(&e.user_dir().display().to_string()));
-    let agents = e.ok(&["agents"]);
+    let agents = e.ok(&["agent", "list"]);
     assert_eq!(agents.as_array().unwrap().len(), 1);
     let agent = &agents[0];
     assert_eq!(
@@ -246,7 +246,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     assert_eq!(checked["resources"]["types"][0]["source_layer"], "user");
     assert_eq!(checked["resources"]["templates"], agent["templates"]);
     for args in [
-        vec!["agents"],
+        vec!["agent", "list"],
         vec!["agent", "check"],
         vec!["run", &id, "--harness", "test", "--dry-run"],
     ] {

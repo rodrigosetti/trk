@@ -10,7 +10,7 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
         ("zebra", "Reliable launches"),
         ("retired", "Old work"),
     ] {
-        e.ok(&["epic", "new", name, "-d", description]);
+        e.ok(&["epic", "create", name, "-d", description]);
     }
     e.ok(&["epic", "archive", "retired"]);
     let assigned = e.create(&["Assigned issue", "--epic", "alpha"]);
@@ -54,8 +54,8 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
 #[test]
 fn epic_commands_assign_clear_cascade_archive_and_log() {
     let e = Env::new();
-    assert_eq!(e.ok(&["epic", "ls"]), json!([]));
-    let created = e.ok(&["epic", "new", "reliability", "-d", "Reliable sessions"]);
+    assert_eq!(e.ok(&["epic", "list"]), json!([]));
+    let created = e.ok(&["epic", "create", "reliability", "-d", "Reliable sessions"]);
     assert_eq!(created["name"], "reliability");
     assert_eq!(created["description"], "Reliable sessions");
     assert_eq!(created["created_by"], "human:alice@example.com");
@@ -69,10 +69,10 @@ fn epic_commands_assign_clear_cascade_archive_and_log() {
         "reliability"
     );
     e.ok(&["close", &b]);
-    assert_eq!(e.ok(&["epic", "ls"])[0]["issue_count"], 2);
+    assert_eq!(e.ok(&["epic", "list"])[0]["issue_count"], 2);
     let pretty = e
         .cmd()
-        .args(["--format", "pretty", "--no-color", "epic", "ls"])
+        .args(["--format", "pretty", "--no-color", "epic", "list"])
         .output()
         .unwrap();
     assert!(pretty.status.success());
@@ -94,8 +94,8 @@ fn epic_commands_assign_clear_cascade_archive_and_log() {
     let pretty = String::from_utf8(pretty.stdout).unwrap();
     assert!(pretty.contains("epic session-safety"), "{pretty}");
     e.ok(&["epic", "archive", "session-safety"]);
-    assert_eq!(e.ok(&["epic", "ls"]), json!([]));
-    let all = e.ok(&["epic", "ls", "--all"]);
+    assert_eq!(e.ok(&["epic", "list"]), json!([]));
+    let all = e.ok(&["epic", "list", "--all"]);
     assert_eq!(all[0]["name"], "session-safety");
     assert_eq!(all[0]["issue_count"], 2);
     assert!(all[0]["archived_at"].is_string());
@@ -104,7 +104,7 @@ fn epic_commands_assign_clear_cascade_archive_and_log() {
         "session-safety"
     );
     assert_eq!(e.ok(&["edit", &a, "--clear-epic"])["epic"], Value::Null);
-    assert_eq!(e.ok(&["epic", "ls", "--all"])[0]["issue_count"], 1);
+    assert_eq!(e.ok(&["epic", "list", "--all"])[0]["issue_count"], 1);
 
     let events = e.ok(&["log"]);
     let epic_events: Vec<_> = events
@@ -163,9 +163,9 @@ fn epic_assignment_errors_list_only_active_choices_and_never_create() {
         "invalid_field",
     );
     assert_eq!(error["allowed"], json!([]));
-    assert_eq!(e.ok(&["epic", "ls", "--all"]), json!([]));
+    assert_eq!(e.ok(&["epic", "list", "--all"]), json!([]));
     for name in ["zebra", "archived", "alpha"] {
-        e.ok(&["epic", "new", name]);
+        e.ok(&["epic", "create", name]);
     }
     e.ok(&["epic", "archive", "archived"]);
     let id = e.create(&["Unassigned"]);
@@ -185,13 +185,13 @@ fn epic_assignment_errors_list_only_active_choices_and_never_create() {
     assert_eq!(e.ok(&["list"]).as_array().unwrap().len(), 1);
     e.ok(&[
         "epic",
-        "new",
+        "create",
         "agent-curated",
         "--as",
         "agent:omp:epic-curator",
     ]);
     assert_eq!(
-        e.ok(&["epic", "ls"])[0]["created_by"],
+        e.ok(&["epic", "list"])[0]["created_by"],
         "agent:omp:epic-curator"
     );
 }
@@ -200,7 +200,7 @@ fn epic_assignment_errors_list_only_active_choices_and_never_create() {
 fn list_and_ready_filter_epics_including_unassigned_and_archived() {
     let e = Env::new();
     for name in ["auth-rework", "billing", "none", "null"] {
-        e.ok(&["epic", "new", name]);
+        e.ok(&["epic", "create", name]);
     }
     let auth = e.create(&["Auth", "--epic", "auth-rework"]);
     let billing = e.create(&["Billing", "--epic", "billing"]);
@@ -258,8 +258,8 @@ fn list_and_ready_filter_epics_including_unassigned_and_archived() {
 #[test]
 fn list_and_ready_sort_epics_with_unassigned_last_in_both_directions() {
     let e = Env::new();
-    e.ok(&["epic", "new", "auth-rework"]);
-    e.ok(&["epic", "new", "billing"]);
+    e.ok(&["epic", "create", "auth-rework"]);
+    e.ok(&["epic", "create", "billing"]);
     let auth_p1 = e.create(&["Auth P1", "--epic", "auth-rework", "-p", "P1"]);
     let auth_p2 = e.create(&["Auth P2", "--epic", "auth-rework", "-p", "P2"]);
     let billing = e.create(&["Billing", "--epic", "billing", "-p", "P3"]);

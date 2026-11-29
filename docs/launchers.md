@@ -6,7 +6,7 @@ When writing a built-in config, `trk install` probes Herdr's UI, `hc ls` and
 All three profile definitions remain in the config. An `available` argv must succeed;
 without it a profile is usable (the Herdr driver probes its UI). No available profile
 is an error before claiming or starting a session; the hint lists profiles tried and
-suggests installing a launcher, editing `[launcher] use`, or `trk run --fg`.
+suggests installing a launcher, editing `[launcher] use`, or `trk run --foreground`.
 The selected name is recorded on the claim, and attach/focus, send, resume, conditions and
 GC keep using that profile even after `use` changes. Keep profiles needed by historical
 sessions in the config.

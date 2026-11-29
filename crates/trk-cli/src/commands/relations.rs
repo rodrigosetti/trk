@@ -13,7 +13,8 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         Cmd::Dep { cmd } => {
             let actor = env.actor()?.to_string();
             with_open(env, |s| match cmd {
-                DepCmd::Add { blocker, blocked } => {
+                DepCmd::Add(args) => {
+                    let (blocker, blocked) = args.endpoints();
                     let (added, blocker, blocked) = s.write(&actor, false, |c| {
                         let (a, b) = (c.resolve_id(&blocker)?, c.resolve_id(&blocked)?);
                         Ok((c.dep_add(&a, &b)?, a, b))
@@ -26,7 +27,8 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                         json!({"blocker": blocker, "blocked": blocked, "added": added}),
                     ))
                 }
-                DepCmd::Rm { blocker, blocked } => {
+                DepCmd::Remove(args) => {
+                    let (blocker, blocked) = args.endpoints();
                     let (blocker, blocked) = s.write(&actor, false, |c| {
                         let (a, b) = (c.resolve_id(&blocker)?, c.resolve_id(&blocked)?);
                         c.dep_rm(&a, &b)?;
