@@ -196,6 +196,31 @@ watcher when present, otherwise the oldest live watcher (host then PID break tie
 Watcher expiry never releases or bypasses queue ownership: stale-lock recovery and
 `trk queue unlock` retain their separate safety rules.
 
+### Overdue conditions
+
+A waiting condition moves to **Needs you** when it remains due without running:
+
+- **No live runner:** more than **60 seconds** past `next_run_at`. This grace
+  avoids flagging a newly created wait while a watcher is starting.
+- **Idle runner:** more than **twice its watcher pause** past `next_run_at`
+  (60 seconds with the default 30-second pause). An unreported pause uses 30
+  seconds; a reported pause is bounded below at one second. This tolerates a
+  normal watcher pause and one missed pass.
+
+The reason includes elapsed due time in seconds and whether the runner is absent
+or idle. Missing due timestamps, which mean immediately eligible, age from the
+issue's `updated_at`. Completing an empty pass does not reset the due age.
+Scheduled and currently running conditions are not overdue. A held queue lock
+also suppresses overdue attention: conditions legitimately wait behind serialized
+work, including a running condition within `[queue] timeout`, cleanup or resume.
+This signal detects absent/idle runners, not timeout overruns by a busy runner.
+
+The dashboard snapshot adds the reason to the issue's `attention` list and counts
+the issue under attention. The terminal dashboard and Herdr consume this same
+signal; Herdr announces newly attentive issues and includes them in its Dock badge.
+The condition, due timestamp and queue phase are unchanged; the warning clears
+when execution starts or the condition is rescheduled.
+
 ### Human-authorized resume
 
 A human can continue the original live waiting session, with or without a condition:

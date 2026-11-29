@@ -503,6 +503,163 @@ fn waiting_without_runner_has_stalled_and_scheduled_phases_but_no_etas() {
 }
 
 #[test]
+fn overdue_checks_without_runner_raise_attention_after_sixty_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (id, due, check) in [
+        ("trk-overdue", Some("2026-11-20T09:58:59Z"), true),
+        ("trk-boundary", Some("2026-11-20T09:59:00Z"), true),
+        ("trk-recent", Some("2026-11-20T09:59:01Z"), true),
+        ("trk-future", Some("2026-11-20T10:00:01Z"), true),
+        ("trk-unscheduled", None, true),
+        ("trk-human", None, false),
+    ] {
+        waiting_issue(&mut store, id, "P1", due, check);
+    }
+    let dashboard = snapshot(&store);
+    let overdue = row(&dashboard, "trk-overdue");
+    assert_eq!(overdue["group"], "attention");
+    assert_eq!(
+        overdue["attention"],
+        json!(["condition overdue: due for 61s; no live runner"])
+    );
+    assert_eq!(overdue["waiting"]["phase"], "stalled");
+    assert_eq!(dashboard["counts"]["attention"], 2); // Overdue + human decision.
+    for id in [
+        "trk-boundary",
+        "trk-recent",
+        "trk-future",
+        "trk-unscheduled",
+    ] {
+        assert_eq!(row(&dashboard, id)["group"], "waiting");
+        assert_eq!(row(&dashboard, id)["attention"], json!([]));
+    }
+    assert_eq!(
+        row(&dashboard, "trk-human")["attention"],
+        json!(["waiting for your decision"])
+    );
+
+    // Legacy immediately eligible conditions without a due timestamp still age.
+    store
+        .conn()
+        .execute(
+            "UPDATE issue SET updated_at = '2026-11-20T09:58:59Z'
+             WHERE id = 'trk-unscheduled'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        row(&snapshot(&store), "trk-unscheduled")["attention"],
+        json!(["condition overdue: due for 61s; no live runner"])
+    );
+}
+
+#[test]
+fn overdue_checks_ignored_by_idle_runner_use_twice_its_pause() {
+    for pause in [5, 30, 120] {
+        let dir = tempfile::tempdir().unwrap();
+        let now: jiff::Timestamp = SCHEDULE_NOW.parse().unwrap();
+        let mut store = Store::install(
+            &dir.path().join("trk.db"),
+            StoreOpts {
+                now: Some(now),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (id, seconds) in [("trk-boundary", 2 * pause), ("trk-overdue", 2 * pause + 1)] {
+            let due = (now - jiff::SignedDuration::from_secs(seconds)).to_string();
+            waiting_issue(&mut store, id, "P1", Some(&due), true);
+        }
+        store
+            .write(HUMAN, false, |c| {
+                c.check_watch_register(42, Some("watch.remote.invalid"))?;
+                c.check_watch_pause(42, Some("watch.remote.invalid"), pause)
+            })
+            .unwrap();
+        // Finishing empty passes must not reset how long a condition was ignored.
+        store
+            .conn()
+            .execute(
+                "UPDATE check_watch SET last_pass_started_at = '2026-11-20T09:59:59Z',
+                 last_pass_finished_at = ?1",
+                [SCHEDULE_NOW],
+            )
+            .unwrap();
+        let dashboard = snapshot(&store);
+        assert_eq!(dashboard["queue_runner"]["busy"], false);
+        assert_eq!(row(&dashboard, "trk-boundary")["group"], "waiting");
+        let overdue = row(&dashboard, "trk-overdue");
+        assert_eq!(overdue["group"], "attention");
+        assert_eq!(overdue["waiting"]["phase"], "queued");
+        assert_eq!(
+            overdue["attention"],
+            json!([format!(
+                "condition overdue: due for {}s; runner is idle",
+                2 * pause + 1
+            )])
+        );
+        assert_eq!(dashboard["counts"]["attention"], 1);
+    }
+}
+
+#[test]
+fn overdue_checks_do_not_flag_normal_serialized_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(SCHEDULE_NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for id in ["trk-current", "trk-queued"] {
+        waiting_issue(&mut store, id, "P1", Some("2026-11-20T09:00:00Z"), true);
+    }
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(42, Some("watch.remote.invalid"))?;
+            c.check_watch_pause(42, Some("watch.remote.invalid"), 5)?;
+            c.check_lock_take(42, Some("watch.remote.invalid"))?;
+            c.check_lock_current(42, Some("watch.remote.invalid"), Some("trk-current"), 120)
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE check_watch SET current_started_at = '2026-11-20T09:59:00Z'",
+            [],
+        )
+        .unwrap();
+    let dashboard = snapshot(&store);
+    assert_eq!(
+        row(&dashboard, "trk-current")["waiting"]["phase"],
+        "running"
+    );
+    assert_eq!(row(&dashboard, "trk-queued")["waiting"]["phase"], "queued");
+    assert_eq!(dashboard["counts"]["attention"], 0);
+    for id in ["trk-current", "trk-queued"] {
+        assert_eq!(row(&dashboard, id)["attention"], json!([]));
+        assert_eq!(row(&dashboard, id)["group"], "waiting");
+    }
+    // Busy cleanup/resume, without a current condition, is not an idle runner.
+    store
+        .write(HUMAN, false, |c| {
+            c.check_lock_current(42, Some("watch.remote.invalid"), None, 120)
+        })
+        .unwrap();
+    assert_eq!(snapshot(&store)["counts"]["attention"], 0);
+}
+
+#[test]
 fn waiting_snapshot_accounts_for_elapsed_checks_medians_and_future_eligibility() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::install(
