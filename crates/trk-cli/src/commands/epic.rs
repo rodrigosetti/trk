@@ -8,13 +8,13 @@ use crate::render::{Out, Renderer};
 
 pub(super) fn run(env: &Env, cmd: EpicCmd, r: &Renderer) -> Result<Out> {
     let mut store = env.store()?;
-    if let EpicCmd::Ls { all } = cmd {
+    if let EpicCmd::List { all } = cmd {
         let epics = store.read(None, |c| c.epics(all))?;
         return Ok(Out::Text(r.epics(&epics), json!(epics)));
     }
     let actor = env.actor()?.to_string();
     let epic = match cmd {
-        EpicCmd::New { name, description } => {
+        EpicCmd::Create { name, description } => {
             let description = description
                 .as_deref()
                 .map(read_value)
@@ -26,7 +26,7 @@ pub(super) fn run(env: &Env, cmd: EpicCmd, r: &Renderer) -> Result<Out> {
             store.write(&actor, false, |c| c.rename_epic(&old, &new))?
         }
         EpicCmd::Archive { name } => store.write(&actor, false, |c| c.archive_epic(&name))?,
-        EpicCmd::Ls { .. } => unreachable!(),
+        EpicCmd::List { .. } => unreachable!(),
     };
     Ok(Out::Data(json!(epic)))
 }

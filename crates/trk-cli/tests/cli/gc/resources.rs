@@ -351,10 +351,10 @@ fn gc_collects_every_historical_local_claim_not_only_the_latest() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Closed issue"]);
     fixture.claim(&id, Some(&fixture.e.repo()), "term-history", &fixture.host);
-    fixture.e.ok(&["unclaim", &id]);
+    fixture.e.ok(&["release", &id]);
     let first = fixture.worktree(&id);
     fixture.claim(&id, Some(&first), "term-history", &fixture.host);
-    fixture.e.ok(&["unclaim", &id]);
+    fixture.e.ok(&["release", &id]);
     let second_branch = format!("{id}-second");
     let second = fixture.worktree_at(
         &second_branch,
@@ -494,7 +494,7 @@ fn gc_primary_checkout_claims_do_not_own_git_resources() {
         "missing-terminal",
         &fixture.host,
     );
-    fixture.e.ok(&["unclaim", &id]);
+    fixture.e.ok(&["release", &id]);
     let alias = fixture.e.dir.path().join("primary-alias");
     std::os::unix::fs::symlink(fixture.e.repo(), &alias).unwrap();
     fixture.claim(&id, Some(&alias), "missing-terminal", &fixture.host);
@@ -549,7 +549,7 @@ fn gc_absent_historical_worktrees_are_not_outside_directory_skips() {
             "missing-terminal",
             &fixture.host,
         );
-        fixture.e.ok(&["unclaim", &id]);
+        fixture.e.ok(&["release", &id]);
         let path = fixture.worktree_at(
             &id,
             &fixture
@@ -676,7 +676,7 @@ fn gc_collects_historical_worktrees_after_the_type_opts_out() {
     let id = fixture.e.create(&["Previously launched in a worktree"]);
     let path = fixture.worktree(&id);
     fixture.claim(&id, Some(&path), "term-history", &fixture.host);
-    fixture.e.ok(&["unclaim", &id]);
+    fixture.e.ok(&["release", &id]);
 
     fixture.type_worktree(false);
     fixture

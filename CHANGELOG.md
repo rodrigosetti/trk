@@ -12,6 +12,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
 - Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
 - Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
+- Overdue waiting conditions now raise shared dashboard attention with elapsed due time when no live runner exists for over 60 seconds or an idle watcher ignores them for over twice its pause; serialized busy work remains exempt.
 - Opt-in local Herdr queue-watcher supervision with running/working/stopped status, raw-log Peek, shared Stop/Restart, race-safe hidden terminal startup, failure backoff and space teardown.
 - Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
 - Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
@@ -36,6 +37,16 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 
 ### Changed
+
+- **Breaking (CLI and MCP ergonomics; no aliases):**
+  - `trk unclaim` becomes `trk release`; MCP `hand_back` becomes `release`, and its result key `handed_back` becomes `released`.
+  - `trk runs` becomes `trk sessions`; top-level `trk agents` is removed in favor of `trk agent list`.
+  - `trk epic new` / `trk epic ls` become `trk epic create` / `trk epic list`; `trk dep rm` becomes `trk dep remove`.
+  - Dependency add/remove require `trk dep add|remove ID --blocks ID` or the mirrored `--blocked-by ID`; positional endpoint pairs are removed.
+  - `trk close --reason/-r done|abandoned` is removed: closing defaults to done, and `--abandoned` selects abandoned. MCP close `reason`, stored `close_reason`, and historical claim release reasons are unchanged.
+  - `trk resume ID -m MESSAGE` becomes `trk resume ID "MESSAGE"` with a required positional message.
+  - `trk claim --steal` becomes `trk claim --force`; forcing an owned claim creates a fresh claim and resets `wake_count`, while an unforced owned claim remains idempotent.
+  - `trk run --fg` becomes `trk run --foreground`. Help consistently uses canonical verbs and names.
 
 - **Breaking (JSON schema 6):** waiting `check` becomes `condition`; `next_check_at`, `last_check_at`, and `last_check_exit` become `next_run_at`, `last_run_at`, and `last_exit`. Whoami exposes `queue_running`; dashboard exposes `queue_runner` and `condition_runs`. Execution result names are unchanged. Sort/query uses `next-run` and `condition`.
 - Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with canonical `watchQueue` and `view: "queue"` props.

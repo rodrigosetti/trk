@@ -285,11 +285,11 @@ fn claim_close_and_claimant_rules() {
 }
 
 #[test]
-fn unclaim_steal_and_cancel() {
+fn release_steal_and_cancel() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     claim(&mut s, AGENT, &id);
-    s.write(AGENT, false, |c| c.unclaim(&id, false, Some("stuck")))
+    s.write(AGENT, false, |c| c.release_claim(&id, false, Some("stuck")))
         .unwrap();
     assert_eq!(state(&s, &id), State::Open);
     claim(&mut s, AGENT, &id);
@@ -297,7 +297,7 @@ fn unclaim_steal_and_cancel() {
         c.claim(
             &id,
             ClaimOpts {
-                steal: true,
+                force: true,
                 ..Default::default()
             },
         )
@@ -330,7 +330,7 @@ fn launched_actor_cannot_bypass_reclaim_guard_with_metadata_or_steal() {
         // Even an explicit rebind may not silently replace the active route.
         for released in [false, true] {
             if released {
-                s.write(AGENT, false, |c| c.unclaim(&id, false, None))
+                s.write(AGENT, false, |c| c.release_claim(&id, false, None))
                     .unwrap();
             }
             let before = s.read(None, |c| c.issue_revision(&id)).unwrap();
@@ -339,7 +339,7 @@ fn launched_actor_cannot_bypass_reclaim_guard_with_metadata_or_steal() {
                     c.claim(
                         &id,
                         ClaimOpts {
-                            steal: true,
+                            force: true,
                             agent: Some("implementer".into()),
                             terminal: Some("unverified".into()),
                             launcher: Some("herdr".into()),
@@ -859,7 +859,7 @@ fn stealing_a_resumed_claim_starts_a_fresh_wake_budget() {
         c.claim(
             &id,
             ClaimOpts {
-                steal: true,
+                force: true,
                 ..Default::default()
             },
         )
@@ -1035,7 +1035,7 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
         );
         match transition {
             "open" => s
-                .write(AGENT, false, |c| c.unclaim(&id, false, None))
+                .write(AGENT, false, |c| c.release_claim(&id, false, None))
                 .unwrap(),
             "closed" => s
                 .write(AGENT, false, |c| c.close(&id, "done", None, false))
@@ -1046,7 +1046,7 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
                     c.claim(
                         &id,
                         ClaimOpts {
-                            steal: true,
+                            force: true,
                             ..Default::default()
                         },
                     )
@@ -2312,7 +2312,7 @@ fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
         .code(),
         Code::InvalidState
     );
-    s.write(AGENT, false, |c| c.unclaim(&id, false, None))
+    s.write(AGENT, false, |c| c.release_claim(&id, false, None))
         .unwrap();
     routable_claim(&mut s, &id, AGENT2);
     wait_for_pass_wake(&mut s, &id, AGENT2);

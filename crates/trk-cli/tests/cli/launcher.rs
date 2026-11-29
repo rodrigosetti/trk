@@ -347,10 +347,10 @@ fn runs_describes_checked_wait_pass_actions_without_color() {
             "--on-pass",
             policy,
         ]);
-        assert_eq!(tmux.ok(&["runs"])[0]["waiting"]["on_pass"], policy);
+        assert_eq!(tmux.ok(&["sessions"])[0]["waiting"]["on_pass"], policy);
         let out = tmux
             .cmd()
-            .args(["--no-color", "--format", "pretty", "runs"])
+            .args(["--no-color", "--format", "pretty", "sessions"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -367,7 +367,7 @@ fn named_tmux_resume_wake_notify_rename_and_gc_keep_the_pinned_profile() {
     let id = tmux.launch();
     tmux.pin_to_other_selection();
     tmux.e.ok(&["wait", &id, "--force", "-r", "human decision"]);
-    let resumed = tmux.ok(&["resume", &id, "-m", "continue with tmux"]);
+    let resumed = tmux.ok(&["resume", &id, "continue with tmux"]);
     assert_eq!(resumed["delivered"], true);
     assert!(
         tmux.text("messages")
@@ -443,7 +443,7 @@ fn named_selection_failure_leaves_issue_open_without_a_session() {
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(result["error"]["code"], "config_invalid");
         let hint = result["error"]["hint"].as_str().unwrap();
-        for remedy in [tried, "install", "[launcher] use", "trk run --fg"] {
+        for remedy in [tried, "install", "[launcher] use", "trk run --foreground"] {
             assert!(hint.contains(remedy), "{hint}");
         }
         let issue = tmux.e.ok(&["show", &id]);
@@ -486,7 +486,7 @@ fn named_exists_nonzero_means_gone_and_prevents_resume() {
     std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
     let out = tmux
         .cmd()
-        .args(["--json", "resume", &id, "-m", "cannot deliver"])
+        .args(["--json", "resume", &id, "cannot deliver"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -622,7 +622,7 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
                 assert!(issue["session"]["alive"].is_null(), "{issue}");
                 assert_eq!(issue["session"]["terminal"], "$41");
                 assert_eq!(issue["session"]["active"], !waiting);
-                let runs = tmux.ok(&["runs"]);
+                let runs = tmux.ok(&["sessions"]);
                 assert_eq!(runs[0]["issue"], id);
                 assert!(runs[0]["session_alive"].is_null(), "{runs}");
                 assert_eq!(tmux.ok(&["reap"]), json!([]));
@@ -632,7 +632,7 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
                     vec!["send", id.as_str(), "do not deliver"],
                 ];
                 if waiting {
-                    operations.push(vec!["resume", id.as_str(), "-m", "do not restore"]);
+                    operations.push(vec!["resume", id.as_str(), "do not restore"]);
                 }
                 for args in operations {
                     let out = tmux.cmd().arg("--json").args(&args).output().unwrap();
@@ -672,7 +672,7 @@ fn named_missing_claim_profile_is_still_a_configuration_error() {
     let tmux = Tmux::new();
     let id = tmux.launch();
     tmux.e.set_config("[launcher.tmux]", "[launcher.removed]");
-    for operation in ["dashboard", "runs"] {
+    for operation in ["dashboard", "sessions"] {
         let out = tmux.cmd().args(["--json", operation]).output().unwrap();
         assert!(!out.status.success());
         let response: Value = serde_json::from_slice(&out.stdout).unwrap();

@@ -252,6 +252,31 @@ fn advance(at: jiff::Timestamp, millis: u64) -> jiff::Timestamp {
     .expect("duration contains no calendar units")
 }
 
+fn overdue_check(
+    issue: &Issue,
+    waiting: &Waiting,
+    runner: Option<&CheckRunner>,
+    now: jiff::Timestamp,
+) -> Option<String> {
+    if !waiting.due {
+        return None;
+    }
+    let (grace_seconds, reason) = match (waiting.phase, runner) {
+        (Some(CheckPhase::Stalled), None) => (60, "no live runner"),
+        (Some(CheckPhase::Queued), Some(runner)) if !runner.busy => (
+            runner.pause_seconds.unwrap_or(30).max(1).saturating_mul(2),
+            "runner is idle",
+        ),
+        // A running condition or a busy queue is legitimate serialized work,
+        // not evidence that a due condition has been ignored.
+        _ => return None,
+    };
+    let due = timestamp(waiting.next_check_at.as_deref())
+        .or_else(|| timestamp(Some(&issue.updated_at)))?;
+    let seconds = now.as_second().saturating_sub(due.as_second());
+    (seconds > grace_seconds).then(|| format!("condition overdue: due for {seconds}s; {reason}"))
+}
+
 impl Ctx<'_> {
     /// Read runner identity once, keeping stale queue ownership distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
@@ -671,6 +696,11 @@ impl Ctx<'_> {
                     } else if self.opts.max_wakes > 0 && i.wake_count >= self.opts.max_wakes {
                         attention
                             .push("wake cap reached; a failed condition will not wake it".into());
+                    }
+                    if let Some(reason) = waiting.as_ref().and_then(|waiting| {
+                        overdue_check(&i, waiting, schedule.runner.as_ref(), self.now)
+                    }) {
+                        attention.push(reason);
                     }
                 }
                 State::Closed => {}

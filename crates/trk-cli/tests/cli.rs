@@ -97,6 +97,9 @@ mod waiting_checks;
 #[path = "cli/queue.rs"]
 mod queue;
 
+#[path = "cli/ergonomics.rs"]
+mod ergonomics;
+
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()
 }
@@ -392,7 +395,7 @@ fn issue_lifecycle_and_json_format() {
     assert_eq!(v["notes"][0]["body"], "shipped in 1.2");
     assert_eq!(e.ok(&["reopen", &b, "-m", "regressed"])["state"], "open");
     assert_eq!(
-        e.ok(&["close", &b, "--reason", "abandoned"])["close_reason"],
+        e.ok(&["close", &b, "--abandoned"])["close_reason"],
         "abandoned"
     );
     assert_eq!(e.ok(&["list", "reason=abandoned"])[0]["id"], json!(b));

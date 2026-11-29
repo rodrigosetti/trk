@@ -151,7 +151,7 @@ fn stale_authorization_and_failed_delivery_never_release_replacement_work() {
             c.claim(
                 &id,
                 ClaimOpts {
-                    steal: true,
+                    force: true,
                     ..Default::default()
                 },
             )

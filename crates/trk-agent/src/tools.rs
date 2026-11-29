@@ -15,7 +15,7 @@ pub enum Action {
     AddNote,
     Link,
     ReportFollowup,
-    HandBack,
+    Release,
     Close,
     Wait,
     Resume,
@@ -127,14 +127,14 @@ pub fn catalogue(config: &UserConfig) -> Vec<ToolDef> {
                 ),
                 (
                     "blocks_this",
-                    json!({"type": "boolean", "description": "true if this issue cannot finish until the new one is closed. Hand back after filing it."}),
+                    json!({"type": "boolean", "description": "true if this issue cannot finish until the new one is closed. Release the claim after filing it."}),
                     false,
                 ),
             ]),
         ),
         tool(
-            "hand_back",
-            Action::HandBack,
+            "release",
+            Action::Release,
             "Give up the issue without finishing: it returns to open for another session. Say what is left and why.".into(),
             object_schema(vec![("note", text("What is done, what is left, and why you stopped"), true)]),
         ),
@@ -164,7 +164,7 @@ pub fn catalogue(config: &UserConfig) -> Vec<ToolDef> {
                  If the original session is gone, delivery fails, or its restored lease expires, the issue opens with a note that the condition passed and the reason is still pending. \
                  Dependents remain blocked until you close the issue. \
                  It runs unattended under sh -c and may run more than once: make it non-interactive, non-blocking (no --watch) and safe to repeat. \
-                 Without `condition`, the issue waits for a human to close, reopen, or run `trk resume <ID> -m \"<your decision>\"` to continue the live session. {chat_resume} \
+                 Without `condition`, the issue waits for a human to close, reopen, or run `trk resume <ID> \"<your decision>\"` to continue the live session. {chat_resume} \
                  Chat resume never applies to waits with a condition; those require the condition or a human using `trk resume`."
             ),
             object_schema(vec![
@@ -272,7 +272,7 @@ mod tests {
                 "add_note",
                 "link",
                 "report_followup",
-                "hand_back",
+                "release",
                 "close",
                 "wait",
                 "resume"

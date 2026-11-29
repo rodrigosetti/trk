@@ -87,6 +87,7 @@ enum Cmd {
     },
     /// Query issues; `@view` runs a saved view
     List {
+        /// Query expression or @saved-view (omit to list all issues)
         query: Vec<String>,
         /// Columns (pretty) or keys (JSON)
         #[arg(long, value_delimiter = ',')]
@@ -94,21 +95,27 @@ enum Cmd {
         /// Sort by a field; prefix with - for descending
         #[arg(long, allow_hyphen_values = true)]
         sort: Option<String>,
+        /// Maximum number of issues to return
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Open issues whose blockers are all closed: `trk list 'ready …'`
     Ready {
+        /// Additional query expression to filter ready issues
         query: Vec<String>,
+        /// Columns (pretty) or keys (JSON)
         #[arg(long, value_delimiter = ',')]
         fields: Option<Vec<String>>,
+        /// Sort by a field; prefix with - for descending
         #[arg(long, allow_hyphen_values = true)]
         sort: Option<String>,
+        /// Maximum number of issues to return
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Full issue with derived state
     Show {
+        /// Issue IDs or unique ID prefixes to show
         #[arg(required = true)]
         ids: Vec<String>,
         /// Extra sections: notes,events,deps,claims (or all)
@@ -120,6 +127,7 @@ enum Cmd {
         /// The title (same as -t)
         #[arg(value_name = "TITLE", conflicts_with = "title")]
         title_arg: Option<String>,
+        /// Issue title
         #[arg(short = 't', long)]
         title: Option<String>,
         /// Description: text, @file, or @- for stdin
@@ -146,17 +154,21 @@ enum Cmd {
         /// Immediately start an agent on the new issue, as with `trk run <ID>`
         #[arg(long, conflicts_with = "dry_run")]
         run: bool,
+        /// Preview the issue without saving it
         #[arg(long)]
         dry_run: bool,
     },
     /// Change authored fields; $EDITOR with no options
     Edit {
+        /// Issue ID or unique ID prefix to edit
         id: String,
+        /// Replacement title
         #[arg(short = 't', long)]
         title: Option<String>,
         /// Description: text, @file, or @- for stdin
         #[arg(short = 'd', long)]
         description: Option<String>,
+        /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
         /// Issue type
@@ -168,23 +180,29 @@ enum Cmd {
         /// Remove the issue's epic
         #[arg(long)]
         clear_epic: bool,
+        /// Preview changes without saving them
         #[arg(long)]
         dry_run: bool,
     },
     /// Claim a ready issue: open → claimed
     Claim {
+        /// Issue ID or unique ID prefix to claim
         id: String,
         /// Lease, e.g. 30m (agent claims default to the configured lease)
         #[arg(long)]
         lease: Option<String>,
+        /// Working directory to record on the claim (default: this project's checkout)
         #[arg(long)]
         worktree: Option<PathBuf>,
+        /// Replace an existing claim, including your own, with a fresh claim
         #[arg(long)]
-        steal: bool,
+        force: bool,
     },
     /// Release the claim: claimed → open
-    Unclaim {
+    Release {
+        /// Issue ID or unique ID prefix whose claim to release
         id: String,
+        /// Override another claimant (human actors only)
         #[arg(long)]
         force: bool,
         /// Note recorded with the release
@@ -193,21 +211,26 @@ enum Cmd {
     },
     /// Extend the lease
     Renew {
+        /// Issue ID or unique ID prefix whose lease to extend
         id: String,
+        /// New lease duration, e.g. 30m (default: configured agent lease for leased claims)
         #[arg(long)]
         lease: Option<String>,
     },
     /// Close an open, claimed or waiting issue
     Close {
+        /// Issue ID or unique ID prefix to close
         id: String,
-        /// done or abandoned
-        #[arg(short = 'r', long, default_value = "done")]
-        reason: String,
+        /// Close as abandoned instead of done
+        #[arg(long)]
+        abandoned: bool,
         /// Note recorded with the close: the outcome
         #[arg(short = 'm', long)]
         message: Option<String>,
+        /// Override another claimant (human actors only)
         #[arg(long)]
         force: bool,
+        /// Preview the close without saving it
         #[arg(long)]
         dry_run: bool,
     },
@@ -226,6 +249,7 @@ enum Cmd {
         On an issue that is already waiting, this replaces its condition, on-pass action, interval and reason."
     )]
     Wait {
+        /// Issue ID or unique ID prefix to put into waiting
         id: String,
         /// Shell command that decides the issue's fate (text, @file, or @-)
         #[arg(short = 'c', long = "condition")]
@@ -239,13 +263,16 @@ enum Cmd {
         /// What the issue is waiting for
         #[arg(short = 'r', long)]
         reason: Option<String>,
+        /// Override another claimant (human actors only)
         #[arg(long)]
         force: bool,
+        /// Preview the wait without saving it
         #[arg(long)]
         dry_run: bool,
     },
     /// Return a waiting or closed issue to open
     Reopen {
+        /// Issue ID or unique ID prefix to reopen
         id: String,
         /// Note recorded with the reopen
         #[arg(short = 'm', long)]
@@ -260,10 +287,10 @@ enum Cmd {
         `trk send` only delivers text; it never restores tracker ownership."
     )]
     Resume {
+        /// Waiting issue ID or unique ID prefix to resume
         id: String,
         /// Human authorization and instructions for the next work cycle (required)
-        #[arg(short = 'm', long, num_args = 0..=1, default_missing_value = "")]
-        message: Option<String>,
+        message: String,
     },
     /// Inspect and run the waiting queue
     Queue {
@@ -272,8 +299,11 @@ enum Cmd {
     },
     /// Append a note (text, or - / nothing for stdin)
     Note {
+        /// Issue ID or unique ID prefix to annotate
         id: String,
+        /// Note body; omit or pass - to read stdin
         text: Option<String>,
+        /// Sequence number of the note this note amends
         #[arg(long)]
         amends: Option<i64>,
     },
@@ -289,21 +319,34 @@ enum Cmd {
     },
     /// Attach a web address to an issue (a pull request, a preview); the dashboard opens it
     Link {
+        /// Issue ID or unique ID prefix to link
         id: String,
+        /// Web address to attach
         url: String,
         /// Short display text, e.g. "PR #12"; again with the same URL to change it
         #[arg(short, long)]
         label: Option<String>,
     },
     /// Remove a link from an issue
-    Unlink { id: String, url: String },
+    Unlink {
+        /// Issue ID or unique ID prefix whose link to remove
+        id: String,
+        /// Web address to remove
+        url: String,
+    },
     /// Timeline of one issue, or all events including epic changes
-    Log { id: Option<String> },
+    Log {
+        /// Issue ID or unique ID prefix (omit for all events)
+        id: Option<String>,
+    },
     /// Start an agent session; defaults to the first ready issue
     Run {
+        /// Issue ID or unique ID prefix (default: first ready issue)
         id: Option<String>,
+        /// Agent definition to use instead of the issue type's agent
         #[arg(long)]
         agent: Option<String>,
+        /// Harness profile to use instead of the configured default
         #[arg(long)]
         harness: Option<String>,
         /// Override the agent or harness profile model for this run
@@ -311,7 +354,7 @@ enum Cmd {
         model: Option<String>,
         /// Run the harness in this terminal
         #[arg(long)]
-        fg: bool,
+        foreground: bool,
         /// Claim, write files, and print the launch spec instead of starting
         #[arg(long)]
         print: bool,
@@ -320,7 +363,7 @@ enum Cmd {
         dry_run: bool,
     },
     /// Active and waiting agent sessions with state, terminal and lease
-    Runs,
+    Sessions,
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
     #[command(
         visible_alias = "dash",
@@ -329,9 +372,17 @@ enum Cmd {
     )]
     Dashboard,
     /// Attach to the session's terminal
-    Attach { id: String },
+    Attach {
+        /// Issue ID or unique ID prefix whose terminal to attach to
+        id: String,
+    },
     /// Type text into the session's terminal
-    Send { id: String, text: String },
+    Send {
+        /// Issue ID or unique ID prefix whose terminal receives the text
+        id: String,
+        /// Text to deliver to the session
+        text: String,
+    },
     /// Release claims whose session has ended, with a note
     Reap,
     /// Remove safe leftovers of closed issues (done by default)
@@ -353,15 +404,16 @@ enum Cmd {
     },
     /// The per-issue MCP server (started by the harness)
     Mcp {
+        /// Issue ID served by this MCP process
         #[arg(long)]
         issue: String,
+        /// Agent actor identity authorized for this issue
         #[arg(long)]
         actor: String,
+        /// Agent definition selecting the session's tools
         #[arg(long)]
         agent: String,
     },
-    /// List agent definitions and their effective models
-    Agents,
     /// Inspect agent definitions
     Agent {
         #[command(subcommand)]
@@ -381,7 +433,10 @@ enum Cmd {
     /// Resolved actor, project directory and database
     Whoami,
     /// Consistent copy via VACUUM INTO
-    Backup { path: PathBuf },
+    Backup {
+        /// Destination database file (must not exist)
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -414,35 +469,67 @@ enum QueueCmd {
 #[derive(Subcommand)]
 enum EpicCmd {
     /// Explicitly create an epic (any actor)
-    New {
+    Create {
+        /// Unique name for the new epic
         name: String,
         /// Description: text, @file, or @- for stdin
         #[arg(short = 'd', long)]
         description: Option<String>,
     },
     /// List active epics with descriptions and total issue counts
-    Ls {
+    List {
         /// Include archived epics
         #[arg(long)]
         all: bool,
     },
     /// Rename an epic and cascade existing issue references
-    Rename { old: String, new: String },
+    Rename {
+        /// Current epic name
+        old: String,
+        /// Replacement epic name
+        new: String,
+    },
     /// Retain existing members but reject new assignments
-    Archive { name: String },
+    Archive {
+        /// Epic name to archive
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum DepCmd {
-    /// BLOCKED is not ready until BLOCKER is closed
-    Add {
-        blocker: String,
-        blocked: String,
-    },
-    Rm {
-        blocker: String,
-        blocked: String,
-    },
+    /// Add a dependency: the blocked issue waits for the blocker to close
+    Add(DepArgs),
+    /// Remove a dependency between two issues
+    Remove(DepArgs),
+}
+
+#[derive(Args)]
+#[group(skip)]
+#[command(group(clap::ArgGroup::new("direction").required(true).args(["blocks", "blocked_by"])))]
+struct DepArgs {
+    /// Issue ID or unique ID prefix at this end of the dependency
+    id: String,
+    /// Issue blocked by this issue
+    #[arg(long, value_name = "ID")]
+    blocks: Option<String>,
+    /// Issue blocking this issue
+    #[arg(long, value_name = "ID")]
+    blocked_by: Option<String>,
+}
+
+impl DepArgs {
+    fn endpoints(self) -> (String, String) {
+        if let Some(blocked) = self.blocks {
+            (self.id, blocked)
+        } else {
+            (
+                self.blocked_by
+                    .expect("clap requires exactly one direction"),
+                self.id,
+            )
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -472,9 +559,11 @@ enum HerdrCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
+    /// List agent definitions and their effective models
     List,
     /// What a session would receive: instructions, briefing, tools, MCP servers
     Preview {
+        /// Agent definition name to preview
         agent: String,
         /// Render for this issue instead of a sample
         #[arg(long)]

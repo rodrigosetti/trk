@@ -3,7 +3,7 @@
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, create the worktree, start in hc
-trk runs                         # active and waiting sessions: terminal/session and separate MCP liveness
+trk sessions                         # active and waiting sessions: terminal/session and separate MCP liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
 trk send orch-4kq "Wrap up and finish"                # typed into the session
@@ -80,7 +80,7 @@ The seed config prefers `omp` running `openai-codex/gpt-6-luna`.
 Model precedence is `--model`, then the agent's model for the selected harness, then
 the profile's `model`. With none set, the harness chooses its own default.
 
-`trk run <ID> --fg` runs the harness in the current terminal. When it exits,
+`trk run <ID> --foreground` runs the harness in the current terminal. When it exits,
 trk releases any active claim still owned by that session and records a note with
 the exit status, making unfinished work ready to run again. If the agent already
 closed, waited or handed back, or another actor owns the claim, nothing changes.
@@ -92,7 +92,7 @@ expiry remains the fallback for those terminal-less claims, which `trk reap`
 cannot classify.
 
 The MCP server (`trk mcp --issue … --actor … --agent …`, started by the harness) serves exactly one
-issue with eight tools: `get_task`, `add_note`, `link`, `report_followup`, `hand_back`, `close`,
+issue with eight tools: `get_task`, `add_note`, `link`, `report_followup`, `release`, `close`,
 `wait` and `resume`.
 It renews the claim's lease while it runs. The briefing carries the issue's description and every
 note, which is how an issue that came back from a failed condition explains itself.
@@ -106,9 +106,9 @@ advertises the active choices, but exposes no epic-management tools.
 Leaving an issue waiting releases the claim, not the terminal. While the issue stays
 waiting, the actor of its latest claim released with reason `waiting` can still call
 `add_note`, `link` and `report_followup`.
-It cannot call `wait`, `close` or `hand_back` again without a claim. `trk send` and
+It cannot call `wait`, `close` or `release` again without a claim. `trk send` and
 `trk attach` use that waiting session's terminal when there is no active claim; an
-active claim always takes precedence, even if it has no terminal. `trk runs` marks
+active claim always takes precedence, even if it has no terminal. `trk sessions` marks
 waiting sessions with `state: "waiting"` (their displayed lease is historical), and
 `trk reap` skips them. Closing, reopening or claiming the issue for a replacement ends
 the old session's access.
@@ -136,7 +136,7 @@ Every delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
 as a human chat reply for MCP `resume`, even if a human invoked `trk send`.
 
-`trk runs` and the dashboard distinguish terminal/session liveness from MCP liveness.
+`trk sessions` and the dashboard distinguish terminal/session liveness from MCP liveness.
 A live terminal with a stopped MCP server is **dormant**, not a dead session; it can
 receive a wake or human-authorized resume. Restart its MCP connection with the same
 identity to use tools again. `trk reap` leaves dormant and unknown sessions alone.
@@ -146,13 +146,13 @@ through the normal lease sweep. Terminal liveness does not prevent expiry.
 After lease expiry or a human reopen, a continuing launched session must not use
 `trk claim` to recover ownership. A fresh claim cannot establish terminal ownership:
 trk refuses reuse of an actor previously launched on that issue, including with
-`--steal` or supplied session metadata. Refusal leaves historical routing and the
+`--force` or supplied session metadata. Refusal leaves historical routing and the
 wake budget unchanged. Ask a human to inspect `trk show <ID>` and start a tracked
 replacement with `trk run <ID>` from their own shell once the issue is open.
 The issue's existing branch and worktree are reused, but the replacement gets a new
 session identity. Ordinary metadata-less CLI claims can still be reclaimed, and
 new session identities can still claim. An already-active claim remains idempotent.
-For an issue still waiting, prefer human `trk resume <ID> -m "instructions"` before
+For an issue still waiting, prefer human `trk resume <ID> "instructions"` before
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
 

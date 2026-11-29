@@ -45,7 +45,7 @@ fn foreground_exit_releases_unfinished_claim_with_status() {
         let e = Env::new();
         harness(&e, command, &args);
         let id = e.create(&["Unfinished foreground session"]);
-        let result = e.ok(&["run", &id, "--harness", "foreground", "--fg"]);
+        let result = e.ok(&["run", &id, "--harness", "foreground", "--foreground"]);
         assert_eq!(result["exit_code"], code);
         let issue = e.ok(&["show", &id]);
         assert_eq!(issue["state"], "open");
@@ -67,9 +67,9 @@ fn foreground_exit_preserves_ended_and_replacement_sessions() {
     for (action, state) in [
         ("close \"$2\"", "closed"),
         ("wait \"$2\" --reason 'needs review'", "waiting"),
-        ("unclaim \"$2\" --message 'handed back'", "open"),
+        ("release \"$2\" --message 'handed back'", "open"),
         (
-            "unclaim \"$2\" --message 'handed back' >/dev/null; \"$1\" --json --as human:replacement@example.com claim \"$2\"",
+            "release \"$2\" --message 'handed back' >/dev/null; \"$1\" --json --as human:replacement@example.com claim \"$2\"",
             "claimed",
         ),
     ] {
@@ -79,7 +79,7 @@ fn foreground_exit_preserves_ended_and_replacement_sessions() {
             &format!("\"$1\" --json {action} >/dev/null; \"$1\" --json show \"$2\" > \"$3\""),
         );
         let id = e.create(&["Agent ends its foreground work"]);
-        let result = e.ok(&["run", &id, "--harness", "foreground", "--fg"]);
+        let result = e.ok(&["run", &id, "--harness", "foreground", "--foreground"]);
         assert_eq!(result["exit_code"], 0, "{action}");
         let before: Value =
             serde_json::from_slice(&std::fs::read(e.repo().join("before-exit.json")).unwrap())
@@ -101,7 +101,14 @@ fn foreground_spawn_failure_releases_claim() {
     let output = e
         .cmd()
         .env("PATH", e.dir.path().join("no-executables"))
-        .args(["--json", "run", &id, "--harness", "foreground", "--fg"])
+        .args([
+            "--json",
+            "run",
+            &id,
+            "--harness",
+            "foreground",
+            "--foreground",
+        ])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -125,7 +132,14 @@ fn foreground_interrupt_releases_claim_after_harness_stops() {
         let id = e.create(&["Interrupted foreground session"]);
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         command
-            .args(["--json", "run", &id, "--harness", "foreground", "--fg"])
+            .args([
+                "--json",
+                "run",
+                &id,
+                "--harness",
+                "foreground",
+                "--foreground",
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let mut runner = CheckRunner::spawn_command(&e, command);

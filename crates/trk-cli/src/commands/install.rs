@@ -331,7 +331,7 @@ pub(super) fn install(
     if let Some(detected) = &detected {
         if detected.launchers.is_empty() {
             warnings.push(
-                "no launcher detected: install Herdr, hc, or tmux and edit [launcher] use in config.toml, or run `trk run --fg`".to_owned(),
+                "no launcher detected: install Herdr, hc, or tmux and edit [launcher] use in config.toml, or run `trk run --foreground`".to_owned(),
             );
         }
         if detected.harnesses.is_empty() {

@@ -88,7 +88,7 @@ fn project_workflow(relative: &str, external: bool) {
     let launched = success(
         e.cmd(),
         &project,
-        &["run", id, "--harness", "cwd-proof", "--fg"],
+        &["run", id, "--harness", "cwd-proof", "--foreground"],
     );
     assert_eq!(launched["exit_code"], 0);
     assert!(worktree.join(".git").is_file());
@@ -116,7 +116,7 @@ fn project_workflow(relative: &str, external: bool) {
     let manual_id = manual["id"].as_str().unwrap();
     let claim = success(e.cmd(), &cwd, &["claim", manual_id]);
     assert_eq!(claim["claim"]["worktree"], json!(worktree));
-    success(e.cmd(), &cwd, &["unclaim", manual_id]);
+    success(e.cmd(), &cwd, &["release", manual_id]);
 
     let check = format!(
         "test \"$TRK_REPO\" = '{}' && test \"$TRK_WORKTREE\" = '{}' && \

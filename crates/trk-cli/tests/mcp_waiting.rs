@@ -165,11 +165,7 @@ fn waiting_mcp_can_note_and_report_followups_but_cannot_end_again() {
             json!({"reason": "done", "note": "Do not close"}),
             "not_permitted",
         ),
-        (
-            "hand_back",
-            json!({"note": "Do not reopen"}),
-            "invalid_state",
-        ),
+        ("release", json!({"note": "Do not reopen"}), "invalid_state"),
     ] {
         let (ok, error) = server.call_sync(tool, args);
         assert!(!ok, "{tool}: {error:#}");
