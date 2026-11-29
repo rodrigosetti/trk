@@ -514,7 +514,7 @@ export default class Trk extends View {
     if (p.kind === "create") this.act(cx, "create", ["create", `--title=${text}`]);
     else if (p.kind === "note") this.act(cx, `note ${id}`, ["note", id, "--", text]);
     else if (p.kind === "send") this.act(cx, `send ${id}`, ["send", id, "--", text]);
-    else if (p.kind === "resume") this.act(cx, `resume ${id}`, ["resume", id, `--message=${text}`]);
+    else if (p.kind === "resume") this.act(cx, `resume ${id}`, ["resume", id, "--", text]);
     else if (p.kind === "close") {
       const reason = variant ?? "done";
       this.act(cx, `close ${id} (${reason})`, ["close", id, "-r", reason, ...(text ? [`--message=${text}`] : [])]);

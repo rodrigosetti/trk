@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -215,7 +215,7 @@ test("CLI errors without hints retain their message and fallback diagnostics", a
   }
 });
 
-test("current CLI envelopes render issues, ordinary notes and timeline, and accept a dashboard note", async () => {
+test("current CLI renders notes and resumes the original session only with human authorization", async () => {
   const repo = fileURLToPath(new URL("../../../", import.meta.url));
   const target = join(repo, "target");
   execFileSync("cargo", ["build", "--locked", "-p", "trk-cli", "--target-dir", target], { cwd: repo, stdio: "pipe" });
@@ -234,7 +234,11 @@ test("current CLI envelopes render issues, ordinary notes and timeline, and acce
     cli(["--json", "note", issue.id, "--", "Ordinary v5 note"]);
     const state = {
       ...spaceState(), props: { folder },
-      exec: async (_command, args) => ({ code: 0, stdout: cli(args), stderr: "" }),
+      exec: async (_command, args) => {
+        const result = spawnSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
+        if (result.error) throw result.error;
+        return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+      },
     };
     const { view } = await dashboard(state);
     const pending = [];
@@ -260,6 +264,69 @@ test("current CLI envelopes render issues, ordinary notes and timeline, and acce
     await settle();
     assert.equal(view.status.text, `note ${issue.id}: done`);
     assert.ok(content(view.render()).includes("Note submitted from the dashboard"));
+
+    // Isolated launcher records deliveries instead of touching the user's terminals.
+    await writeFile(join(folder, ".trk", "config.toml"), `
+[issues]
+prefix = "test"
+[launcher]
+use = ["contract"]
+send_retries = 1
+[launcher.contract]
+start = ["sh", "-c", "printf '%s\\\\n' resume-terminal"]
+exists = ["sh", "-c", "exit 0"]
+send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "{name}", "{text}"]
+[harness.contract]
+command = "sh"
+args = []
+builtin_tools = { read-only = [] }
+`);
+    const waiting = JSON.parse(cli(["--json", "create", "Waiting dashboard session", "--type", "research"])).data;
+    cli(["--json", "run", waiting.id, "--harness", "contract"]);
+    const original = JSON.parse(cli(["--json", "show", waiting.id])).data.claim;
+    await writeFile(join(folder, "deliveries"), "");
+    for (const message of ["Continue with option B.", "--continue with 'quoted' instructions\nand a second line"]) {
+      cli(["--json", "wait", waiting.id, "--force", "--reason", "Human decision"]);
+      view.load(cx, true);
+      await settle();
+      view.select(waiting.id, cx);
+      await settle();
+      findElement(view.render(), `resume-${waiting.id}`).click({}, cx);
+      view.input.set_value(" \n ");
+      view.submit(cx);
+      assert.equal(view.prompt.kind, "resume", "blank input must not authorize continuation");
+      assert.equal(JSON.parse(cli(["--json", "show", waiting.id])).data.state, "waiting");
+
+      const before = JSON.parse(cli(["--json", "show", waiting.id, "--with", "all"])).data;
+      const deliveries = await readFile(join(folder, "deliveries"), "utf8");
+      env.TRK_ACTOR = original.actor;
+      view.input.set_value(message);
+      view.submit(cx);
+      await settle();
+      assert.equal(view.status.level, "error");
+      assert.ok(view.status.text.includes("only a human may authorize trk resume"));
+      assert.deepEqual(JSON.parse(cli(["--json", "show", waiting.id, "--with", "all"])).data, before);
+      assert.equal(await readFile(join(folder, "deliveries"), "utf8"), deliveries);
+
+      env.TRK_ACTOR = "human:dashboard@example.com";
+      env.TRK_NOW = "2026-11-20T10:05:00Z";
+      findElement(view.render(), `resume-${waiting.id}`).click({}, cx);
+      view.input.set_value(`  ${message}  `);
+      view.submit(cx);
+      await settle();
+      assert.equal(view.status.text, `resume ${waiting.id}: done`);
+      const resumed = JSON.parse(cli(["--json", "show", waiting.id, "--with", "all"])).data;
+      assert.equal(resumed.state, "claimed");
+      assert.equal(resumed.waiting, null);
+      assert.equal(resumed.claim.actor, original.actor);
+      assert.equal(resumed.claim.terminal, original.terminal);
+      assert.equal(resumed.claim.lease_until, "2026-11-20T10:35:00Z");
+      assert.equal(resumed.wake_count, before.wake_count);
+      assert.ok(resumed.notes.some((note) => note.actor === env.TRK_ACTOR && note.body.includes(message)));
+      const delivered = (await readFile(join(folder, "deliveries"), "utf8")).slice(deliveries.length);
+      assert.ok(delivered.startsWith(`${original.terminal}\n[trk-delivery source=human-resume actor="human:dashboard@example.com"]\n`));
+      assert.ok(delivered.endsWith(`\n\n${message}\n[/trk-delivery]\n`));
+    }
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

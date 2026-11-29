@@ -58,6 +58,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Herdr Resume now passes required positional instructions to the CLI, including dash-prefixed text, while retaining human-only authorization and original-session claim restoration.
 - Fresh claims now refuse reuse of a launched actor on the same issue after expiry, reopen or replacement, with human recovery guidance instead of silently dropping wake routing; headless claims, active-claim idempotence and genuinely new sessions remain supported.
 - Restored the Herdr dashboard's compatibility with JSON schema 5, retaining incompatible-version warnings and covering real current CLI snapshots, issue details, and ordinary note submission.
 - Waiting conditions now retain only a bounded 4096-byte stdout/stderr tail, mark truncated output in JSON and notes, avoid per-condition log files on all exit paths, and remove legacy logs whose owner PID is gone.
