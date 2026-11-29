@@ -54,7 +54,7 @@ pub struct RunArgs {
     pub agent: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
-    pub fg: bool,
+    pub foreground: bool,
     pub print: bool,
     pub dry_run: bool,
 }
@@ -190,7 +190,9 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
                 format!("{id} is claimed by {}", c.actor),
             )
             .with_issue(&id)
-            .with_hint(format!("see `trk runs`; `trk attach {id}` to take over")));
+            .with_hint(format!(
+                "see `trk sessions`; `trk attach {id}` to take over"
+            )));
         }
         let b = &derived.blocked_by;
         if !b.is_empty() {
@@ -215,7 +217,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let profile = profiles[&hname].clone();
     profile.builtin_args(&agent.harness.builtin_tools, &hname)?;
 
-    let selected = if a.fg || a.print || a.dry_run {
+    let selected = if a.foreground || a.print || a.dry_run {
         None
     } else {
         Some(launcher::choose(env)?)
@@ -297,7 +299,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         agent: Some(agent_name.clone()),
         terminal: selected.as_ref().map(|_| terminal.clone()),
         launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
-        steal: false,
+        force: false,
         on_behalf_of: Some(human.clone()),
     };
     // In a dry run the claim is rolled back, but the issue is rendered as the
@@ -318,7 +320,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
 
     let undo = |store: &mut trk_core::Store, why: &str| {
         if !a.dry_run {
-            let _ = store.write(&actor, false, |c| c.unclaim(&id, false, Some(why)));
+            let _ = store.write(&actor, false, |c| c.release_claim(&id, false, Some(why)));
         }
     };
 
@@ -414,14 +416,14 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     }
 
     // 6. Start.
-    if a.fg {
+    if a.foreground {
         let st = foreground_status(&spec.shell_command)
             .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
         let released = store.write(&actor, false, |c| {
             if c.active_claim(&id)?
                 .is_some_and(|claim| claim.actor == actor)
             {
-                c.unclaim(
+                c.release_claim(
                     &id,
                     false,
                     Some(&format!("foreground session exited ({st})")),
@@ -453,7 +455,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             .map_err(|reason| {
                 Error::new(Code::Internal, format!("Herdr launch unconfirmed: {reason}"))
                     .with_issue(&id)
-                    .with_hint("claim retained to avoid a duplicate launch; inspect the launcher before unclaiming")
+                    .with_hint("claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim")
             })?;
         store.write(&actor, false, |c| c.bind_terminal(&id, &address))?;
         terminal = address;
@@ -477,7 +479,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         };
         let address = l.start_address(&out.stdout).map_err(|error| {
             error.with_issue(&id).with_hint(
-                "claim retained to avoid a duplicate launch; inspect the launcher before unclaiming",
+                "claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim",
             )
         })?;
         if let Some(address) = address {
@@ -573,7 +575,7 @@ struct RunStatus {
     session_alive: Option<bool>,
 }
 
-pub fn runs(env: &Env) -> Result<Out> {
+pub fn sessions(env: &Env) -> Result<Out> {
     let store = env.store()?;
     let runs = store
         .read(None, |c| c.runs())?
@@ -696,7 +698,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
             .with_issue(id)
-            .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
+            .with_hint("ask the human to run `trk resume <ID> \"continuation instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
     }
     let message = message.trim();
     if message.is_empty() {
@@ -744,7 +746,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
         })?;
         let instructions = format!(
             "Human-authorized continuation for {id}. Your original session's claim and MCP tools have been restored with a fresh lease. \
-             Continue using the issue's notes and these human instructions. End this new cycle with close, wait, or hand_back as appropriate. \
+             Continue using the issue's notes and these human instructions. End this new cycle with close, wait, or release as appropriate. \
              This manual resume does not consume or reset the automatic failed-check wake budget.\n\n{message}"
         );
         if let Err(error) = session.send("human-resume", &actor, &instructions) {

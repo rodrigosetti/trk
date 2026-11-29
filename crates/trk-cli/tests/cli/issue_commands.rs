@@ -25,16 +25,16 @@ fn deps_and_imported_ids() {
     assert_eq!(a, "orch-aaa");
     let b = e.create(&["B"]);
     let c = e.create(&["C", "--blocks", &a]);
-    assert_eq!(e.ok(&["dep", "add", "aaa", &b])["added"], true);
-    assert_eq!(e.ok(&["dep", "add", &a, &b])["added"], false);
-    e.err(&["dep", "add", &b, &c], 4, "cycle");
+    assert_eq!(e.ok(&["dep", "add", "aaa", "--blocks", &b])["added"], true);
+    assert_eq!(e.ok(&["dep", "add", &a, "--blocks", &b])["added"], false);
+    e.err(&["dep", "add", &b, "--blocks", &c], 4, "cycle");
     assert_eq!(
         e.ok(&["list", &format!("blocked-by={a}")])[0]["id"],
         json!(b)
     );
     assert_eq!(e.ok(&["list", "blocked"]).as_array().unwrap().len(), 2);
-    e.ok(&["dep", "rm", &a, &b]);
-    e.err(&["dep", "rm", &a, &b], 3, "not_found");
+    e.ok(&["dep", "remove", &a, "--blocks", &b]);
+    e.err(&["dep", "remove", &a, "--blocks", &b], 3, "not_found");
     e.err(&["create", "X", "--id", "other-1"], 2, "bad_args");
     e.err(&["create", "X", "--id", "orch-aaa"], 2, "bad_args");
 }
@@ -70,8 +70,14 @@ fn errors_and_exit_codes() {
     e.err(&["create", "X", "-p", "P7"], 4, "invalid_field");
     e.err(&["create", "X", "--type", ""], 4, "invalid_field");
     e.err(&["edit", &id, "--type", ""], 4, "invalid_field");
-    e.err(&["close", &id, "--reason", "merged"], 4, "invalid_field");
-    e.err(&["unclaim", &id], 4, "invalid_state");
+    let out = e
+        .cmd()
+        .args(["close", &id, "--reason", "merged"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--reason"));
+    e.err(&["release", &id], 4, "invalid_state");
     e.err(&["reopen", &id], 4, "invalid_state");
     e.err(
         &["wait", &id, "-c", "true", "--every", "soon"],
@@ -82,9 +88,9 @@ fn errors_and_exit_codes() {
     let err = e.err(&["claim", &id], 5, "claimed_by_other");
     assert_eq!(err["claimant"], "agent:omp:s1");
     let err = e.err(&["close", &id], 5, "not_claimant");
-    assert!(!err["hint"].as_str().unwrap().contains("trk unclaim"));
+    assert!(!err["hint"].as_str().unwrap().contains("trk release"));
     let err = e.err(
-        &["unclaim", id.strip_prefix("orch-").unwrap()],
+        &["release", id.strip_prefix("orch-").unwrap()],
         5,
         "not_claimant",
     );
@@ -94,16 +100,16 @@ fn errors_and_exit_codes() {
         err["hint"]
             .as_str()
             .unwrap()
-            .contains(&format!("trk unclaim {id} --force"))
+            .contains(&format!("trk release {id} --force"))
     );
     let err = e.err(
-        &["unclaim", &id, "--force", "--as", "agent:omp:s2"],
+        &["release", &id, "--force", "--as", "agent:omp:s2"],
         5,
         "not_permitted",
     );
     assert!(err.get("hint").is_none());
     assert_eq!(e.ok(&["show", &id])["claim"]["actor"], "agent:omp:s1");
-    e.ok(&["unclaim", &id, "--force"]);
+    e.ok(&["release", &id, "--force"]);
     assert_eq!(e.ok(&["show", &id])["state"], "open");
     let log = e.ok(&["log", &id]);
     let release = log

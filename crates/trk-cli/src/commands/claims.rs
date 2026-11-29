@@ -13,7 +13,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             id,
             lease,
             worktree,
-            steal,
+            force,
         } => {
             let actor = env.actor()?.to_string();
             let lease = lease
@@ -36,7 +36,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                         &id,
                         ClaimOpts {
                             lease,
-                            steal,
+                            force,
                             worktree,
                             host: trk_core::system::hostname().map(str::to_owned),
                             ..Default::default()
@@ -47,10 +47,12 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 show_one(env, s, &id)
             })
         }
-        Cmd::Unclaim { id, force, message } => {
+        Cmd::Release { id, force, message } => {
             let actor = env.actor()?.to_string();
             with_open(env, |s| {
-                s.write(&actor, false, |c| c.unclaim(&id, force, message.as_deref()))?;
+                s.write(&actor, false, |c| {
+                    c.release_claim(&id, force, message.as_deref())
+                })?;
                 show_one(env, s, &id)
             })
         }

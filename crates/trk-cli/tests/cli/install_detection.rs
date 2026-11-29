@@ -144,7 +144,7 @@ fn install_pretty_output_reports_missing_commands_and_recovery() {
         "warning: no harness detected",
         "[launcher] use",
         "[harness] prefer",
-        "trk run --fg",
+        "trk run --foreground",
     ] {
         assert!(text.contains(expected), "{text}");
     }

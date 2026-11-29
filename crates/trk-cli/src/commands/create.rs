@@ -104,7 +104,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 agent: None,
                 harness: None,
                 model: None,
-                fg: false,
+                foreground: false,
                 print: false,
                 dry_run: false,
             },

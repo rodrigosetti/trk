@@ -112,7 +112,7 @@ Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
 instead of continuously replaying unchanged work.
 
 Without a condition, the human can close the issue if nothing remains, reopen it for a new
-session, run `trk resume <ID> -m "<your decision>"` to continue the live waiting
+session, run `trk resume <ID> "<your decision>"` to continue the live waiting
 session, or reply in that same session's chat for the agent to report through MCP
 `resume` when chat resume is enabled (the default; see below).
 The conditionless MCP `wait` result includes the CLI command with the real issue id.
@@ -226,10 +226,10 @@ when execution starts or the condition is rescheduled.
 A human can continue the original live waiting session, with or without a condition:
 
 ```sh
-trk resume orch-4kq -m "Use SQLite; continue the implementation" --json
+trk resume orch-4kq "Use SQLite; continue the implementation" --json
 ```
 
-`-m` is required and must contain non-whitespace text. Resume restores the latest waiting
+The positional message is required and must contain non-whitespace text. Resume restores the latest waiting
 session's actor, worktree, host, agent and terminal in a fresh claim with a new lease **before**
 sending the message, so its MCP lifecycle tools work again once its MCP connection is
 running (restart it if dormant). It never launches a replacement.
@@ -331,12 +331,12 @@ is confirmed live on the claim's known local host, its pinned launcher provides 
 and its wake count is below `[queue] max_wakes`. MCP liveness is not a prerequisite.
 The cap defaults to `5`; `0` disables waking.
 Each restored claim increments the session's persistent count, even if sending fails.
-Entering or updating `wait` preserves it. A fresh explicit claim (including `--steal`)
+Entering or updating `wait` preserves it. A fresh explicit claim (including `--force`)
 resets it to zero; repeating a claim as its current owner does not.
 The session receives `wake N of M`, the output and a prompt to fix only what the
 condition reported, then end the new work cycle, normally with the same `wait`. Its
 MCP tools work again once its MCP connection is running; restart a dormant connection
-first. If the same failure keeps returning, it should `hand_back` with the evidence
+first. If the same failure keeps returning, it should `release` with the evidence
 instead of repeating indefinitely. While waiting, it can still add notes and
 receive requests from the human.
 If the cap is reached, the issue reopens with a note saying `wake cap of M reached`

@@ -241,7 +241,7 @@ fn editor_create_and_edit_reject_changed_unknown_type() {
 #[test]
 fn epic_editor_assigns_preserves_archived_membership_and_clears() {
     let e = Env::new();
-    e.ok(&["epic", "new", "session-safety"]);
+    e.ok(&["epic", "create", "session-safety"]);
     let output = run_editor(
         &e,
         &["create"],

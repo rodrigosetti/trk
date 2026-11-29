@@ -477,7 +477,7 @@ fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
         .unwrap();
         store
             .write("human:alice@example.com", false, |c| {
-                c.unclaim(&id, true, None)
+                c.release_claim(&id, true, None)
             })
             .unwrap();
         let detached = store

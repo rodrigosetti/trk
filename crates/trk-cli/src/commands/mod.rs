@@ -20,7 +20,7 @@ use trk_core::view::With;
 
 use crate::env::Env;
 use crate::render::{Out, Renderer};
-use crate::{AgentCmd, Cmd, Global, HerdrCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
+use crate::{Cmd, Global, HerdrCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
 
 pub(super) use mcp::serve as mcp;
 
@@ -94,11 +94,11 @@ pub(super) fn dispatch(
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
-        Cmd::Claim { .. } | Cmd::Unclaim { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
+        Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),
         Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd),
         Cmd::Dep { .. } | Cmd::Link { .. } | Cmd::Unlink { .. } => relations::run(&env, cmd),
-        Cmd::Resume { id, message } => run::resume(&env, &id, message.as_deref().unwrap_or("")),
+        Cmd::Resume { id, message } => run::resume(&env, &id, &message),
         Cmd::Queue {
             cmd: None | Some(QueueCmd::List),
         } => check::list(&env),
@@ -145,7 +145,7 @@ pub(super) fn dispatch(
             agent,
             harness,
             model,
-            fg,
+            foreground,
             print,
             dry_run,
         } => run::run(
@@ -155,12 +155,12 @@ pub(super) fn dispatch(
                 agent,
                 harness,
                 model,
-                fg,
+                foreground,
                 print,
                 dry_run,
             },
         ),
-        Cmd::Runs => run::runs(&env),
+        Cmd::Sessions => run::sessions(&env),
         Cmd::Dashboard => dashboard::dashboard(
             &env,
             g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
@@ -170,7 +170,6 @@ pub(super) fn dispatch(
         Cmd::Reap => run::reap(&env),
         Cmd::Mcp { .. } => unreachable!(),
         Cmd::Agent { cmd } => agents::agent_cmd(&env, cmd),
-        Cmd::Agents => agents::agent_cmd(&env, AgentCmd::List),
         Cmd::Whoami => project::whoami(&env),
         Cmd::Backup { path } => project::backup(&env, &path),
     }

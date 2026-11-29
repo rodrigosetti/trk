@@ -95,7 +95,7 @@ it is not a parent/child hierarchy or an implicit blocker.
 | From | To | Cause |
 | --- | --- | --- |
 | `open` | `claimed` | Claim a ready issue |
-| `claimed` | `open` | Unclaim, agent hand-back, lease expiry, or reap of a confirmed-gone local session |
+| `claimed` | `open` | CLI or MCP release, lease expiry, or reap of a confirmed-gone local session |
 | `claimed` | `waiting` | Claimant waits with a reason, condition, or both |
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
@@ -105,10 +105,14 @@ it is not a parent/child hierarchy or an implicit blocker.
 | `waiting` or `closed` | `open` | Human reopens |
 | `waiting` | `closed` | Condition passes with default `on_pass: close`, or passes again after a successful pass wake |
 
-A human can force another actor's claimed issue through claimant-restricted
-operations; the override is recorded. Stealing a claim replaces its owner without
-changing `claimed` state. Reopening clears closure/waiting metadata; closing clears
-waiting metadata. Closing an issue does not delete it.
+Only a human can use `--force` on `release`, `close`, or `wait` to override another
+actor's claim; the override is recorded. In contrast, `claim --force` can replace
+ownership for humans or agents, subject to existing launched-session identity
+protections. It also replaces one's own claim without changing `claimed` state,
+creating a fresh claim and resetting `wake_count`. Without force, claiming one's
+own active claim is idempotent.
+Reopening clears closure/waiting metadata; closing clears waiting metadata.
+Closing an issue does not delete it.
 
 ### Waiting is not ownership
 
@@ -160,7 +164,7 @@ Claim creation and the transition to `claimed` are atomic. A partial unique inde
 permits at most one active claim per issue, and core maintains the stronger
 invariant: **an issue is claimed if and only if it has an active claim**. Claims
 retain their actor, timestamps, optional lease, worktree/host and session routing
-metadata after release. Release reasons are `closed`, `waiting`, `unclaimed`,
+metadata after release. Historical storage release reasons remain `closed`, `waiting`, `unclaimed`,
 `expired` and `stolen`.
 
 Agent claims have a default 30-minute lease; human claims have none by default.
@@ -175,7 +179,7 @@ Core enforces agent authorization for the CLI as well as MCP:
 - A **waiting session** is the latest claim's actor only while the issue remains
   waiting and that claim was released as `waiting`. It has no lease or ownership.
 - Its remaining access is notes, links and follow-up creation, plus receiving
-  messages. It cannot close, wait again or hand back without a restored claim.
+  messages. It cannot close, wait again or release without a restored claim.
 - Closing, reopening or replacement ownership ends the old waiting session's access.
 - Follow-ups may be created only from the agent's active or waiting session.
   Dependency edits require an active claim on at least one endpoint.

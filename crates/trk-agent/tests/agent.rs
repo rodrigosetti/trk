@@ -70,7 +70,7 @@ fn every_agent_gets_the_eight_tools_unless_it_narrows_them() {
             "add_note",
             "link",
             "report_followup",
-            "hand_back",
+            "release",
             "close",
             "wait",
             "resume"

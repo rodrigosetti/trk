@@ -40,7 +40,7 @@ cd /path/to/your/git-repo
 trk install                            # implicit --preset local
 # Set [run] verify in .trk/config.toml to your project's test command.
 trk create "Fix the login timeout" --type bug -d "Reproduce the timeout and fix its cause." --run
-trk runs
+trk sessions
 trk queue run --watch
 ```
 
@@ -68,7 +68,7 @@ actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-ch
 is enabled by default and can be disabled with `[wait] chat_resume = false`.
 
 Without a condition, a human can also close the issue, reopen it for a new session,
-or run `trk resume <ID> -m "<your decision>"` to continue the live waiting session.
+or run `trk resume <ID> "<your decision>"` to continue the live waiting session.
 When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.

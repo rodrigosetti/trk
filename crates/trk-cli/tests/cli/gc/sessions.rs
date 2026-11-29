@@ -5,7 +5,7 @@ fn gc_collects_historical_session_directories_without_terminals_or_worktrees() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Historical session files"]);
     let first = fixture.session_claim(&id, &uuid::Uuid::new_v4().to_string(), &fixture.host);
-    fixture.e.ok(&["unclaim", &id, "--force"]);
+    fixture.e.ok(&["release", &id, "--force"]);
     let second = fixture.session_claim(&id, &uuid::Uuid::new_v4().to_string(), &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
     let notes = fixture.notes(&id);
@@ -62,7 +62,7 @@ fn gc_keeps_session_directories_of_open_claimed_waiting_and_foreign_issues() {
         let path = fixture.session_claim(&id, &uuid::Uuid::new_v4().to_string(), host);
         match state {
             "open" => {
-                fixture.e.ok(&["unclaim", &id, "--force"]);
+                fixture.e.ok(&["release", &id, "--force"]);
             }
             "waiting" => {
                 fixture.e.ok(&["wait", &id, "--reason", "human", "--force"]);
@@ -178,7 +178,7 @@ fn check_gc_session_directories_preview_collect_and_retry_skipped_items() {
     check_gc_config(&fixture, "gc_grace = \"0\"");
     let id = fixture.e.create(&["Automatic session file cleanup"]);
     let first = fixture.session_claim(&id, &uuid::Uuid::new_v4().to_string(), &fixture.host);
-    fixture.e.ok(&["unclaim", &id, "--force"]);
+    fixture.e.ok(&["release", &id, "--force"]);
     let second = fixture.session_claim(&id, &uuid::Uuid::new_v4().to_string(), &fixture.host);
     let outside = fixture.e.dir.path().join("outside");
     std::fs::rename(&second, &outside).unwrap();

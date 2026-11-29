@@ -181,7 +181,7 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   **Needs you**; a working one shows a spinner. New needs-you issues post a toast, and the Dock
   badge counts them across the projects shown.
 - Select an issue for its description, notes and timeline, and to go to or peek at its session,
-  run it, send text, resume, Run condition now, add notes, change priority, unclaim, reopen or close.
+  run it, send text, resume, Run condition now, add notes, change priority, release, reopen or close.
   Run and destructive buttons ask for a second click on the same button. Confirmation
   survives dashboard refreshes and has no timed expiry; changing selection, hiding details,
   or opening a prompt cancels it. Pending commands show in the status footer and cannot

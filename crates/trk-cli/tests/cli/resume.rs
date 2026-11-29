@@ -117,7 +117,7 @@ fn reclaim_refuses_expired_and_reopened_sessions_without_losing_routing_or_budge
                 "1h",
             ];
             if steal {
-                args.push("--steal");
+                args.push("--force");
             }
             let error = failure(command, &args, 5, "not_permitted");
             let hint = error["hint"].as_str().unwrap();
@@ -160,12 +160,12 @@ fn reclaim_cannot_steal_from_a_replacement_or_reuse_an_older_session() {
     ui.claim(&id, "new-session", true);
     for replacement_active in [true, false] {
         if !replacement_active {
-            ui.e.ok(&["unclaim", &id, "--force"]);
+            ui.e.ok(&["release", &id, "--force"]);
         }
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         let mut command = ui.cmd();
         command.env("TRK_ACTOR", &original.actor);
-        failure(command, &["claim", &id, "--steal"], 5, "not_permitted");
+        failure(command, &["claim", &id, "--force"], 5, "not_permitted");
         assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
         assert_eq!(ui.text("messages"), "");
     }
@@ -182,7 +182,7 @@ fn reclaim_keeps_headless_claims_and_active_session_idempotence_supported() {
             let claim = success(command, &["claim", &id]);
             assert_eq!(claim["claim"]["actor"], actor);
             assert_eq!(claim["claim"]["terminal"], Value::Null);
-            ui.e.ok(&["unclaim", &id, "--force"]);
+            ui.e.ok(&["release", &id, "--force"]);
         }
     }
     let id = ui.e.create(&["Active session"]);
@@ -222,10 +222,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
             .env("TRK_NOW", "2026-11-20T10:05:00Z")
             .env("TRK_TEST_BINARY", env!("CARGO_BIN_EXE_trk"))
             .env("TRK_TEST_ISSUE", &id);
-        let result = success(
-            command,
-            &["resume", &id, "-m", "  Continue with option B.  "],
-        );
+        let result = success(command, &["resume", &id, "  Continue with option B.  "]);
         assert_eq!(result["issue"], id);
         assert_eq!(result["actor"], original.actor);
         assert_eq!(result["terminal"], "exact-origin");
@@ -295,7 +292,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
             }),
             "{issue:#}"
         );
-        let runs = ui.e.at("2026-11-20T10:05:00Z", &["runs"]);
+        let runs = ui.e.at("2026-11-20T10:05:00Z", &["sessions"]);
         assert_eq!(runs.as_array().unwrap().len(), 1);
         assert_eq!(runs[0]["state"], "claimed");
         assert_eq!(runs[0]["actor"], original.actor);
@@ -315,7 +312,7 @@ fn human_resume_preserves_a_nonzero_exhausted_automatic_wake_budget() {
     let delivered = ui.text("messages");
     success(
         ui.cmd(),
-        &["resume", &id, "-m", "One more human-authorized attempt"],
+        &["resume", &id, "One more human-authorized attempt"],
     );
     let after = ui.e.ok(&["show", &id, "--with", "claims"]);
     assert_eq!(after["state"], "claimed");
@@ -340,12 +337,7 @@ fn agents_cannot_authorize_resume() {
     let before = ui.e.ok(&["show", &id, "--with", "all"]);
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", format!("agent:omp:{id}-exact-origin"));
-    let error = failure(
-        command,
-        &["resume", &id, "-m", "Continue"],
-        5,
-        "not_permitted",
-    );
+    let error = failure(command, &["resume", &id, "Continue"], 5, "not_permitted");
     let hint = error["hint"].as_str().unwrap().to_lowercase();
     assert!(hint.contains("human"), "{error:#}");
     for impersonation in ["--as", "trk_actor", "human:"] {
@@ -360,11 +352,12 @@ fn resume_requires_a_nonempty_message() {
     let ui = WaitingUi::new();
     let id = ui.waiting("exit 75", true);
     let before = ui.e.ok(&["show", &id, "--with", "all"]);
+    let out = ui.cmd().args(["--json", "resume", &id]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("<MESSAGE>"));
     for args in [
-        vec!["resume", id.as_str()],
-        vec!["resume", id.as_str(), "-m"],
-        vec!["resume", id.as_str(), "-m", ""],
-        vec!["resume", id.as_str(), "-m", " \t\n "],
+        vec!["resume", id.as_str(), ""],
+        vec!["resume", id.as_str(), " \t\n "],
     ] {
         failure(ui.cmd(), &args, 2, "bad_args");
     }
@@ -391,7 +384,7 @@ fn resume_refuses_nonwaiting_and_replacement_claims() {
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         failure(
             ui.cmd(),
-            &["resume", &id, "-m", "Do not resurrect"],
+            &["resume", &id, "Do not resurrect"],
             4,
             "invalid_state",
         );
@@ -436,12 +429,7 @@ fn resume_refuses_unavailable_original_sessions_without_replacement() {
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         let mut command = ui.cmd();
         command.env("TRK_TEST_UI_FAILURE", mode);
-        let error = failure(
-            command,
-            &["resume", &id, "-m", "Continue"],
-            4,
-            "invalid_state",
-        );
+        let error = failure(command, &["resume", &id, "Continue"], 4, "invalid_state");
         recovery_hint(&error, &id);
         assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before, "{mode}");
         assert_eq!(ui.text("messages"), "", "{mode}");
@@ -457,12 +445,7 @@ fn resume_never_falls_back_to_an_older_live_waiting_session() {
     ui.claim(&id, "dead-session", false);
     leave_waiting(&ui, &id, None);
     let before = ui.e.ok(&["show", &id, "--with", "all"]);
-    let error = failure(
-        ui.cmd(),
-        &["resume", &id, "-m", "Continue"],
-        4,
-        "invalid_state",
-    );
+    let error = failure(ui.cmd(), &["resume", &id, "Continue"], 4, "invalid_state");
     recovery_hint(&error, &id);
     assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
     assert_eq!(ui.text("messages"), "");
@@ -492,7 +475,7 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
         );
         failure(
             ui.cmd(),
-            &["resume", &id, "-m", "Not while checking"],
+            &["resume", &id, "Not while checking"],
             4,
             "invalid_state",
         );
@@ -504,7 +487,7 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
     check_wait_until("the stale check group to finish", || {
         !check_group_alive(pgid)
     });
-    success(ui.cmd(), &["resume", &id, "-m", "The check is now gone"]);
+    success(ui.cmd(), &["resume", &id, "The check is now gone"]);
     assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
     assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
     let messages = ui.text("messages");
@@ -530,7 +513,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
         );
         failure(
             ui.cmd(),
-            &["resume", &id, "-m", "Continue after approval"],
+            &["resume", &id, "Continue after approval"],
             1,
             "internal",
         );
@@ -553,7 +536,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
             }),
             "{issue:#}"
         );
-        assert!(ui.e.ok(&["runs"]).as_array().unwrap().is_empty());
+        assert!(ui.e.ok(&["sessions"]).as_array().unwrap().is_empty());
         assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
         assert_eq!(ui.text("messages"), "");
     }

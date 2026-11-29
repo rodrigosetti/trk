@@ -59,8 +59,8 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 
 | Command | Purpose |
 | --- | --- |
-| `trk epic new <name> [-d DESCRIPTION]` | Create an epic explicitly |
-| `trk epic ls [--all]` | Active epics, descriptions and total member issue counts; `--all` includes archived |
+| `trk epic create <name> [-d DESCRIPTION]` | Create an epic explicitly |
+| `trk epic list [--all]` | Active epics, descriptions and total member issue counts; `--all` includes archived |
 | `trk epic rename <old> <new>` | Rename and cascade every existing issue reference |
 | `trk epic archive <name>` | Hide from the default listing and reject assignments; retain existing members |
 | `trk create TITLE --epic <name>` | Assign an existing active epic at creation |
