@@ -4,12 +4,12 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans use the CLI, agents work through a per-issue MCP server, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, a description, notes, a priority, a required type (from `[issues] default_type`, initially `code-change`), an optional epic, and one of four states:
+An issue has a title, a description, notes, a priority, a required type (from `[issues] default_type`, initially `change`), an optional epic, and one of four states:
 
 ```
 open → claimed → closed
-                → waiting → closed   its condition passed, or a human closed it
-                          → claimed  failed condition, human CLI resume, or eligible same-session chat resume
+                → waiting → closed   its condition passed with on_pass close, or a human closed it
+                          → claimed  condition wake, human CLI resume, or eligible same-session chat resume
                           → open     no live session, wake delivery failed, or a human reopened it
 ```
 

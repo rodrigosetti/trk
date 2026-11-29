@@ -27,7 +27,7 @@ An omitted optional argument uses the default described below.
 | `report_followup` | `title`: string; `description`: string | `priority`: `P0`, `P1`, `P2` or `P3` (default `P2`); `type`: configured issue type (default `[issues] default_type`); `epic`: existing active epic name; `blocks_this`: boolean (default `false`) | Create a follow-up and append its ID and title as a note on this issue. If `blocks_this` is true, the new issue blocks this one; release if you cannot proceed. |
 | `release` | `note`: string, explaining what remains and why | None | Release the claim and return the issue to `open`. |
 | `close` | `reason`: `done` or `abandoned`; `note`: string, the outcome | None | Close the issue and end its claim. |
-| `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`) | Enter `waiting` and end its claim. Without a condition, wait for a human decision. |
+| `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`); `on_pass`: `close` or `wake` (default `close`; `wake` requires a condition) | Enter `waiting` and end its claim. Without a condition, wait for a human decision. |
 | `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a conditionless wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
 
 The server populates `report_followup.type`'s schema enum and description from the
@@ -55,12 +55,21 @@ work; on a chat-only answer, repeat the command rather than only adding a note.
 
 A condition runs unattended with `sh -c` in the recorded worktree/project directory.
 It receives `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO`, `TRK_BRANCH`, `TRK_BASE` and
-`TRK_VERIFY`. Exit 0 closes as done; exit 75 schedules another attempt; other exits
-or timeouts record a failure note and either wake the eligible live session with
-its claim restored, or reopen for a replacement. Waking is bounded by
-`[queue] max_wakes`; setting it to 0 disables automatic wakes. A condition must be
-noninteractive and safe to repeat. See [waiting and queue](waiting-and-queue.md)
-for the environment, scheduling, wake conditions and landing recipes.
+`TRK_VERIFY`. Exit 0 closes as done by default (`on_pass: "close"`); exit 75
+schedules another attempt; other exits or timeouts record a failure note and
+either wake the eligible live session with its claim restored, or reopen for a
+replacement. Failure wakes are bounded by `[queue] max_wakes`; setting it to 0
+disables automatic failure wakes. A condition must be noninteractive and safe to repeat.
+
+With `on_pass: "wake"`, exit 0 instead restores the same eligible live session's
+claim and tools for a final turn, without consuming the failure-wake budget.
+Finish the pending work, then close the issue or wait with `on_pass: "close"`;
+a second pass wake is refused. If restoration or delivery is unavailable, or
+the restored lease expires, the issue reopens with a note recording the passed
+condition and pending reason. Issues blocked by it remain blocked until it closes.
+Wake-on-pass requires a statically routable session; rejection leaves its claim intact.
+See [waiting and queue](waiting-and-queue.md) for admission rules, the environment,
+scheduling, wake conditions and landing recipes.
 
 ## Permissions and claims
 
@@ -89,7 +98,7 @@ the issue remains waiting:
 It cannot call `wait`, `close` or `release` again without a restored claim.
 Closing, reopening or claiming the issue for a replacement ends this waiting
 exception. After `close` or `release`, further writes are refused. Human CLI resume,
-an automatic failure wake, or eligible same-session MCP chat resume can restore
+a condition wake (pass or failure), or eligible same-session MCP chat resume can restore
 the claim. A chat message alone does not restore the claim: MCP `resume` must succeed.
 Agents must not impersonate a human or use CLI resume autonomously.
 
@@ -125,7 +134,7 @@ MCP tool result's `isError` flag: the payload is **not** the CLI's versioned
 | `report_followup` | `{"ok":true,"result":{"created":"orch-9xa","blocks_this":false},"task":{...}}`. |
 | `release` | `{"released":"orch-4kq","message":"..."}`. |
 | `close` | `{"closed":"orch-4kq","reason":"done","message":"..."}`. |
-| `wait` | `{"waiting":"orch-4kq","reason":"PR 12 merged","message":"..."}`. |
+| `wait` | `{"waiting":"orch-4kq","reason":"PR 12 merged","on_pass":"close","message":"..."}`; `on_pass` is the selected success action. |
 | `resume` | `{"ok":true,"result":{"resumed":"orch-4kq","claim":{...},"message":"..."},"task":{...}}`; `claim` is the restored claim. |
 
 Here `task` is a compact snapshot with `id`, `state`, `claimed` (boolean) and
