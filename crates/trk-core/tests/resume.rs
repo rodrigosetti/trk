@@ -1,4 +1,4 @@
-//! Manual continuation and lifecycle ownership races, isolated from live sessions.
+//! Human resume and claim lifecycle races, isolated from live sessions.
 
 use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
 use trk_core::{Code, State, Store, StoreOpts};
@@ -47,7 +47,7 @@ fn waiting_on(check: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i6
                 &id,
                 WaitOpts {
                     check: check.map(str::to_owned),
-                    reason: Some("Choose a continuation".into()),
+                    reason: Some("Choose how to resume".into()),
                     ..Default::default()
                 },
             )
@@ -236,7 +236,7 @@ fn chat_reply_restores_original_claim_and_records_agent_report_verbatim() {
             c.wait(
                 &id,
                 WaitOpts {
-                    reason: Some("Choose a continuation".into()),
+                    reason: Some("Choose how to resume".into()),
                     ..Default::default()
                 },
             )

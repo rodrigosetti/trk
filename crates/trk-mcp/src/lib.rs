@@ -41,7 +41,7 @@ pub struct McpArgs {
     pub actor: String,
     /// Selected agent definition.
     pub agent: String,
-    /// Landing branch exposed to prompt templates and condition checks.
+    /// Landing branch exposed to prompt templates and waiting conditions.
     pub base: String,
 }
 

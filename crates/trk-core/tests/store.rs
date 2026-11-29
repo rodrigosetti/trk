@@ -591,7 +591,7 @@ fn a_check_passes_retries_or_fails() {
     );
     let before = ops_of(&s, &id);
 
-    // 75: not yet. No event; due again one interval later.
+    // 75: retry. No event; due again one interval later.
     s.opts.now = Some(ts("2026-11-20T10:01:00Z"));
     assert_eq!(
         record(&mut s, &id, "check-pr 12", &run(75, "still open")),

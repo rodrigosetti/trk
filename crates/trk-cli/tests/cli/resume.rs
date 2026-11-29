@@ -199,7 +199,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
     for check in [None, Some("exit 75")] {
         let ui = WaitingUi::new();
         ui.e.set_config("max_wakes = 5", "max_wakes = 0");
-        let id = ui.e.create(&["Human-authorized continuation"]);
+        let id = ui.e.create(&["Human-authorized resume"]);
         let original = original_claim(&ui, &id, Some("exact-origin"));
         store(&ui)
             .write(&original.actor, false, |c| {

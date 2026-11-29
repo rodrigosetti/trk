@@ -20,20 +20,20 @@ is in progress, reopening that target is refused with a retry hint. Other issues
 writes, including claim renewals, remain available: Git and launcher commands run
 outside database transactions. Results and cleanup notes are recorded in a second
 short transaction. Reservations are released with queue ownership, including when a
-later runner recovers a dead owner's lock.
+later runner recovers a dead holder's lock.
 
 Once every recorded resource is removed or proven absent, GC records completion.
-Automatic `trk queue run` sweeps skip completed issues without probing their resources
+Automatic `trk queue run` cleanup passes skip completed issues without probing their resources
 again. Any skipped resource or failed operation keeps the issue eligible for retry;
 reopening clears completion. Explicit `trk gc ID` still re-inspects completed issues.
 Dry runs do not record completion or reserve issues.
 
 After upgrading from GC that did not collect session directories, previously completed
-issues with agent claims are made eligible for one more automatic sweep.
+issues with agent claims are made eligible for one more automatic cleanup pass.
 
 Sessions use each historical claim's pinned launcher, never today's selection order.
 Terminals without a recorded launcher profile are normally skipped, including during
-`trk queue run --watch` sweeps; their independently owned Git resources remain eligible.
+`trk queue run --watch` cleanup passes; their independently owned Git resources remain eligible.
 GC invokes the profile's optional `close` operation; Herdr finds the exact recorded
 terminal and closes its containing space, protecting your current space and other issues' active or
 waiting sessions. Historical claims whose working directory canonically resolves to the
@@ -59,7 +59,7 @@ and dry-run gates. Only UUID session IDs establish directory ownership. Symlinke
 session directories, paths resolving outside `.trk/sessions/` (including through a
 symlinked sessions root), and directories containing the current working directory
 are skipped. Symlinks inside a collected directory are removed without following
-their targets. Skipped directories keep the issue eligible for a later sweep.
+their targets. Skipped directories keep the issue eligible for a later cleanup pass.
 
 New session directories and newly created harness-file directories are owner-only
 (`0700`); generated files, including profile-specific files outside the session
@@ -98,9 +98,9 @@ skipped; recovery never kills a live session.
 A successful real removal or proven absence appends a structured, GC-only note receipt:
 `gc_session: {claim: ID, terminal: ADDRESS, host: HOST, backend: "hc"}`.
 The receipt is bound to that historical claim; its original launcher and all other claim
-data remain unchanged. Later ordinary GC and pending condition sweeps consult the receipt
+data remain unchanged. Later ordinary GC and pending condition cleanup passes consult the receipt
 and recheck `hc`, allowing an absent session to be reported without repeating the
-missing-profile warning. Completed issues are omitted from automatic sweeps as above.
+missing-profile warning. Completed issues are omitted from automatic cleanup passes as above.
 A receipt is not proof of continued absence or a general launcher override.
 Failed or skipped recovery writes no receipt, and dry runs neither mutate resources nor
 write notes.

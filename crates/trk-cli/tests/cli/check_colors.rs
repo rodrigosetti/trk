@@ -96,7 +96,7 @@ fn check_colors_terminal_results_and_plain_payloads() {
     assert!(text.contains("\x1b[1m"), "{text:?}");
     assert!(text.contains("\x1b[36m"), "{text:?}");
     assert!(text.contains("\x1b[32mpassed → closed"), "{text:?}");
-    assert!(text.contains("\x1b[36mnot yet (exit 75)"), "{text:?}");
+    assert!(text.contains("\x1b[36mretry (exit 75)"), "{text:?}");
     assert!(
         text.contains("\x1b[31m") && text.contains("failed (exit 3)"),
         "{text:?}"
@@ -119,11 +119,11 @@ fn check_colors_respect_disable_and_machine_formats() {
     let mut terminal = Terminal::new();
     for no_color in [Some("1"), Some("")] {
         let text = terminal.run(&e, &["queue", "run", &id], no_color);
-        assert!(text.contains("not yet (exit 75)"), "{text:?}");
+        assert!(text.contains("retry (exit 75)"), "{text:?}");
         assert!(!text.contains('\x1b'), "{text:?}");
     }
     let text = terminal.run(&e, &["--no-color", "queue", "run", &id], None);
-    assert!(text.contains("not yet (exit 75)"), "{text:?}");
+    assert!(text.contains("retry (exit 75)"), "{text:?}");
     assert!(!text.contains('\x1b'), "{text:?}");
 
     for args in [
@@ -152,7 +152,7 @@ fn check_colors_respect_disable_and_machine_formats() {
         .unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(text.contains("not yet (exit 75)"), "{text:?}");
+    assert!(text.contains("retry (exit 75)"), "{text:?}");
     assert!(!text.contains('\x1b'), "{text:?}");
 }
 
@@ -176,7 +176,7 @@ fn check_colors_watch_uses_terminal_policy() {
         let mut text = String::new();
         check_wait_until("the watch result to reach the terminal", || {
             terminal.drain(&mut text);
-            text.contains("not yet (exit 75)")
+            text.contains("retry (exit 75)")
         });
         runner.signal("-INT");
         assert!(!runner.wait().success());

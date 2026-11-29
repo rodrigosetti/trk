@@ -74,7 +74,7 @@ Herdr starts a mod copy when first shown; its timers then continue in background
 and hidden layout blocks. An opted-in following panel remembers projects it has seen
 and supervises them even while another space is shown. A never-shown panel has not started.
 Managed watchers carry their owning space's ID. Parking removes Herdr's own space labels,
-so space closure alone does **not** reliably kill a parked terminal: live trk panels reap
+so space closure alone does **not** reliably kill a parked terminal: live trk panels stop
 managed watchers whose owning space disappeared, and an observing copy's `close()` hook
 requests cleanup of managed watchers when that copy is removed or the app quits. Another opted-in copy may
 restart the watcher if its owning space still exists. Closing the owning space also
@@ -185,7 +185,7 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   Run and destructive buttons ask for a second click on the same button. Confirmation
   survives dashboard refreshes and has no timed expiry; changing selection, hiding details,
   or opening a prompt cancels it. Pending commands show in the status footer and cannot
-  arm another confirmation. Completion releases the command gate even after switching
+  arm another confirmation. Completion clears the pending-command lock even after switching
   projects or hiding/reopening the fixed dashboard tab. CLI failures and hints appear in
   the status footer, or in an error toast if the dashboard has since changed context.
   Edit opens `trk edit` in a pane below.

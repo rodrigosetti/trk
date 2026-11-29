@@ -496,7 +496,7 @@ fn collect_with_recovery(
     })?;
     let mut results = Vec::new();
     let mut errors = Vec::new();
-    // Avoid resource probes altogether when the sweep has no pending issues.
+    // Avoid resource probes altogether when cleanup has no pending issues.
     if plans.iter().any(|plan| plan.gate.is_none()) {
         let host = hostname();
         let cwd = std::fs::canonicalize(std::env::current_dir()?)?;

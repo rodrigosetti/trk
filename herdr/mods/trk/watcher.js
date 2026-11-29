@@ -142,7 +142,7 @@ export class WatcherSupervisor {
   stopOwner(dir, space) {
     const old = record(dir);
     if (!old || old.space !== space || old.stopped) return;
-    save(dir, { ...old, generation: old.generation + 1, stopped: true, pending: null, terminal: null, detail: "Owner space closed." });
+    save(dir, { ...old, generation: old.generation + 1, stopped: true, pending: null, terminal: null, detail: "Containing space closed." });
   }
 
   reap() {

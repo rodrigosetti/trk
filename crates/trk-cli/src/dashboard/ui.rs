@@ -249,15 +249,15 @@ pub fn describe(e: &Event) -> String {
         "create" => "created".into(),
         "resume_chat" => "session reported a human chat reply; resumed".into(),
         "claim" if (p["by_condition"] == true || p["by_check"] == true) => {
-            "resumed after a failed condition".into()
+            "woken after a failed condition".into()
         }
         "claim" => match p["agent"].as_str() {
             Some(a) => format!("claimed ({a})"),
             None => "claimed".into(),
         },
         "release" => match reason {
-            Some("waiting") => "turn ended, waiting".into(),
-            Some("closed") => "claim released (closed)".into(),
+            Some("waiting") => "claim ended, waiting".into(),
+            Some("closed") => "claim ended (closed)".into(),
             Some("expired") => "lease expired, open again".into(),
             Some("stolen") => "claim taken over".into(),
             _ if p["reaped"] == true => "reaped, open again".into(),
@@ -292,12 +292,12 @@ pub fn describe(e: &Event) -> String {
             None => "changed".into(),
         },
         "dep_add" => format!(
-            "{} blocks {}",
+            "{} is a blocker for {}",
             p["blocker"].as_str().unwrap_or("?"),
             p["blocked"].as_str().unwrap_or("?")
         ),
         "dep_rm" => format!(
-            "{} no longer blocks {}",
+            "{} is no longer a blocker for {}",
             p["blocker"].as_str().unwrap_or("?"),
             p["blocked"].as_str().unwrap_or("?")
         ),
@@ -563,7 +563,7 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
             }
             if let Some(at) = &w.last_check_at {
                 parts.push(match w.last_check_exit {
-                    Some(75) => format!("not yet {}", relative(at, now)),
+                    Some(75) => format!("retry {}", relative(at, now)),
                     Some(code) => format!("exit {code} {}", relative(at, now)),
                     None => format!("ran {}", relative(at, now)),
                 });
@@ -637,7 +637,7 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
     }
     if !i.blocks.is_empty() {
         let ids: Vec<&str> = i.blocks.iter().map(|b| b.id.as_str()).collect();
-        parts.push(format!("blocks {}", ids.join(", ")));
+        parts.push(format!("blocker for {}", ids.join(", ")));
     }
     parts.join(" · ")
 }
@@ -937,9 +937,9 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         let agent = s.actor.starts_with("agent:");
         out.push(section(match (agent, s.active) {
             (true, true) => "Session",
-            (true, false) => "Session (ended its turn, waiting)",
+            (true, false) => "Session (ended its claim, waiting)",
             (false, true) => "Claim",
-            (false, false) => "Claim (released to wait)",
+            (false, false) => "Claim (ended to wait)",
         }));
         if agent {
             out.push(field(
@@ -1031,7 +1031,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                 out.push(field("next", format!("{next}{every}")));
                 if let Some(at) = &w.last_check_at {
                     let exit = match w.last_check_exit {
-                        Some(75) => "not yet (exit 75)".to_string(),
+                        Some(75) => "retry (exit 75)".to_string(),
                         Some(c) => format!("exit {c}"),
                         None => "ran".to_string(),
                     };
@@ -1060,7 +1060,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
     }
     if !i.blocks.is_empty() {
         out.push(Line::default());
-        out.push(section("Blocks"));
+        out.push(section("Blocker for"));
         out.extend(i.blocks.iter().map(edge));
     }
     let mut runs = ui
@@ -1328,14 +1328,14 @@ const HELP: &[(&str, &str)] = &[
     ("s", "send text only; does not restore a waiting claim"),
     (
         "v",
-        "resume waiting: restore original ownership + send instructions",
+        "resume waiting: restore original claim + send instructions",
     ),
     ("l", "open the issue's first link in the browser"),
     ("m", "add a note"),
     ("x", "close as done or abandoned"),
     ("o", "reopen a waiting issue"),
-    ("u", "release: return the claim to open"),
-    ("R", "reap: release claims whose session has ended"),
+    ("u", "release: return the claimed issue to open"),
+    ("R", "reap: end claims whose session has ended"),
     ("p", "set the priority"),
     ("e  c", "edit this issue, create one ($EDITOR)"),
     ("", ""),

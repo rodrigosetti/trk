@@ -152,7 +152,7 @@ pub struct Counts {
     pub closed: usize,
 }
 
-/// A live watcher or a locally verified one-shot check runner.
+/// A live watcher or a locally verified one-shot waiting queue runner.
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckRunner {
     pub pid: i64,
@@ -277,7 +277,7 @@ fn overdue_check(
 }
 
 impl Ctx<'_> {
-    /// Read runner identity once, keeping stale queue ownership distinct from a
+    /// Read runner identity once, keeping a stale queue lock distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
     pub fn queue_runner(&self) -> Result<Option<CheckRunner>> {
         let lock = self.check_lock()?;
@@ -593,7 +593,7 @@ impl Ctx<'_> {
                         "condition failed; open again"
                     }
                     ("release", Some("expired")) => "lease expired; session lost",
-                    ("release", _) if p["reaped"] == true => "session ended; claim released",
+                    ("release", _) if p["reaped"] == true => "session ended; claim reaped",
                     ("release", _)
                         if (p["condition_wake_failed"] == true
                             || p["check_wake_failed"] == true) =>

@@ -313,7 +313,7 @@ pub(super) fn install(
     if !minimal && from.is_none() {
         match env.user.run.landing.as_str() {
             "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
-                "local landing has no review or approval gate and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
+                "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
             ),
             "pr" => {
                 warnings.push(

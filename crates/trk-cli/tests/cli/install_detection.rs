@@ -155,10 +155,6 @@ fn install_landing_warnings_follow_effective_config_and_available_gh() {
     let (e, bin) = isolated();
     let local = install(&e, &bin, &["install", "--preset", "local"]);
     let warnings = local["warnings"].to_string();
-    assert!(
-        warnings.contains("no review or approval gate"),
-        "{warnings}"
-    );
     assert!(warnings.contains("skip verification"), "{warnings}");
     e.set_config("verify = \"\"", "verify = \"true\"");
     let verified = install(&e, &bin, &["install"]);

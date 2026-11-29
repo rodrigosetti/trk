@@ -280,7 +280,7 @@ fn the_briefing_carries_description_notes_and_blockers() {
         harness: Some("omp"),
     };
     let rules = trk_agent::prompt::instructions(&seed, &input).unwrap();
-    assert!(rules.contains("Exit 75: not yet"), "{rules}");
+    assert!(rules.contains("Exit 75: retry"), "{rules}");
     assert!(rules.contains("/wt/orch-abc"));
     assert!(rules.contains("landing branch is `develop`"), "{rules}");
     assert!(rules.contains("TRK_BASE (the landing branch)"), "{rules}");

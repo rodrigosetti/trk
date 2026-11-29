@@ -24,7 +24,7 @@ agent_lease = "30m"
 
 [wait]
 # Let a conditionless waiting session report a human reply from its own chat.
-# This is agent-reported continuation, not human-authorized CLI resume.
+# This is agent-reported chat resume, not human-authorized CLI resume.
 chat_resume = true
 
 [queue]
@@ -34,7 +34,7 @@ interval = "5m"
 timeout  = "10m"
 # Maximum failed-condition wakes per session. 0 disables waking and always reopens.
 max_wakes = 5
-# Sweep closed, done issues after each full `trk queue run` pass.
+# Clean up closed, done issues after each full `trk queue run` pass.
 gc = true
 # Minimum time closed before cleanup. "0" removes immediately; --no-gc skips it.
 gc_grace = "1h"

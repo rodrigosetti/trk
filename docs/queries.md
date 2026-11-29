@@ -38,14 +38,14 @@ ready  blocked  due  stale-lease
 | `claimed-by`, `created-by` | Claimant or creator actor |
 | `created`, `updated`, `closed`, `next-run` | Timestamps |
 | `text` | Full-text search over titles, descriptions, and notes |
-| `blocks`, `blocked-by` | Issues on either side of a dependency edge |
+| `blocks`, `blocked-by` | Issues on either side of a blocker relationship |
 
 | Flag | Matches |
 | --- | --- |
 | `ready` | Open issues with every blocker closed |
 | `blocked` | Nonclosed issues with at least one nonclosed blocker |
 | `due` | Waiting issues with a condition due now |
-| `stale-lease` | Claims whose lease has expired; reading does not sweep them |
+| `stale-lease` | Claims whose lease has expired; reading does not process lease expiry |
 
 Values can be words or quoted strings. Unquoted `me` resolves to the acting actor.
 Times accept `now`, relative durations such as `-7d`, `-12h`, and `+30m`, dates
@@ -53,7 +53,7 @@ such as `2026-11-01` (midnight UTC), or RFC 3339 timestamps.
 
 For ordinary text fields, `=` and `!=` accept SQLite globs (`*`, `?`, `[...]`),
 and `~` matches a glob or, without glob characters, a substring. For `text`, use
-`text~"feature flag"` for a full-text phrase. Dependency fields resolve issue IDs,
+`text~"feature flag"` for a full-text phrase. Blocker fields resolve issue IDs,
 including unique suffixes, rather than matching arbitrary strings.
 
 ## Output and ordering

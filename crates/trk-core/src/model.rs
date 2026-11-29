@@ -124,11 +124,11 @@ pub const PRIORITIES: [&str; 4] = ["P0", "P1", "P2", "P3"];
 pub const DEFAULT_PRIORITY: &str = "P2";
 pub const CLOSE_REASONS: [&str; 2] = ["done", "abandoned"];
 
-/// Exit code of a waiting check that means "not yet, check again later"
+/// Exit code of a waiting condition that means "retry"
 /// (`EX_TEMPFAIL`). Exit 0 follows the wait's `OnPass` action.
 pub const CHECK_RETRY_EXIT: i32 = 75;
 
-/// What a successful checked wait does.
+/// What a successful wait with a condition does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OnPass {
@@ -160,13 +160,13 @@ pub struct Issue {
     pub waiting_check: Option<String>,
     #[serde(default)]
     pub waiting_on_pass: OnPass,
-    /// Seconds between checks.
+    /// Seconds between condition runs.
     pub check_interval: Option<i64>,
     pub next_check_at: Option<String>,
     pub last_check_at: Option<String>,
     pub last_check_exit: Option<i64>,
     pub wait_cwd: Option<String>,
-    /// Failed-check wakes since the last fresh claim.
+    /// Failed-condition wakes since the last fresh claim.
     pub wake_count: u32,
     pub created_by: String,
     pub created_at: String,

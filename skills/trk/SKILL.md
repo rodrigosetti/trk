@@ -52,15 +52,15 @@ not filtered. If no launcher is usable, install one, edit `[launcher] use`, or u
 Built-in installs use `--preset local` implicitly; `--preset github` selects PR
 landing and requires installed, authenticated `gh` (install warns when missing).
 Both install implementer/researcher/operator agents and change/bug/research/ops types.
-Local landing has no review or approval gate: `[run] verify` is the sole
-verification gate, and empty skips verification, not merging. `--minimal` remains
+Local landing needs no review or approval: `[run] verify` is the sole
+verification command, and empty skips verification, not merging. `--minimal` remains
 a shared-config install without agents, types, or prompts.
 On upgrade, finish sessions and back up `.trk/`; install adds missing files without
 pruning legacy resources, even with `--force`. After `types/change.toml` is installed,
 manually set `[issues] default_type = "change"` and choose `[run] landing = "merge"`
 or `"pr"` in the preserved config. Keep legacy code-change/review/reviewer
 definitions until issues are migrated with `trk edit <ID> --type change` or a custom
-equivalent, considering dependencies. Remove legacy prompts only when unused.
+equivalent, considering blockers. Remove legacy prompts only when unused.
 
 ## Configuration
 
@@ -77,8 +77,8 @@ for all settings and agent, type, and prompt lookup rules.
 Only the title is required. Write a description that lets someone start cold: what is needed, why, and how to tell it is done.
 
 ```bash
-printf '%s\n' "Crashed agents must release their claims. Add a lease to agent" \
-  "claims and sweep expired ones at the start of every write." |
+printf '%s\n' "Crashed agents must not retain claims. Add a lease to agent" \
+  "claims and expire them at the start of every write." |
   trk create "Add claim leases" --json -p P1 -d @-
 
 trk create "Enable leases in prod" --json --blocked-by orch-4kq
@@ -135,7 +135,7 @@ Notes are the issue's memory. When you close, say what was done; when you give a
 
 ## Waiting
 
-Use `wait` instead of `close` when your part is finished but the issue is not done until something else happens. It releases your claim.
+Use `wait` instead of `close` when your part is finished but the issue is not done until something else happens. It ends your claim.
 
 ```bash
 # Done once the PR is merged; wake for conflicts or failed head-commit CI.
@@ -208,24 +208,24 @@ The condition is a shell command that `trk queue run` runs later, unattended, wi
 | Exit | Meaning | Result |
 | --- | --- | --- |
 | 0 | pass (PR merged) | closes as done by default; `--on-pass wake` continues the same eligible session for pending work, or reopens with a passed-condition/pending-work note |
-| 75 | not yet (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | still waiting; checked again after `--every` (default 5m) |
+| 75 | retry (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | remains waiting; condition runs again after `--every` (default 5m) |
 | anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; keep the output in a note |
 
 The PR states describe the example, not built-in PR handling. By default the agent opens the PR and waits; trk closes the issue when it merges. The agent fixes reported base-branch conflicts and failed head-commit CI unattended. Review threads and merging belong to the human unless they ask the agent to handle them. The condition names the conflicting base or prints failed jobs and their URLs.
 
 It may do the remaining work or only look. It may run more than once, so it must be safe to repeat, non-interactive and non-blocking (no `--watch`). Let real failures exit non-zero on their own; do not turn them into 75. It sees `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO` (the primary checkout), `TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`, default empty). Use quoted `"$TRK_BASE"` in landing conditions rather than assuming a branch name.
 
-`[run] verify` is an opaque shell command in `.trk/config.toml`, also exposed to prompt templates as `{{ verify }}`. The local recipe merges the current base into the issue worktree, aborts conflicts, runs the command there if nonempty, then fast-forwards the guarded primary checkout. Verification failure, including exit 75, fails the condition rather than retrying. Empty verification skips only the command. This local gate applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test. Include dependency setup in the command if needed, for example `verify = "npm ci && npm test"`. The whole condition shares `[queue] timeout` (default 10m) and holds the serialized queue: use a fast subset or raise the timeout for slow suites. The PR recipe is unchanged.
+`[run] verify` is an opaque shell command in `.trk/config.toml`, also exposed to prompt templates as `{{ verify }}`. The local recipe merges the current base into the issue worktree, aborts conflicts, runs the command there if nonempty, then fast-forwards the guarded primary checkout. Verification failure, including exit 75, fails the condition rather than retrying. Empty verification skips only the command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test. Include dependency setup in the command if needed, for example `verify = "npm ci && npm test"`. The whole condition shares `[queue] timeout` (default 10m) and holds the serialized queue: use a fast subset or raise the timeout for slow suites. The PR recipe is unchanged.
 
-A failed condition restores the original claim with a fresh lease if its nonblank terminal is confirmed live on its known local claim host, `[launcher] send` is configured, and its wake count is below `[queue] max_wakes` (default `5`, also when omitted; `0` disables waking). MCP liveness is independent, not a prerequisite. Each restoration increments the persistent count, even if delivery fails. Entering or updating `wait` preserves it; a fresh explicit claim, including `--force`, resets it to zero, but an idempotent claim by the current owner does not. The prompt includes `wake N of M` and the output to fix the failure and end again, normally with `wait`; MCP tools work once the connection is running (restart it if dormant). At the cap, the issue reopens with a note saying `wake cap of M reached` and retaining the output. A gone or unknown session or failed send also leaves it open. trk only interprets exit codes, never PRs or CI.
+A failed condition restores the original claim with a fresh lease if its nonblank terminal is confirmed live on its known local claim host, `[launcher] send` is configured, and its wake count is below `[queue] max_wakes` (default `5`, also when omitted; `0` disables waking). MCP liveness is independent, not a prerequisite. Each restoration increments the persistent count, even if delivery fails. Entering or updating `wait` preserves it; a fresh explicit claim, including `--force`, resets it to zero, but an idempotent claim by the current claimant does not. The prompt includes `wake N of M` and the output to fix the failure and end again, normally with `wait`; MCP tools work once the connection is running (restart it if dormant). At the cap, the issue reopens with a note saying `wake cap of M reached` and retaining the output. A gone or unknown session or failed send also leaves it open. trk only interprets exit codes, never PRs or CI.
 
-On each failure wake, fix only what the condition reported and end the new work cycle, normally with the same `wait`. If the same failure keeps returning, `release` with the evidence instead of repeating indefinitely. While waiting, the session can still add notes and receive requests from the human.
+On each failure wake, fix only what the condition reported and end the new turn, normally with the same `wait`. If the same failure keeps returning, `release` with the evidence instead of repeating indefinitely. While waiting, the session can still add notes and receive requests from the human.
 
 While claimed or waiting with a nonzero count, issue JSON includes top-level `wake_count` and pretty `trk show` displays a `wakes` line. Otherwise the count is omitted.
 
 Without a condition, the issue waits until a human closes it if nothing remains, reopens it for a new session, authorizes CLI resume, or replies in the same waiting session's chat and that agent successfully reports the reply through MCP `resume` when chat resume is enabled (the default). The conditionless MCP `wait` result includes the exact `trk resume <ID> "<your decision>"` command with the real issue id. When `[wait] chat_resume = false`, say plainly that a chat reply alone will not continue the work, and end your chat question with that exact command. If the human replies only in chat while chat resume is disabled, repeat the command rather than only recording a note. Running `trk wait` on an issue that is already waiting replaces its condition, interval and reason.
 
-### Human-authorized continuation
+### Human-authorized resume
 
 Have the human run `trk resume <ID> "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously use CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`; ask the human to authorize this path. The separate conditionless MCP chat-report path is described below.
 
@@ -233,9 +233,9 @@ Resume requires the original session's terminal to be confirmed live on its know
 
 Success data contains `issue`, `actor`, `terminal`, `claim`, `resumed_from`, `message` and `delivered: true`. This means launcher delivery only, not that the agent read or completed the request. `trk send` delivers text only and does not restore a waiting claim.
 
-An empty message is `bad_args`; an agent actor is `not_permitted`. `invalid_state` for an in-flight condition means retry after it finishes, never delete the queue lock. A gone or unknown terminal/session (including a remote or unknown host), missing terminal or missing send configuration is also `invalid_state`: ask the human to run `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed send after restoration returns nonzero `internal`, releases only that exact restored claim to open and records a failure note without overriding later session actions; inspect `trk show <ID> --json` before recovery.
+An empty message is `bad_args`; an agent actor is `not_permitted`. `invalid_state` for an in-flight condition means retry after it finishes, never delete the queue lock. A gone or unknown terminal/session (including a remote or unknown host), missing terminal or missing send configuration is also `invalid_state`: ask the human to run `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed send after restoration returns nonzero `internal`, ends only that exact restored claim and opens the issue, and records a failure note without overriding later session actions; inspect `trk show <ID> --json` before recovery.
 
-### Conditionless chat continuation
+### Conditionless chat resume
 
 By default (`[wait] chat_resume = true`, also when omitted), the original waiting
 agent can use MCP `resume` to report an actual unmarked human reply received in its
@@ -264,13 +264,13 @@ trk queue run --dry-run --json    # preview conditions and eligible cleanup with
 trk queue run --no-gc --json      # run conditions without automatic cleanup
 ```
 
-Each result is `passed`, `retry`, `woken` (failed condition, original session resumed), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race. The user usually keeps `trk queue run --watch` running in a spare terminal; do not start that yourself, since it never returns.
+Each result is `passed`, `retry`, `woken` (failed condition, original session woken), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race. The user usually keeps `trk queue run --watch` running in a spare terminal; do not start that yourself, since it never returns.
 
-Non-ID passes also sweep all eligible closed-as-done issues, including manual closes,
-under the same queue lock and safety gates as `trk gc`. Abandoned issues are excluded.
+Non-ID passes also clean up all eligible closed-as-done issues, including manual closes,
+under the same queue lock and safety rules as `trk gc`. Abandoned issues are excluded.
 `[queue] gc = true` and `gc_grace = "1h"` default even when omitted; the grace is a minimum
-age since closure, not a cleanup deadline. `--no-gc` disables sweeping for the whole
-invocation, including watch; explicit-ID conditions never sweep. Dry runs only preview:
+age since closure, not a cleanup deadline. `--no-gc` disables cleanup for the whole
+invocation, including watch; explicit-ID conditions never clean up resources. Dry runs only preview:
 no conditions run, resources are not removed and cleanup notes are not written.
 Cleanup errors are advisory and never change condition outcomes or exit status.
 Optional `data.gc` contains `dry_run`, manual-GC-shaped `issues`, and optional `errors`
@@ -305,13 +305,13 @@ trk send <ID> "Wrap up and finish" --json                # typed into its termin
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
 
-Only ready issues can be run. A session releases its claim by closing, waiting or handing back; a failed condition wakes its original live session, otherwise reopens the issue with notes telling the next session why. Do not run `trk attach`: it takes over the terminal interactively, so suggest it to the user instead.
+Only ready issues can be run. A session ends its claim by closing, waiting or releasing; a failed condition wakes its original live session, otherwise reopens the issue with notes telling the next session why. Do not run `trk attach`: it takes over the terminal interactively, so suggest it to the user instead.
 
-The waiting session is the actor of the latest claim released with reason `waiting`, only while the issue is still waiting. It can keep notes and file follow-ups, but cannot `wait`, `close` or `release` again until its claim is restored by an eligible resume or wake. `send` and `attach` use its terminal when no active claim exists; an active claim always wins, even without a terminal. `sessions` marks it with `state: "waiting"`; its lease is historical and `reap` skips it. Closing, reopening or a replacement claim ends the old session's access.
+The waiting session is the actor of the latest claim ended with reason `waiting`, only while the issue is in the waiting state. It can keep notes and file follow-ups, but cannot `wait`, `close` or `release` again until its claim is restored by an eligible resume or wake. `send` and `attach` use its terminal when no active claim exists; an active claim always wins, even without a terminal. `sessions` marks it with `state: "waiting"`; its lease is historical and `reap` skips it. Closing, reopening or a replacement claim ends the old session's access.
 
 CLI session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; MCP chat resume performs neither liveness probing nor delivery.
 
-`sessions` and the dashboard distinguish terminal/session liveness from MCP liveness. A stopped MCP server with a live terminal is **dormant**, not dead, and remains eligible for wakes or human-authorized resume. Restart its MCP connection with the same identity to use tools again. `reap` leaves dormant and unknown sessions alone. MCP lease renewal stops until restart, however; an active claim can still expire through the normal lease sweep independently of terminal liveness.
+`sessions` and the dashboard distinguish terminal/session liveness from MCP liveness. A stopped MCP server with a live terminal is **dormant**, not dead, and remains eligible for wakes or human-authorized resume. Restart its MCP connection with the same identity to use tools again. `reap` leaves dormant and unknown sessions alone. MCP lease renewal stops until restart, however; an active claim can still expire through normal lease expiry independently of terminal liveness.
 
 Without an ID, `trk run` selects by priority, then oldest creation time, then ID, matching
 `trk ready`. No ready issues is an error. `trk run --dry-run --json` previews the selection.
@@ -339,11 +339,11 @@ trk gc <ID> --json                        # collect one closed issue's resources
 trk gc --older-than 7d --abandoned --json # also include abandoned issues older than a week
 ```
 
-Closing retains resources until manual GC or an eligible automatic condition sweep. Only
+Closing retains resources until manual or eligible automatic cleanup. Only
 closed-as-done issues are eligible by default; manual `--abandoned` also includes abandoned
 issues. Open, claimed and waiting issues are never collected.
 GC considers all historical claims but only local-host resources. It protects the current worktree,
-the caller's terminal space and other issues' active/waiting sessions; worktree paths must be under
+the caller's Herdr terminal space and other issues' active/waiting sessions; worktree paths must be under
 the configured directory. Herdr sessions are matched by exact terminal, not title. Git removals
 are not forced, and only the issue-ID branch is deleted with `-d` after its recorded worktrees
 are removed or absent. Do not bypass skipped safety checks.

@@ -1,7 +1,7 @@
 //! `trk queue run`: run waiting conditions, one at a time.
 //!
 //! A condition is a shell command an agent left behind. Exit 0 closes the issue
-//! or wakes its session for post-pass work, 75 leaves it waiting, and anything
+//! or wakes its session for post-pass work, 75 means retry, and anything
 //! else wakes its live session or returns it to open with the output as a note.
 //! Only one queue runner runs at a time, so conditions that merge never race.
 
@@ -192,7 +192,7 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
     }
 }
 
-/// Human resume serializes restoration and delivery with check subprocesses.
+/// Human resume serializes claim restoration and delivery with condition subprocesses.
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let actor = env.actor()?.to_string();
     let mut lock = lock(env, &actor)?.map_err(|holder| {
@@ -205,7 +205,7 @@ pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Re
     result
 }
 
-/// Serialize GC with checks, not with unrelated database writers. Previews
+/// Serialize GC with conditions, not with unrelated database writers. Previews
 /// inspect ownership without persisting a lock or keeping a transaction open.
 pub(crate) fn with_gc_lock<T>(
     env: &Env,
@@ -239,7 +239,7 @@ pub(crate) fn with_gc_lock<T>(
     result
 }
 
-/// Where a check runs and what it sees.
+/// Where a condition runs and what it sees.
 struct Place {
     cwd: PathBuf,
     repo: Option<PathBuf>,
@@ -342,8 +342,8 @@ impl Drop for Interrupt {
     }
 }
 
-/// Old runners wrote these files. Only remove recognized logs whose owner is
-/// definitely gone; the caller holds the queue lock, so no check can race us.
+/// Old runners wrote these files. Only remove recognized logs whose process is
+/// definitely gone; the caller holds the queue lock, so no condition can race us.
 fn clean_check_logs(env: &Env) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(env.checks_dir()) {
         Ok(entries) => entries,
@@ -440,7 +440,7 @@ impl CheckOutput {
     }
 }
 
-/// Run `sh -c check` in its own process group, with stdout and stderr
+/// Run the condition with `sh -c` in its own process group, with stdout and stderr
 /// captured together, for at most `timeout`.
 fn run_check(
     env: &Env,
@@ -530,7 +530,7 @@ struct Pass {
     gc: Option<Value>,
 }
 
-/// A sweep is advisory and separate from recording check outcomes. Real passes
+/// Cleanup is advisory and separate from recording condition outcomes. Real passes
 /// already own the queue lock; previews only inspect queue ownership.
 fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
     if a.id.is_some() || a.no_gc || !env.user.check.gc {
@@ -624,7 +624,7 @@ fn gc_lines(gc: Option<&Value>, seen_skips: &mut HashSet<String>, r: &Renderer) 
 }
 
 /// One pass over the queue. `Err(holder)` in the inner result means another
-/// `trk check` is running.
+/// `trk queue run` is running.
 fn pass(
     env: &Env,
     a: &CheckArgs,
@@ -954,7 +954,7 @@ fn pass_locked(
 fn delivered_wake() -> WakeDisposition {
     WakeDisposition {
         status: WakeStatus::Delivered,
-        detail: "Continuation delivered to the original waiting session.".into(),
+        detail: "Wake delivered to the original waiting session.".into(),
         next_action: None,
     }
 }
@@ -1011,7 +1011,7 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             "{} {id}  {}  {title}",
             r.activity("◷"),
             r.activity(&format!(
-                "not yet (exit {CHECK_RETRY_EXIT}), next {}",
+                "retry (exit {CHECK_RETRY_EXIT}), next {}",
                 run.next_check_at.as_deref().map(until).unwrap_or_default()
             ))
         ),

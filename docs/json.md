@@ -94,8 +94,8 @@ The normal issue representation contains:
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
 | `waiting` | Null unless waiting. Otherwise an object with `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd`, `due`, and the schedule fields below; individual nullable values can be null. A human wait has no condition; `"wake"` requires a condition. |
-| `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's released claim is not an active claim. |
-| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, priority, epic}`; `epic` is the other issue's epic name or null. List/ready and ordinary show include dependencies. |
+| `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's ended claim is not an active claim. |
+| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, priority, epic}`; `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
 | `derived` | Computed read-time state: `ready`, `blocked_by` (unclosed blocker IDs), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`, including closed blockers in the total. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
 
@@ -108,7 +108,7 @@ Additional fields depend on context:
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
 - `show` adds `routing` for a known issue type, including the resolved worktree
-  policy. MCP `get_task` includes notes, dependencies and its session's routing.
+  policy. MCP `get_task` includes notes, blocker relationships and its session's routing.
 
 Timestamps are RFC 3339 UTC with second precision, such as
 `2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
@@ -150,8 +150,8 @@ one-shot runner executing a condition. Otherwise it contains `pid`, nullable `ho
 Watcher and lock timing uses physical time, independently of the issue clock.
 For a one-shot runner the watch/pass fields are null; `heartbeat_at` is its
 current-condition start, not a periodic heartbeat. Among live watchers, the queue
-owner is preferred, then the oldest watcher, with stable host/PID ties.
-Only the live queue owner's current condition is reported. Expired watchers,
+lock holder is preferred, then the oldest watcher, with stable host/PID ties.
+Only the live queue lock holder's current condition is reported. Expired watchers,
 dead/reused local PIDs and unverified remote one-shot locks never establish a
 running condition; reads do not remove their stored rows.
 
@@ -180,7 +180,7 @@ A normal single `trk queue run --json` pass returns data shaped like:
 | `result` | Outcome |
 | --- | --- |
 | `passed` | The condition exited 0 without timing out; the issue closed as done. |
-| `pass_woken` | The condition passed with `on_pass: "wake"`; the same live session's claim and lease were restored and the continuation message delivered. The issue remains claimed for pending work, not closed. |
+| `pass_woken` | The condition passed with `on_pass: "wake"`; the same live session's claim and lease were restored and the wake message delivered. The issue remains claimed for pending work, not closed. |
 | `pass_reopened` | The condition passed with `on_pass: "wake"`, but restoration or delivery was unavailable; the issue reopened with the passed result and pending wait reason recorded in a note. |
 | `retry` | The condition exited 75 without timing out; the issue stays waiting and another condition is scheduled. |
 | `failed` | The condition failed, timed out or could not run, and the issue reopened rather than waking its previous session. |
@@ -197,7 +197,7 @@ will not subsequently change them.
 `--dry-run` instead returns result entries with `result: "would_run"`, `issue`,
 `title`, `condition`, `reason`, `cwd` and `problem`; it does not run commands.
 A busy queue is a successful result with `busy: true`, `holder` and `results`, not
-a `busy` error. Optional `gc` describes the advisory cleanup sweep and its errors.
+a `busy` error. Optional `gc` describes the advisory cleanup pass and its errors.
 A failed condition is also a **result**, not a command error: a completed pass exits
 0 even if it reports `failed`, `woken`, or cleanup errors. Errors such as an
 invalid explicit issue/condition request still use the error protocol below.
@@ -215,8 +215,8 @@ Truncation is explicit; empty output is `""`. Dry runs and busy queue responses
 do not create records. Runs from before this journal was installed are not backfilled.
 
 Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
-Successful continuation wakes map to `woken` with exit 0; successful conditions that
-reopen for unavailable continuation map to `passed`. Failed wakes use `woken` with
+Successful pass wakes map to `woken` with exit 0; successful conditions that
+reopen for an unavailable pass wake map to `passed`. Failed wakes use `woken` with
 a nonzero/null exit or `timed_out: true`. One-pass `queue run` results retain their
 more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
 final delivery/recovery outcome, not just the initial lifecycle transition.
@@ -263,7 +263,7 @@ every failure supplies a hint or issue ID.
 | 2 | Usage error | `bad_args`, `bad_query` |
 | 3 | Not found | `not_found`, `ambiguous_id`, `not_installed` |
 | 4 | Validation failure | `invalid_field`, `invalid_state`, `cycle`, `config_invalid` |
-| 5 | Conflict or ownership restriction | `claimed_by_other`, `not_claimant`, `blocked`, `busy`, `not_permitted` |
+| 5 | Conflict or claimant restriction | `claimed_by_other`, `not_claimant`, `blocked`, `busy`, `not_permitted` |
 
 Argument-parser errors occur before the renderer exists: unknown options,
 missing required CLI arguments and invalid option values use the parser's

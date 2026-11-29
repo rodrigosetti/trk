@@ -23,7 +23,7 @@ Earlier sessions and people left these. Read them before you start: they may say
 
 {{ n.body }}
 {% endfor %}{% endif %}{% if issue.deps.blocked_by or issue.deps.blocks %}
-## Dependencies
+## Blockers
 {% for e in issue.deps.blocked_by %}
 - blocked by {{ e.id }} ({{ e.state }}): {{ e.title }}{% endfor %}{% for e in issue.deps.blocks %}
 - blocks {{ e.id }} ({{ e.state }}): {{ e.title }}{% endfor %}

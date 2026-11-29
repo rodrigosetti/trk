@@ -114,14 +114,14 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
             })?;
             return Ok(json!({
                 "closed": id, "reason": reason,
-                "message": "The issue is closed and your claim released. Your work on it is done.",
+                "message": "The issue is closed and your claim has ended. Your work on it is done.",
             }));
         }
         Action::Wait => {
             let reason = str_arg(&a, "reason")?.to_string();
             if a.contains_key("check") {
                 return Err(bad_args(
-                    "wait argument 'check' is no longer supported; use 'condition'",
+                    "unsupported wait argument; use 'condition' for the waiting command",
                 ));
             }
             let check = opt_arg(&a, "condition").map(String::from);
@@ -148,13 +148,13 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
             return Ok(json!({
                 "waiting": id, "reason": reason, "on_pass": on_pass,
                 "message": if has_check && on_pass == OnPass::Wake {
-                    "The issue is waiting and your claim released. A successful condition restores this same live session's claim and tools for a final work cycle, without consuming the failure wake budget. Dependents remain blocked. After waking, close the issue or wait with on_pass: close; a second pass wake is refused. If waking is unavailable or your restored lease expires, the issue opens with the passed condition and pending reason recorded.".to_owned()
+                    "The issue is waiting and your claim has ended. A successful condition wakes this same live session, restoring its claim and tools for a final turn, without consuming the failure wake budget. Issues blocked by this issue remain blocked. After waking, close the issue or wait with on_pass: close; a second pass wake is refused. If waking is unavailable or your restored lease expires, the issue opens with the passed condition and pending reason recorded.".to_owned()
                 } else if has_check {
-                    "The issue is waiting and your claim released. trk runs the condition on its schedule; a pass closes the issue. A failed condition wakes this same session only when its delivery route is available and the failure wake budget remains; otherwise the issue reopens with a diagnostic, without automatically starting a replacement. This work cycle is done.".to_owned()
+                    "The issue is waiting and your claim has ended. trk runs the condition on its schedule; a pass closes the issue. A failed condition wakes this same session only when its delivery route is available and the failure wake budget remains; otherwise the issue reopens with a diagnostic, without automatically starting a replacement. This turn is done.".to_owned()
                 } else if store.opts.chat_resume {
                         format!(
-                            "The issue is waiting for a human and your claim released. This work cycle is done. \
-                             After an actual unmarked human chat reply, report that reply verbatim through the MCP `resume` tool to restore your claim and continue. \
+                            "The issue is waiting for a human and your claim has ended. This turn is done. \
+                             After an actual unmarked human chat reply, report that reply verbatim through the MCP `resume` tool to resume your session, restoring your claim and tools. \
                              trk-delivered text wrapped in [trk-delivery ...] markers is not an eligible human reply. \
                              The human can also close or reopen the issue, or explicitly resume this live session with the command below \
                              (replace <your decision> with the decision).\n\
@@ -162,7 +162,7 @@ pub fn call(store: &mut Store, sess: &Session, tool: &ToolDef, args: &Value) -> 
                         )
                     } else {
                         format!(
-                            "The issue is waiting for a human and your claim released. \
+                            "The issue is waiting for a human and your claim has ended. \
                              The human can close or reopen the issue, or resume this live session with a decision. \
                              End your chat question by saying plainly that a chat reply alone will not continue the work, \
                              followed by the command below (replace <your decision> with the decision). \

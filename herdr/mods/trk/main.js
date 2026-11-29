@@ -477,7 +477,7 @@ export default class Trk extends View {
         else notify({ title: `${label}: failed`, body: e.message, level: "error" });
       }
       // The layout reuses this view across projects and fixed-tab selection epochs.
-      // Completion must release the command gate even when its result is stale.
+      // Completion must clear the busy command even when its result is stale.
       this.busy = null;
       if (this.context !== context) { cx.notify(); return; }
       if (args[0] === "create" && done?.data?.id) { this.selected = done.data.id; this.open = true; this.detail = null; }

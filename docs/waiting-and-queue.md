@@ -71,7 +71,7 @@ trk wait orch-4kq -r "PR merged; publish the release afterward" -c "$pr_conditio
 `--on-pass close` is the default, including when omitted; `wake` requires a condition.
 On exit 0, wake restores the same eligible live session's claim with a fresh lease
 before delivering the passed-condition message and pending reason. Finish that pending
-work, then explicitly close the issue. This successful continuation neither consumes
+work, then explicitly close the issue. This successful pass wake neither consumes
 the failure-wake budget nor changes `wake_count`, even when `[queue] max_wakes = 0`.
 It is not a repeating pass-wake loop: a subsequent passing condition closes normally;
 a second `on_pass: "wake"` request may be refused.
@@ -93,7 +93,7 @@ retention; dashboards apply them only to the matching lifecycle revision.
 If that session cannot be restored or delivery fails, the issue opens with a note
 that the condition passed and the wait reason remains pending work. Expiry of the
 restored claim's lease also opens it with that pending-work note. No replacement
-session is launched. Dependents remain blocked until the issue actually closes.
+session is launched. Issues blocked by it remain blocked until the issue actually closes.
 
 Human-readable condition output, including `--watch`, uses cyan issue IDs and activity/waiting
 labels, green successes, yellow warnings/skips, and red failures. Status text and glyphs
@@ -126,14 +126,14 @@ tracked replacement (`trk run ID`), not `trk resume`; a closed issue needs revie
 and reopening only if work remains. A different claimant requires coordination.
 Waits with conditions still require explicit human CLI authorization to resume early.
 
-After each non-ID one-shot pass, `trk queue run` automatically sweeps all eligible
+After each non-ID one-shot pass, `trk queue run` automatically cleans up all eligible
 closed-as-done issues, including manual closes, under the same queue lock and safety
-gates as `trk gc`. In watch mode it sweeps initially, then on its own `PAUSE` cadence;
-early condition wakes do not trigger extra sweeps, and an empty queue does not stop cleanup.
+gates as `trk gc`. In watch mode it cleans up initially, then on its own `PAUSE` cadence;
+early condition wakes do not trigger extra cleanup passes, and an empty queue does not stop cleanup.
 Abandoned issues are excluded. `[queue] gc = true` and `gc_grace = "1h"` are the defaults,
 also when those keys are missing. The grace is a minimum age since closure, not a cleanup
 deadline: cleanup waits for a later pass and may skip unsafe resources. `trk queue run ID`
-never sweeps; `--no-gc` disables sweeping for the whole run or watch session.
+never performs cleanup; `--no-gc` disables automatic cleanup for the whole run or watch session.
 `--dry-run` previews cleanup without removals or cleanup notes. Cleanup errors are advisory
 and do not change condition outcomes or exit status. JSON includes optional `data.gc` with
 `dry_run`, manual-GC-shaped `issues`, and optional `errors` strings, omitted when there
@@ -248,7 +248,7 @@ A gone or unknown terminal/session (including a remote or unknown host), missing
 terminal or missing send configuration also returns `invalid_state`. A human can instead run
 `trk reopen orch-4kq -m "Restart with the decision"` then `trk run orch-4kq`.
 If delivery fails after restoration, resume returns
-nonzero `internal`, releases only that exact restored claim to open and records a failure
+nonzero `internal`, ends only that exact restored claim to open and records a failure
 note without overriding subsequent session actions. Inspect `trk show` before recovery.
 
 ### Same-session chat resume
@@ -303,7 +303,7 @@ default empty) set. Its exit code decides:
 | Exit | Meaning | Result |
 | --- | --- | --- |
 | 0 | pass (PR merged) | closes as done by default; `--on-pass wake` restores the original eligible session for pending work, or reopens with a passed-condition/pending-work note |
-| 75 | not yet (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | still waiting; checked again after `--every` (default `[queue] interval`, 5m) |
+| 75 | retry (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | stays waiting; condition runs again after `--every` (default `[queue] interval`, 5m) |
 | anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; record the command's output in a note |
 
 The PR states above describe the example, not built-in PR handling. The agent opens
@@ -320,7 +320,7 @@ The local recipe merges the current base into the issue worktree, aborts merge c
 then runs the command there if nonempty. Any verification failure (including exit 75)
 fails the condition and leaves the primary checkout untouched. Only the verified result is
 fast-forwarded into the primary checkout after checking its branch. Empty verification
-skips only the command. This local gate applies only when the issue type uses an issue
+skips only the command. This local landing verification applies only when the issue type uses an issue
 worktree and branch; a type opting out has no issue branch to merge or test. The PR recipe is unchanged.
 Include dependency setup in the command if the worktree needs it. Verification uses the
 whole condition's `[queue] timeout` (default 10m) and holds the serialized queue; choose a fast
@@ -332,9 +332,9 @@ and its wake count is below `[queue] max_wakes`. MCP liveness is not a prerequis
 The cap defaults to `5`; `0` disables waking.
 Each restored claim increments the session's persistent count, even if sending fails.
 Entering or updating `wait` preserves it. A fresh explicit claim (including `--force`)
-resets it to zero; repeating a claim as its current owner does not.
+resets it to zero; repeating a claim as its current claimant does not.
 The session receives `wake N of M`, the output and a prompt to fix only what the
-condition reported, then end the new work cycle, normally with the same `wait`. Its
+condition reported, then end the new turn, normally with the same `wait`. Its
 MCP tools work again once its MCP connection is running; restart a dormant connection
 first. If the same failure keeps returning, it should `release` with the evidence
 instead of repeating indefinitely. While waiting, it can still add notes and
@@ -372,7 +372,7 @@ an exec failure reports an error without undoing recorded outcomes.
 
 Three properties follow from that:
 
-- **A waiting issue still blocks.** What depends on it becomes ready when the work has landed, not
+- **A waiting issue remains a blocker.** Issues blocked by it becomes ready when the work has landed, not
   when the session stopped.
 - **Conditions are a merge queue.** Only one `trk queue run` runs at a time and it runs conditions one after
   another, so two sessions never merge into the base branch at once.
@@ -421,8 +421,8 @@ full, and `trk queue run --dry-run` shows the queue before anything runs.
 
 ### Migration: waiting commands
 
-Replace `trk check` with `trk queue run`, and `trk check --unlock` with
-`trk queue unlock`. Replace `trk wait --check` with `--condition` (`-c` is
-unchanged). MCP callers must send `condition`, not `check`. These old command
-and parameter spellings are no longer accepted; there are no aliases.
-`--reason` and `--on-pass` are unchanged.
+Use `trk queue run` to run conditions and `trk queue unlock` for audited stale-lock
+recovery. `trk wait --condition` (`-c`) and the MCP `condition` argument name the
+waiting command. Retired spellings are no longer accepted; there are no aliases.
+See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
+for migration history. `--reason` and `--on-pass` are unchanged.

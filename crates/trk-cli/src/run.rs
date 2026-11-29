@@ -434,7 +434,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             }
         })?;
         let message = if released {
-            "Its claim was released."
+            "Its claim ended."
         } else {
             "No active claim belonging to this session remains."
         };
@@ -698,12 +698,12 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
             .with_issue(id)
-            .with_hint("ask the human to run `trk resume <ID> \"continuation instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
+            .with_hint("ask the human to run `trk resume <ID> \"resume instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
     }
     let message = message.trim();
     if message.is_empty() {
         return Err(trk_core::error::bad_args(
-            "resume needs a nonempty continuation message",
+            "resume needs a nonempty message",
         ));
     }
     crate::check::with_queue_lock(env, || {
@@ -745,9 +745,9 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
             c.resume(&id, previous.id, revision, message)
         })?;
         let instructions = format!(
-            "Human-authorized continuation for {id}. Your original session's claim and MCP tools have been restored with a fresh lease. \
-             Continue using the issue's notes and these human instructions. End this new cycle with close, wait, or release as appropriate. \
-             This manual resume does not consume or reset the automatic failed-check wake budget.\n\n{message}"
+            "Human-authorized resume for {id}. Your original session's claim and MCP tools have been restored with a fresh lease. \
+             Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
+             This manual resume does not consume or reset the automatic failed-condition wake budget.\n\n{message}"
         );
         if let Err(error) = session.send("human-resume", &actor, &instructions) {
             let reopened = store.write(&actor, false, |c| {
@@ -758,7 +758,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
                 .with_detail("claim", claim.id)
                 .with_detail("reopened", reopened)
                 .with_hint(if reopened {
-                    format!("the restored claim was released; a human may run `trk run {id}`")
+                    format!("the restored claim ended; a human may run `trk run {id}`")
                 } else {
                     format!("the restored claim changed; inspect `trk show {id}` before further action")
                 }));
@@ -928,7 +928,7 @@ pub fn waiting_session(
         return Ok(Err(wake_problem(
             issue,
             WakeStatus::MissingTerminal,
-            "There is no latest claim released for this wait; older sessions are not eligible.",
+            "There is no latest claim that ended for this wait; older sessions are not eligible.",
         )));
     };
     // Diagnose claim metadata before launcher resolution, without falling back
@@ -959,7 +959,7 @@ pub fn waiting_session(
 
 /// Best-effort UI update and notification to the session that left an issue waiting.
 ///
-/// The waiting claim is historical by design: resolving the issue releases it,
+/// The waiting claim is historical by design: waiting ends its claim,
 /// so looking up the active claim could steer a replacement session instead.
 pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) -> Result<()> {
     let Some(claim) = waiting_claim(env, issue)? else {
@@ -998,7 +998,7 @@ pub fn reap(env: &Env) -> Result<Out> {
         }
         let id = r.issue;
         let why = format!(
-            "Session of {} ended: its terminal {} is gone. Claim released by trk reap.",
+            "Session of {} ended: its terminal {} is gone. Claim reaped by trk reap.",
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
@@ -1010,7 +1010,7 @@ pub fn reap(env: &Env) -> Result<Out> {
     } else {
         reaped
             .iter()
-            .map(|(issue, actor, _)| format!("released {issue} ({actor})"))
+            .map(|(issue, actor, _)| format!("reaped {issue} ({actor})"))
             .collect::<Vec<_>>()
             .join("\n")
     };

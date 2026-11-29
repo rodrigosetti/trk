@@ -188,7 +188,7 @@ fn mcp_server_over_stdio() {
     let rules = init["result"]["instructions"].as_str().unwrap();
     assert!(rules.contains("landing branch is `develop`"), "{rules}");
     assert!(
-        rules.contains(&id) && rules.contains("Exit 75: not yet"),
+        rules.contains(&id) && rules.contains("Exit 75: retry"),
         "{rules}"
     );
     let tools = req("tools/list", json!({}));

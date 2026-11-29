@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn checks_pass_retry_and_fail() {
     let e = Env::new();
-    // Not yet: exit 75 keeps it waiting, with no event, and it is not due again
+    // Retry: exit 75 keeps it waiting, with no event, and it is not due again
     // until the interval has passed.
     let slow = e.waiting("slow", "echo still open; exit 75");
     let before = e.ok(&["log", &slow]).as_array().unwrap().len();

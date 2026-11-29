@@ -39,7 +39,7 @@ fn pretty_output() {
     );
     assert!(text.contains("every  5m"), "{text}");
     assert!(text.contains("pass   closes the issue"), "{text}");
-    assert!(text.contains(&format!("blocks     {b}")), "{text}");
+    assert!(text.contains(&format!("blocker for {b}")), "{text}");
     let out = e
         .cmd()
         .args(["--format", "pretty", "queue", "run"])

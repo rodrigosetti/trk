@@ -607,7 +607,7 @@ impl App<'_> {
         Ok(())
     }
 
-    /// Focus the recorded launcher's pane, or attach in this terminal.
+    /// Focus the recorded launcher's terminal, or attach in this terminal.
     fn go_to_session(&mut self, terminal: &mut DefaultTerminal, id: &str) -> Result<()> {
         let attached = self.suspended(terminal, |app| run::attach(app.env, id))?;
         match attached {
@@ -964,7 +964,7 @@ mod tests {
         let id = store
             .write(HUMAN, false, |c| {
                 c.create(NewIssue {
-                    title: "Choose a continuation".into(),
+                    title: "Choose how to resume".into(),
                     ..Default::default()
                 })
             })
@@ -1190,7 +1190,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             title_column, more_column,
-            "continuation aligned under title"
+            "wrapped text aligned under title"
         );
         // The list has the whole width: the issue's text is behind Enter.
         assert!(!text.contains("Description"));
@@ -1253,7 +1253,7 @@ mod tests {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
         ui.status = Some(ui::Status {
-            text: "resume delivery failed: send to exact-original failed: controlled delivery refused (the restored claim was released; a human may run `trk run t-123`)".into(),
+            text: "resume delivery failed: send to exact-original failed: controlled delivery refused (the restored claim ended; a human may run `trk run t-123`)".into(),
             error: true,
         });
         for width in [80, 140] {

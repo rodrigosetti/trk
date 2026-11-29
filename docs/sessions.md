@@ -7,7 +7,7 @@ trk sessions                         # active and waiting sessions: terminal/ses
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
 trk send orch-4kq "Wrap up and finish"                # typed into the session
-trk reap                         # release active claims whose local terminal is confirmed gone, with a note
+trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
 trk agent preview implementer --issue orch-4kq        # instructions, briefing, tool schemas
@@ -36,11 +36,11 @@ The `blocked by` hint names a blocker's epic when different from the blocked iss
 including **No epic** for an unassigned blocker. `?` and the footer show the toggle.
 
 In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
-original session, including when it has no condition. Enter a nonempty continuation message
+original session, including when it has no condition. Enter a nonempty resume message
 (for example, `SSH unlocked; continue`) and press Enter; Esc cancels without changes.
 Resume runs in the background; success confirms claim restoration and instruction delivery,
 not completion by the agent. The row refreshes from the database on success or error.
-`s` **Send** delivers text only and never restores ownership; `x` **Close** and `o` **Reopen**
+`s` **Send** delivers text only and never restores a claim; `x` **Close** and `o` **Reopen**
 remain separate actions. `?` lists the keys. If Resume fails, inspect the error and current
 state; restore session access and retry, or reopen and run a replacement as described above.
 
@@ -81,12 +81,12 @@ Model precedence is `--model`, then the agent's model for the selected harness, 
 the profile's `model`. With none set, the harness chooses its own default.
 
 `trk run <ID> --foreground` runs the harness in the current terminal. When it exits,
-trk releases any active claim still owned by that session and records a note with
+trk ends any active claim still held by that session and records a note with
 the exit status, making unfinished work ready to run again. If the agent already
-closed, waited or handed back, or another actor owns the claim, nothing changes.
-Failure to spawn the foreground command also releases the claim. On SIGINT,
+closed, waited or released the issue, or another actor holds the claim, nothing changes.
+Failure to spawn the foreground command also ends the claim. On SIGINT,
 SIGTERM or SIGHUP while waiting, trk forwards the signal to the harness, allows
-up to two seconds for it to exit, then kills it if necessary before releasing
+up to two seconds for it to exit, then kills it if necessary before ending
 its claim. SIGKILL or a process crash cannot run this cleanup; normal lease
 expiry remains the fallback for those terminal-less claims, which `trk reap`
 cannot classify.
@@ -103,8 +103,8 @@ and `epics` (the active epic objects), including when rendered through
 only when its description fits; omit the assignment otherwise. The MCP schema
 advertises the active choices, but exposes no epic-management tools.
 
-Leaving an issue waiting releases the claim, not the terminal. While the issue stays
-waiting, the actor of its latest claim released with reason `waiting` can still call
+Leaving an issue waiting ends its claim, not its terminal. While the issue stays
+waiting, the actor of its latest claim ended with storage reason `waiting` can still call
 `add_note`, `link` and `report_followup`.
 It cannot call `wait`, `close` or `release` again without a claim. `trk send` and
 `trk attach` use that waiting session's terminal when there is no active claim; an
@@ -114,7 +114,7 @@ waiting sessions with `state: "waiting"` (their displayed lease is historical), 
 the old session's access.
 For a conditionless wait with `[wait] chat_resume` enabled (default), that same session
 may report an actual unmarked human reply through MCP `resume` to restore its
-claim and continue. This is agent-reported continuation, not human CLI authorization.
+claim and continue. This is agent-reported resume, not human CLI authorization.
 Condition waits and disabled chat resume require the human CLI path instead.
 
 Session liveness comes from the recorded terminal, not the MCP process. A recorded
@@ -141,10 +141,10 @@ A live terminal with a stopped MCP server is **dormant**, not a dead session; it
 receive a wake or human-authorized resume. Restart its MCP connection with the same
 identity to use tools again. `trk reap` leaves dormant and unknown sessions alone.
 Lease renewal stops while MCP is stopped, however: active claims can still expire
-through the normal lease sweep. Terminal liveness does not prevent expiry.
+through the normal lease expiry processing. Terminal liveness does not prevent expiry.
 
 After lease expiry or a human reopen, a continuing launched session must not use
-`trk claim` to recover ownership. A fresh claim cannot establish terminal ownership:
+`trk claim` to recover its claim. A fresh claim cannot establish the session's terminal association:
 trk refuses reuse of an actor previously launched on that issue, including with
 `--force` or supplied session metadata. Refusal leaves historical routing and the
 wake budget unchanged. Ask a human to inspect `trk show <ID>` and start a tracked
@@ -152,7 +152,7 @@ replacement with `trk run <ID>` from their own shell once the issue is open.
 The issue's existing branch and worktree are reused, but the replacement gets a new
 session identity. Ordinary metadata-less CLI claims can still be reclaimed, and
 new session identities can still claim. An already-active claim remains idempotent.
-For an issue still waiting, prefer human `trk resume <ID> "instructions"` before
+For an issue in the waiting state, prefer human `trk resume <ID> "instructions"` before
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
 

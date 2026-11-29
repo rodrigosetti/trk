@@ -37,6 +37,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Changed
 
+- Standardized documentation, seed prompts, skill guidance, CLI messages and dashboard labels around the glossary's claim, waiting, session, blocker, cleanup, landing and turn terminology; no behavior changes.
 - **Breaking (CLI and MCP ergonomics; no aliases):**
   - `trk unclaim` becomes `trk release`; MCP `hand_back` becomes `release`, and its result key `handed_back` becomes `released`.
   - `trk runs` becomes `trk sessions`; top-level `trk agents` is removed in favor of `trk agent list`.

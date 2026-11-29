@@ -300,16 +300,16 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   enter(pin);
   let finish;
   state.exec = () => new Promise((resolve) => { finish = resolve; });
-  view.act(cx, "check old", ["check", "old"]);
+  view.act(cx, "run old", ["queue", "run", "old"]);
   enter({ ...pin, cwd: "/other-project", epoch: 2 });
   finish({ code: 5, stderr: "", stdout: JSON.stringify({
-    ok: false, error: { message: "check failed", hint: "Inspect its output" },
+    ok: false, error: { message: "condition failed", hint: "Inspect its output" },
   }) });
   await pending.shift();
-  assert.equal(view.busy, null, "an old project's completion must release the panel's command gate");
+  assert.equal(view.busy, null, "an old project's completion must clear the panel's busy command");
   assert.equal(view.status, null, "stale results must not replace the new project's status");
   assert.deepEqual(notifications.map((n) => [n.title, n.body, n.level]),
-    [["check old: failed", "check failed\nInspect its output", "error"]],
+    [["run old: failed", "condition failed\nInspect its output", "error"]],
     "an error after navigation must still reach the person without replacing the new project's footer");
 
   const issues = sortIssues();
@@ -336,7 +336,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   clickRun();
   clickRun();
   clickRun();
-  const runs = executions.filter((e) => e.args.includes("run"));
+  const runs = executions.filter((e) => e.args.includes("run") && !e.args.includes("queue"));
   assert.equal(runs.length, 1);
   assert.deepEqual(runs[0].args, ["--json", "--dir", "/other-project/.trk", "run", "b"]);
   assert.equal(runs[0].options.timeout, 120000);
@@ -933,7 +933,7 @@ test("Waiting Queue explains missed pass wakes independently of condition succes
         next_action: "Inspect notes; run a tracked replacement while open.",
       } },
       { ...checkRuns()[4], seq: 9, wake: {
-        status: "delivered", detail: "Continuation delivered", next_action: null,
+        status: "delivered", detail: "Wake delivered", next_action: null,
       } },
     ],
   };

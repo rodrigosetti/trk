@@ -484,7 +484,7 @@ impl Renderer {
                     ));
                     if let Some(t) = w["last_run_at"].as_str() {
                         s.push_str(&format!(
-                            "  {}   {} ago, exit {} (not yet)\n",
+                            "  {}   {} ago, exit {} (retry)\n",
                             self.dim("last"),
                             self.dim(&age(t)),
                             w["last_exit"]
@@ -503,12 +503,12 @@ impl Renderer {
             let by = deps["blocked_by"].as_array().cloned().unwrap_or_default();
             let blocks = deps["blocks"].as_array().cloned().unwrap_or_default();
             if !by.is_empty() || !blocks.is_empty() {
-                s.push_str(&format!("\n{}\n", self.heading("Dependencies")));
+                s.push_str(&format!("\n{}\n", self.heading("Blockers")));
                 for e in &by {
                     s.push_str(&format!("  {} {}\n", self.dim("blocked by"), self.edge(e)));
                 }
                 for e in &blocks {
-                    s.push_str(&format!("  {}     {}\n", self.dim("blocks"), self.edge(e)));
+                    s.push_str(&format!("  {} {}\n", self.dim("blocker for"), self.edge(e)));
                 }
             }
         }
@@ -706,7 +706,7 @@ impl Renderer {
                 }
             ),
             "release" => format!(
-                "released claim of {} ({})",
+                "ended claim of {} ({})",
                 short_actor(p["claimant"].as_str().unwrap_or("")),
                 p["reason"].as_str().unwrap_or("")
             ),
@@ -724,12 +724,12 @@ impl Renderer {
                 }
             ),
             "dep_add" => format!(
-                "+ {} blocks {}",
+                "+ {} is a blocker for {}",
                 self.issue_id(p["blocker"].as_str().unwrap_or("")),
                 self.issue_id(p["blocked"].as_str().unwrap_or(""))
             ),
             "dep_rm" => format!(
-                "- {} blocks {}",
+                "- {} is a blocker for {}",
                 self.issue_id(p["blocker"].as_str().unwrap_or("")),
                 self.issue_id(p["blocked"].as_str().unwrap_or(""))
             ),

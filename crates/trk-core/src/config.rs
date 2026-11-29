@@ -181,7 +181,7 @@ fn default_lease() -> String {
     "30m".into()
 }
 
-/// Settings for session continuation after a wait without a condition.
+/// Settings for human chat resume after a wait without a condition.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WaitSection {
@@ -206,7 +206,7 @@ pub struct CheckSection {
     /// Maximum failed-condition wakes per session; zero disables waking.
     #[serde(default = "default_max_wakes")]
     pub max_wakes: u32,
-    /// Sweep closed, done issues after each full queue pass.
+    /// Clean up resources for closed, done issues after each full queue pass.
     #[serde(default = "default_check_gc")]
     pub gc: bool,
     /// Minimum time closed before automatic cleanup; zero means immediately.

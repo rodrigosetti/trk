@@ -1,6 +1,6 @@
 //! `Store`: the only code that writes to the database.
 //!
-//! Every mutating command is one `BEGIN IMMEDIATE` transaction: sweep expired
+//! Every mutating command is one `BEGIN IMMEDIATE` transaction: expire
 //! leases, validate, check claims, write rows, append events, commit. Reads
 //! use deferred transactions.
 
@@ -24,11 +24,11 @@ pub struct StoreOpts {
     pub now: Option<jiff::Timestamp>,
     /// Lease given to agent claims and renewed on each write.
     pub agent_lease: jiff::SignedDuration,
-    /// Time between checks of a waiting issue that does not set its own.
+    /// Time between condition runs for a waiting issue that does not set its own.
     pub check_interval: jiff::SignedDuration,
-    /// Maximum failed-check wakes per session; zero disables waking.
+    /// Maximum failed-condition wakes per session; zero disables waking.
     pub max_wakes: u32,
-    /// Allow the original no-check waiting session to report a human chat reply.
+    /// Allow the original waiting session without a condition to report a human chat reply.
     pub chat_resume: bool,
     /// Installed launchers usable by automatic wake routing; None skips admission checks.
     pub routable_launchers: Option<Vec<String>>,
@@ -210,7 +210,7 @@ fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<(
                  executable and the same project directory, issue and actor; reconnect and call \
                  get_task before resuming. Replacing the executable does not upgrade a running \
                  server. If the claim is gone or the issue is blocked, preserve the handoff for \
-                 the human; do not bypass claim/dependency rules. Do not downgrade or reset \
+                 the human; do not bypass claim or blocker rules. Do not downgrade or reset \
                  the database.",
             ))
         }
@@ -384,7 +384,7 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// Release claims whose lease has expired, returning their issues to open.
+    /// End claims whose lease has expired, returning their issues to open.
     pub fn sweep_leases(&self) -> Result<usize> {
         let mut st = self.conn.prepare(
             "UPDATE claim SET released_at = ?1, release_reason = 'expired'
@@ -481,7 +481,7 @@ impl<'a> Ctx<'a> {
             .optional()?)
     }
 
-    /// The active claim, or the latest claim released to the current waiting issue.
+    /// The active claim, or the latest claim ended by the current wait.
     /// A waiting session must restore its claim before lifecycle changes.
     pub fn session_claim(&self, issue_id: &str) -> Result<Option<Claim>> {
         Ok(self

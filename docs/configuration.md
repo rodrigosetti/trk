@@ -66,8 +66,8 @@ for opening a GitHub pull request against that branch and waiting on its merge.
 New configs select `"merge"` with the implicit `local` preset or `"pr"` with
 `--preset github`. Existing configs are preserved: switching presets does not change
 their landing setting. Only the implementer includes the selected recipe; researchers
-and operators receive the generic tracker rules. Local landing has no review or approval gate:
-`[run] verify` is the sole verification gate, and an empty value skips verification
+and operators receive the generic tracker rules. Local landing needs no review or approval:
+`[run] verify` is the verification command, and an empty value skips verification
 while still merging. GitHub landing requires installed, authenticated `gh`; install
 warns if it is missing.
 To add another workflow, create a template such as `.trk/prompts/_landing.gitlab.md.j2`
@@ -79,11 +79,11 @@ and set `landing = "gitlab"`—no code change or edit to shared rules is needed.
 | `[queue] interval` | `"5m"` | Default interval between condition runs |
 | `[queue] timeout` | `"10m"` | Maximum duration of one shell condition |
 | `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables automatic failure waking |
-| `[queue] gc` | `true` | Automatically sweep closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
+| `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
-one dependency kind (`blocks`) are fixed. Agents and prompts are read when a session starts;
+one blocker relationship (stored as `blocks`) are fixed. Agents and prompts are read when a session starts;
 `trk agent check` validates them. `trk agent list`, `trk agent check`, and `trk run --dry-run`
 report the project/user origins of agents, types and templates.
 
@@ -228,7 +228,7 @@ context in `trk run`, the MCP server and `trk agent preview`:
 
 | Variable | Value |
 | --- | --- |
-| `issue` | Issue object, including dependencies and derived fields; briefings also include notes |
+| `issue` | Issue object, including blockers and derived fields; briefings also include notes |
 | `project.name`, `project.root`, `project.prefix` | Project root directory name, root path (not the session worktree), and configured issue ID prefix |
 | `type.name`, `type.description` | Resolved `types/<type>.toml` metadata, even with an agent override |
 | `config.queue.interval`, `config.queue.timeout`, `config.queue.max_wakes` | Configured condition durations and numeric wake cap |

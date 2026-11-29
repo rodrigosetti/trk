@@ -85,7 +85,7 @@ Before installing the release, users should finish active sessions and follow th
 | `trk-core` | The state machine, claims and leases, the waiting queue, query language, `Store` (the only writer) |
 | `trk-agent` | Agent definitions, the eight trk tools and their executor, prompt rendering, harness profiles, launch spec |
 | `trk-mcp` | The per-issue MCP server (rmcp, single-threaded Tokio) |
-| `trk-cli` | The `trk` binary, rendering, `trk check`, `trk run` and the launcher templates |
+| `trk-cli` | The `trk` binary, rendering, `trk queue run`, `trk run` and the launcher templates |
 
 `seed/` holds the default configuration, embedded into the binary for `trk install`.
 `herdr/` holds the Herdr mod and layout, embedded the same way.
@@ -93,7 +93,7 @@ Before installing the release, users should finish active sessions and follow th
 ## Notes on the implementation
 
 - **CLI layout**: `crates/trk-cli/src/main.rs` owns arguments and process orchestration; `src/commands/` holds command implementations. Integration fixtures live in `tests/cli.rs`, with topic modules under `tests/cli/`.
-- **Read models**: `trk-core::view` exposes typed issue, claim, derived-state and run views. Serialize at presentation boundaries (`Ctx::show` retains its JSON interface); run decisions use typed fields. `trk-cli/src/check/view.rs` defines the serde check-result variants shared by rendering and restart handoff.
+- **Read models**: `trk-core::view` exposes typed issue, claim, derived-state and run views. Serialize at presentation boundaries (`Ctx::show` retains its JSON interface); run decisions use typed fields. `trk-cli/src/check/view.rs` defines the serde condition-result variants shared by rendering and restart handoff.
 
 - **Harness names**: the Claude Code profile is `claude-code`, matching `agent:claude-code:<id>`.
   A harness is registered the first time one of its sessions acts.
@@ -109,12 +109,12 @@ Before installing the release, users should finish active sessions and follow th
   The explicit-permission profile started in a fresh repository without manual
   input, received MCP server instructions, called `get_task`/`add_note`/`wait`,
   created and edited a file, committed in its issue worktree, and landed through
-  `trk check` using the seed merge recipe. Failed-check wake and `trk send`
+  `trk queue run` using the seed merge recipe. Failed-condition wake and `trk send`
   acknowledgements were verified. `read-only` and `none` were also exercised live.
 - **Unverified harness profiles**: the Codex, OpenCode and pi profiles were not run live.
 - **Session liveness** comes from the local claim's terminal via its pinned launcher's `exists` operation or Herdr driver.
   MCP pid, host and exit metadata in `actor.meta` report MCP status separately, not session death.
-- **`trk check` lock**: a row holding the pid and host of the running pass. A holder whose process
+- **`trk queue run` lock**: a row holding the pid and host of the running pass. A holder whose process
   is gone on this machine is replaced; a holder on another host is never replaced automatically.
 - **`TRK_NOW`** fixes the clock, for tests.
 

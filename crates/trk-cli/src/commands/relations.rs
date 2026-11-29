@@ -21,7 +21,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     })?;
                     Ok(Out::Text(
                         format!(
-                            "{blocker} blocks {blocked}{}",
+                            "{blocker} is a blocker for {blocked}{}",
                             if added { "" } else { " (already present)" }
                         ),
                         json!({"blocker": blocker, "blocked": blocked, "added": added}),
@@ -35,7 +35,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                         Ok((a, b))
                     })?;
                     Ok(Out::Text(
-                        format!("{blocker} no longer blocks {blocked}"),
+                        format!("{blocker} is no longer a blocker for {blocked}"),
                         json!({"blocker": blocker, "blocked": blocked}),
                     ))
                 }

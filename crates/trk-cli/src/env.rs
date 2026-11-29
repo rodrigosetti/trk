@@ -8,7 +8,7 @@
 //! .trk/trk.db                         the database
 //! .trk/config.toml agents/ prompts/ types/
 //! .trk/worktrees/<id>/                `trk run` worktrees (configurable)
-//! .trk/sessions/<uuid>/  .trk/checks/ session files and check logs
+//! .trk/sessions/<uuid>/  .trk/checks/ session files and condition logs
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -292,7 +292,7 @@ impl Env {
     }
 
     /// The primary checkout of the project's repository: where `trk run`
-    /// makes worktrees from, and `TRK_REPO` for checks.
+    /// makes worktrees from, and `TRK_REPO` for conditions.
     pub fn checkout(&self) -> Option<PathBuf> {
         self.project_git.as_ref().map(|g| g.primary.clone())
     }
@@ -333,7 +333,7 @@ impl Env {
         self.dir.join("sessions")
     }
 
-    /// Logs of running checks.
+    /// Logs of running conditions.
     pub fn checks_dir(&self) -> PathBuf {
         self.dir.join("checks")
     }

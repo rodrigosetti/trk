@@ -237,8 +237,8 @@ enum Cmd {
     /// End work without closing: claimed → waiting, until a condition passes or a human decides
     #[command(
         after_help = "The condition runs later, by `trk queue run`, with `sh -c` in the claim's worktree.\n\
-        Exit 0 closes the issue as done by default; --on-pass wake restores the same live session\n\
-        for a final work cycle instead. Exit 75 means not yet, retry after --every;\n\
+        Exit 0 closes the issue as done by default; --on-pass wake wakes the same live session\n\
+        for a final turn instead. Exit 75 means retry after --every;\n\
         any other exit or timeout wakes the original live session, otherwise reopens the issue;\n\
         the output is kept in a note. Failed wake delivery also reopens the issue.\n\
         [queue] max_wakes caps failure wakes per session (default 5; 0 disables failure waking).\n\
@@ -254,7 +254,7 @@ enum Cmd {
         /// Shell command that decides the issue's fate (text, @file, or @-)
         #[arg(short = 'c', long = "condition")]
         condition: Option<String>,
-        /// On success, close or wake the same live session for a final work cycle (wake requires --condition)
+        /// On success, close or wake the same live session for a final turn (wake requires --condition)
         #[arg(long, value_parser = ["close", "wake"], default_value = "close")]
         on_pass: String,
         /// Time between runs, e.g. 2m, 1h (default: [queue] interval, 5m)
@@ -278,18 +278,18 @@ enum Cmd {
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
-    /// Human-authorized continuation of the original live waiting session
+    /// Human-authorized resume of the original live waiting session
     #[command(
-        after_help = "Requires a human actor and a nonempty continuation message. Restores the original\n\
+        after_help = "Requires a human actor and a nonempty resume message. Restores the original\n\
         live session's claim with a fresh lease before sending instructions; never starts a replacement.\n\
         Works with or without a waiting condition and does not consume or reset automatic failure wakes.\n\
         If the session is gone, a human must reopen the issue and use `trk run`.\n\
-        `trk send` only delivers text; it never restores tracker ownership."
+        `trk send` only delivers text; it never restores a claim."
     )]
     Resume {
         /// Waiting issue ID or unique ID prefix to resume
         id: String,
-        /// Human authorization and instructions for the next work cycle (required)
+        /// Human authorization and instructions for the next turn (required)
         message: String,
     },
     /// Inspect and run the waiting queue
@@ -307,7 +307,7 @@ enum Cmd {
         #[arg(long)]
         amends: Option<i64>,
     },
-    /// Add or remove a blocks edge: BLOCKER blocks BLOCKED
+    /// Add or remove a blocker relationship between issues
     Dep {
         #[command(subcommand)]
         cmd: DepCmd,
@@ -496,9 +496,9 @@ enum EpicCmd {
 
 #[derive(Subcommand)]
 enum DepCmd {
-    /// Add a dependency: the blocked issue waits for the blocker to close
+    /// Add a blocker: the blocked issue waits for the blocker to close
     Add(DepArgs),
-    /// Remove a dependency between two issues
+    /// Remove a blocker relationship between two issues
     Remove(DepArgs),
 }
 
@@ -506,7 +506,7 @@ enum DepCmd {
 #[group(skip)]
 #[command(group(clap::ArgGroup::new("direction").required(true).args(["blocks", "blocked_by"])))]
 struct DepArgs {
-    /// Issue ID or unique ID prefix at this end of the dependency
+    /// Issue ID or unique ID prefix at this end of the blocker relationship
     id: String,
     /// Issue blocked by this issue
     #[arg(long, value_name = "ID")]

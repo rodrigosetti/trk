@@ -203,7 +203,7 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
     let mut runner = install.spawn(&e, &args);
     runner.ready();
     check_wait_until("the watcher to print its completed result", || {
-        std::fs::read_to_string(&install.output).is_ok_and(|s| s.contains("not yet"))
+        std::fs::read_to_string(&install.output).is_ok_and(|s| s.contains("retry (exit 75)"))
     });
     assert_eq!(std::fs::read(&install.stderr).unwrap(), b"");
     let before_restart = check_watch::snapshot(&e, runner.child.id(), false);

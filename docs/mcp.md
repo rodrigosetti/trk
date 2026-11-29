@@ -21,13 +21,13 @@ An omitted optional argument uses the default described below.
 
 | Tool | Required arguments | Optional arguments | Effect |
 | --- | --- | --- | --- |
-| `get_task` | None (`{}`) | None | Read the issue, including epic membership, notes, dependencies and resolved routing. |
+| `get_task` | None (`{}`) | None | Read the issue, including epic membership, notes, blocker relationships and resolved routing. |
 | `add_note` | `body`: string, markdown | None | Append a note to the issue's memory. |
 | `link` | `url`: string, absolute HTTP(S) URL | `label`: string, at most 40 characters | Attach a link; using the same URL updates its label. Omitting the label leaves the URL as its display text, including when replacing an existing label. |
 | `report_followup` | `title`: string; `description`: string | `priority`: `P0`, `P1`, `P2` or `P3` (default `P2`); `type`: configured issue type (default `[issues] default_type`); `epic`: existing active epic name; `blocks_this`: boolean (default `false`) | Create a follow-up and append its ID and title as a note on this issue. If `blocks_this` is true, the new issue blocks this one; release if you cannot proceed. |
 | `release` | `note`: string, explaining what remains and why | None | Release the claim and return the issue to `open`. |
-| `close` | `reason`: `done` or `abandoned`; `note`: string, the outcome | None | Close the issue and release the claim. |
-| `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`) | Enter `waiting` and release the claim. Without a condition, wait for a human decision. |
+| `close` | `reason`: `done` or `abandoned`; `note`: string, the outcome | None | Close the issue and end its claim. |
+| `wait` | `reason`: string, what must happen next | `condition`: string, a shell command; `interval`: duration string such as `2m`, `1h` or `1d` (default `[queue] interval`) | Enter `waiting` and end its claim. Without a condition, wait for a human decision. |
 | `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a conditionless wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
 
 The server populates `report_followup.type`'s schema enum and description from the
@@ -62,7 +62,7 @@ its claim restored, or reopen for a replacement. Waking is bounded by
 noninteractive and safe to repeat. See [waiting and queue](waiting-and-queue.md)
 for the environment, scheduling, wake conditions and landing recipes.
 
-## Permissions and ownership
+## Permissions and claims
 
 An agent definition may narrow the catalogue with `trk_tools.include`:
 
@@ -73,12 +73,12 @@ include = ["get_task", "add_note", "report_followup", "release"]
 
 An absent or empty include list selects all eight tools. Entries match names with
 `*` globs; `@all` selects the entire catalogue. This only narrows access: it cannot
-add tools or override ownership checks. A filtered-out tool is unavailable even
-when the session owns the claim.
+add tools or override claimant checks. A filtered-out tool is unavailable even
+when the session holds the claim.
 
 For agent actors, lifecycle writes require the session's active claim.
 `get_task` is readable without a claim when included. After `wait`, the actor of
-the latest claim released with reason `waiting` retains these capabilities while
+the latest claim ended with storage reason `waiting` retains these capabilities while
 the issue remains waiting:
 
 - Read the task.
@@ -90,21 +90,21 @@ It cannot call `wait`, `close` or `release` again without a restored claim.
 Closing, reopening or claiming the issue for a replacement ends this waiting
 exception. After `close` or `release`, further writes are refused. Human CLI resume,
 an automatic failure wake, or eligible same-session MCP chat resume can restore
-ownership. A chat message alone does not restore it: MCP `resume` must succeed.
+the claim. A chat message alone does not restore the claim: MCP `resume` must succeed.
 Agents must not impersonate a human or use CLI resume autonomously.
 
 Chat resume requires the latest waiting claim to belong to the caller, the issue
-still waiting, no active claim and no condition. It restores the same metadata and a
+in the waiting state, no active claim and no condition. It restores the same metadata and a
 fresh lease without terminal liveness checks or a launcher send, preserving
 `wake_count`. Condition waits and `[wait] chat_resume = false` return `not_permitted`
 with the human CLI resume hint. Empty/whitespace-only messages return `bad_args`.
 The original message is stored verbatim in an agent-attributed `resume_chat` event
-and note, never as human authorization. See [chat continuation](waiting-and-queue.md#same-session-chat-resume).
+and note, never as human authorization. See [chat resume](waiting-and-queue.md#same-session-chat-resume).
 
 Text wrapped in `[trk-delivery source=<source> actor=<actor>]` and
 `[/trk-delivery]` is tracker-delivered text, never an eligible human chat reply,
 even when its actor is human or it quotes a human. This includes `trk-send`,
-`check-wake`, `human-resume`, `check-notification` and briefing deliveries.
+`condition-wake`, `human-resume`, `condition-notification` and briefing deliveries.
 Notes, tool results, condition output and agent-generated text do not qualify either.
 
 While the MCP server runs, it renews only its own active, leased claim. A waiting
@@ -156,11 +156,11 @@ Server startup failures go to stderr and exit 1; stdout belongs to MCP.
 ## Task resource
 
 The server advertises `trk://task` with MIME type `application/json`. Reading it
-returns the issue with dependencies and notes, without a claim requirement. It
+returns the issue with blocker relationships and notes, without a claim requirement. It
 is independent of `trk_tools.include`, and is not byte-for-byte identical to
 `get_task`: the tool adds `routing`.
 Unknown resource URIs return an MCP resource-not-found error.
 
 Implementation: [tool schemas](https://github.com/rodrigosetti/trk/blob/main/crates/trk-agent/src/tools.rs),
 [tool execution](https://github.com/rodrigosetti/trk/blob/main/crates/trk-agent/src/exec.rs),
-and [MCP transport and ownership](https://github.com/rodrigosetti/trk/blob/main/crates/trk-mcp/src/lib.rs).
+and [MCP transport and claims](https://github.com/rodrigosetti/trk/blob/main/crates/trk-mcp/src/lib.rs).

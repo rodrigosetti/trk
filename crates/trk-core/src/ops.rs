@@ -5,7 +5,7 @@
 //! open    → claimed            claim
 //! claimed → open               release, reap, lease expiry
 //! claimed → closed | waiting   close, wait
-//! waiting → closed | claimed | open  check passes | wakes session | reopens
+//! waiting → closed | claimed | open  condition passes | wakes session | reopens
 //! open    → closed             close
 //! closed  → open               reopen
 //! ```
@@ -20,7 +20,7 @@ use crate::store::{Ctx, ISSUE_COLS, row_to_issue};
 
 const ID_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-/// How much of a failed check's output is kept in the note.
+/// How much of a failed condition's output is kept in the note.
 pub const CHECK_OUTPUT_TAIL: usize = 4096;
 
 /// Physical-time heartbeat cadence and expiry for `trk queue --watch`.
@@ -118,13 +118,13 @@ pub struct WaitOpts {
     /// Shell condition run by `trk queue`. `None` waits on a human.
     pub check: Option<String>,
     pub interval: Option<jiff::SignedDuration>,
-    /// Successful checks close by default, or resume the original session.
+    /// Successful conditions close by default, or wake the original session.
     pub on_pass: OnPass,
     pub reason: Option<String>,
     pub force: bool,
 }
 
-/// What one run of a waiting check produced.
+/// What one run of a waiting condition produced.
 #[derive(Debug, Clone, Default)]
 pub struct CheckRun {
     /// `None` when the command was killed or could not start.
@@ -134,25 +134,25 @@ pub struct CheckRun {
     pub output: String,
 }
 
-/// The check runner's pid, host, start time and active subprocess group.
+/// The waiting queue runner's pid, host, start time and active subprocess group.
 pub type CheckLock = (i64, Option<String>, String, Option<i64>);
 
-/// What recording a check did to the issue.
+/// What recording a condition run did to the issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckResult {
     /// Exit 0: closed as done.
     Passed,
-    /// Exit 75: still waiting.
+    /// Exit 75: retry.
     Retry,
     /// Anything else: back to open with the output as a note.
     Failed,
-    /// A failed check restored its waiting session's claim.
+    /// A failed condition woke its waiting session, restoring its claim.
     Woken { claim: i64 },
-    /// A successful check restored its waiting session's claim.
+    /// A successful condition woke its waiting session, restoring its claim.
     PassWoken { claim: i64 },
-    /// A successful wake check reopened because its session was unavailable.
+    /// A successful wake condition reopened because its session was unavailable.
     PassReopened,
-    /// The issue changed while the check ran; nothing was recorded.
+    /// The issue changed while the condition ran; nothing was recorded.
     Skipped,
 }
 
@@ -375,7 +375,7 @@ impl Ctx<'_> {
                 c.actor == self.actor_str() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
-                    "waiting released your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} \"continuation instructions\"`; restored access and marked trk deliveries never restore ownership"
+                    "waiting ended your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} \"resume instructions\"`; restored access and marked trk deliveries never restore a claim"
                 ));
             }
             return Err(error);
@@ -633,8 +633,8 @@ impl Ctx<'_> {
             return Ok(c.clone());
         }
         // A fresh claim is not session recovery: actor/worktree strings do not
-        // prove terminal ownership. Check all history so a replaced session cannot
-        // reclaim either, and do this before releasing a claim or resetting wakes.
+        // prove the session's terminal identity. Check all history so a replaced session cannot
+        // reclaim either, and do this before ending a claim or resetting wakes.
         if self.actor().is_agent() {
             let launched_claim: Option<i64> = self
                 .conn
@@ -649,7 +649,7 @@ impl Ctx<'_> {
             if let Some(previous) = launched_claim {
                 let hint = if issue.state == State::Waiting {
                     format!(
-                        "ask a human to run `trk resume {id} \"continuation instructions\"` to validate and restore the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
+                        "ask a human to run `trk resume {id} \"resume instructions\"` to validate and resume the original waiting session, or reopen it and start a tracked replacement with `trk run {id}`"
                     )
                 } else {
                     format!(
@@ -786,7 +786,7 @@ impl Ctx<'_> {
         self.to_open(&mut issue, &c, json!({"forced": forced}))
     }
 
-    /// Release a claim on behalf of `trk reap`.
+    /// Reap an ended session's claim on behalf of `trk reap`.
     pub fn reap(&self, id: &str, why: &str) -> Result<()> {
         let claim = self
             .active_claim(id)?
@@ -865,9 +865,9 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// End a session without closing: the issue waits for `check` to pass,
-    /// or for a human when there is no check. On an issue that is already
-    /// waiting this replaces the check, interval and reason.
+    /// End a claim without closing: the issue waits for a condition to pass,
+    /// or for a human when there is no condition. On an issue that is already
+    /// waiting this replaces the condition, interval and reason.
     pub fn wait(&self, id: &str, opts: WaitOpts) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
@@ -1036,7 +1036,7 @@ impl Ctx<'_> {
     }
 
     /// Human authorization to continue the original waiting session. The caller
-    /// must hold the check queue lock and establish liveness before calling.
+    /// must hold the waiting queue lock and establish liveness before calling.
     pub fn resume(
         &self,
         id: &str,
@@ -1046,7 +1046,7 @@ impl Ctx<'_> {
     ) -> Result<Claim> {
         self.resume_human_gate(id)?;
         if message.trim().is_empty() {
-            return Err(bad_args("resume needs a nonempty continuation message"));
+            return Err(bad_args("resume needs a nonempty human message"));
         }
         let mut issue = self.issue(id)?;
         if issue.state != State::Waiting
@@ -1083,7 +1083,7 @@ impl Ctx<'_> {
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
 
-    /// Restore this agent's no-check waiting session after it reports a human
+    /// Resume this agent's waiting session without a condition after it reports a human
     /// reply in chat. All guards and restoration run in the write transaction;
     /// the call itself proves liveness, so no terminal probe or delivery occurs.
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
@@ -1100,7 +1100,7 @@ impl Ctx<'_> {
                 "inspect `trk show {id}` and coordinate with the current claimant; this is not a waiting session to resume"
             ),
             State::Waiting => format!(
-                "ask the human to explicitly authorize continuation with `trk resume {id} -m \"continuation instructions\"`"
+                "ask the human to explicitly authorize resume with `trk resume {id} -m \"resume instructions\"`"
             ),
         };
         let refused = |message: &str| {
@@ -1165,7 +1165,7 @@ impl Ctx<'_> {
         if self.actor().is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
-                .with_hint("ask the human to run `trk resume <ID> -m \"continuation instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool"));
+                .with_hint("ask the human to run `trk resume <ID> -m \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool"));
         }
         Ok(())
     }
@@ -1192,7 +1192,7 @@ impl Ctx<'_> {
             "note",
             json!({
                 "body": format!("Human-authorized resume delivery failed for claim {claim}: {error}. {}",
-                    if reopened { "The restored claim was released; the issue is open again." }
+                    if reopened { "The restored claim has ended; the issue is open again." }
                     else { "The restored claim already changed; no replacement state was modified." }),
                 "resume": {"result": "delivery_failed", "claim": claim, "error": error, "reopened": reopened}
             }),
@@ -1201,7 +1201,7 @@ impl Ctx<'_> {
     }
 
     /// A lifecycle revision avoids ABA races, including a new wait on the same
-    /// command within one clock tick. Notes do not invalidate a running check.
+    /// command within one clock tick. Notes do not invalidate a running condition.
     pub fn issue_revision(&self, id: &str) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT coalesce(max(seq), 0) FROM event WHERE issue_id = ?1
@@ -1211,7 +1211,7 @@ impl Ctx<'_> {
         )?)
     }
 
-    /// Shared restoration for automatic check wakes and manual continuation.
+    /// Shared claim restoration for automatic condition wakes and human resume.
     fn restore_waiting_claim(
         &self,
         id: &str,
@@ -1350,7 +1350,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// Register a watcher independently of the serialized check queue.
+    /// Register a watcher independently of the serialized waiting queue.
     /// Preserve its start time across exec, but not across proven PID reuse.
     pub fn check_watch_register(&self, pid: i64, host: Option<&str>) -> Result<()> {
         let host = host.unwrap_or("");
@@ -1453,7 +1453,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Publish the current check for both one-shot runners and their watcher.
+    /// Publish the current condition for both one-shot runners and their watcher.
     pub fn check_lock_current(
         &self,
         pid: i64,
@@ -1505,7 +1505,7 @@ impl Ctx<'_> {
     }
 
     /// The runner pid, host, start time and active subprocess group, if any.
-    /// Ownership must remain until both the runner and its subprocess group are gone.
+    /// The lock must remain held until both the runner and its subprocess group are gone.
     pub fn check_lock(&self) -> Result<Option<CheckLock>> {
         Ok(self
             .conn
@@ -1517,7 +1517,7 @@ impl Ctx<'_> {
             .optional()?)
     }
 
-    /// Take the check lock, replacing its holder and clearing its subprocess group.
+    /// Take the waiting queue lock, replacing its holder and clearing its subprocess group.
     /// The caller must first establish that the old holder and group are gone.
     pub fn check_lock_take(&self, pid: i64, host: Option<&str>) -> Result<()> {
         self.conn.execute(
@@ -1537,7 +1537,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Release only the matching holder, after its subprocess group is gone.
+    /// Unlock only for the matching holder, after its subprocess group is gone.
     pub fn check_lock_release(&self, pid: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM check_lock WHERE id = 1 AND pid = ?1", [pid])?;
@@ -1576,7 +1576,7 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    /// Reserve a still-closed lifecycle while the queue owner removes resources.
+    /// Reserve a still-closed lifecycle while the queue runner removes resources.
     /// Callers must check age and completion eligibility before reserving.
     pub fn gc_reserve(&self, id: &str, revision: i64, pid: i64) -> Result<bool> {
         let eligible: bool = self.conn.query_row(
@@ -1632,9 +1632,9 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    /// Record one run of an issue's check. The command and lifecycle revision
+    /// Record one run of an issue's condition. The command and lifecycle revision
     /// must still match the snapshot taken before execution, even if a new
-    /// waiting cycle reused the same command. A check may restore only the
+    /// waiting turn reused the same command. A condition may restore only the
     /// latest waiting claim after the caller establishes session liveness.
     pub fn check_record(
         &self,
@@ -1893,7 +1893,7 @@ impl Ctx<'_> {
     }
 
     // ------------------------------------------------------------------
-    // Dependencies: `blocker` blocks `blocked`
+    // Blockers: `blocker` blocks `blocked`
     // ------------------------------------------------------------------
 
     fn dep_insert(&self, blocker: &str, blocked: &str) -> Result<bool> {

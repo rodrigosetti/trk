@@ -13,20 +13,20 @@ open → claimed → closed
                           → open     no live session, wake delivery failed, or a human reopened it
 ```
 
-A session ends by closing the issue or leaving it **waiting**: the work is done once something
+A turn ends by closing the issue or leaving it **waiting**: the work is done once something
 outside the session happens (a merge, a review, a decision). A waiting issue may carry a shell
-command; `trk queue run` runs those commands until each one passes, fails, or says "not yet".
+command; `trk queue run` runs those commands until each one passes, fails, or requests a retry.
 
 ## Quick start
 
 ```sh
 cd ~/src/orch && trk install               # .trk/ with the database and config; ids are orch-…
 
-trk create "Add claim leases" -d "Crashed agents must release their claims." -p P1
+trk create "Add claim leases" -d "Claims of crashed agents must expire." -p P1
 trk create "Enable leases in prod" --blocked-by orch-4kq
 trk ready                                   # open, with every blocker closed
 trk claim orch-4kq                          # open → claimed; records the worktree
-trk note orch-4kq "Sweep runs at the start of every write"
+trk note orch-4kq "Lease expiry is processed at the start of every write"
 trk close orch-4kq -m "Merged in 9f2c1e0"   # or leave it waiting, below
 trk log orch-4kq
 ```

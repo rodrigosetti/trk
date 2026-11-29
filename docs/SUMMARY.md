@@ -1,5 +1,6 @@
 # Summary
 
+- [Glossary](glossary.md)
 - [Issues and CLI basics](issues.md)
 - [Queries and saved views](queries.md)
 - [Installation and upgrades](install-upgrade.md)

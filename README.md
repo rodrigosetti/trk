@@ -49,8 +49,8 @@ starts its agent in a dedicated worktree. Leave `trk queue run --watch` running 
 terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
 
-The `local` preset merges into the base branch with no review or approval gate;
-`[run] verify` is its sole verification gate, and empty skips verification.
+The `local` preset merges into the base branch without review or approval;
+`[run] verify` is its sole verification command, and empty skips verification.
 Use `trk install --preset github` for PR landing; it requires installed,
 authenticated `gh` (installation warns if missing). Both presets provide `change`
 (default) and `bug` through the implementer in worktrees, `research` through
@@ -86,6 +86,7 @@ Read the [published manual](https://rodrigosetti.github.io/trk/) for the complet
 or browse the chapter sources below.
 
 - [Issues and CLI basics](docs/issues.md)
+- [Glossary](docs/glossary.md)
 - [Queries and saved views](docs/queries.md)
 - [Installation and upgrades](docs/install-upgrade.md)
 - [Waiting, queue, and session resume](docs/waiting-and-queue.md)
