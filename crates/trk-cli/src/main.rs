@@ -99,7 +99,7 @@ enum Cmd {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Open issues whose blockers are all closed: `trk list 'ready …'`
+    /// Open issues whose blocker mode is satisfied by completed work: `trk list 'ready …'`
     Ready {
         /// Additional query expression to filter ready issues
         query: Vec<String>,
@@ -142,12 +142,15 @@ enum Cmd {
         /// Existing active epic; omit when none fits
         #[arg(long)]
         epic: Option<String>,
-        /// An issue that must close before this one is ready (repeatable)
+        /// An incoming blocker; only closing as done can satisfy it (repeatable)
         #[arg(long = "blocked-by", value_name = "ID")]
         blocked_by: Vec<String>,
-        /// An issue that cannot be ready until this one closes (repeatable)
+        /// An issue for which this one is a blocker; only done counts (repeatable)
         #[arg(long, value_name = "ID")]
         blocks: Vec<String>,
+        /// Require every blocker (all) or one blocker (any) to finish as done
+        #[arg(long, value_parser = ["all", "any"], default_value = "all")]
+        blocker_mode: String,
         /// Use this id instead of allocating one (imports)
         #[arg(long, hide = true)]
         id: Option<String>,
@@ -180,6 +183,9 @@ enum Cmd {
         /// Remove the issue's epic
         #[arg(long)]
         clear_epic: bool,
+        /// Require every blocker (all) or one blocker (any) to finish as done
+        #[arg(long, value_parser = ["all", "any"])]
+        blocker_mode: Option<String>,
         /// Preview changes without saving them
         #[arg(long)]
         dry_run: bool,
@@ -538,7 +544,7 @@ enum EpicCmd {
 
 #[derive(Subcommand)]
 enum DepCmd {
-    /// Add a blocker: the blocked issue waits for the blocker to close
+    /// Add a blocker; only closing as done counts toward the blocked issue's blocker mode
     Add(DepArgs),
     /// Remove a blocker relationship between two issues
     Remove(DepArgs),

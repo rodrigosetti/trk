@@ -111,6 +111,7 @@ fn create_defaults_and_validation() {
     let i = s.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(i.state, State::Open);
     assert_eq!(i.priority, "P2");
+    assert_eq!(i.blocker_mode, trk_core::model::BlockerMode::All);
     assert_eq!(
         i.issue_type,
         trk_core::config::IssuesSection::default().default_type
@@ -168,7 +169,7 @@ fn configured_default_type_and_explicit_override() {
 }
 
 #[test]
-fn ready_means_open_with_every_blocker_closed() {
+fn ready_means_open_with_every_blocker_completed() {
     let (_d, mut s) = setup();
     let a = create(&mut s, "A");
     let b = s

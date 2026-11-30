@@ -659,8 +659,14 @@ export default class Trk extends View {
     cx.notify();
   }
 
+  blockersSatisfied(issue) {
+    const done = (b) => b.state === "closed" && b.close_reason === "done";
+    return issue.blocked_by.length === 0 || (issue.blocker_mode === "any"
+      ? issue.blocked_by.some(done) : issue.blocked_by.every(done));
+  }
+
   runnable(issue) {
-    return issue.state === "open" && issue.blocked_by.every((b) => b.state === "closed");
+    return issue.state === "open" && this.blockersSatisfied(issue);
   }
 
   key(e, cx) {
@@ -775,7 +781,7 @@ export default class Trk extends View {
       return div().flex_none().text_size(10.5).text_color(w?.phase === "stalled" ? t.blocked : w?.phase === "running" ? t.working : t.dim).child(text);
     }
     if (issue.group === "blocked") {
-      const text = `by ${issue.blocked_by.filter((b) => b.state !== "closed").map((b) =>
+      const text = `by ${issue.blocked_by.filter((b) => b.state !== "closed" || b.close_reason !== "done").map((b) =>
         `${b.id}${(b.epic ?? null) !== (issue.epic ?? null) ? ` (${b.epic ?? "No epic"})` : ""}`).join(", ")}`;
       return div().flex_none().max_w(240).truncate().text_size(10.5).text_color(t.dim).tooltip(text).child(text);
     }
@@ -847,9 +853,9 @@ export default class Trk extends View {
     const edges = (label, list) => h_flex().gap(8).items_start()
       .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child(label))
       .child(v_flex().flex_1().min_w(0).gap(2).children(list.map((b) => h_flex().id(`edge-${label}-${b.id}`).gap(6).text_size(12).cursor_pointer()
-        .hover((st) => st.text_color(t.foreground)).text_color(b.state === "closed" ? t.dim : t.muted)
+        .hover((st) => st.text_color(t.foreground)).text_color(b.state === "closed" && b.close_reason === "done" ? t.dim : t.muted)
         .on_click((_e, cx) => { cx.stop_propagation(); if (this.data.issues.some((i) => i.id === b.id)) this.select(b.id, cx); })
-        .child(div().flex_none().child(b.id)).child(div().flex_1().min_w(0).truncate().child(b.title)).child(div().flex_none().text_color(t.dim).child(b.state)))));
+        .child(div().flex_none().child(b.id)).child(div().flex_1().min_w(0).truncate().child(b.title)).child(div().flex_none().text_color(t.dim).child(b.close_reason ?? b.state)))));
     const session = issue.session;
     const notes = (d?.notes ?? []).slice(-6);
     const events = (d?.events ?? []).slice(-8).reverse();
@@ -882,7 +888,8 @@ export default class Trk extends View {
       .when(Boolean(issue.links?.length), (el) => el.child(h_flex().gap(8).items_start()
         .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("links"))
         .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).children(issue.links.map((_l, n) => this.link(t, issue, n, "detail"))))))
-      .when(issue.blocked_by.length > 0, (el) => el.child(edges("blocked by", issue.blocked_by)))
+      .child(line("blockers", issue.blocker_mode === "any" ? "any — one must finish as done" : "all — every blocker must finish as done"))
+      .when(issue.blocked_by.length > 0, (el) => el.child(edges("blockers", issue.blocked_by)))
       .when(issue.blocks.length > 0, (el) => el.child(edges("blocks", issue.blocks)))
       .child(this.prompt?.id === issue.id ? this.promptBox(t) : this.actions(t, issue))
       .when(Boolean(d?.failed), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(d.failed)))

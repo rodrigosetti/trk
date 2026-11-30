@@ -16,7 +16,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
      i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -317,7 +317,7 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 13] {
+fn migrations() -> [M<'static>; 14] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -336,6 +336,7 @@ fn migrations() -> [M<'static>; 13] {
         M::up(include_str!("check_schedule.sql")),
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
         M::up(include_str!("queue_supervisor.sql")),
+        M::up(include_str!("blocker_mode.sql")),
     ]
 }
 
@@ -562,10 +563,10 @@ impl<'a> Ctx<'a> {
     /// The issues this one blocks (`outgoing`) or is blocked by.
     pub fn edges(&self, issue_id: &str, outgoing: bool) -> Result<Vec<Edge>> {
         let sql = if outgoing {
-            "SELECT o.id, o.title, o.state, o.priority, o.epic
+            "SELECT o.id, o.title, o.state, o.priority, o.epic, o.close_reason
              FROM dep d JOIN issue o ON o.id = d.dst WHERE d.src = ?1 ORDER BY o.id"
         } else {
-            "SELECT o.id, o.title, o.state, o.priority, o.epic
+            "SELECT o.id, o.title, o.state, o.priority, o.epic, o.close_reason
              FROM dep d JOIN issue o ON o.id = d.src WHERE d.dst = ?1 ORDER BY o.id"
         };
         let mut st = self.conn.prepare(sql)?;
@@ -577,6 +578,7 @@ impl<'a> Ctx<'a> {
                     state: state_col(r, 2)?,
                     priority: r.get(3)?,
                     epic: r.get(4)?,
+                    close_reason: r.get(5)?,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -706,6 +708,16 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
                 }
             }
         },
+        blocker_mode: {
+            let mode: String = r.get(21)?;
+            BlockerMode::parse(&mode).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    21,
+                    rusqlite::types::Type::Text,
+                    format!("unknown blocker mode '{mode}'").into(),
+                )
+            })?
+        },
     })
 }
 
@@ -750,6 +762,85 @@ mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue};
     use crate::view::With;
+
+    #[test]
+    fn blocker_mode_migration_preserves_data_and_requires_completed_blockers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..13])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute_batch(
+            "INSERT INTO issue(id, title, created_by, created_at, updated_at)
+             VALUES ('trk-blocker', 'Blocker', 'human:alice@example.com',
+                     '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z');
+             INSERT INTO dep(src, dst, created_by, created_at)
+             VALUES ('trk-blocker', 'trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');
+             UPDATE issue SET state = 'closed', close_reason = 'abandoned',
+                 closed_at = '2026-11-20T10:00:00Z' WHERE id = 'trk-blocker';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
+        assert_eq!(issue.title, "Existing issue");
+        assert_eq!(issue.blocker_mode, BlockerMode::All);
+        assert_eq!(
+            store.read(None, |c| c.events("trk-old")).unwrap()[1].payload["body"],
+            "preserved searchable reply"
+        );
+        assert_eq!(
+            store.read(None, |c| c.blocked_by("trk-old")).unwrap(),
+            ["trk-blocker"]
+        );
+        for mode in ["all", "any"] {
+            store
+                .conn
+                .execute(
+                    "UPDATE issue SET blocker_mode = ?1 WHERE id = 'trk-old'",
+                    [mode],
+                )
+                .unwrap();
+            assert!(
+                !store
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM ready WHERE id = 'trk-old')",
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap()
+            );
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE issue SET close_reason = 'done' WHERE id = 'trk-blocker'",
+                [],
+            )
+            .unwrap();
+        assert!(
+            store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ready WHERE id = 'trk-old')",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .conn
+                .execute("UPDATE issue SET blocker_mode = 'invalid'", [])
+                .is_err()
+        );
+    }
+
     #[test]
     fn supervisor_migration_preserves_enabled_queue_and_initializes_empty_diagnostics() {
         let dir = tempfile::tempdir().unwrap();
@@ -848,7 +939,12 @@ mod tests {
         );
         for database in [&store, &backup] {
             assert_eq!(
-                database.read(None, |c| c.issue("trk-old")).unwrap().title,
+                database
+                    .conn
+                    .query_row("SELECT title FROM issue WHERE id = 'trk-old'", [], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .unwrap(),
                 "Existing issue"
             );
             let events = database.read(None, |c| c.all_events()).unwrap();
@@ -1687,6 +1783,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(issue.epic.as_deref(), Some("renamed"));
+        assert_eq!(issue.blocker_mode, BlockerMode::All);
+        conn.execute("UPDATE issue SET blocker_mode = 'any'", [])
+            .unwrap();
+        assert!(
+            conn.execute("UPDATE issue SET blocker_mode = 'invalid'", [])
+                .is_err()
+        );
         for name in ["", "Invalid", "9invalid", "invalid_name", "two words"] {
             assert!(
                 conn.execute(

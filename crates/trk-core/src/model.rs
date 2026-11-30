@@ -120,6 +120,40 @@ impl std::fmt::Display for State {
     }
 }
 
+/// How incoming blockers must be completed before an issue is unblocked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockerMode {
+    #[default]
+    All,
+    Any,
+}
+
+impl BlockerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "all" => Some(Self::All),
+            "any" => Some(Self::Any),
+            _ => None,
+        }
+    }
+
+    pub fn is_satisfied(self, blockers: &[Edge]) -> bool {
+        blockers.is_empty()
+            || match self {
+                Self::All => blockers.iter().all(Edge::is_done),
+                Self::Any => blockers.iter().any(Edge::is_done),
+            }
+    }
+}
+
 pub const PRIORITIES: [&str; 4] = ["P0", "P1", "P2", "P3"];
 pub const DEFAULT_PRIORITY: &str = "P2";
 pub const CLOSE_REASONS: [&str; 2] = ["done", "abandoned"];
@@ -155,6 +189,8 @@ pub struct Issue {
     pub priority: String,
     #[serde(rename = "type")]
     pub issue_type: String,
+    #[serde(default)]
+    pub blocker_mode: BlockerMode,
     pub close_reason: Option<String>,
     pub waiting_reason: Option<String>,
     pub waiting_check: Option<String>,
@@ -272,6 +308,14 @@ pub struct Edge {
     pub state: State,
     pub priority: String,
     pub epic: Option<String>,
+    #[serde(default)]
+    pub close_reason: Option<String>,
+}
+
+impl Edge {
+    pub fn is_done(&self) -> bool {
+        self.state == State::Closed && self.close_reason.as_deref() == Some("done")
+    }
 }
 
 /// A pointer from an issue to something outside trk: a pull request, a

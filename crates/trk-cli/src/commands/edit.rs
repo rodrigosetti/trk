@@ -7,6 +7,7 @@ use crate::render::Out;
 use super::{SHOWN, read_value};
 use crate::editor;
 use trk_core::error::bad_args;
+use trk_core::model::BlockerMode;
 use trk_core::ops::Edit;
 
 pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
@@ -19,6 +20,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             issue_type,
             epic,
             clear_epic,
+            blocker_mode,
             dry_run,
         } => edit(
             env,
@@ -33,6 +35,9 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 } else {
                     epic.map(Some)
                 },
+                blocker_mode: blocker_mode
+                    .as_deref()
+                    .map(|mode| BlockerMode::parse(mode).expect("clap validates blocker mode")),
             },
             dry_run,
         ),
@@ -47,7 +52,8 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         && e.description.is_none()
         && e.priority.is_none()
         && e.issue_type.is_none()
-        && e.epic.is_none();
+        && e.epic.is_none()
+        && e.blocker_mode.is_none();
     if !nothing {
         return store
             .write(&actor, dry_run, |c| {
@@ -59,7 +65,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     }
     if !editor::is_tty() {
         return Err(bad_args("nothing to change").with_hint(
-            "pass -t TITLE, -d DESCRIPTION, -p PRIORITY, --type NAME, --epic NAME or --clear-epic",
+            "pass -t TITLE, -d DESCRIPTION, -p PRIORITY, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
         ));
     }
     let cur = store.read(None, |c| {
@@ -86,6 +92,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
                         let epic = (!d.epic.trim().is_empty()).then(|| d.epic.trim().to_string());
                         (epic != cur.epic).then_some(epic)
                     },
+                    blocker_mode: None,
                 },
             )?;
             c.show(&cur.id, SHOWN)

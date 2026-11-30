@@ -39,6 +39,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 - Persisted per-project queue enablement, defaulting off, with human-only changes and attributed timeline events. `whoami`, `queue list` and `dashboard` expose additive schema-6 `queue` intent, live runner and running/working/stopped/down/unmanaged status; manual one-shot runs remain independent, while watchers that observe enablement exit when disabled.
+- Per-issue incoming blocker modes: `all` (default) requires every blocker to finish as done, while `any` requires one; no blockers satisfies either mode. CLI create/edit accept `--blocker-mode all|any`, and issue details explain the policy and distinguish abandoned blocker edges.
 
 ### Changed
 
@@ -56,6 +57,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - **Breaking (JSON schema 6):** waiting `check` becomes `condition`; `next_check_at`, `last_check_at`, and `last_check_exit` become `next_run_at`, `last_run_at`, and `last_exit`. Whoami exposes `queue_running`; dashboard exposes `queue_runner` and `condition_runs`. Execution result names are unchanged. Sort/query uses `next-run` and `condition`.
 - Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|schedule|start|stop|status|log|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with a `view: "queue"` prop.
 - Waiting execution settings move to `[queue] interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`; verification moves to `[run] verify`.
+- Only blockers closed as `done` satisfy readiness; abandoned blockers no longer count. Existing issues migrate to `all`, so open issues previously unblocked by abandonment may no longer be ready. Mode changes and reopening blockers recompute readiness without changing sibling blockers.
 
 - Split CLI command implementations and integration tests into topic modules; run decisions and condition-result handoffs now use typed serde views without changing CLI output or JSON.
 - Herdr now displays trk-owned queue status and failure/backoff details, with **Start**, second-click **Stop**, and **Log** controls on **Waiting Queue**, including remote projects. Panels no longer supervise watchers or enable merges on load; legacy opt-in shows a one-time hint and old project-labelled local hc watchers are stopped on load.

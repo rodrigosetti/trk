@@ -17,7 +17,7 @@ They do not introduce different state machines or custom issue fields.
 - Preserve the history of decisions and handoffs as append-only events.
 - Treat completion as delivered work: landed repository changes, an answered research
   question, or a verified service operation with a record. Awaiting merge, review
-  or a decision is waiting, not done. Waiting still blocks blocked work.
+  or a decision is waiting, not done. Waiting does not count as completed blocker work.
 - Return failed conditions as actionable work, with evidence, rather than silently retrying
   errors forever.
 - Share domain rules across CLI, MCP and the queue runner through `trk-core`.
@@ -81,11 +81,16 @@ Links are issue-owned HTTP(S) pointers with optional single-line labels of at mo
 survive claims, waiting and reopening. `trk` stores and displays them but does not
 fetch their targets or interpret pull requests.
 
-**B is blocked by A** is the only blocker relationship: B is ready only when A is closed. The graph
-must be acyclic, including no self-edges. Readiness means **open and every blocker
-closed**; both `done` and `abandoned` satisfy that condition. Priority ranks eligible
-work and cannot bypass blockers. The default ready/list order is priority, creation
-time, then ID; explicit or saved-view sorting may override it.
+**B is blocked by A** is the only blocker relationship. The graph must be acyclic,
+including no self-edges. Each issue governs its incoming blockers with `blocker_mode`:
+`all` (the default) requires every blocker to finish as done; `any` requires one.
+Only state `closed` with close reason `done` counts; abandoned blockers never do.
+No blockers satisfies either mode. Readiness means **open and the blocker mode
+satisfied**. One done and one abandoned blocker satisfy `any`, but not `all`;
+all abandoned leaves either mode blocked. Reopening a done blocker recomputes
+readiness. Sibling blockers are never automatically closed or abandoned.
+Priority ranks eligible work and cannot bypass blockers. The default ready/list
+order is priority, creation time, then ID; explicit or saved-view sorting may override it.
 
 Reviews, decisions and milestones are ordinary issues with descriptions and
 blocker edges. A follow-up records its originating issue in the create event;
@@ -142,7 +147,7 @@ the pending work and explicitly closes; a subsequent passing condition closes no
 and a second pass-wake request may be refused. Unavailable restoration or delivery
 reopens with a note that the condition passed and its wait reason is still pending.
 Expiry of the restored claim's lease also opens with a pending-work note. Until
-closure, issues blocked by it remain blocked. Direct close retains best-effort notification.
+closure as done, this blocker does not count toward dependent readiness. Direct close retains best-effort notification.
 
 Automatic restoration requires a confirmed-live terminal on the known local claim
 host and the original pinned launcher's send operation. Failed-condition restoration

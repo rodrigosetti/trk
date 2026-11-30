@@ -10,6 +10,7 @@ expression: snap
   "state": "waiting",
   "priority": "P1",
   "type": "change",
+  "blocker_mode": "all",
   "epic": null,
   "close_reason": null,
   "waiting": {
@@ -37,7 +38,8 @@ expression: snap
         "title": "Use leases",
         "state": "open",
         "priority": "P2",
-        "epic": null
+        "epic": null,
+        "close_reason": null
       }
     ]
   },
@@ -72,6 +74,7 @@ expression: snap
         "description": "Claims need leases.",
         "priority": "P1",
         "type": "change",
+        "blocker_mode": "all",
         "followup_of": null
       }
     },

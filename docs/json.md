@@ -147,11 +147,12 @@ The normal issue representation contains:
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
+| `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
 | `waiting` | Null unless waiting. Otherwise an object with `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd`, `due`, and the schedule fields below; individual nullable values can be null. A human wait has no condition; `"wake"` requires a condition. |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's ended claim is not an active claim. |
-| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, priority, epic}`; `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
-| `derived` | Computed read-time state: `ready`, `blocked_by` (unclosed blocker IDs), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`, including closed blockers in the total. |
+| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, close_reason, priority, epic}`; `close_reason` is `done`, `abandoned` or null, and `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
+| `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; `closed` counts only those closed as done, not abandoned. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
 
 Additional fields depend on context:
@@ -170,9 +171,16 @@ Timestamps are RFC 3339 UTC with second precision, such as
 Derived fields are not stored. See [sessions](sessions.md) for claim metadata and
 [waiting and queue](waiting-and-queue.md) for waiting state.
 
-`dashboard --json` includes `epic` (name or null) on each issue and on every
-`blocked_by` / `blocks` edge, where it refers to the other issue. The snapshot
-remains ordered by group, priority, then age; core does not bucket by epic.
+Only `state: "closed"` together with `close_reason: "done"` satisfies a blocker;
+abandoned blockers never count. `derived.ready` also requires the issue to be
+open. With one done and one abandoned blocker, `any` is satisfied and `all` is
+not. Reopening a done blocker recomputes readiness without mutating its siblings.
+The `blocker_mode` and dependency-edge `close_reason` fields are additive within
+JSON schema **6**.
+
+`dashboard --json` includes `blocker_mode` and `epic` (name or null) on each issue,
+and `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring to the other issue.
+The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
 
 ### Waiting schedule and queue runner
 

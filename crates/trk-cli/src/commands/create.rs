@@ -8,7 +8,7 @@ use super::{SHOWN, read_value};
 use crate::{editor, run};
 use serde_json::Value;
 use trk_core::error::Error;
-use trk_core::model::DEFAULT_PRIORITY;
+use trk_core::model::{BlockerMode, DEFAULT_PRIORITY};
 use trk_core::ops::NewIssue;
 
 pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
@@ -22,6 +22,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             epic,
             blocked_by,
             blocks,
+            blocker_mode,
             id,
             run,
             dry_run,
@@ -40,6 +41,8 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 epic,
                 blocked_by,
                 blocks,
+                blocker_mode: BlockerMode::parse(&blocker_mode)
+                    .expect("clap validates blocker mode"),
                 ..Default::default()
             },
             dry_run,

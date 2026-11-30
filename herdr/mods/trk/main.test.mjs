@@ -669,7 +669,18 @@ test("Run confirmation cancels with selection or details and respects refreshed 
   view.data.issues[1].blocked_by = [{ id: "blocker", state: "open", title: "blocker" }];
   assert.equal(findElement(view.render(), "run-b"), undefined);
   view.data.issues[1].blocked_by[0].state = "closed";
+  view.data.issues[1].blocked_by[0].close_reason = "abandoned";
+  assert.equal(findElement(view.render(), "run-b"), undefined);
+  view.data.issues[1].blocked_by[0].close_reason = "done";
   assert.ok(findElement(view.render(), "run-b"));
+  const issue = view.data.issues[1];
+  issue.blocked_by.push({ id: "alternative", state: "closed", close_reason: "abandoned", title: "alternative" });
+  assert.equal(findElement(view.render(), "run-b"), undefined);
+  issue.blocker_mode = "any";
+  assert.ok(findElement(view.render(), "run-b"));
+  issue.blocked_by[0].state = "open";
+  issue.blocked_by[0].close_reason = null;
+  assert.equal(findElement(view.render(), "run-b"), undefined);
 });
 
 function sortIssues() {
@@ -944,7 +955,7 @@ test("flat mode shows epic tags and blocked hints identify only cross-epic block
       { id: "same", state: "open", epic: "Alpha" },
       { id: "other", state: "claimed", epic: "Beta" },
       { id: "none", state: "open", epic: null },
-      { id: "closed", state: "closed", epic: "Gamma" },
+      { id: "closed", state: "closed", close_reason: "done", epic: "Gamma" },
     ],
   };
   view.data = { issues: [blocked, issues[4]] };

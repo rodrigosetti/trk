@@ -855,6 +855,83 @@ mod tests {
         ui
     }
 
+    #[test]
+    fn blocker_modes_render_completion_and_abandonment_without_false_run_actions() {
+        let (_dir, mut store) = sample();
+        let snapshot = ui_of(&store);
+        let dependent = snapshot
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Build the roof")
+            .unwrap()
+            .id
+            .clone();
+        let foundation = snapshot
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Lay the foundation")
+            .unwrap()
+            .id
+            .clone();
+        let alternative = store
+            .write(HUMAN, false, |c| {
+                let id = c.create(NewIssue {
+                    title: "Alternative foundation".into(),
+                    ..Default::default()
+                })?;
+                c.dep_add(&id, &dependent)?;
+                c.close(&foundation, "done", None, false)?;
+                c.close(&id, "abandoned", None, false)?;
+                Ok(id)
+            })
+            .unwrap();
+        for mode in [
+            trk_core::model::BlockerMode::All,
+            trk_core::model::BlockerMode::Any,
+        ] {
+            store
+                .write(HUMAN, false, |c| {
+                    c.edit(
+                        &dependent,
+                        trk_core::ops::Edit {
+                            blocker_mode: Some(mode),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            let mut ui = ui_of(&store);
+            ui.filter = "roof".into();
+            ui.refilter(Some(&dependent));
+            let ready = mode == trk_core::model::BlockerMode::Any;
+            assert_eq!(ui::runnable(ui.issue().unwrap()), ready);
+            let text = screen(&mut ui, 120, 35);
+            assert_eq!(text.contains("blocked by"), !ready, "{text}");
+            if !ready {
+                assert!(text.contains(&alternative), "{text}");
+                assert!(text.contains("abandoned"), "{text}");
+            }
+            ui.zoom = true;
+            let detail = store
+                .read(None, |c| c.dashboard_detail(&dependent))
+                .unwrap();
+            ui.detail = Some((dependent.clone(), detail));
+            let text = screen(&mut ui, 120, 35);
+            assert!(
+                text.contains(if ready {
+                    "one blocker must finish as done"
+                } else {
+                    "every blocker must finish as done"
+                }),
+                "{text}"
+            );
+            assert!(text.contains("✓") && text.contains("done"), "{text}");
+            assert!(text.contains("×") && text.contains("abandoned"), "{text}");
+        }
+    }
+
     /// Snapshot-shaped fixtures: core supplies state, priority, age, then ID order.
     fn epic_ui() -> Ui {
         let (_dir, store) = sample();

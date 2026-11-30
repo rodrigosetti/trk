@@ -26,9 +26,9 @@ pub enum Group {
     Running,
     /// Waiting on a condition.
     Waiting,
-    /// Open with every blocker closed.
+    /// Open with its blocker mode satisfied by completed blockers.
     Ready,
-    /// Open with an open blocker.
+    /// Open with unsatisfied dependencies.
     Blocked,
 }
 
@@ -127,6 +127,7 @@ pub struct DashIssue {
     #[serde(rename = "type")]
     pub issue_type: String,
     pub state: State,
+    pub blocker_mode: BlockerMode,
     pub group: Group,
     /// Why the issue needs a person; empty outside `Group::Attention`.
     pub attention: Vec<String>,
@@ -814,7 +815,7 @@ impl Ctx<'_> {
                 .into_iter()
                 .filter(|e| e.state != State::Closed)
                 .collect();
-            let open_blockers = blocked_by.iter().any(|b| b.state != State::Closed);
+            let blocked = !i.blocker_mode.is_satisfied(&blocked_by);
             let session = sessions.remove(&i.id);
             let waiting = schedule.waiting.remove(&i.id);
             let wake = wakes.remove(&i.id);
@@ -868,7 +869,7 @@ impl Ctx<'_> {
                 match i.state {
                     State::Claimed => Group::Running,
                     State::Waiting => Group::Waiting,
-                    _ if open_blockers => Group::Blocked,
+                    _ if blocked => Group::Blocked,
                     _ => Group::Ready,
                 }
             };
@@ -880,6 +881,7 @@ impl Ctx<'_> {
                 epic: i.epic,
                 issue_type: i.issue_type,
                 state: i.state,
+                blocker_mode: i.blocker_mode,
                 group,
                 attention,
                 blocked_by,

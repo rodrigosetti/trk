@@ -352,7 +352,7 @@ fn bold() -> Style {
 
 /// A person can start a session on it.
 pub fn runnable(i: &DashIssue) -> bool {
-    i.state == State::Open && i.blocked_by.iter().all(|b| b.state == State::Closed)
+    i.state == State::Open && i.blocker_mode.is_satisfied(&i.blocked_by)
 }
 
 /// The issue's first link as a row chip: `↗ PR #12`, with `+N` for the rest.
@@ -435,7 +435,7 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
             let open: Vec<&str> = i
                 .blocked_by
                 .iter()
-                .filter(|b| b.state != State::Closed)
+                .filter(|b| !b.is_done())
                 .map(|b| b.id.as_str())
                 .collect();
             format!("← {}", open.join(", "))
@@ -658,21 +658,23 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
             }
         }
     }
+    let satisfied = i.blocker_mode.is_satisfied(&i.blocked_by);
     let open: Vec<String> = i
         .blocked_by
         .iter()
-        .filter(|b| b.state != State::Closed)
+        .filter(|b| !satisfied && !b.is_done())
         .map(|b| {
+            let status = b.close_reason.as_deref().unwrap_or(b.state.as_str());
             if b.epic != i.epic {
                 format!(
                     "{} [{}] {} ({})",
                     b.id,
                     b.epic.as_deref().unwrap_or("No epic"),
                     b.title,
-                    b.state
+                    status
                 )
             } else {
-                format!("{} {} ({})", b.id, b.title, b.state)
+                format!("{} {} ({status})", b.id, b.title)
             }
         })
         .collect();
@@ -886,7 +888,8 @@ fn section(title: &str) -> Line<'static> {
 
 fn edge(e: &Edge) -> Line<'static> {
     let (glyph, style) = match e.state {
-        State::Closed => ("✓", dim()),
+        State::Closed if e.is_done() => ("✓", dim()),
+        State::Closed => ("×", Style::new().fg(Color::Yellow)),
         State::Claimed => ("▶", Style::new().fg(Color::Green)),
         State::Waiting => ("◷", Style::new().fg(Color::Cyan)),
         State::Open => ("○", Style::new()),
@@ -896,7 +899,13 @@ fn edge(e: &Edge) -> Line<'static> {
         Span::styled(format!("{} ", e.id), dim()),
         Span::styled(format!("{} ", e.priority), priority_style(&e.priority)),
         Span::styled(e.title.clone(), style),
-        Span::styled(format!("  {}", e.state), dim()),
+        Span::styled(
+            format!(
+                "  {}",
+                e.close_reason.as_deref().unwrap_or(e.state.as_str())
+            ),
+            dim(),
+        ),
     ])
 }
 
@@ -940,6 +949,13 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
             ),
         ]),
     ];
+    out.push(field(
+        "blockers",
+        match i.blocker_mode {
+            trk_core::model::BlockerMode::All => "all — every blocker must finish as done",
+            trk_core::model::BlockerMode::Any => "any — one blocker must finish as done",
+        },
+    ));
     for why in &i.attention {
         out.push(Line::from(Span::styled(
             format!("! {why}"),
@@ -1099,7 +1115,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
 
     if !i.blocked_by.is_empty() {
         out.push(Line::default());
-        out.push(section("Blocked by"));
+        out.push(section("Blockers"));
         out.extend(i.blocked_by.iter().map(edge));
     }
     if !i.blocks.is_empty() {

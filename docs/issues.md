@@ -4,7 +4,7 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans use the CLI, agents work through a per-issue MCP server, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, a description, notes, a priority, a required type (from `[issues] default_type`, initially `change`), an optional epic, and one of four states:
+An issue has a title, a description, notes, a priority, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
 
 ```
 open → claimed → closed
@@ -24,7 +24,7 @@ cd ~/src/orch && trk install               # .trk/ with the database and config;
 
 trk create "Add claim leases" -d "Claims of crashed agents must expire." -p P1
 trk create "Enable leases in prod" --blocked-by orch-4kq
-trk ready                                   # open, with every blocker closed
+trk ready                                   # open, with the issue's blocker mode satisfied
 trk claim orch-4kq                          # open → claimed; records the worktree
 trk note orch-4kq "Lease expiry is processed at the start of every write"
 trk close orch-4kq -m "Merged in 9f2c1e0"   # or leave it waiting, below
@@ -50,6 +50,31 @@ remain present without color. ANSI styling is enabled only for pretty output on 
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never
 contain ANSI styling.
 
+## Blockers
+
+An issue's incoming blockers are governed by its own `blocker_mode`:
+
+- `all` (the default): every blocker must finish as **done**.
+- `any`: one blocker must finish as **done**.
+
+Only an issue in state `closed` with close reason `done` satisfies a blocker.
+Closing as `abandoned` never satisfies it. With no blockers, either mode is
+unblocked. An issue is ready only when it is open and its blocker mode is satisfied.
+Reopening a completed blocker recomputes readiness.
+
+```sh
+trk create "Ship after both reviews" --blocked-by orch-a1 --blocked-by orch-b2
+trk create "Use either implementation" --blocker-mode any --blocked-by orch-a1 --blocked-by orch-b2
+trk edit orch-c3 --blocker-mode all
+trk dep add orch-a1 --blocks orch-c3
+trk dep remove orch-c3 --blocked-by orch-b2
+```
+
+Changing a mode affects only that issue's incoming blockers. Completing one
+blocker in `any` mode does not close, abandon or otherwise change its siblings.
+One done blocker and one abandoned blocker satisfy `any`, but not `all`; all
+abandoned blockers leave either mode blocked. `trk show` explains the mode even
+when there are no blockers and labels abandoned edges as not satisfied.
 
 ## Epics
 

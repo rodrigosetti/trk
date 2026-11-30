@@ -27,6 +27,13 @@ Values: words, `"quoted strings"`, `me` (the acting actor), relative times such 
 
 `list` and `ready` query the project of the working directory, found from any subdirectory or worktree. There is no scope across projects.
 
+`ready` matches open issues whose incoming blocker mode is satisfied; `blocked`
+matches nonclosed issues whose mode is not satisfied. `all` (default) requires
+every blocker to finish as done, while `any` requires one. Only state `closed`
+with close reason `done` counts; abandoned and waiting blockers never do. No
+blockers satisfies either mode. Reopening a done blocker recomputes readiness;
+satisfying `any` never closes or abandons sibling blockers.
+
 ```bash
 trk list --json
 trk list 'state!=closed' --json
@@ -35,7 +42,7 @@ trk list 'state in (open,claimed) priority in (P0,P1)' --json
 trk list 'claimed-by=me' --json
 trk list 'epic=auth-rework' --json
 trk ready 'epic=""' --json                         # no epic assigned
-trk list 'blocks=orch-m1 state!=closed' --json       # what remains before orch-m1 is ready
+trk list 'blocks=orch-m1 state!=closed' --json       # its nonclosed blockers
 trk list 'closed>-7d reason=done' --json
 trk list 'text~"feature flag"' --json
 ```
@@ -54,17 +61,18 @@ The `epic` filter accepts curated names, including archived epics, and ordinary 
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | the authored issue |
 | `epic` | optional curated epic name, or null |
+| `blocker_mode` | incoming blocker policy: `"all"` (default) or `"any"` |
 | `state`, `close_reason` | where it is |
 | `claim` | the active claim: `actor`, `claimed_at`, `lease_until`, `worktree`, `agent`, `terminal` |
 | `waiting` | while waiting: `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`, which requires a condition), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd` |
 | `wake_count` | top-level automatic failed-condition wake count; included only when nonzero and the issue is claimed or waiting; human resume and successful pass wake preserve it |
-| `deps` | `blocked_by` and `blocks`, each a list of `{id, title, state, priority, epic}`; epic is the other issue's name or null |
-| `derived` | `ready`, `blocked_by` (open blockers), `due`, `progress` (`{total, closed}` blockers), `unblocks_higher_priority` |
+| `deps` | `blocked_by` and `blocks`, each a list of `{id, title, state, close_reason, priority, epic}`; close reason is done, abandoned or null; epic is the other issue's name or null |
+| `derived` | `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, `progress` (`{total, closed}`; closed counts only done blockers), `unblocks_higher_priority` |
 | `notes`, `events`, `claims` | with `--with notes,events,claims` (notes are included by default) |
 
-Pretty `trk show` displays the same nonzero count as a `wakes` line while claimed or waiting.
+Pretty `trk show` explains whether one or every blocker must finish as done, even with no blockers, and marks abandoned edges as not satisfied. It displays the same nonzero wake count as a `wakes` line while claimed or waiting.
 
-`trk dashboard --json` includes `epic` (name or null) on every issue and on both `blocked_by` and `blocks` edges. Edges carry the other issue's epic. Core keeps the dashboard ordered by group, priority, then age; UIs choose their own epic buckets.
+`trk dashboard --json` includes `blocker_mode` on every issue, `close_reason` on every edge, and `epic` (name or null) on every issue and both `blocked_by` and `blocks` edges. Edges carry the other issue's epic. Core keeps the dashboard ordered by group, priority, then age; UIs choose their own epic buckets.
 
 ## Commands
 
@@ -72,8 +80,8 @@ Pretty `trk show` displays the same nonzero count as a `wakes` line while claime
 | --- | --- |
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
 | `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
-| `trk create [TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--dry-run]` | Create; type defaults to `[issues] default_type` (initially `change`); epic must already be active |
-| `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--dry-run]` | Change authored fields; a set type must exist in `.trk/types/` |
+| `trk create [TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create; type defaults to `[issues] default_type` (initially `change`), blocker mode to `all`; epic must already be active |
+| `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; omitted blocker mode is preserved; a set type must exist in `.trk/types/` |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
 | `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
@@ -120,7 +128,7 @@ session's claim with a fresh lease on condition success, without consuming the f
 wake budget. Finish the pending wait reason and explicitly close. A subsequent
 passing condition closes normally; a second pass-wake request may be refused.
 Unavailable restoration, failed delivery, or restored-lease expiry opens with a
-passed-condition/pending-work note; dependents stay blocked until close. The default
+passed-condition/pending-work note; this blocker does not count until closed as done. The default
 `close` still sends a best-effort closure notification.
 
 Condition JSON distinguishes `passed` (closed), `pass_woken` (successful pass wake),
@@ -173,6 +181,11 @@ exists, manually set `[issues] default_type = "change"` and choose `[run] landin
 Keep legacy definitions until migrating issues with `trk edit <ID> --type change`
 or custom equivalents, considering blockers. Remove legacy reviewer/review
 prompts only when unused.
+
+The blocker-mode migration gives existing issues `all`. Only blockers closed as
+done now count, so previously satisfied abandoned blockers may make open issues
+no longer ready. Review their relationships rather than treating abandonment as
+completion.
 
 `trk attach <ID>` interactively takes over the same terminal as `send`; suggest it to the user rather than running it. Active claims take precedence even without a terminal. With no active claim, `send` and `attach` use the latest claim only if it ended with reason `waiting` and the issue is in the waiting state. That session may add notes and report follow-ups; lifecycle changes require a restored claim. For an enabled conditionless wait, it can report an actual unmarked human chat reply through MCP `resume` to restore its claim. Once the issue closes, reopens or is claimed again, the old session loses this access.
 

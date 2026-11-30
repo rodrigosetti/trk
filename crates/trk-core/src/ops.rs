@@ -83,6 +83,7 @@ pub struct NewIssue {
     pub priority: Option<String>,
     pub issue_type: Option<String>,
     pub epic: Option<String>,
+    pub blocker_mode: BlockerMode,
     /// Issues that block the new one.
     pub blocked_by: Vec<String>,
     /// Issues the new one blocks.
@@ -99,6 +100,7 @@ pub struct Edit {
     pub priority: Option<String>,
     pub issue_type: Option<String>,
     pub epic: Option<Option<String>>,
+    pub blocker_mode: Option<BlockerMode>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -275,7 +277,7 @@ impl Ctx<'_> {
                     close_reason = ?7, waiting_reason = ?8, waiting_check = ?9, check_interval = ?10,
                     next_check_at = ?11, last_check_at = ?12, last_check_exit = ?13, wait_cwd = ?14,
                     closed_at = ?15, updated_at = ?16, wake_count = ?17, epic = ?18,
-                    waiting_on_pass = ?19
+                    waiting_on_pass = ?19, blocker_mode = ?20
              WHERE id = ?1",
             params![
                 i.id,
@@ -297,6 +299,7 @@ impl Ctx<'_> {
                 i.wake_count,
                 i.epic,
                 i.waiting_on_pass.as_str(),
+                i.blocker_mode.as_str(),
             ],
         )?;
         Ok(())
@@ -503,8 +506,8 @@ impl Ctx<'_> {
         };
         self.conn.execute(
             "INSERT INTO issue (id, state, title, description, priority, type,
-                                created_by, created_at, updated_at, epic)
-             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
+                                created_by, created_at, updated_at, epic, blocker_mode)
+             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
             params![
                 id,
                 title,
@@ -514,6 +517,7 @@ impl Ctx<'_> {
                 self.actor_str(),
                 self.ts(),
                 new.epic,
+                new.blocker_mode.as_str(),
             ],
         )?;
         self.event(
@@ -522,6 +526,7 @@ impl Ctx<'_> {
             json!({
                 "title": title,
                 "description": new.description, "priority": priority, "type": issue_type,
+                "blocker_mode": new.blocker_mode,
                 "followup_of": followup_of,
             }),
         )?;
@@ -593,6 +598,15 @@ impl Ctx<'_> {
                 issue.epic = epic;
             }
         }
+        if let Some(mode) = e.blocker_mode
+            && mode != issue.blocker_mode
+        {
+            changes.insert(
+                "blocker_mode".into(),
+                json!({"from": issue.blocker_mode, "to": mode}),
+            );
+            issue.blocker_mode = mode;
+        }
         if changes.is_empty() {
             return Ok(changes);
         }
@@ -606,11 +620,17 @@ impl Ctx<'_> {
     // Claims
     // ------------------------------------------------------------------
 
-    /// Open blockers of an issue.
+    /// Unsatisfied blockers, or none when the issue's blocker mode is satisfied.
     pub fn blocked_by(&self, id: &str) -> Result<Vec<String>> {
         let mut st = self.conn.prepare(
-            "SELECT d.src FROM dep d JOIN issue b ON b.id = d.src
-             WHERE d.dst = ?1 AND b.state <> 'closed' ORDER BY d.src",
+            "SELECT d.src FROM dep d
+             JOIN issue b ON b.id = d.src JOIN issue i ON i.id = d.dst
+             WHERE d.dst = ?1 AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
+               AND (i.blocker_mode = 'all' OR NOT EXISTS (
+                 SELECT 1 FROM dep satisfied JOIN issue done ON done.id = satisfied.src
+                 WHERE satisfied.dst = i.id AND done.state = 'closed' AND done.close_reason = 'done'
+               ))
+             ORDER BY d.src",
         )?;
         let v = st
             .query_map([id], |r| r.get(0))?
@@ -704,7 +724,7 @@ impl Ctx<'_> {
                 )
                 .with_issue(&id)
                 .with_detail("blocked_by", json!(blockers))
-                .with_hint("close its blockers first, or remove the edge with `trk dep remove`"));
+                .with_hint("complete the required blockers as done, or remove the edge with `trk dep remove`"));
             }
             issue.state = State::Claimed;
         }

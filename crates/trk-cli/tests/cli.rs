@@ -106,6 +106,9 @@ mod ergonomics;
 #[path = "cli/dashboard_wait.rs"]
 mod dashboard_wait;
 
+#[path = "cli/blockers.rs"]
+mod blockers;
+
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()
 }
@@ -337,7 +340,7 @@ fn issue_lifecycle_and_json_format() {
     assert_eq!(e.ok(&["show", &b])["type"], "bug");
     assert_eq!(e.ok(&["list", "type=bug"])[0]["id"], json!(b));
 
-    // Ready is open with every blocker closed.
+    // By default, ready requires every blocker to be closed as done.
     let ready = e.ok(&["ready"]);
     assert_eq!(ready.as_array().unwrap().len(), 1);
     assert_eq!(ready[0]["id"], json!(a));

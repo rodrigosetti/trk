@@ -25,7 +25,7 @@ One narrow exception: an explicit human request to create/file a new issue follo
 - Pass `--json` on every command and read the envelope: `{"ok": true, "data": …}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On an error, do what `hint` says and retry. Do not guess around it.
 - Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
 - Normally use the default actor. For an explicit human request to create/file an issue, resolve the configured human identity and pass per-command `--as human:<configured email>` as described under **Create**, even when `TRK_ACTOR` is agent-scoped. Do not persistently change actor settings or export/unset `TRK_ACTOR` in the session. This creation-only authorization is not blanket permission to impersonate the human or evade permissions; CLI `resume` still requires the human's authorization.
-- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use MCP chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, type and epic membership.
+- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use MCP chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
 - Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
 
@@ -39,7 +39,7 @@ trk show <ID> --json                      # description, notes, blockers, claim,
 trk log <ID> --json                       # every change and note, attributed
 ```
 
-`trk ready` orders issues by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. A waiting issue is not closed, so what it blocks is not ready yet.
+`trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
 `not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; there is no view across projects.
 
@@ -101,7 +101,9 @@ trk create "Enable leases in prod" --json --blocked-by orch-4kq
 trk create "Investigate lease behavior" --json --type research --blocks orch-9xa
 ```
 
-`--blocked-by ID` and `--blocks ID` add blocker edges at creation. Built-in types route:
+`--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
+
+Built-in types route:
 - `change` (default) and `bug` → `implementer` in issue worktrees. Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
 - `research` → `researcher` without a worktree.
 - `ops` → `operator` without a worktree: deploys, rollbacks, migrations, credential rotation and incident investigation on running services. No type guidance or landing recipe; the operator instructions require initial-state notes, notes before every state-changing command, and verification evidence afterwards. Destructive or irreversible actions require asking the user in the session and proceeding only on their authorizing answer, not trk `wait`. Repository fixes become follow-up `change` issues, not edits. The deliverable is the operation plus its record; close with the outcome.
@@ -139,7 +141,7 @@ available as `issue.epic` and `epics` in prompt template context.
 ## Work an issue yourself
 
 ```bash
-trk claim <ID> --json                     # open → claimed; refused while a blocker is open
+trk claim <ID> --json                     # open → claimed; requires a satisfied blocker mode
 trk note <ID> --json "Found the cause: …"
 trk edit <ID> --json -p P0 -t "New title"
 trk close <ID> --json -m "Merged in 9f2c1e0"            # reason defaults to done
@@ -216,7 +218,7 @@ consume `[queue] max_wakes` or change `wake_count`, even with a zero failure-wak
 budget. No pass-wake loop: a subsequent passing condition closes normally; a second
 pass-wake request may be refused. Unavailable restoration, failed delivery, or
 expiry of the restored claim's lease opens the issue with a note that the condition
-passed but the wait reason remains pending. Dependents remain blocked until close.
+passed but the wait reason remains pending. This blocker does not count until closed as done.
 Default direct-close passes retain best-effort informational notification.
 
 The condition is a shell command that `trk queue run` runs later, unattended, with `sh -c` in the directory the issue was claimed in:

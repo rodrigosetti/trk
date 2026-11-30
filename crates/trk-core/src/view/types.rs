@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Claim, Edge, Event, Link, OnPass, State};
+use crate::model::{BlockerMode, Claim, Edge, Event, Link, OnPass, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimView {
@@ -125,6 +125,8 @@ pub struct IssueView {
     pub priority: String,
     #[serde(rename = "type")]
     pub issue_type: String,
+    #[serde(default)]
+    pub blocker_mode: BlockerMode,
     pub epic: Option<String>,
     pub close_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

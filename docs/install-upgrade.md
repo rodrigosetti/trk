@@ -129,6 +129,14 @@ roll back schema/data changes and leave their pre-migration snapshot in place.
 These database-only snapshots do not replace backing up configuration and other `.trk/`
 files. To inspect an old snapshot without migrating it, use SQLite directly, not trk.
 
+The blocker-mode migration gives every existing issue `blocker_mode = "all"`,
+matching the default for new issues. **Readiness changes:** only blockers closed
+as `done` now count; previously satisfied abandoned blockers may make open issues
+no longer ready. Review those relationships with `trk show ID`. Remove a blocker
+only if it is no longer a requirement, or select `trk edit ID --blocker-mode any`
+when one completed blocker is sufficient. Abandoned blockers never satisfy
+either mode; no blockers leaves either mode unblocked.
+
 To adopt the new built-in types and landing workflow:
 
 1. Install the chosen preset to add `types/change.toml` and the other missing resources.

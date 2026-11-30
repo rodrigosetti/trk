@@ -403,6 +403,16 @@ impl Renderer {
                 .unwrap_or_default()
         );
         s.push_str(&format!("{}\n", self.dim(&meta)));
+        let blocker_mode = i["blocker_mode"].as_str().unwrap_or("all");
+        let requirement = if blocker_mode == "any" {
+            "one blocker must finish as done"
+        } else {
+            "every blocker must finish as done"
+        };
+        s.push_str(&format!(
+            "{} {blocker_mode}: {requirement}; no blockers means unblocked\n",
+            self.dim("blocker mode")
+        ));
         if let Some(epic) = i["epic"].as_str() {
             s.push_str(&format!("{} {epic}\n", self.dim("epic")));
         }
@@ -624,10 +634,15 @@ impl Renderer {
     }
 
     fn edge(&self, e: &Value) -> String {
+        let state = e["state"].as_str().unwrap_or("");
+        let label = match (state, e["close_reason"].as_str()) {
+            ("closed", Some("abandoned")) => self.warning("× closed (abandoned; not satisfied)"),
+            ("closed", Some(reason)) => format!("{} ({reason})", self.state_label(state)),
+            _ => self.state_label(state),
+        };
         format!(
-            "{}  {}  {}",
+            "{}  {label}  {}",
             self.issue_id(e["id"].as_str().unwrap_or("")),
-            self.state_label(e["state"].as_str().unwrap_or("")),
             e["title"].as_str().unwrap_or("")
         )
     }

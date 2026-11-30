@@ -351,7 +351,14 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
             Term::Flag { negated, flag } => {
                 let sql = match flag {
                     Flag::Ready => "i.id IN (SELECT id FROM ready)".to_string(),
-                    Flag::Blocked => "i.state <> 'closed' AND EXISTS (SELECT 1 FROM dep d JOIN issue b ON b.id = d.src WHERE d.dst = i.id AND b.state <> 'closed')".to_string(),
+                    Flag::Blocked => "i.state <> 'closed' AND EXISTS (
+                        SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
+                        WHERE d.dst = i.id AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
+                    ) AND (i.blocker_mode = 'all' OR NOT EXISTS (
+                        SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
+                        WHERE d.dst = i.id AND b.state = 'closed' AND b.close_reason = 'done'
+                    ))"
+                    .to_string(),
                     Flag::Due => {
                         params.push(SqlValue::Text(crate::model::fmt_ts(ctx.now())));
                         "(i.state = 'waiting' AND i.waiting_check IS NOT NULL AND (i.next_check_at IS NULL OR i.next_check_at <= ?))".to_string()

@@ -42,10 +42,16 @@ ready  blocked  due  stale-lease
 
 | Flag | Matches |
 | --- | --- |
-| `ready` | Open issues with every blocker closed |
-| `blocked` | Nonclosed issues with at least one nonclosed blocker |
+| `ready` | Open issues whose blocker mode is satisfied: every blocker done for `all`, one done for `any`, or no blockers in either mode |
+| `blocked` | Nonclosed issues whose blocker mode is not satisfied |
 | `due` | Waiting issues with a condition due now |
 | `stale-lease` | Claims whose lease has expired; reading does not process lease expiry |
+
+A blocker counts only when its state is `closed` and its close reason is `done`.
+An abandoned blocker never counts. The mode defaults to `all`; select it with
+`trk create --blocker-mode all|any` or change it with `trk edit ID --blocker-mode all|any`.
+Reopening a done blocker recomputes these flags. See [blockers](issues.md#blockers)
+for examples.
 
 Values can be words or quoted strings. Unquoted `me` resolves to the acting actor.
 Times accept `now`, relative durations such as `-7d`, `-12h`, and `+30m`, dates

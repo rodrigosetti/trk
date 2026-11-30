@@ -73,11 +73,15 @@ impl Ctx<'_> {
     /// `ready`, `blocked_by`, `due`, blocker progress, and the open issues of
     /// higher priority this one holds up.
     pub fn derived(&self, issue: &Issue, blockers: &[Edge], blocks: &[Edge]) -> Derived {
-        let blocked_by: Vec<String> = blockers
-            .iter()
-            .filter(|b| b.state != State::Closed)
-            .map(|b| b.id.clone())
-            .collect();
+        let blocked_by = if issue.blocker_mode.is_satisfied(blockers) {
+            Vec::new()
+        } else {
+            blockers
+                .iter()
+                .filter(|b| !b.is_done())
+                .map(|b| b.id.clone())
+                .collect()
+        };
         let ready = issue.state == State::Open && blocked_by.is_empty();
         let due = issue.state == State::Waiting
             && issue.waiting_check.is_some()
@@ -101,7 +105,7 @@ impl Ctx<'_> {
             unblocks_higher_priority: unblocks,
             progress: (!blockers.is_empty()).then(|| Progress {
                 total: blockers.len(),
-                closed: blockers.iter().filter(|b| b.state == State::Closed).count(),
+                closed: blockers.iter().filter(|b| b.is_done()).count(),
             }),
         }
     }
@@ -136,6 +140,7 @@ impl Ctx<'_> {
             state: issue.state,
             priority: issue.priority.clone(),
             issue_type: issue.issue_type.clone(),
+            blocker_mode: issue.blocker_mode,
             epic: issue.epic.clone(),
             close_reason: issue.close_reason.clone(),
             wake_count: (issue.wake_count > 0

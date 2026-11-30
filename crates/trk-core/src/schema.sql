@@ -58,6 +58,7 @@ CREATE TABLE issue (
   type             TEXT NOT NULL DEFAULT 'code-change'   -- routes the issue to an agent
                    CHECK (length(trim(type)) > 0),
   close_reason     TEXT CHECK (close_reason IN ('done', 'abandoned')),
+  blocker_mode     TEXT NOT NULL DEFAULT 'all' CHECK (blocker_mode IN ('all', 'any')),
   -- waiting
   waiting_reason   TEXT,
   waiting_check    TEXT,                  -- sh command; NULL = waits on a human
@@ -86,7 +87,7 @@ CREATE INDEX issue_epic          ON issue(epic);
 CREATE INDEX issue_gc_pending ON issue(closed_at, id)
   WHERE state = 'closed' AND gc_collected_at IS NULL;
 
--- src blocks dst: dst is not ready until src is closed.
+-- src blocks dst: dst's blocker mode decides how many sources must be completed.
 CREATE TABLE dep (
   src         TEXT NOT NULL REFERENCES issue(id),
   dst         TEXT NOT NULL REFERENCES issue(id),
@@ -258,13 +259,19 @@ SELECT i.*, c.actor AS claimant, c.lease_until
 FROM issue i
 LEFT JOIN active_claim c ON c.issue_id = i.id;
 
--- Open and every blocker closed.
+-- Open and its incoming blocker mode is satisfied by completed blockers.
 CREATE VIEW ready AS
 SELECT i.* FROM issue i
 WHERE i.state = 'open'
-  AND NOT EXISTS (
-    SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
-    WHERE d.dst = i.id AND b.state <> 'closed'
+  AND (
+    NOT EXISTS (
+      SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
+      WHERE d.dst = i.id AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
+    )
+    OR (i.blocker_mode = 'any' AND EXISTS (
+      SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
+      WHERE d.dst = i.id AND b.state = 'closed' AND b.close_reason = 'done'
+    ))
   );
 
 -- Observed queue supervisor and durable most recent runner failure.
