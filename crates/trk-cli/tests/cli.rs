@@ -23,6 +23,9 @@ mod gc;
 #[path = "cli/launcher.rs"]
 mod launcher;
 
+#[path = "cli/herdr_launch.rs"]
+mod herdr_launch;
+
 #[path = "cli/type_install.rs"]
 mod type_install;
 

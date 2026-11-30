@@ -178,7 +178,7 @@ fn session(
     };
     let terminal = claim.terminal.as_deref().expect("filtered terminal");
     if launcher.is_herdr() {
-        return herdr::close_session(terminal, protected, dry_run, closed_spaces);
+        return herdr::close_session(env, claim, protected, dry_run, closed_spaces);
     }
     let Some(close) = launcher.close.as_deref().filter(|close| !close.is_empty()) else {
         return Ok(Resource::new(
@@ -549,27 +549,6 @@ fn collect_with_recovery(
             let mut clear = true;
             let mut planned_paths = BTreeSet::new();
             for (claim, recovered) in &claims {
-                if let Some((_, session)) = claim
-                    .actor
-                    .strip_prefix("agent:")
-                    .and_then(|actor| actor.split_once(':'))
-                    && seen_sessions.insert((claim.host.as_deref(), session))
-                {
-                    let resource = if host_matches(claim, host) {
-                        capture(session_dir(env, session, &cwd, dry_run), &mut errors)
-                    } else {
-                        Resource::new(
-                            "skipped",
-                            "session directory belongs to another or unknown host",
-                        )
-                    };
-                    if resource.status == "removed" {
-                        removed.push(resource.reason.clone());
-                    }
-                    let mut item = serde_json::to_value(resource)?;
-                    item["path"] = json!(env.sessions_dir().join(session));
-                    directories.push(item);
-                }
                 if let Some(terminal) = &claim.terminal
                     && seen_terminals.insert((claim.host.as_deref(), terminal))
                 {
@@ -592,6 +571,44 @@ fn collect_with_recovery(
                     let mut item = serde_json::to_value(resource)?;
                     item["terminal"] = json!(terminal);
                     sessions.push(item);
+                }
+                if let Some((_, session)) = claim
+                    .actor
+                    .strip_prefix("agent:")
+                    .and_then(|actor| actor.split_once(':'))
+                    && seen_sessions.insert((claim.host.as_deref(), session))
+                {
+                    // Herdr ownership lives here: retain it until a skipped
+                    // terminal can be retried, and never delete it before use.
+                    let terminal_skipped = claim.terminal.as_deref().is_some_and(|terminal| {
+                        sessions
+                            .iter()
+                            .any(|item| item["terminal"] == terminal && item["status"] == "skipped")
+                    }) && env
+                        .sessions_dir()
+                        .join(session)
+                        .join("herdr-session.json")
+                        .try_exists()
+                        .unwrap_or(true);
+                    let resource = if !host_matches(claim, host) {
+                        Resource::new(
+                            "skipped",
+                            "session directory belongs to another or unknown host",
+                        )
+                    } else if terminal_skipped {
+                        Resource::new(
+                            "skipped",
+                            "session directory retained while terminal cleanup is skipped",
+                        )
+                    } else {
+                        capture(session_dir(env, session, &cwd, dry_run), &mut errors)
+                    };
+                    if resource.status == "removed" {
+                        removed.push(resource.reason.clone());
+                    }
+                    let mut item = serde_json::to_value(resource)?;
+                    item["path"] = json!(env.sessions_dir().join(session));
+                    directories.push(item);
                 }
                 if let Some(path) = &claim.worktree
                     && seen_paths.insert((claim.host.as_deref(), path))

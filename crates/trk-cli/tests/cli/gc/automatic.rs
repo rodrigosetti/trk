@@ -400,8 +400,8 @@ fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
     let fixture = GcEnv::new();
     check_gc_config(&fixture, "gc_grace = \"0\"");
     let id = fixture.e.create(&["Mixed historical sessions"]);
-    fixture.claim(&id, None, "term-history", "foreign.invalid");
-    fixture.e.ok(&["release", &id]);
+    fixture.herdr_session_claim(&id, "term-history", "history", false, "foreign.invalid");
+    fixture.e.ok(&["release", &id, "--force"]);
     let path = fixture.worktree(&id);
     fixture.claim(&id, Some(&path), "term-target", &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");

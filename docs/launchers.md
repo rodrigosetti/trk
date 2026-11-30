@@ -37,10 +37,16 @@ and literal characters; a trailing `-` is literal. Changing naming rules does no
 rename existing sessions: later operations use the address recorded on the claim.
 
 `driver = "herdr"` supplies Herdr's start, exists, focus, close and rename defaults;
-the seed's attach and send still use `hc`. Each run opens a **new Herdr space** named
-with the issue title and rooted in the launch directory, leaving the launching space
-and tabs intact. JSON includes the actual terminal address and `placement` (`visible`
-or `failed`). Observation timeout warns without ending the session. An uncertain
-creation response retains the claim and never starts a duplicate session. When
-Herdr is unavailable, selection tries the next profile in `[launcher] use`.
+the seed's attach and send still use `hc`. Worktree-backed runs open a new space
+named with the issue title and rooted in the launch directory. Runs without a
+worktree open named issue tabs in the local space whose folder is the primary
+project, regardless of focus or display name. Dashboard launches prefer their
+own space only when its project folder and machine match. With no matching space,
+the first launch creates the project space with the issue as its first named tab;
+later launches reuse it. Multiple matching spaces require launching from the
+intended project's dashboard rather than guessing.
+JSON includes the actual terminal address and `placement` (`visible` or `failed`).
+Observation timeout warns without ending the session. An uncertain creation
+response retains the claim and never starts a duplicate session. When Herdr is
+unavailable, selection tries the next profile in `[launcher] use`.
 

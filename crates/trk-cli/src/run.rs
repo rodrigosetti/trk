@@ -451,7 +451,9 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let title = title.as_str();
     vars.insert("title", title.to_owned());
     let (output, placement) = if l.is_herdr() {
-        let (address, placement) = crate::herdr::start(title, &cwd_s, &spec.shell_command)
+        let (address, placement) = crate::herdr::start(
+            title, &cwd_s, &spec.shell_command, !routing.worktree, &session_dir,
+        )
             .map_err(|reason| {
                 Error::new(Code::Internal, format!("Herdr launch unconfirmed: {reason}"))
                     .with_issue(&id)
@@ -955,6 +957,29 @@ pub fn waiting_session(
     Ok(routed_session(&claim, launcher, name))
 }
 
+/// Best-effort Herdr marker after a direct CLI or MCP close.
+pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
+    let (claim, title) = env.store()?.read(None, |c| {
+        let id = c.resolve_id(issue)?;
+        Ok((c.latest_claim(&id)?, c.issue(&id)?.title))
+    })?;
+    let Some(claim) = claim else {
+        return Ok(());
+    };
+    if claim.host.as_deref() != hostname() || claim.host.is_none() {
+        return Ok(());
+    }
+    let Some(name) = claim.terminal.as_deref() else {
+        return Ok(());
+    };
+    if let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())?
+        && launcher.is_herdr()
+    {
+        launcher.rename(env, &claim, name, &format!("[closed] {title}"))?;
+    }
+    Ok(())
+}
+
 /// Best-effort UI update and notification to the session that left an issue waiting.
 ///
 /// The waiting claim is historical by design: waiting ends its claim,
@@ -976,7 +1001,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     // Renaming is independent of agent liveness and message delivery.
     if closed {
         let title = env.store()?.read(None, |c| Ok(c.issue(issue)?.title))?;
-        let _ = launcher.rename(name, &format!("[closed] {title}"));
+        let _ = launcher.rename(env, &claim, name, &format!("[closed] {title}"));
     }
     if let Some(session) = live_waiting_session(&claim, launcher) {
         session.send("condition-notification", env.actor()?, text)?;

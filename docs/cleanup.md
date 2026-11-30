@@ -34,9 +34,15 @@ issues with agent claims are made eligible for one more automatic cleanup pass.
 Sessions use each historical claim's pinned launcher, never today's selection order.
 Terminals without a recorded launcher profile are normally skipped, including during
 `trk queue run --watch` cleanup passes; their independently owned Git resources remain eligible.
-GC invokes the profile's optional `close` operation; Herdr finds the exact recorded
-terminal and closes its containing space, protecting your current space and other issues' active or
-waiting sessions. Historical claims whose working directory canonically resolves to the
+GC invokes the profile's optional `close` operation. Herdr retains dedicated-space
+cleanup for worktree sessions, protecting your current space and other issues'
+active or waiting sessions. Shared project-space sessions record their ownership:
+closing marks only the issue tab, and GC closes only the recorded issue terminal's
+pane, preserving the dashboard, project space, other issue tabs and user-created
+splits. Uncertain ownership is skipped rather than deleting a tab or space.
+The last pane of the last native tab is retained because closing it would also
+close the shared project space.
+Historical claims whose working directory canonically resolves to the
 local primary checkout (including symlink aliases) do not establish ownership of a
 disposable worktree or issue-ID branch; their sessions remain eligible, and they do not
 block cleanup of actual issue worktrees recorded by other claims.
