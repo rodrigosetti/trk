@@ -178,3 +178,580 @@ fn legacy_config_table_is_an_actionable_error() {
             .is_some_and(|hint| hint.contains("[queue]"))
     );
 }
+
+/// Detached runners have no Child handle. Discover registrations even when
+/// start panics before returning its JSON, and stop descendants before the
+/// temporary repository disappears.
+struct DetachedQueue<'a> {
+    env: &'a Env,
+    pids: std::sync::Mutex<Vec<i64>>,
+}
+
+impl<'a> DetachedQueue<'a> {
+    fn new(env: &'a Env) -> Self {
+        Self {
+            env,
+            pids: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn start(&self, args: &[&str]) -> Value {
+        let result = self.env.ok(args);
+        self.pids
+            .lock()
+            .unwrap()
+            .push(result["pid"].as_i64().unwrap());
+        result
+    }
+}
+
+impl Drop for DetachedQueue<'_> {
+    fn drop(&mut self) {
+        let Ok(store) = trk_core::Store::open(
+            &self.env.trk_dir().join("trk.db"),
+            trk_core::StoreOpts::default(),
+        ) else {
+            return;
+        };
+        let Ok(mut statement) = store
+            .conn()
+            .prepare("SELECT pid FROM check_watch WHERE host = ?1")
+        else {
+            return;
+        };
+        let Ok(rows) = statement.query_map([local_host()], |row| row.get::<_, i64>(0)) else {
+            return;
+        };
+        let mut pids = self
+            .pids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        pids.extend(rows.flatten());
+        pids.sort_unstable();
+        pids.dedup();
+        for pid in pids {
+            check_signal(pid, "-STOP");
+            if let Ok(output) = StdCommand::new("ps")
+                .args(["-ax", "-o", "ppid=,pgid="])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let mut columns = line.split_whitespace();
+                    if columns.next().and_then(|s| s.parse::<i64>().ok()) == Some(pid)
+                        && let Some(group) = columns.next().and_then(|s| s.parse::<i64>().ok())
+                    {
+                        check_signal(-group, "-KILL");
+                    }
+                }
+            }
+            check_signal(-pid, "-KILL");
+            check_signal(pid, "-KILL");
+        }
+    }
+}
+
+fn queue_enabled(e: &Env, enabled: bool) {
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_queue_enabled(enabled)
+        })
+        .unwrap();
+}
+
+fn queue_state(e: &Env, expected: &str) -> Value {
+    let mut state = Value::Null;
+    check_wait_until("the expected queue lifecycle state", || {
+        state = e.ok(&["queue", "status"]);
+        state["status"] == expected
+    });
+    state
+}
+
+fn manual_queue(e: &Env) -> CheckRunner {
+    let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+    command
+        .args(["queue", "run", "--all", "--no-gc", "--watch", "1h"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    CheckRunner::spawn_command(e, command)
+}
+
+#[test]
+fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let log = e.trk_dir().join("queue.log");
+    std::fs::write(&log, "existing log\n").unwrap();
+    let log = log.canonicalize().unwrap();
+    let started = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    let pid = started["pid"].as_i64().unwrap();
+    assert_eq!(started["host"], local_host());
+    assert_eq!(started["enabled"], true);
+    assert_eq!(started["adopted"], false);
+    assert_eq!(started["log_path"], log.to_str().unwrap());
+    // setsid makes the runner both a session leader and process-group leader.
+    assert_eq!(
+        unsafe { libc::getsid(pid as libc::pid_t) },
+        pid as libc::pid_t
+    );
+    assert_eq!(
+        unsafe { libc::getpgid(pid as libc::pid_t) },
+        pid as libc::pid_t
+    );
+    let state = queue_state(&e, "running");
+    assert_eq!(state["runner"]["pid"], pid);
+    assert_eq!(state["runner"]["host"], local_host());
+    assert_eq!(state["runner"]["pause_seconds"], 1);
+    assert_eq!(state["set_by"], "human:alice@example.com");
+    assert_eq!(state["log_path"], started["log_path"]);
+    assert_eq!(state["last_failure"], Value::Null);
+    for field in ["started_at", "heartbeat_at"] {
+        state["runner"][field]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+    }
+    let descriptors = StdCommand::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "0,1,2", "-Ffn"])
+        .output()
+        .unwrap();
+    assert!(descriptors.status.success());
+    let descriptors = String::from_utf8(descriptors.stdout).unwrap();
+    assert!(descriptors.contains("f0\nn/dev/null"), "{descriptors}");
+    assert_eq!(
+        descriptors
+            .matches(&format!("n{}\n", log.display()))
+            .count(),
+        2,
+        "{descriptors}"
+    );
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .starts_with("existing log\n")
+    );
+    let excluded = StdCommand::new("git")
+        .current_dir(e.repo())
+        .args(["ls-files", "--others", "--exclude-standard", ".trk"])
+        .output()
+        .unwrap();
+    assert!(excluded.status.success());
+    assert!(excluded.stdout.is_empty(), "{:?}", excluded.stdout);
+    assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
+    assert_eq!(queue_state(&e, "stopped")["runner"], Value::Null);
+}
+
+#[test]
+fn lifecycle_start_is_idempotent_and_adopts_a_manual_watcher() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let first = cleanup.start(&["queue", "start", "--no-gc"]);
+    let second = cleanup.start(&["queue", "start", "--no-gc"]);
+    assert_eq!(second["pid"], first["pid"]);
+    assert_eq!(second["adopted"], true);
+    assert_eq!(queue_state(&e, "running")["runner"]["pause_seconds"], 30);
+    e.ok(&["queue", "stop"]);
+    queue_state(&e, "stopped");
+
+    let mut manual = manual_queue(&e);
+    let unmanaged = queue_state(&e, "unmanaged");
+    assert_eq!(unmanaged["runner"]["pid"], manual.child.id());
+    let adopted = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    assert_eq!(adopted["pid"], manual.child.id());
+    assert_eq!(adopted["adopted"], true);
+    assert_eq!(queue_state(&e, "running")["runner"]["pause_seconds"], 3600);
+    e.ok(&["queue", "stop"]);
+    manual.wait();
+    queue_state(&e, "stopped");
+}
+
+#[test]
+fn lifecycle_concurrent_starts_register_exactly_one_runner() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let barrier = std::sync::Barrier::new(6);
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"])
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let pid = results[0]["pid"].as_i64().unwrap();
+    assert!(results.iter().all(|result| result["pid"] == pid));
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| result["adopted"] == false)
+            .count(),
+        1
+    );
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let count: i64 = store
+        .conn()
+        .query_row("SELECT count(*) FROM check_watch", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    e.ok(&["queue", "stop"]);
+}
+
+#[test]
+fn lifecycle_stop_interrupts_condition_without_publishing_partial_outcome() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let id = e.waiting(
+        "interrupt detached condition",
+        "echo $$ > \"$TRK_REPO/check-shell\"; \
+         while :; do sleep 0.02; done; touch \"$TRK_REPO/must-not-complete\"",
+    );
+    let before = e.ok(&["show", &id]);
+    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    let mut pgid = None;
+    check_wait_until("the detached condition to start", || {
+        pgid = std::fs::read_to_string(e.repo().join("check-shell"))
+            .ok()
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        pgid.is_some()
+    });
+    let working = queue_state(&e, "working");
+    assert_eq!(working["runner"]["current_issue_id"], id);
+    let stopped = e.ok(&["queue", "stop"]);
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["stopped"], true);
+    queue_state(&e, "stopped");
+    check_wait_until("the interrupted condition group to die", || {
+        !check_group_alive(pgid.unwrap())
+    });
+    let after = e.ok(&["show", &id]);
+    assert_eq!(after["state"], "waiting");
+    for field in [
+        "last_exit",
+        "last_run_at",
+        "last_duration_ms",
+        "next_run_at",
+    ] {
+        assert_eq!(after["waiting"][field], before["waiting"][field], "{field}");
+    }
+    assert!(!e.repo().join("must-not-complete").exists());
+    assert_eq!(e.ok(&["queue", "list"])["lock"], Value::Null);
+    assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
+}
+
+#[test]
+fn lifecycle_status_distinguishes_stopped_down_and_all_actor_reads() {
+    let e = Env::new();
+    assert_eq!(e.ok(&["queue", "status"])["status"], "stopped");
+    queue_enabled(&e, true);
+    let down = queue_state(&e, "down");
+    assert_eq!(down["runner"], Value::Null);
+    assert_eq!(down["enabled"], true);
+    for actor in [Some("agent:omp:reader"), None] {
+        let mut command = e.cmd();
+        if let Some(actor) = actor {
+            command.env("TRK_ACTOR", actor);
+        } else {
+            command.env_remove("TRK_ACTOR");
+        }
+        let output = command
+            .args(["--json", "queue", "status"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["data"], down);
+    }
+    e.ok(&["queue", "stop"]);
+    assert_eq!(queue_state(&e, "stopped")["enabled"], false);
+}
+
+#[test]
+fn lifecycle_flag_off_finishes_current_condition_then_exits_at_boundary() {
+    for manual in [false, true] {
+        let e = Env::new();
+        let cleanup = DetachedQueue::new(&e);
+        let id = e.waiting(
+            "finish before disabling",
+            "echo $$ > \"$TRK_REPO/check-shell\"; \
+             while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; exit 75",
+        );
+        queue_enabled(&e, true);
+        let mut watcher = manual.then(|| manual_queue(&e));
+        if !manual {
+            cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
+        }
+        queue_state(&e, "working");
+        let queued = e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
+        queue_enabled(&e, false);
+        assert_eq!(queue_state(&e, "working")["enabled"], false);
+        std::fs::write(e.repo().join("release"), "").unwrap();
+        queue_state(&e, "stopped");
+        if let Some(watcher) = watcher.as_mut() {
+            assert!(watcher.wait().success());
+        }
+        assert_eq!(e.ok(&["show", &id])["waiting"]["last_exit"], 75);
+        assert_eq!(
+            e.ok(&["show", &queued])["waiting"]["last_exit"],
+            Value::Null
+        );
+        assert!(!e.repo().join("must-not-run").exists());
+    }
+}
+
+#[test]
+fn lifecycle_unmanaged_manual_watcher_only_obeys_flag_after_observing_enabled() {
+    let e = Env::new();
+    let mut watcher = manual_queue(&e);
+    let initial = queue_state(&e, "unmanaged");
+    // Observe a later heartbeat: initially-disabled watches remain usable.
+    check_wait_until("the unmanaged watcher to remain alive", || {
+        queue_state(&e, "unmanaged")["runner"]["heartbeat_at"] != initial["runner"]["heartbeat_at"]
+    });
+    queue_enabled(&e, true);
+    let enabled = queue_state(&e, "running");
+    check_wait_until("the watcher to observe enabled intent", || {
+        queue_state(&e, "running")["runner"]["heartbeat_at"] != enabled["runner"]["heartbeat_at"]
+    });
+    queue_enabled(&e, false);
+    assert!(watcher.wait().success());
+    queue_state(&e, "stopped");
+}
+
+#[test]
+fn lifecycle_remote_stop_clears_intent_without_signalling_remote_pid() {
+    let e = Env::new();
+    let mut innocent = CheckRunner::spawn_command(&e, {
+        let mut command = StdCommand::new("sleep");
+        command.arg("60");
+        command
+    });
+    queue_enabled(&e, true);
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let now = jiff::Timestamp::now().to_string();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO check_watch (pid, host, started_at, heartbeat_at) VALUES (?1, ?2, ?3, ?3)",
+            (innocent.child.id(), "remote.invalid", &now),
+        )
+        .unwrap();
+    let remote = queue_state(&e, "running");
+    assert_eq!(remote["runner"]["host"], "remote.invalid");
+    let stopped = e.ok(&["queue", "stop"]);
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["stopped"], false);
+    assert!(stopped["remote"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["host"] == "remote.invalid" && row["pid"] == innocent.child.id())
+    }));
+    assert!(innocent.child.try_wait().unwrap().is_none());
+    assert_eq!(queue_state(&e, "unmanaged")["runner"], remote["runner"]);
+}
+
+#[test]
+fn lifecycle_start_and_stop_require_human_without_mutating_intent() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    for command in ["start", "stop"] {
+        let output = e
+            .cmd()
+            .env("TRK_ACTOR", "agent:omp:queue-controller")
+            .args(["--json", "queue", command])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "not_permitted");
+        assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
+        assert_eq!(e.ok(&["queue", "status"])["runner"], Value::Null);
+    }
+}
+
+#[test]
+fn lifecycle_log_tails_requested_lines_and_follows_appends() {
+    let e = Env::new();
+    let log = e.trk_dir().join("queue.log");
+    let contents: String = (0..25).map(|line| format!("line-{line}\n")).collect();
+    std::fs::write(&log, contents).unwrap();
+    for (args, first) in [
+        (vec!["queue", "log"], 5),
+        (vec!["queue", "log", "-n", "2"], 23),
+        (vec!["queue", "log", "--lines", "0"], 25),
+    ] {
+        let output = e.cmd().args(args).output().unwrap();
+        assert!(output.status.success());
+        let expected: String = (first..25).map(|line| format!("line-{line}\n")).collect();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+    let output_path = e.repo().join("follow-output");
+    let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+    command
+        .args(["queue", "log", "--follow", "--lines", "1"])
+        .stdout(std::fs::File::create(&output_path).unwrap())
+        .stderr(Stdio::null());
+    let mut follower = CheckRunner::spawn_command(&e, command);
+    check_wait_until("the log follower to print its initial tail", || {
+        std::fs::read_to_string(&output_path).is_ok_and(|s| s == "line-24\n")
+    });
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(file, "appended-after-follow").unwrap();
+    check_wait_until("the log follower to print appended bytes", || {
+        std::fs::read_to_string(&output_path).is_ok_and(|s| s == "line-24\nappended-after-follow\n")
+    });
+    assert!(follower.child.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn lifecycle_log_is_bounded_at_start_and_pass_boundaries_without_replacing_inode() {
+    use std::os::unix::fs::MetadataExt;
+
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let log = e.trk_dir().join("queue.log");
+    std::fs::write(&log, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    let inode = std::fs::metadata(&log).unwrap().ino();
+    cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    queue_state(&e, "running");
+    check_wait_until("startup to bound the existing log", || {
+        std::fs::metadata(&log).unwrap().len() <= 1024 * 1024
+    });
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(&vec![b'y'; 1024 * 1024 + 1]).unwrap();
+    check_wait_until("the next watch boundary to bound the log", || {
+        std::fs::metadata(&log).unwrap().len() <= 1024 * 1024
+    });
+    assert_eq!(std::fs::metadata(&log).unwrap().ino(), inode);
+    writeln!(file, "same-open-file-after-truncate").unwrap();
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("same-open-file-after-truncate")
+    );
+    e.ok(&["queue", "stop"]);
+}
+
+#[test]
+fn lifecycle_detached_restart_preserves_pid_registration_and_open_log() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let binary = e.dir.path().join("detached-trk");
+    let next = e.dir.path().join("next-trk");
+    let replacement = e.dir.path().join("replacement");
+    let cargo = assert_cmd::cargo::cargo_bin("trk");
+    std::fs::copy(&cargo, &binary).unwrap();
+    std::fs::copy(&cargo, &next).unwrap();
+    let output = StdCommand::new(&binary)
+        .current_dir(e.repo())
+        .env("HOME", e.dir.path().join("home"))
+        .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_ACTOR", "human:alice@example.com")
+        .env("TRK_NOW", "2026-11-20T10:00:00Z")
+        .env_remove("TRK_FORMAT")
+        .env_remove("TRK_DIR")
+        .args(["--json", "queue", "start", "--pause", "1h", "--no-gc"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["ok"], true);
+    let pid = envelope["data"]["pid"].as_i64().unwrap();
+    cleanup.pids.lock().unwrap().push(pid);
+    let before = queue_state(&e, "running");
+    let log = e.trk_dir().join("queue.log");
+    let inode = std::fs::metadata(&log).unwrap().ino();
+    std::fs::write(
+        &replacement,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             echo detached-restart-stdout\n\
+             echo detached-restart-stderr >&2\n\
+             if read -r input; then exit 99; fi\n\
+             echo $$ > detached-restart-pid\n\
+             mv '{next}' '{binary}'\n\
+             exec '{binary}' \"$@\"\n",
+            next = next.display(),
+            binary = binary.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&replacement, &binary).unwrap();
+    check_wait_until("the detached idle watcher to exec its replacement", || {
+        std::fs::read_to_string(e.repo().join("detached-restart-pid"))
+            .is_ok_and(|text| text.trim() == pid.to_string())
+    });
+    let mut after = Value::Null;
+    check_wait_until(
+        "the restarted watcher to register its preserved identity",
+        || {
+            after = e.ok(&["queue", "status"]);
+            after["runner"]["pid"] == pid
+                && after["runner"]["heartbeat_at"] != before["runner"]["heartbeat_at"]
+        },
+    );
+    assert_eq!(
+        after["runner"]["started_at"],
+        before["runner"]["started_at"]
+    );
+    assert_eq!(after["runner"]["pause_seconds"], 3600);
+    assert_eq!(after["enabled"], true);
+    assert_eq!(std::fs::metadata(&log).unwrap().ino(), inode);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("detached-restart-stdout"), "{text}");
+    assert!(text.contains("detached-restart-stderr"), "{text}");
+    assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
+    queue_state(&e, "stopped");
+}
+
+#[test]
+fn lifecycle_status_retains_fatal_runner_failure() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    e.waiting(
+        "fatal pass bookkeeping",
+        "while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done; exit 75",
+    );
+    cleanup.start(&["queue", "start", "--no-gc"]);
+    queue_state(&e, "working");
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    // Simulate an invalid persisted cadence while a condition owns the pass.
+    // Finishing the pass must surface and retain this fatal bookkeeping error.
+    store
+        .conn()
+        .execute("UPDATE check_watch SET pause_seconds = NULL", [])
+        .unwrap();
+    std::fs::write(e.repo().join("release"), "").unwrap();
+    let mut state = Value::Null;
+    check_wait_until("the runner failure to be retained", || {
+        state = e.ok(&["queue", "status"]);
+        state["status"] == "down" && state["last_failure"]["message"].is_string()
+    });
+    assert!(
+        state["last_failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pause_seconds")
+    );
+    state["last_failure"]["at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    e.ok(&["queue", "stop"]);
+}

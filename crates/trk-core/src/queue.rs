@@ -15,7 +15,28 @@ pub struct QueueSetting {
     pub set_at: Option<String>,
 }
 
+/// Live watch identity used by local lifecycle controls (never a one-shot lock).
+#[derive(Debug, Clone, Serialize)]
+pub struct QueueWatcher {
+    pub pid: i64,
+    pub host: String,
+    pub started_at: String,
+}
+
 impl Ctx<'_> {
+    /// All live watches, including remote hosts; controls must only signal local identities.
+    pub fn queue_watchers(&self) -> Result<Vec<QueueWatcher>> {
+        Ok(self
+            .check_watch_live()?
+            .into_iter()
+            .map(|watch| QueueWatcher {
+                pid: watch.pid,
+                host: watch.host,
+                started_at: watch.started_at,
+            })
+            .collect())
+    }
+
     /// Read the project's desired queue state without changing it.
     pub fn queue_setting(&self) -> Result<QueueSetting> {
         Ok(self.conn.query_row(

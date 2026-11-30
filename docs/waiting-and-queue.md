@@ -1,7 +1,8 @@
 ## Waiting and the waiting queue
 
 A wait may include a shell condition with `trk wait <ID> --condition COMMAND`
-(or `-c COMMAND`). `trk queue` defaults to `list`; only `queue run` executes it.
+(or `-c COMMAND`). `trk queue` defaults to `list`; `queue run` executes conditions
+directly, and human-only `queue start` launches a detached runner to execute them.
 
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
@@ -55,7 +56,11 @@ trk queue                     # list waiting issues and their conditions
 trk queue schedule            # inspect running, queued, future and stalled conditions
 trk queue schedule --json     # the same read-only schedule snapshot for scripts
 trk queue run                 # run the conditions that are due, one at a time
-trk queue run --watch         # keep doing that; leave it running in a spare terminal
+trk queue start               # human-only: enable and launch/adopt a detached watcher
+trk queue status              # inspect intent and live runner without changing anything
+trk queue log --follow        # follow the detached runner's log
+trk queue stop                # human-only: disable and stop local watchers
+trk queue run --watch         # optional foreground watcher; stays attached to this terminal
 trk queue run orch-4kq        # run one now
 trk queue run --dry-run       # preview conditions and eligible cleanup without changing anything
 trk queue run --no-gc         # run conditions without automatic cleanup (also works with --watch)
@@ -142,6 +147,49 @@ and do not change condition outcomes or exit status. JSON includes optional `dat
 are no eligible issues or errors. Pretty output shows one line per issue with removals;
 skips and their reasons are shown once per issue per run, rather than on every watch pass.
 
+### Detached queue lifecycle
+
+Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
+project queue and launch a detached `queue run --watch` runner. Pause defaults
+to `30s`; `--no-gc` disables that runner's automatic cleanup. Start returns after
+watcher registration, not after conditions finish. It adopts an existing live
+local watcher instead of launching a duplicate. Concurrent start/stop operations
+serialize through `.trk/queue-control.lock`, held through child registration.
+The runner starts a new session with null stdin and appends stdout/stderr to
+`.trk/queue.log`; no spare terminal is required.
+Adoption keeps that watcher's existing pause, cleanup options and output destination;
+it cannot redirect an already running foreground watcher into the queue log.
+
+`trk queue stop` disables the shared queue intent and stops verified local
+watchers. It reports remote runners rather than signaling remote PIDs; a remote
+watcher that has observed enablement exits when it next observes disabled intent
+at a safe boundary. Stop does not bypass the queue lock or stale-lock recovery.
+Both start and stop are human-only; agents must not impersonate a human to use them.
+
+Manual one-shot runs remain available regardless of intent. A manually launched
+watcher while the flag is off is **unmanaged** and continues running. Once it
+observes enabled intent (including adoption by start), it becomes managed and
+exits at a disabled boundary; idle polling can observe this without another pass.
+An enabled queue with no live runner is **down**: a crashed runner is not
+automatically restarted. Run start again to recover.
+
+`trk queue status [--json]` is read-only and available to all actors. It separates
+persisted intent (`enabled`, `set_by`, `set_at`) from observed `status` and
+nullable `runner`, with `log_path` and nullable `last_failure` for diagnostics.
+Status is `running` (enabled, live idle runner), `working` (a live runner owns the
+condition pass, even if disabled), `stopped` (disabled, no live runner), `down`
+(enabled, no live runner), or `unmanaged` (disabled, live idle runner).
+Runner identity and timing use the same nested runner snapshot as the dashboards;
+intent alone does not prove liveness.
+Start JSON also reports `pid`, `host`, `log_path`, `adopted` and `enabled`;
+stop reports `enabled: false`, `stopped`, remote runners and the outcome.
+
+`trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,
+optionally following new output. The log is truncated in place when over 1 MiB
+at start, watch-pass boundaries, idle polls and heartbeats. Output can temporarily
+exceed that threshold between checks. Re-exec preserves runner identity and the open log's inode and
+redirection. Queue logs and control files are local, Git-excluded runtime state.
+
 ### Inspecting the schedule
 
 `trk queue schedule` reads the same runner, condition phases and ETA estimates as
@@ -212,7 +260,8 @@ can push the queue back; the timeout is not the predicted duration.
 One-shot `trk queue run` never registers as a watcher, but a locally verified
 one-shot runner exposes its current condition and queued estimates while it runs.
 Without a live watcher, no automatic next pass is promised after it finishes.
-Start `trk queue run --watch` to keep conditions running automatically.
+Humans can use `trk queue start` for detached execution, or keep a foreground
+`trk queue run --watch` attached to a terminal.
 
 A registration expires after 30 seconds without a heartbeat. On a known local
 host, a definitely dead or reused PID is filtered immediately on the next snapshot;

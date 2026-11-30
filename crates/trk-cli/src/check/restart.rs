@@ -93,7 +93,7 @@ impl Executable {
         Ok(Self::identity(&current) != self.identity)
     }
 
-    pub(super) fn restart(&self, env: &Env, results: &[CheckView]) -> Result<()> {
+    pub(super) fn restart(&self, env: &Env, results: &[CheckView], managed: bool) -> Result<()> {
         // Never abandon durable ownership if a pass's cleanup/release failed.
         if env
             .store()?
@@ -129,6 +129,12 @@ impl Executable {
         let mut command = Command::new(&self.path);
         if let Some(arg0) = args.next() {
             command.arg0(arg0);
+        }
+        if managed {
+            command.env(
+                super::lifecycle::MANAGED_PID,
+                std::process::id().to_string(),
+            );
         }
         let error = command
             .args(args)

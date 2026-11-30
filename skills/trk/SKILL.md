@@ -280,7 +280,31 @@ trk queue run --dry-run --json    # preview conditions and eligible cleanup with
 trk queue run --no-gc --json      # run conditions without automatic cleanup
 ```
 
-Each result is `passed`, `retry`, `woken` (failed condition, original session woken), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race. The user usually keeps `trk queue run --watch` running in a spare terminal; do not start that yourself, since it never returns.
+Each result is `passed`, `retry`, `woken` (failed condition, original session woken), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race.
+
+Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
+to enable the queue and launch a detached watcher, or adopt an existing local one.
+It executes conditions in the background and returns after registration; it needs
+no spare terminal. `trk queue stop` disables intent and stops verified local
+watchers, reporting remote runners rather than signaling remote PIDs. Start/stop
+are human-only: agents must not call them or impersonate humans. Concurrent lifecycle
+operations serialize through registration. Foreground `trk queue run --watch`
+remains available, but do not start it yourself since it never returns.
+
+Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
+describe persisted intent; `status` and nullable `runner` describe observed
+liveness, with `log_path` and nullable `last_failure` for diagnostics. States are
+`running` (enabled/idle), `working` (live runner owns the condition pass),
+`stopped` (disabled/no runner), `down` (enabled/no runner) and `unmanaged` (disabled/idle runner). A crash stays
+down; there is no automatic restart. Ask a human to start it again.
+
+A manual watcher started while disabled stays unmanaged until it observes enabled
+intent; after that it exits at a disabled boundary, including idle polling.
+Remote managed watchers likewise stop at a disabled boundary. Re-exec retains
+runner identity and log redirection. `trk queue log [-n N|--lines N] [-f|--follow]`
+shows the last 20 lines by default; following is long-running. `.trk/queue.log`
+is truncated in place above 1 MiB at start, watch-pass boundaries, idle polls and
+heartbeats, not a hard per-write cap. Log/control files are Git-excluded runtime state.
 
 Non-ID passes also clean up all eligible closed-as-done issues, including manual closes,
 under the same queue lock and safety rules as `trk gc`. Abandoned issues are excluded.

@@ -106,6 +106,18 @@ pub(super) fn dispatch(
             cmd: Some(QueueCmd::Schedule),
         } => check::schedule(&env, r),
         Cmd::Queue {
+            cmd: Some(QueueCmd::Start { pause, no_gc }),
+        } => check::lifecycle::start(&env, &pause, no_gc),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Stop),
+        } => check::lifecycle::stop(&env),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Status),
+        } => check::lifecycle::status(&env),
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Log { follow, lines }),
+        } => check::lifecycle::log(&env, follow, lines),
+        Cmd::Queue {
             cmd:
                 Some(QueueCmd::Run {
                     id,
@@ -114,7 +126,7 @@ pub(super) fn dispatch(
                     dry_run,
                     no_gc,
                 }),
-        } => check::check(
+        } => check::lifecycle::run(
             &env,
             check::CheckArgs {
                 id,
