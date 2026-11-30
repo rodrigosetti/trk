@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import {
-  spaces, panes, focused, run, openOverlay, theme, window, shared, setShared,
+  spaces, panes, run, openOverlay, theme, window, shared, setShared,
   layout, settings, exec, checking, nextCommand, watchFolder,
 } from "herdr";
 import { projectLocation, probeProject } from "./project.js";
@@ -118,15 +118,22 @@ export default class Tabs extends View {
 
   sync() {
     const { space, state, entry } = this.current();
-    const focus = focused();
-    const native = JSON.stringify([space?.tabs.find((t) => t.active)?.id, focus?.pane, focus?.terminal, focus?.shown, focus?.agent]);
+    const native = space?.tabs.find((t) => t.active)?.id ?? null;
+    // Reveal is navigation intent from the selected dashboard, not a focus event.
+    // Consume it once, including when Go to session navigates to another space.
+    const reveal = shared("trk-tabs.reveal");
+    const owner = this.selections.get(reveal?.space);
+    if (owner?.dashboard && reveal.epoch === owner.epoch && this.revealedEpoch !== reveal.epoch) {
+      this.revealedEpoch = reveal.epoch;
+      const target = this.selections.get(reveal.target ?? reveal.space);
+      if (target) target.dashboard = false;
+    }
     const restoring = state?.dashboard && this.shownSpace !== space?.id;
     if (restoring) state.epoch = ++this.epoch;
     if (state) {
-      // Space switches restore that space's choice. Native changes within it reveal work.
+      // Space switches restore their choice. Only a native tab change within the
+      // shown space is navigation; pane/terminal/agent focus is not selection.
       if (this.shownSpace === space.id && state.native !== null && native !== state.native) state.dashboard = false;
-      const reveal = shared("trk-tabs.reveal");
-      if (reveal?.space === space.id && reveal.epoch === state.epoch) state.dashboard = false;
       state.native = native;
     }
     for (const cached of this.projects.values()) {
@@ -147,9 +154,10 @@ export default class Tabs extends View {
   }
 
   dashboard() {
-    const { state, entry } = this.current();
+    const { space, state, entry } = this.current();
     if (!state || !entry.project) return;
     state.dashboard = true;
+    state.native = space.tabs.find((t) => t.active)?.id ?? null;
     this.handle.focus();
     state.epoch = ++this.epoch;
     this.sync();
@@ -188,7 +196,7 @@ export default class Tabs extends View {
       }
       if (state.dashboard && ["tab.close", "pane.close", "space.close"].includes(command)) return;
     }
-    if (args.focus !== false) this.ordinary(null, false);
+    if (args.focus !== false && ["tab.select", "tab.new", "pane.split", "terminal.open", "pane.go", "agent.next", "agent.prev", "agent.select", "agent.focus", "pane.focus"].includes(command)) this.ordinary(null, false);
     run(command, args);
   }
 
@@ -301,7 +309,7 @@ export default class Tabs extends View {
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .when(pinned, (el) => el.child(fixed())).children(shown.map(item)))
-      .child(button("tab-new", "+", () => { this.ordinary(null, false); openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }); }))
+      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, (el) => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

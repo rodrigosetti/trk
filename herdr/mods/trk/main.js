@@ -192,9 +192,6 @@ export default class Trk extends View {
     this.legacyTerminals = new Set();
     this.input = InputState.new({ placeholder: "" });
     this.input.on("submit", (_e, cx) => this.submit(cx));
-    this.inputFocused = false;
-    this.input.on("focus", () => { this.inputFocused = true; });
-    this.input.on("blur", () => { this.inputFocused = false; });
     if (checking()) return;
     this.want = this.location();
     this.follow(cx);
@@ -276,24 +273,16 @@ export default class Trk extends View {
     const loc = this.location();
     if (loc.fixed && !loc.cwd) return;
     this.handle.focus();
-    if (loc.fixed) {
-      this.focusEpoch = loc.epoch;
-      this.fixedFocused = true;
-    }
+    if (loc.fixed) this.focusEpoch = loc.epoch;
   }
 
   /** Follows the shown space. What is on screen stays until the new place answers. */
   follow(cx) {
     const loc = props()?.fixedTab ? this.location() : this.want;
     const key = JSON.stringify(loc);
-    if (loc?.fixed && loc.cwd) {
-      if (this.focusEpoch !== loc.epoch) this.takeFocus();
-      else if (this.fixedFocused && !this.handle.is_focused() && !this.inputFocused) {
-        // Same-pane native focus need not change model facts or cause a render.
-        setShared("trk-tabs.reveal", { space: loc.space, epoch: loc.epoch });
-      }
-      this.fixedFocused = this.handle.is_focused() || this.inputFocused;
-    }
+    // Keyboard focus can belong to a prompt, overlay or another layout block.
+    // Only a new dashboard selection takes it; blur never changes tab selection.
+    if (loc?.fixed && loc.cwd && this.focusEpoch !== loc.epoch) this.takeFocus();
     if (this.closed) return;
     if (loc && this.context?.key !== key) {
       this.context = {
@@ -560,14 +549,21 @@ export default class Trk extends View {
     }
   }
 
+  /** Explicit native navigation relinquishes the fixed selection, never blur. */
+  reveal(space) {
+    const loc = this.location();
+    if (loc.fixed && loc.cwd) setShared("trk-tabs.reveal", { space: loc.space, epoch: loc.epoch, target: space ?? loc.space });
+  }
+
   /** Shows the session: its pane where it has one, a peek over the tab otherwise. */
   go(issue) {
     const s = this.session(issue);
     if (!s) return this.say(`${issue.id} has no session terminal`, "error");
     if (!s.live && !s.pane) return this.say(`${issue.id}: its terminal ${s.address} is gone`, "error");
+    const space = s.pane && spaces().find((sp) => sp.tabs.some((tab) => tab.id === s.pane.tab));
+    if (s.pane || (props()?.focus === "agent" && s.agent)) this.reveal(space?.id);
     if (props()?.focus === "agent" && s.agent) return run("agent.focus", { terminal: s.address });
     if (!s.pane) return run("terminal.peek", { terminal: s.address });
-    const space = spaces().find((sp) => sp.tabs.some((tab) => tab.id === s.pane.tab));
     if (space && !space.active) run("space.select", { id: space.id });
     run("tab.select", { id: s.pane.tab });
     run("pane.focus", { terminal: s.address });
@@ -785,7 +781,7 @@ export default class Trk extends View {
     if (issue.state === "waiting") list.push(this.button(t, `resume-${id}`, "Resume…", ask("resume"), { tip: "Authorize the waiting session to continue (v)" }));
     if (issue.state === "waiting" && issue.waiting?.condition) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's condition, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
-    list.push(this.button(t, `edit-${id}`, "Edit", () => run("terminal.open", { argv: ["trk", "edit", id], folder: this.context.root, place: "down" }), { tip: "Open trk edit in a pane below" }));
+    list.push(this.button(t, `edit-${id}`, "Edit", () => { this.reveal(); run("terminal.open", { argv: ["trk", "edit", id], folder: this.context.root, place: "down" }); }, { tip: "Open trk edit in a pane below" }));
     if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `unclaim ${id}`, ["unclaim", id]); }, { danger: true }));
     if (issue.state === "waiting") list.push(this.button(t, `reopen-${id}`, "Reopen", (cx) => { if (this.confirmed(`reopen-${id}`, cx)) this.act(cx, `reopen ${id}`, ["reopen", id]); }, { danger: true }));
     list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
@@ -882,10 +878,13 @@ export default class Trk extends View {
       .child(this.button(t, "queue-stop", "Stop", (cx) => {
         if (this.confirmed("queue-stop", cx)) this.act(cx, "queue stop", ["queue", "stop"]);
       }, { danger: true, tip: "Disable the queue and stop its runner for this project" }))
-      .child(this.button(t, "queue-log", "Log", () => run("terminal.open", {
-        argv: ["trk", "--dir", this.context.dir, "queue", "log", "-f"],
-        folder: this.context.cwd, place: "down", name: "Queue log",
-      }), { tip: "Follow trk queue log in a pane below" }));
+      .child(this.button(t, "queue-log", "Log", () => {
+        this.reveal();
+        run("terminal.open", {
+          argv: ["trk", "--dir", this.context.dir, "queue", "log", "-f"],
+          folder: this.context.cwd, place: "down", name: "Queue log",
+        });
+      }, { tip: "Follow trk queue log in a pane below" }));
   }
 
   header(t, title, now) {

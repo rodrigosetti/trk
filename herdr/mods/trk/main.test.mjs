@@ -1030,7 +1030,7 @@ test("fixed dashboard pins its database and remote machine, and refuses stale ac
   assert.equal(view.detail, null);
 });
 
-test("native focus returning to the same hidden pane reveals ordinary work, but dashboard prompts keep selection", async () => {
+test("fixed dashboard blur never reveals native work or retakes focus from prompts and other controls", async () => {
   const state = spaceState();
   state.props = { fixedTab: true };
   state.shared = new Map([["trk-tabs.project", { space: "current", cwd: "/pinned", on: null, epoch: 7 }]]);
@@ -1039,15 +1039,16 @@ test("native focus returning to the same hidden pane reveals ordinary work, but 
   view.context = { ...loc, key: JSON.stringify(loc) };
   view.takeFocus();
   state.hasFocus = false;
-  view.inputFocused = true;
   view.follow({});
   assert.equal(state.shared.get("trk-tabs.reveal"), undefined);
-  view.inputFocused = false;
-  view.takeFocus();
-  state.hasFocus = false;
-  // No intervening render/model change: this also covers focus immediately after selecting it.
+  assert.equal(state.hasFocus, false);
+  view.ask({ kind: "create" });
   view.follow({});
-  assert.deepEqual(state.shared.get("trk-tabs.reveal"), { space: "current", epoch: 7 });
+  assert.equal(state.shared.get("trk-tabs.reveal"), undefined);
+  assert.equal(state.hasFocus, false);
+  state.hasFocus = true;
+  view.follow({});
+  assert.equal(state.shared.get("trk-tabs.reveal"), undefined);
 });
 
 test("same-named roots on different machines never retain another project's pending action", async () => {
