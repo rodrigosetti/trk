@@ -1,7 +1,9 @@
 //! `trk run` and friends: launcher profiles and persistent sessions.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -59,8 +61,201 @@ pub struct RunArgs {
     pub dry_run: bool,
 }
 
-fn ensure_worktree(checkout: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
-    if path.join(".git").exists() {
+#[derive(Clone, Copy)]
+enum WorktreePlan {
+    Create,
+    Reuse,
+}
+
+fn worktree_git(checkout: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .output()?;
+    if !out.status.success() {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(out.stdout)
+}
+
+/// Resolve aliases even when the configured target has not been created yet.
+fn worktree_identity(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .filter(|parent| *parent != path)
+                .ok_or_else(|| std::io::Error::other("worktree has no resolvable parent"))?;
+            let parent = worktree_identity(parent)?;
+            match path.components().next_back() {
+                Some(std::path::Component::Normal(name)) => Ok(parent.join(name)),
+                Some(std::path::Component::ParentDir) => Ok(parent
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("worktree has no parent"))?
+                    .to_path_buf()),
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn worktree_git_path(checkout: &Path, flag: &str) -> Result<PathBuf> {
+    let out = worktree_git(checkout, &["rev-parse", "--path-format=absolute", flag])?;
+    let path = out.strip_suffix(b"\n").unwrap_or(&out);
+    Ok(std::fs::canonicalize(Path::new(OsStr::from_bytes(path)))?)
+}
+
+/// Preview and launch share this read-only decision; no checkout is adopted.
+fn select_worktree(checkout: &Path, path: &Path, branch: &str) -> Result<WorktreePlan> {
+    struct Registration<'a> {
+        path: PathBuf,
+        branch: Option<&'a [u8]>,
+        prunable: bool,
+    }
+    let expected = worktree_identity(path)?;
+    let list = worktree_git(checkout, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut registrations: Vec<Registration<'_>> = Vec::new();
+    for field in list.split(|byte| *byte == 0) {
+        if let Some(path) = field.strip_prefix(b"worktree ") {
+            registrations.push(Registration {
+                path: PathBuf::from(OsStr::from_bytes(path)),
+                branch: None,
+                prunable: false,
+            });
+        } else if let Some(entry) = registrations.last_mut() {
+            if let Some(branch) = field.strip_prefix(b"branch ") {
+                entry.branch = Some(branch);
+            } else if field == b"prunable" || field.starts_with(b"prunable ") {
+                entry.prunable = true;
+            }
+        }
+    }
+    let conflict = |message: String, hint: &str| {
+        Error::new(
+            Code::InvalidState,
+            format!(
+                "worktree conflict for {branch}: expected {}; {message}",
+                path.display()
+            ),
+        )
+        .with_issue(branch)
+        .with_detail("expected_path", json!(path))
+        .with_hint(hint)
+    };
+    let branch_ref = format!("refs/heads/{branch}");
+    let mut matching = None;
+    for (index, entry) in registrations.iter().enumerate() {
+        let identity = worktree_identity(&entry.path)?;
+        if index == 0 && identity == expected {
+            return Err(conflict(
+                format!(
+                    "{} is the primary checkout, not an issue worktree",
+                    entry.path.display()
+                ),
+                "choose a dedicated [run].worktrees directory; the primary checkout must not be reused or moved",
+            ));
+        }
+        if entry.branch == Some(branch_ref.as_bytes()) && identity != expected {
+            let exists = entry.path.try_exists()?;
+            let status = if !exists {
+                "missing directory (stale registration)"
+            } else if entry.prunable {
+                "existing directory with a stale registration"
+            } else if index == 0 {
+                "primary checkout"
+            } else {
+                "existing checkout"
+            };
+            let hint = if index == 0 {
+                "the issue branch is checked out in the primary checkout; resolve it manually without moving or replacing the primary checkout"
+            } else if !exists || entry.prunable {
+                "inspect the stale registration and recover or repair it manually before retrying; trk will not prune, recreate, or move it"
+            } else {
+                "after confirming the registered checkout is not in use, an operator can run `git worktree move <registered-path> <expected-path>`; trk will not move or adopt it"
+            };
+            return Err(conflict(
+                format!(
+                    "branch {branch_ref} is registered at {}: {status}",
+                    entry.path.display()
+                ),
+                hint,
+            )
+            .with_detail("registered_path", json!(entry.path)));
+        }
+        if identity == expected {
+            matching = Some(entry);
+        }
+    }
+    if let Some(entry) = matching {
+        if !path.try_exists()? || entry.prunable {
+            return Err(conflict(
+                format!(
+                    "registered path {} has a missing directory or stale registration",
+                    entry.path.display()
+                ),
+                "inspect and recover or repair the registration manually before retrying; trk will not prune or recreate it",
+            ));
+        }
+        if entry.branch != Some(branch_ref.as_bytes()) {
+            return Err(conflict(
+                format!(
+                    "target is registered on {}, not {branch_ref}",
+                    entry
+                        .branch
+                        .map(String::from_utf8_lossy)
+                        .unwrap_or_else(|| "a detached HEAD".into())
+                ),
+                "choose a different [run].worktrees directory or resolve the target checkout manually; trk will not switch its branch",
+            ));
+        }
+        // A registration alone is insufficient: the directory may have been replaced.
+        if !path.join(".git").is_file()
+            || worktree_git_path(path, "--show-toplevel").ok().as_ref() != Some(&expected)
+            || worktree_git_path(path, "--git-common-dir").ok()
+                != Some(worktree_git_path(checkout, "--git-common-dir")?)
+            || git(path, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(&branch_ref)
+        {
+            return Err(conflict(
+                "target is not the registered linked checkout of this repository and issue branch"
+                    .into(),
+                "inspect the target repository and registration manually; trk will not replace or adopt the directory",
+            ));
+        }
+        return Ok(WorktreePlan::Reuse);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && std::fs::read_dir(path)?.next().is_none() => {}
+        Ok(_) => {
+            return Err(conflict(
+                "target is occupied and is not a registered linked checkout of this repository"
+                    .into(),
+                "choose a different [run].worktrees directory or resolve the occupied target manually; trk will not replace or adopt it",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(WorktreePlan::Create)
+}
+
+fn ensure_worktree(
+    checkout: &Path,
+    path: &Path,
+    branch: &str,
+    base: &str,
+    plan: WorktreePlan,
+) -> Result<()> {
+    if matches!(plan, WorktreePlan::Reuse) {
         return Ok(());
     }
     if let Some(p) = path.parent() {
@@ -76,17 +271,18 @@ fn ensure_worktree(checkout: &Path, path: &Path, branch: &str, base: &str) -> Re
         ],
     )
     .is_some();
-    let p = path.to_string_lossy().to_string();
-    let args: Vec<&str> = if exists {
-        vec!["worktree", "add", &p, branch]
-    } else {
-        vec!["worktree", "add", &p, "-b", branch, base]
-    };
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(checkout)
-        .args(&args)
-        .output()?;
+        .args(["worktree", "add"])
+        .arg(path);
+    if exists {
+        command.arg(branch);
+    } else {
+        command.args(["-b", branch, base]);
+    }
+    let out = command.output()?;
     if !out.status.success() {
         return Err(Error::new(
             Code::Internal,
@@ -217,11 +413,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let profile = profiles[&hname].clone();
     profile.builtin_args(&agent.harness.builtin_tools, &hname)?;
 
-    let selected = if a.foreground || a.print || a.dry_run {
-        None
-    } else {
-        Some(launcher::choose(env)?)
-    };
     // 2. Worktree.
     let checkout = env.checkout();
     let base = env.base();
@@ -229,6 +420,16 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         .as_ref()
         .filter(|_| routing.worktree)
         .map(|_| env.worktrees_dir().join(&id));
+    let worktree_plan = checkout
+        .as_ref()
+        .zip(worktree.as_ref())
+        .map(|(checkout, path)| select_worktree(checkout, path, &id))
+        .transpose()?;
+    let selected = if a.foreground || a.print || a.dry_run {
+        None
+    } else {
+        Some(launcher::choose(env)?)
+    };
 
     // 3. Actor.
     let uuid = uuid::Uuid::new_v4().to_string();
@@ -267,7 +468,13 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     if !a.dry_run {
         if let (Some(co), Some(wt)) = (&checkout, &worktree) {
             // The branch is always the issue id: a later session finds the same one.
-            ensure_worktree(co, wt, &id, &base)?;
+            ensure_worktree(
+                co,
+                wt,
+                &id,
+                &base,
+                worktree_plan.expect("validated worktree"),
+            )?;
             std::fs::create_dir_all(&cwd)?;
             // Agents reach trk through MCP only; a committed skill would reach them anyway.
             for rel in crate::skill::paths(&env.user.skill) {

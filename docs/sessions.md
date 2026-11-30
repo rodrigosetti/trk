@@ -75,6 +75,18 @@ root as `TRK_REPO`. With `false`, the session runs in the primary project root,
 creates neither branch nor worktree, and records no worktree path in its claim.
 `trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree` boolean.
 
+Preview and launch validate the same configured worktree target before writing
+session files or claiming the issue. A dirty target is reused only when Git
+registers it as a linked checkout of this repository on the exact issue branch;
+staged, unstaged, untracked and ignored files are left intact. The primary checkout
+is never reused as an issue worktree.
+
+If the branch is registered elsewhere, both paths are reported instead of
+launching. For an existing checkout, first confirm it is not in use, then an
+operator may run `git worktree move <registered-path> <expected-path>` and retry.
+A missing directory or stale registration requires manual inspection and recovery.
+trk does not automatically adopt, move, prune, reset, clean, stash or force a checkout.
+
 The operator performs work on a running service (deploy, rollback, migration,
 credential rotation or incident investigation), not a repository change to land.
 It records the initial state, notes every state-changing command before execution,

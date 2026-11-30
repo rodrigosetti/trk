@@ -88,6 +88,9 @@ mod pretty;
 #[path = "cli/run_launch.rs"]
 mod run_launch;
 
+#[path = "cli/run_worktree.rs"]
+mod run_worktree;
+
 #[path = "cli/mcp.rs"]
 mod mcp;
 
