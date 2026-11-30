@@ -5,14 +5,15 @@
 //! when the lease expires. The core is synchronous; every tool call runs on
 //! `spawn_blocking` with its own connection.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeRequestParams, InitializeResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-    Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
@@ -237,6 +238,12 @@ fn to_tool(t: &ToolDef) -> Tool {
 }
 
 impl ServerHandler for TrkServer {
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        // The stdio process keeps the claim alive; do not advertise the modern
+        // stateless lifecycle, whose hosts may idle-stop and restart the server.
+        Cow::Borrowed(ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25))
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -597,6 +604,11 @@ mod tests {
                     );
                 }
                 assert_released(&server, State::Waiting);
+                server.renew_lease();
+                assert!(active_claim(&store, &issue).is_none());
+                let history = store.read(None, |c| c.claims(&issue)).unwrap();
+                assert_eq!(history[0].lease_until, original.lease_until);
+                assert_eq!(history[0].release_reason.as_deref(), Some("waiting"));
 
                 let (ok, out) = server.call_sync("resume", json!({"message": "Use SQLite."}));
                 if has_check || !chat_resume {
@@ -1125,6 +1137,64 @@ mod tests {
         })
         .unwrap();
         (dir, store, issue, server)
+    }
+
+    #[test]
+    fn restarted_mcp_does_not_renew_expired_or_replacement_claims() {
+        for replaced in [false, true] {
+            let (dir, mut store, issue, server) = chat_resume_fixture(UserConfig::default());
+            let original = active_claim(&store, &issue).unwrap();
+            let now = original
+                .lease_until
+                .as_deref()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                + jiff::SignedDuration::from_secs(1);
+            store.opts.now = Some(now);
+            // Every write sweeps expired leases before the operation.
+            store.write(HUMAN, false, |_| Ok(())).unwrap();
+            assert!(active_claim(&store, &issue).is_none());
+            if replaced {
+                store
+                    .write("agent:omp:replacement", false, |c| {
+                        c.claim(&issue, ClaimOpts::default())
+                    })
+                    .unwrap();
+            }
+            let before = store.read(None, |c| c.claims(&issue)).unwrap();
+            drop(server);
+            let restarted = TrkServer::new(McpArgs {
+                db: dir.path().join("trk.db"),
+                config: ConfigDir::with_user_dir(dir.path().join("seed"), None),
+                project_root: dir.path().to_path_buf(),
+                user: UserConfig::default(),
+                opts: StoreOpts {
+                    now: Some(now + jiff::SignedDuration::from_secs(5)),
+                    ..store.opts.clone()
+                },
+                issue: issue.clone(),
+                actor: ACTOR.into(),
+                agent: "implementer".into(),
+                base: "main".into(),
+            })
+            .unwrap();
+            restarted.record_started();
+            restarted.renew_lease();
+            let after = store.read(None, |c| c.claims(&issue)).unwrap();
+            assert_eq!(serde_json::to_value(after).unwrap(), json!(before));
+            let (ok, out) = restarted.call_sync("add_note", json!({"body": "stale session"}));
+            assert!(!ok, "{out}");
+            assert_eq!(out["error"]["code"], "not_permitted");
+            assert_eq!(
+                store.read(None, |c| c.issue(&issue)).unwrap().state,
+                if replaced {
+                    State::Claimed
+                } else {
+                    State::Open
+                }
+            );
+        }
     }
 
     #[test]

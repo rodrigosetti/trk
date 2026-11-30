@@ -13,6 +13,13 @@ issue ID, and there is no general search, arbitrary issue editing, or shell tool
 not switch the session to it. See [agent sessions](sessions.md) for launching and
 session identity, and [configuration](configuration.md) for agent definitions.
 
+The stdio server advertises handshake-era MCP revisions through `2025-11-25`,
+not the modern stateless lifecycle. Hosts must keep the server connected while
+it owns a claim: the process renews the lease even when no tools are called.
+An active turn blocked in a harness question has not called tracker `wait` and
+still needs that lease keeper. Restarting after disconnect does not restore an
+expired claim or take a replacement session's claim.
+
 ## Tool catalogue
 
 The fixed catalogue has eight tools. All input schemas are objects with

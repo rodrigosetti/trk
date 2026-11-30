@@ -111,6 +111,89 @@ fn live_mcp_refuses_a_newer_database_without_mutating_the_issue() {
     );
 }
 
+#[test]
+fn mcp_advertises_only_handshake_protocols() {
+    let e = Env::new();
+    let id = e.create(&["Keep the lease keeper connected"]);
+    let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    let supported = json!(["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]);
+    for (requested, negotiated) in [
+        ("2024-11-05", "2024-11-05"),
+        ("2025-03-26", "2025-03-26"),
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", "2025-11-25"),
+        ("2026-07-28", "2025-11-25"),
+        ("2099-01-01", "2025-11-25"),
+    ] {
+        let mut child = e
+            .std_cmd()
+            .env("TRK_DIR", e.trk_dir())
+            .args([
+                "mcp",
+                "--issue",
+                &id,
+                "--actor",
+                spec["actor"].as_str().unwrap(),
+                "--agent",
+                "implementer",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut request = |n: u32, method: &str, params: Value| {
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
+            )
+            .unwrap();
+            loop {
+                let mut line = String::new();
+                assert!(stdout.read_line(&mut line).unwrap() > 0, "server closed");
+                let response: Value = serde_json::from_str(&line).unwrap();
+                if response["id"] == n {
+                    if method == "initialize" {
+                        writeln!(
+                            stdin,
+                            "{}",
+                            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                        )
+                        .unwrap();
+                    }
+                    return response;
+                }
+            }
+        };
+        let init = request(
+            1,
+            "initialize",
+            json!({"protocolVersion": requested, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+        );
+        assert_eq!(init["result"]["protocolVersion"], negotiated, "{init}");
+        let discover_params = |version: &str| {
+            json!({"_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"}
+            }})
+        };
+        let discovery = request(2, "server/discover", discover_params("2025-11-25"));
+        assert_eq!(
+            discovery["result"]["supportedVersions"], supported,
+            "{discovery}"
+        );
+        // omp probes with modern metadata even after a legacy initialize.
+        // The rejection must not suggest modern support to its era classifier.
+        let modern = request(3, "server/discover", discover_params("2026-07-28"));
+        assert_eq!(modern["error"]["data"]["supported"], supported, "{modern}");
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+    }
+}
+
 /// Talk to `trk mcp` over stdio like a harness would: the session ends by
 /// waiting on a check that merges its branch, and `trk check` lands it.
 #[test]
