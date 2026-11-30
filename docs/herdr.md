@@ -127,6 +127,9 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   Non-Git folders must have their own database, not an ancestor's.
   Selection is remembered per space while the layout is active; discovering a database never
   selects its dashboard. Existing dashboard tabs, terminals, names, ordering and splits stay put.
+  Peek, overlays, prompts and temporary keyboard focus transfers keep the fixed tab selected.
+  Clicking a native tab (even the already-active underlying one), **Go to session**, and
+  native tab/keyboard navigation return to ordinary work.
   The dashboard pins `--dir <root>/.trk` and the space's machine; remote probes never fall back
   to local paths. Unsupported shells or unreachable machines fail closed with ordinary tabs.
   Probes are asynchronous, cached, invalidated by project changes/local filesystem events,
