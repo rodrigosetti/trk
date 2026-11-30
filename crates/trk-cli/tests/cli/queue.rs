@@ -598,6 +598,112 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
 }
 
 #[test]
+fn lifecycle_idle_heartbeats_write_twice_per_five_seconds_excluding_startup() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TABLE heartbeat_writes (source TEXT, at TEXT);
+             CREATE TRIGGER supervisor_heartbeat AFTER UPDATE OF supervisor ON queue_supervisor
+             WHEN NEW.supervisor IS NOT NULL BEGIN
+               INSERT INTO heartbeat_writes VALUES
+                 ('supervisor', json_extract(NEW.supervisor, '$.heartbeat_at'));
+             END;
+             CREATE TRIGGER watcher_registration AFTER INSERT ON check_watch BEGIN
+               INSERT INTO heartbeat_writes VALUES ('runner', NEW.heartbeat_at);
+             END;
+             CREATE TRIGGER watcher_heartbeat AFTER UPDATE OF heartbeat_at ON check_watch BEGIN
+               INSERT INTO heartbeat_writes VALUES ('runner', NEW.heartbeat_at);
+             END;",
+        )
+        .unwrap();
+    let writes = |source: &str| -> Vec<jiff::Timestamp> {
+        store
+            .conn()
+            .prepare("SELECT at FROM heartbeat_writes WHERE source = ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([source], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| row.unwrap().parse().unwrap())
+            .collect()
+    };
+    cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
+    let initial = queue_state(&e, "running");
+    for source in ["supervisor", "runner"] {
+        assert_eq!(writes(source).len(), 1, "{source} registers immediately");
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let between = e.ok(&["queue", "status"]);
+    assert_eq!(between["status"], "running");
+    for source in ["supervisor", "runner"] {
+        assert_eq!(between[source]["pid"], initial[source]["pid"]);
+        assert_eq!(
+            between[source]["heartbeat_at"],
+            initial[source]["heartbeat_at"]
+        );
+        assert_eq!(
+            writes(source).len(),
+            1,
+            "{source} must not write each second"
+        );
+    }
+    check_wait_until("one periodic heartbeat from each process", || {
+        writes("supervisor").len() >= 2 && writes("runner").len() >= 2
+    });
+    let mut per_minute = 0.0;
+    for source in ["supervisor", "runner"] {
+        let beats = writes(source);
+        assert_eq!(beats.len(), 2, "only one periodic {source} write");
+        let seconds = beats[1].duration_since(beats[0]).as_secs_f64();
+        assert!((5.0..8.0).contains(&seconds), "{source}: {seconds}s");
+        per_minute += 60.0 / seconds;
+    }
+    eprintln!("periodic heartbeat writes/minute, excluding startup: {per_minute:.1}");
+    assert_eq!(e.ok(&["queue", "status"])["status"], "running");
+}
+
+#[test]
+fn lifecycle_status_keeps_heartbeats_live_until_the_thirty_second_expiry() {
+    let e = Env::new();
+    queue_enabled(&e, true);
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let pid = i64::from(std::process::id());
+    let host = local_host();
+    let started_at = jiff::Timestamp::now().to_string();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.check_watch_register(pid, Some(&host))
+        })
+        .unwrap();
+    for (age, live) in [(6, true), (29, true), (31, false)] {
+        let heartbeat = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(age)).to_string();
+        store
+            .write("human:alice@example.com", false, |c| {
+                c.set_queue_supervisor(Some(&trk_core::queue::QueueSupervisor {
+                    pid,
+                    host: host.clone(),
+                    started_at: started_at.clone(),
+                    heartbeat_at: heartbeat.clone(),
+                }))
+            })
+            .unwrap();
+        store
+            .conn()
+            .execute("UPDATE check_watch SET heartbeat_at = ?1", [&heartbeat])
+            .unwrap();
+        let state = e.ok(&["queue", "status"]);
+        assert_eq!(state["status"], if live { "running" } else { "down" });
+        for source in ["supervisor", "runner"] {
+            assert_eq!(state[source].is_object(), live, "{source} at age {age}");
+        }
+    }
+}
+
+#[test]
 fn lifecycle_start_is_idempotent_and_adopts_a_manual_watcher() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use trk_core::config::parse_duration;
 use trk_core::error::Result;
+use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
 use trk_core::queue::{QueueFailure, QueueSupervisor};
 use trk_core::system::hostname;
 
@@ -165,7 +166,8 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let mut retry_at = Instant::now();
     let mut started = Instant::now();
     let mut started_at = jiff::Timestamp::now();
-    let mut heartbeat_at = Instant::now();
+    let heartbeat_interval = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
+    let mut heartbeat_at = Instant::now() + heartbeat_interval;
     loop {
         if !supervisor.project_exists() || interrupt.check().is_err() {
             break;
@@ -177,7 +179,7 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
         if Instant::now() >= heartbeat_at {
             supervisor.heartbeat()?;
             super::lifecycle::bound_log(&env.dir)?;
-            heartbeat_at = Instant::now() + Duration::from_secs(1);
+            heartbeat_at = Instant::now() + heartbeat_interval;
         }
         let failure = if let Some(child) = supervisor.child.as_mut() {
             if let Some(exit) = child.try_wait()? {
