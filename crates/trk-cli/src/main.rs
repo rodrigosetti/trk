@@ -368,9 +368,17 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Opens a full-screen view that follows the database. Press ? for the keys.\n\
-        Without a terminal, or with --json, it prints the same snapshot once."
+        Without a terminal, or with --json, it prints the same snapshot once.\n\
+        With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
-    Dashboard,
+    Dashboard {
+        /// Wait until the snapshot differs from this token (requires --json)
+        #[arg(long, value_name = "ETAG")]
+        wait_change: Option<String>,
+        /// Maximum wait (default: 240s, capped at 300s; requires --wait-change)
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
+    },
     /// Attach to the session's terminal
     Attach {
         /// Issue ID or unique ID prefix whose terminal to attach to

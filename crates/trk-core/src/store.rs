@@ -84,6 +84,40 @@ impl Store {
         Self::connect(path, opts)
     }
 
+    /// Open a current-schema database without migrations or write transactions.
+    /// Long-lived observers must not upgrade the database as a side effect.
+    pub fn open_read_only(path: &Path, opts: StoreOpts) -> Result<Store> {
+        if !path.is_file() {
+            return Err(Error::new(
+                Code::NotInstalled,
+                format!("no trk database at {}", path.display()),
+            )
+            .with_hint("run `trk install` in the project's root directory"));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let supported = migrations().len() as u32;
+        if version != supported {
+            return Err(Error::new(
+                if version > supported {
+                    Code::NewerDatabase
+                } else {
+                    Code::NotInstalled
+                },
+                format!(
+                    "{} has SQLite migration version {version}; expected {supported}",
+                    path.display()
+                ),
+            )
+            .with_hint("upgrade trk and run `trk install` before observing this database"));
+        }
+        Ok(Store { conn, opts })
+    }
+
     /// `trk install`: create the database if it is missing, then open it.
     pub fn install(path: &Path, opts: StoreOpts) -> Result<Store> {
         if let Some(dir) = path.parent()

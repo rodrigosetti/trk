@@ -95,9 +95,18 @@ struct App<'a> {
     quit: bool,
 }
 
-/// `trk dashboard`. Without a terminal, or with a JSON format, it prints the
-/// snapshot once.
-pub fn dashboard(env: &Env, json: bool) -> Result<Out> {
+/// `trk dashboard`: a TUI, one snapshot, or one bounded JSON long poll.
+pub fn dashboard(
+    env: &Env,
+    json: bool,
+    wait_change: Option<&str>,
+    timeout: Option<&str>,
+) -> Result<Out> {
+    if let Some(etag) = wait_change {
+        let timeout = wait_timeout(timeout.unwrap_or("240s"))?;
+        let snap = wait_snapshot(env, etag, timeout)?;
+        return Ok(Out::Data(serde_json::to_value(snap)?));
+    }
     let store = env.store()?;
     let snap = snapshot(&store, env)?;
     if json || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
@@ -126,6 +135,78 @@ pub fn dashboard(env: &Env, json: bool) -> Result<Out> {
     let result = app.run(&mut terminal);
     ratatui::restore();
     result.map(|()| Out::Silent(Value::Null))
+}
+
+fn wait_timeout(value: &str) -> Result<Duration> {
+    let timeout = trk_core::config::parse_duration(value)?;
+    Ok(Duration::from_secs(timeout.as_secs().clamp(0, 300) as u64))
+}
+
+fn wait_snapshot(env: &Env, etag: &str, timeout: Duration) -> Result<Dashboard> {
+    // Rust ignores SIGPIPE by default. Restore prompt cancellation for clients
+    // that explicitly send it; SIGTERM retains its default terminating action.
+    struct PipeSignal(signal_hook::SigId);
+    impl Drop for PipeSignal {
+        fn drop(&mut self) {
+            signal_hook::low_level::unregister(self.0);
+        }
+    }
+    let pipe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _signal = PipeSignal(signal_hook::flag::register(
+        libc::SIGPIPE,
+        std::sync::Arc::clone(&pipe),
+    )?);
+    let store = Store::open_read_only(&env.db, env.store_opts()?)?;
+    let version = || -> Result<i64> {
+        Ok(store
+            .conn()
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    };
+    let started = Instant::now();
+    // Read the version BEFORE each snapshot, never after it: a writer that
+    // commits during the read must still be noticed by the next poll.
+    let mut data_version = version()?;
+    let mut snap = snapshot(&store, env)?;
+    let mut refreshed = Instant::now();
+    loop {
+        // A closed stdout pipe does not deliver SIGPIPE until the next write.
+        // Detect an abandoned consumer while idle instead of waiting for timeout.
+        let mut stdout = libc::pollfd {
+            fd: libc::STDOUT_FILENO,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: stdout points to one initialized pollfd for the whole call.
+        if unsafe { libc::poll(&mut stdout, 1, 0) } > 0
+            && stdout.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "dashboard output closed",
+            )
+            .into());
+        }
+        if pipe.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "dashboard wait interrupted by SIGPIPE",
+            )
+            .into());
+        }
+        if snap.etag != etag || started.elapsed() >= timeout {
+            return Ok(snap);
+        }
+        std::thread::sleep(POLL.min(timeout.saturating_sub(started.elapsed())));
+        let current_version = version()?;
+        if current_version != data_version
+            || refreshed.elapsed() >= REFRESH
+            || started.elapsed() >= timeout
+        {
+            data_version = current_version;
+            snap = snapshot(&store, env)?;
+            refreshed = Instant::now();
+        }
+    }
 }
 
 impl App<'_> {
@@ -643,6 +724,25 @@ mod tests {
 
     const HUMAN: &str = "human:alice@example.com";
     const AGENT: &str = "agent:omp:0123456789";
+
+    #[test]
+    fn long_poll_timeout_stays_below_remote_exec_deadline() {
+        for value in ["301s", "10m", "1h", "1d"] {
+            assert_eq!(
+                super::wait_timeout(value).unwrap(),
+                std::time::Duration::from_secs(300),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            super::wait_timeout("4m").unwrap(),
+            std::time::Duration::from_secs(240)
+        );
+        assert_eq!(
+            super::wait_timeout("0s").unwrap(),
+            std::time::Duration::ZERO
+        );
+    }
 
     fn screen(ui: &mut Ui, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

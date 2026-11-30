@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::model::*;
@@ -187,6 +188,8 @@ pub struct RecentCheckRun {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Dashboard {
+    /// Opaque content hash, excluding this field, generated_at and runner heartbeat_at.
+    pub etag: String,
     pub generated_at: String,
     pub max_wakes: u32,
     pub counts: Counts,
@@ -199,6 +202,75 @@ pub struct Dashboard {
     pub check_runs: Vec<RecentCheckRun>,
     /// The latest events of all issues, newest first.
     pub activity: Vec<Event>,
+}
+
+impl Dashboard {
+    fn content_etag(&self) -> Result<String> {
+        // Destructure exhaustively so new snapshot/runner fields cannot silently
+        // disappear from the token. Stream borrowed data; no snapshot clone or JSON tree.
+        let Self {
+            etag: _,
+            generated_at: _,
+            max_wakes,
+            counts,
+            issues,
+            check_runner,
+            check_runs,
+            activity,
+        } = self;
+        let runner = check_runner.as_ref().map(|runner| {
+            let CheckRunner {
+                pid,
+                host,
+                started_at,
+                heartbeat_at: _,
+                busy,
+                pause_seconds,
+                last_pass_started_at,
+                last_pass_finished_at,
+                next_pass_at,
+                current_issue_id,
+                current_started_at,
+                timeout_seconds,
+            } = runner;
+            (
+                pid,
+                host,
+                started_at,
+                busy,
+                pause_seconds,
+                last_pass_started_at,
+                last_pass_finished_at,
+                next_pass_at,
+                current_issue_id,
+                current_started_at,
+                timeout_seconds,
+            )
+        });
+        struct HashWriter(Sha256);
+        impl std::io::Write for HashWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.update(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = HashWriter(Sha256::new());
+        serde_json::to_writer(
+            &mut writer,
+            &(max_wakes, counts, issues, runner, check_runs, activity),
+        )?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut etag = String::with_capacity(64);
+        for byte in writer.0.finalize().iter() {
+            etag.push(char::from(HEX[(byte >> 4) as usize]));
+            etag.push(char::from(HEX[(byte & 15) as usize]));
+        }
+        Ok(etag)
+    }
 }
 
 /// One issue in full, for a detail view.
@@ -794,7 +866,8 @@ impl Ctx<'_> {
             })?
             .collect::<std::result::Result<_, _>>()?;
 
-        Ok(Dashboard {
+        let mut dashboard = Dashboard {
+            etag: String::new(),
             generated_at: now,
             max_wakes: self.opts.max_wakes,
             counts,
@@ -802,7 +875,9 @@ impl Ctx<'_> {
             check_runner: schedule.runner,
             check_runs,
             activity,
-        })
+        };
+        dashboard.etag = dashboard.content_etag()?;
+        Ok(dashboard)
     }
 
     /// The parts of one issue the snapshot leaves out.

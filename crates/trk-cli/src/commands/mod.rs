@@ -164,10 +164,23 @@ pub(super) fn dispatch(
             },
         ),
         Cmd::Sessions => run::sessions(&env),
-        Cmd::Dashboard => dashboard::dashboard(
-            &env,
-            g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
-        ),
+        Cmd::Dashboard {
+            wait_change,
+            timeout,
+        } => {
+            if wait_change.is_some() && !g.json {
+                return Err(bad_args("--wait-change requires --json"));
+            }
+            if timeout.is_some() && wait_change.is_none() {
+                return Err(bad_args("--timeout requires --wait-change"));
+            }
+            dashboard::dashboard(
+                &env,
+                g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
+                wait_change.as_deref(),
+                timeout.as_deref(),
+            )
+        }
         Cmd::Attach { id } => run::attach(&env, &id),
         Cmd::Send { id, text } => run::send(&env, &id, &text),
         Cmd::Reap => run::reap(&env),
