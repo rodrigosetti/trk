@@ -1271,8 +1271,7 @@ pub fn check(
             if !busy && !failed {
                 until = until.min(next_gc);
             }
-            let mut poll_at = Instant::now();
-            let mut enable_poll = Instant::now();
+            let mut control_poll = Instant::now();
             let mut due_at = until;
             if due_driven {
                 watch.next_pass(until)?;
@@ -1283,37 +1282,39 @@ pub fn check(
                     break;
                 }
                 interrupt.check()?;
-                if now >= enable_poll {
+                if now >= control_poll {
                     if !watch.enabled(&store)? {
                         return Ok(Out::Silent(json!({"disabled": true})));
                     }
                     lifecycle::bound_log(&env.dir)?;
-                    enable_poll = now + Duration::from_millis(250);
-                }
-                if executable.changed()? {
-                    executable.restart(env, &completed, watch.managed())?;
-                }
-                if due_driven && now >= poll_at {
-                    let delay = store.read(None, |c| {
-                        if busy && c.check_lock()?.is_some() {
-                            return Ok(None);
-                        }
-                        c.check_delay()
-                    })?;
-                    let next = delay.map_or(until, |delay| now + delay).min(until);
-                    if next.duration_since(due_at).max(due_at.duration_since(next))
-                        > Duration::from_millis(50)
-                    {
-                        watch.next_pass(next)?;
+                    if executable.changed()? {
+                        executable.restart(env, &completed, watch.managed())?;
                     }
-                    due_at = next;
-                    poll_at = now + Duration::from_millis(250);
+                    if due_driven {
+                        let delay = store.read(None, |c| {
+                            if busy && c.check_lock()?.is_some() {
+                                return Ok(None);
+                            }
+                            c.check_delay()
+                        })?;
+                        let next = delay.map_or(until, |delay| now + delay).min(until);
+                        if next.duration_since(due_at).max(due_at.duration_since(next))
+                            > Duration::from_millis(50)
+                        {
+                            watch.next_pass(next)?;
+                        }
+                        due_at = next;
+                    }
+                    control_poll = now + Duration::from_millis(250);
                 }
                 if now >= due_at {
                     break;
                 }
                 std::thread::sleep(
-                    Duration::from_millis(50).min(due_at.saturating_duration_since(Instant::now())),
+                    due_at
+                        .min(until)
+                        .min(control_poll)
+                        .saturating_duration_since(Instant::now()),
                 );
             }
             completed.clear();
