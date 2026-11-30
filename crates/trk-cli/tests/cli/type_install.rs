@@ -49,6 +49,7 @@ const DEFAULT_FILES: &[&str] = &[
     "agents/implementer.toml",
     "agents/operator.toml",
     "agents/researcher.toml",
+    "agents/trk_config.toml",
     "config.toml",
     "prompts/_landing.merge.md.j2",
     "prompts/_landing.pr.md.j2",
@@ -57,10 +58,12 @@ const DEFAULT_FILES: &[&str] = &[
     "prompts/implementer.instructions.md.j2",
     "prompts/operator.instructions.md.j2",
     "prompts/researcher.instructions.md.j2",
+    "prompts/trk_config.instructions.md.j2",
     "types/bug.toml",
     "types/change.toml",
     "types/ops.toml",
     "types/research.toml",
+    "types/trk_config.toml",
 ];
 
 fn sorted_paths(value: &Value) -> Vec<&str> {
@@ -96,6 +99,7 @@ fn install_presets_share_files_and_route_types_with_distinct_landings() {
             ("bug", "implementer", true),
             ("research", "researcher", false),
             ("ops", "operator", false),
+            ("trk_config", "trk_config", false),
         ] {
             let route: toml::Value = toml::from_str(
                 &std::fs::read_to_string(e.trk_dir().join(format!("types/{kind}.toml"))).unwrap(),
@@ -112,10 +116,10 @@ fn install_presets_share_files_and_route_types_with_distinct_landings() {
                     assert!(guidance.contains(expected), "{guidance}");
                 }
             }
-            if kind == "ops" {
+            if matches!(kind, "ops" | "trk_config") {
                 assert!(route.get("guidance").is_none());
                 let spec = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
-                assert_eq!(spec["agent"], "operator");
+                assert_eq!(spec["agent"], agent);
                 assert_eq!(spec["routing"]["worktree"], false);
                 assert!(spec["worktree"].is_null());
                 assert_eq!(
@@ -123,6 +127,49 @@ fn install_presets_share_files_and_route_types_with_distinct_landings() {
                     e.repo().canonicalize().unwrap()
                 );
                 assert!(!e.trk_dir().join("worktrees").exists());
+                if kind == "trk_config" {
+                    let definition: toml::Value = toml::from_str(
+                        &std::fs::read_to_string(e.trk_dir().join("agents/trk_config.toml"))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        definition["harness"]["builtin_tools"].as_str(),
+                        Some("default")
+                    );
+                    let preview = e.ok(&["agent", "preview", agent, "--issue", &id]);
+                    assert_eq!(spec["instructions"], preview["instructions"]);
+                    let instructions = preview["instructions"].as_str().unwrap();
+                    for expected in [
+                        id.as_str(),
+                        "Before editing",
+                        "git worktree list --porcelain",
+                        "git rev-parse --show-toplevel",
+                        "git branch --show-current",
+                        "trk whoami --json",
+                        "primary checkout on `main`",
+                        "not repository source, built-in presets, user-level trk settings",
+                        "trk agent check --json",
+                        "before any commit or closing as done",
+                        "`trk config` is not a command",
+                        "never close it as done or commit invalid configuration",
+                        "commit only those changed tracked configuration files",
+                        "including unrelated changes in the same file",
+                        "never force-add ignored configuration",
+                        "If all changes are ignored local settings, make no commit",
+                        "Record successful validation",
+                        "call `close` directly with reason `done`",
+                        "Do not use `wait`, a merge, a pull request, or the landing queue",
+                    ] {
+                        assert!(instructions.contains(expected), "{instructions}");
+                    }
+                    assert!(
+                        !instructions.contains("git merge --ff-only"),
+                        "{instructions}"
+                    );
+                    assert!(!instructions.contains("gh pr view"), "{instructions}");
+                    assert!(e.ok(&["show", &id])["claim"].is_null());
+                }
             }
         }
         e.ok(&["agent", "check"]);
@@ -132,6 +179,129 @@ fn install_presets_share_files_and_route_types_with_distinct_landings() {
         assert_eq!(again["written"], json!([]));
         assert_eq!(sorted_paths(&again["kept"]), DEFAULT_FILES);
         assert_eq!(again["differ"], json!([]));
+    }
+}
+
+#[test]
+fn install_adds_configuration_agent_and_preserves_project_and_user_customizations() {
+    let configuration_files = [
+        "agents/trk_config.toml",
+        "prompts/trk_config.instructions.md.j2",
+        "types/trk_config.toml",
+    ];
+    for preset in ["local", "github"] {
+        let e = Env::new();
+        // Simulate an existing installation without the new configuration resources.
+        for path in configuration_files {
+            std::fs::remove_file(e.trk_dir().join(path)).unwrap();
+        }
+        e.set_config("default_type = \"change\"", "default_type = \"team\"");
+        for (path, content) in [
+            (
+                "types/team.toml",
+                "description = 'Team advice'\nagent = 'researcher'\nworktree = false\n",
+            ),
+            (
+                "types/change.toml",
+                "description = 'Custom change'\nagent = 'operator'\nworktree = false\n",
+            ),
+            (
+                "prompts/implementer.instructions.md.j2",
+                "Team instructions",
+            ),
+        ] {
+            std::fs::write(e.trk_dir().join(path), content).unwrap();
+        }
+        let existing: Vec<_> = DEFAULT_FILES
+            .iter()
+            .copied()
+            .filter(|path| !configuration_files.contains(path))
+            .chain(["types/team.toml"])
+            .map(|path| (path, std::fs::read(e.trk_dir().join(path)).unwrap()))
+            .collect();
+        let user_files = [
+            ("config.toml", "[user]\nemail = 'shared@example.com'\n"),
+            (
+                "types/trk_config.toml",
+                "agent = 'researcher'\nworktree = true\n",
+            ),
+            (
+                "agents/trk_config.toml",
+                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'read-only'\n",
+            ),
+            (
+                "prompts/trk_config.instructions.md.j2",
+                "Shared configuration rules",
+            ),
+        ];
+        for (path, content) in user_files {
+            let path = e.user_dir().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let installed = e.ok(&["install", "--preset", preset]);
+        assert_eq!(sorted_paths(&installed["written"]), configuration_files);
+        e.ok(&["agent", "check"]);
+        let id = e.create(&["Configure project", "--type", "trk_config"]);
+        let route = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
+        assert_eq!(route["agent"], "trk_config");
+        assert_eq!(route["routing"]["worktree"], false);
+
+        let customized = [
+            (
+                "agents/trk_config.toml",
+                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'read-only'\n",
+            ),
+            (
+                "prompts/trk_config.instructions.md.j2",
+                "Project configuration rules for {{ issue.id }}",
+            ),
+            (
+                "types/trk_config.toml",
+                "description = 'Custom configuration'\nagent = 'researcher'\nworktree = true\n",
+            ),
+        ];
+        for (path, content) in customized {
+            std::fs::write(e.trk_dir().join(path), content).unwrap();
+        }
+        let other_preset = if preset == "local" { "github" } else { "local" };
+        let updated = e.ok(&["install", "--preset", other_preset]);
+        assert_eq!(updated["written"], json!([]));
+        for (path, content) in customized {
+            assert_eq!(
+                std::fs::read_to_string(e.trk_dir().join(path)).unwrap(),
+                content
+            );
+            assert!(updated["differ"].as_array().unwrap().contains(&json!(path)));
+        }
+        for (path, content) in existing {
+            assert_eq!(
+                std::fs::read(e.trk_dir().join(path)).unwrap(),
+                content,
+                "{path}"
+            );
+        }
+        for (path, content) in user_files {
+            assert_eq!(
+                std::fs::read_to_string(e.user_dir().join(path)).unwrap(),
+                content
+            );
+        }
+        let default = e.create(&["Team default"]);
+        assert_eq!(e.ok(&["show", &default])["type"], "team");
+        let change = e.create(&["Custom change", "--type", "change"]);
+        let route = e.ok(&["run", &change, "--harness", "omp", "--dry-run"]);
+        assert_eq!(route["agent"], "operator");
+        assert_eq!(route["routing"]["worktree"], false);
+        let route = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
+        assert_eq!(route["agent"], "researcher");
+        assert_eq!(route["routing"]["worktree"], true);
+        let preview = e.ok(&["agent", "preview", "trk_config", "--issue", &id]);
+        assert_eq!(
+            preview["instructions"],
+            format!("Project configuration rules for {id}")
+        );
+        e.ok(&["agent", "check"]);
     }
 }
 

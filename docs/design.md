@@ -56,6 +56,14 @@ in the session and proceeding only on their authorizing answer, not a trk `wait`
 Repository code/config fixes become follow-up `change` issues rather than edits.
 The deliverable is the operation plus its record; `close` records the outcome.
 
+Both presets also seed `trk_config` through its dedicated full-shell agent without
+a worktree. It verifies the project's primary checkout is on `main`, edits only
+project-local trk configuration, and requires `trk agent check --json` to pass
+before committing or closing as done. Only changed tracked configuration is
+committed; ignored local-only settings need no commit. It records validation and
+any commit, then closes directly without a landing recipe, wait, merge or PR.
+Source and built-in preset changes remain `change` issues.
+
 ## Issues, readiness and blockers
 
 An issue has a required title, Markdown description, priority (`P0` urgent through

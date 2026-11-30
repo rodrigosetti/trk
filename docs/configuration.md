@@ -66,7 +66,8 @@ for opening a GitHub pull request against that branch and waiting on its merge.
 New configs select `"merge"` with the implicit `local` preset or `"pr"` with
 `--preset github`. Existing configs are preserved: switching presets does not change
 their landing setting. Only the implementer includes the selected recipe; researchers
-and operators receive the generic tracker rules. Local landing needs no review or approval:
+and operators receive the generic tracker rules, while trk_config has its own
+configuration-only workflow. Local landing needs no review or approval:
 `[run] verify` is the verification command, and an empty value skips verification
 while still merging. GitHub landing requires installed, authenticated `gh`; install
 warns if it is missing.
@@ -95,6 +96,21 @@ both without worktrees. `ops` has no guidance snippet: service-operation rules
 live in the operator instructions. The operator has full shell access through
 `builtin_tools = "default"` and a commented cloud/observability `[[mcp]]` example
 in `agents/operator.toml`; no extra MCP servers are enabled.
+
+`trk_config` routes to the dedicated `trk_config` agent with `worktree = false`
+and `builtin_tools = "default"` (full shell). Its scope is only the project's
+`.trk` configuration, not repository source, built-in presets, user settings or
+other projects. It must verify the primary checkout is on `main` before editing
+and pass `trk agent check --json` after its final edit before committing or closing
+as done (`trk config` is not a command). Routing and rendered instructions are
+checked with `trk agent preview` and, when needed, `trk run --dry-run --json`.
+Only changed, already-tracked configuration is committed directly on `main`;
+ignored local settings need no commit, and unrelated changes are excluded even in
+the same file. The agent records validation and any commit, then closes directly,
+without waiting, merging or opening a PR. Failed validation means release, not
+completion. Normal installs add missing resources without replacing project
+customizations, existing types/default routing or user-level files.
+
 The built-in `bug` guidance requires reproducing first, a root-cause note, and a
 regression test. A type can add task-specific instructions without another agent:
 
