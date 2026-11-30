@@ -35,6 +35,15 @@ in displayed order. Toggling grouping keeps the selected issue and its details.
 The `blocked by` hint names a blocker's epic when different from the blocked issue's,
 including **No epic** for an unassigned blocker. `?` and the footer show the toggle.
 
+The header shows the queue's **running**, **working**, **stopped**, **down**,
+**unmanaged**, or **restarting** status, plus recorded failures and restart backoff.
+Press **`S`** to start the queue, **`X`** to stop it (confirmation required), or
+**`L`** to follow `trk queue log -f`. Start and stop run in the background; errors
+appear in the footer. These controls work even with no issue selected. Stopping
+disables automatic restarts; starting enables the queue, including session-requested
+merges. The log temporarily takes over the terminal: Ctrl-C, then Enter returns to
+the dashboard. See [Waiting and the queue](waiting-and-queue.md) for lifecycle details.
+
 In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
 original session, including when it has no condition. Enter a nonempty resume message
 (for example, `SSH unlocked; continue`) and press Enter; Esc cancels without changes.

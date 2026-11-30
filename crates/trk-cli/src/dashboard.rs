@@ -456,6 +456,13 @@ impl App<'_> {
                 self.scroll(-page)
             }
             KeyCode::Char('R') => self.ui.mode = Mode::Confirm(Confirm::Reap),
+            KeyCode::Char('S') => self.background(
+                "starting queue".into(),
+                vec!["queue".into(), "start".into()],
+                "queue started".into(),
+            ),
+            KeyCode::Char('X') => self.ui.mode = Mode::Confirm(Confirm::StopQueue),
+            KeyCode::Char('L') => self.shell(terminal, &["queue", "log", "-f"])?,
             KeyCode::Char('c') => {
                 self.shell(terminal, &["create"])?;
             }
@@ -580,6 +587,14 @@ impl App<'_> {
             self.refresh();
             return;
         }
+        if what == Confirm::StopQueue {
+            self.background(
+                "stopping queue".into(),
+                vec!["queue".into(), "stop".into()],
+                "queue stopped".into(),
+            );
+            return;
+        }
         let Some((id, _)) = self.selected() else {
             return;
         };
@@ -597,7 +612,7 @@ impl App<'_> {
                     c.release_claim(&id, true, None)
                 });
             }
-            Confirm::Reap => {}
+            Confirm::Reap | Confirm::StopQueue => {}
         }
     }
 
@@ -669,8 +684,20 @@ impl App<'_> {
         Ok(out)
     }
 
-    /// Run an interactive `trk` command (`edit`, `create`) in the terminal.
+    /// Run an interactive `trk` command (`edit`, `create`, queue log) in the terminal.
     fn shell(&mut self, terminal: &mut DefaultTerminal, args: &[&str]) -> Result<()> {
+        // Ctrl-C belongs to the foreground command, not the dashboard waiting
+        // for it. Exec resets the child's handler to the default disposition.
+        struct InterruptGuard(signal_hook::SigId);
+        impl Drop for InterruptGuard {
+            fn drop(&mut self) {
+                signal_hook::low_level::unregister(self.0);
+            }
+        }
+        let _interrupt = InterruptGuard(signal_hook::flag::register(
+            libc::SIGINT,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )?);
         let ok = self.suspended(terminal, |app| {
             let ok = app.trk().args(args).status().is_ok_and(|s| s.success());
             if !ok {
@@ -1212,6 +1239,8 @@ mod tests {
             current_started_at: None,
             timeout_seconds: Some(600),
         });
+        ui.snap.queue.runner = ui.snap.check_runner.clone();
+        ui.snap.queue.status = trk_core::dashboard::QueueStatus::Running;
         let text = screen(&mut ui, 240, 50);
         let status = text.lines().find(|line| line.contains("queue:")).unwrap();
         assert!(status.contains("next pass in 5s"), "{status}");
@@ -1253,7 +1282,7 @@ mod tests {
             "unblocks 1",
             "blocked by t-",
             "Lay the foundation (open)",
-            "queue: no runner, 1 due",
+            "queue: stopped · no runner, 1 due",
             "Activity",
             "waiting on a condition: the merge into main",
             "omp:012345",
@@ -1458,5 +1487,115 @@ mod tests {
         for line in text.lines().filter(|line| line.contains("queue merges")) {
             assert!(line.contains("alice"), "{line}");
         }
+    }
+
+    #[test]
+    fn queue_header_states_and_failure_backoff() {
+        use trk_core::dashboard::{CheckRunner, QueueStatus};
+        use trk_core::queue::QueueFailure;
+
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        ui.snap.issues.clear();
+        ui.refilter(None);
+        let runner = CheckRunner {
+            pid: 42,
+            host: None,
+            started_at: "2026-11-20T09:00:00Z".into(),
+            heartbeat_at: "2026-11-20T10:00:00Z".into(),
+            busy: false,
+            pause_seconds: None,
+            last_pass_started_at: None,
+            last_pass_finished_at: None,
+            next_pass_at: None,
+            current_issue_id: None,
+            current_started_at: None,
+            timeout_seconds: None,
+        };
+        let mut headers = Vec::new();
+        for status in [
+            QueueStatus::Running,
+            QueueStatus::Working,
+            QueueStatus::Stopped,
+            QueueStatus::Down,
+            QueueStatus::Unmanaged,
+            QueueStatus::Restarting,
+        ] {
+            ui.snap.queue.status = status;
+            ui.snap.queue.runner = matches!(
+                status,
+                QueueStatus::Running | QueueStatus::Working | QueueStatus::Unmanaged
+            )
+            .then(|| runner.clone());
+            headers.push(
+                screen(&mut ui, 100, 9)
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .trim()
+                    .to_owned(),
+            );
+        }
+        ui.snap.queue.last_failure = Some(QueueFailure {
+            at: "2026-11-20T09:59:55Z".into(),
+            message: "runner exited".into(),
+            exit: Some(3),
+            signal: None,
+            consecutive_failures: 2,
+            next_retry_at: Some("2026-11-20T10:00:10Z".into()),
+        });
+        for retry in ["2026-11-20T10:00:10Z", "2026-11-20T09:59:59Z"] {
+            ui.snap.queue.last_failure.as_mut().unwrap().next_retry_at = Some(retry.into());
+            headers.push(
+                screen(&mut ui, 100, 9)
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .trim()
+                    .to_owned(),
+            );
+        }
+        ui.snap.queue.status = QueueStatus::Stopped;
+        let failure = ui.snap.queue.last_failure.as_mut().unwrap();
+        failure.next_retry_at = None;
+        failure.exit = None;
+        failure.signal = Some(9);
+        headers.push(
+            screen(&mut ui, 100, 9)
+                .lines()
+                .nth(1)
+                .unwrap()
+                .trim()
+                .to_owned(),
+        );
+        insta::assert_snapshot!(headers.join("\n"), @"
+        queue: running · pid 42
+        queue: working · pid 42
+        queue: stopped
+        queue: down
+        queue: unmanaged · pid 42
+        queue: restarting
+        queue: restarting · retry in 10s · failures 2: runner exited (exit 3)
+        queue: restarting · retry now · failures 2: runner exited (exit 3)
+        queue: stopped · failures 2: runner exited (signal 9)
+        ");
+
+        ui.zoom = true;
+        let text = screen(&mut ui, 54, 20);
+        assert!(
+            text.contains("queue: stopped · failures 2: runner exited"),
+            "{text}"
+        );
+        ui.mode = Mode::Help;
+        let help = screen(&mut ui, 100, 40);
+        for hint in [
+            "start the queue",
+            "stop the queue (confirm)",
+            "follow the queue log",
+        ] {
+            assert!(help.contains(hint), "{help}");
+        }
+        ui.mode = Mode::Confirm(ui::Confirm::StopQueue);
+        assert!(screen(&mut ui, 100, 20).contains("Disable the queue and stop its local runner?"));
     }
 }

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use serde_json::Value;
 use trk_core::State;
 use trk_core::config::fmt_duration;
-use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, Waiting};
+use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, QueueStatus, Waiting};
 use trk_core::model::{Edge, Event, OnPass, parse_ts};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -30,6 +30,7 @@ pub enum Confirm {
     Reopen,
     Release,
     Reap,
+    StopQueue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -476,7 +477,44 @@ fn header(ui: &Ui) -> Line<'static> {
 }
 
 fn checks_status(ui: &Ui) -> Line<'static> {
-    let mut spans = vec![Span::raw(" ")];
+    let queue = &ui.snap.queue;
+    let (status, color) = match queue.status {
+        QueueStatus::Running => ("running", Color::Green),
+        QueueStatus::Working => ("working", Color::Green),
+        QueueStatus::Stopped => ("stopped", Color::DarkGray),
+        QueueStatus::Down => ("down", Color::Red),
+        QueueStatus::Unmanaged => ("unmanaged", Color::Yellow),
+        QueueStatus::Restarting => ("restarting", Color::Yellow),
+    };
+    let mut spans = vec![Span::styled(
+        format!(" queue: {status}"),
+        Style::new().fg(color),
+    )];
+    if let Some(failure) = &queue.last_failure {
+        if let Some(retry) = &failure.next_retry_at {
+            let seconds = until(retry, ui.now).unwrap_or(0);
+            spans.push(Span::styled(
+                if seconds > 0 {
+                    format!(" · retry in {}", span_secs(seconds))
+                } else {
+                    " · retry now".into()
+                },
+                Style::new().fg(Color::Yellow),
+            ));
+        }
+        let mut text = format!(
+            " · failures {}: {}",
+            failure.consecutive_failures,
+            first_line(&failure.message)
+        );
+        if let Some(exit) = failure.exit {
+            text.push_str(&format!(" (exit {exit})"));
+        }
+        if let Some(signal) = failure.signal {
+            text.push_str(&format!(" (signal {signal})"));
+        }
+        spans.push(Span::styled(text, Style::new().fg(Color::Yellow)));
+    }
 
     let due = ui
         .snap
@@ -490,13 +528,12 @@ fn checks_status(ui: &Ui) -> Line<'static> {
         .iter()
         .filter(|i| i.waiting.as_ref().is_some_and(|w| w.check.is_some()))
         .count();
-    match &ui.snap.check_runner {
+    match &queue.runner {
         Some(r) => {
-            let mut status = format!(
-                "queue: runner {} (pid {})",
-                if r.busy { "busy" } else { "idle" },
-                r.pid
-            );
+            let mut status = format!(" · pid {}", r.pid);
+            if let Some(host) = &r.host {
+                status.push_str(&format!(" on {host}"));
+            }
             if let Some(id) = &r.current_issue_id {
                 status.push_str(&format!(" · running {id}"));
                 if let Some(s) = r
@@ -540,10 +577,10 @@ fn checks_status(ui: &Ui) -> Line<'static> {
             }
         }
         _ if checks > 0 => spans.push(Span::styled(
-            format!("queue: no runner, {due} due (trk queue run --watch)"),
+            format!(" · no runner, {due} due (S start)"),
             Style::new().fg(Color::Yellow),
         )),
-        _ => spans.push(Span::styled("queue: none waiting", dim())),
+        _ => {}
     }
     if !ui.busy.is_empty() {
         spans.push(Span::styled(
@@ -1214,6 +1251,7 @@ fn hints(ui: &Ui) -> String {
     } else {
         "E epics:off"
     });
+    keys.extend(["S start queue", "X stop queue", "L queue log"]);
     if let Some(i) = ui.issue() {
         if runnable(i) {
             keys.push("r run");
@@ -1345,6 +1383,9 @@ const HELP: &[(&str, &str)] = &[
     ("R", "reap: end claims whose session has ended"),
     ("p", "set the priority"),
     ("e  c", "edit this issue, create one ($EDITOR)"),
+    ("S", "start the queue in the background"),
+    ("X", "stop the queue (confirm); disables automatic restarts"),
+    ("L", "follow the queue log; Ctrl-C then Enter returns here"),
     ("", ""),
     ("?", "this help"),
     ("q  Ctrl-C", "quit"),
@@ -1380,6 +1421,11 @@ fn overlay(frame: &mut Frame, ui: &Ui) {
                 Confirm::Reap => (
                     "Reap",
                     "Release every claim whose session has ended?".to_string(),
+                ),
+                Confirm::StopQueue => (
+                    "Stop queue",
+                    "Disable the queue and stop its local runner? Automatic restarts stop too."
+                        .to_string(),
                 ),
             };
             popup(

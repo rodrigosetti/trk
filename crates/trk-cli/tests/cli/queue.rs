@@ -919,3 +919,174 @@ fn lifecycle_missing_project_ends_supervisor() {
     });
     std::fs::rename(saved, e.trk_dir()).unwrap();
 }
+
+/// Drive an isolated controlling terminal, never the test runner's/user's tty.
+struct DashboardTerminal {
+    master: std::fs::File,
+    child: std::process::Child,
+    output: String,
+}
+
+impl DashboardTerminal {
+    fn new(e: &Env) -> Self {
+        use std::os::fd::FromRawFd;
+
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: 40,
+            ws_col: 140,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty initializes both descriptors, each owned by one File.
+        let (master, slave) = unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut::<libc::termios>(),
+                    &mut size,
+                ),
+                0
+            );
+            assert_eq!(libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK), 0);
+            (
+                std::fs::File::from_raw_fd(master),
+                std::fs::File::from_raw_fd(slave),
+            )
+        };
+        let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+        command
+            .current_dir(e.repo())
+            .env("HOME", e.dir.path().join("home"))
+            .env("TRK_USER_DIR", e.user_dir())
+            .env("TRK_ACTOR", "human:alice@example.com")
+            .env("TRK_NOW", "2026-11-20T10:00:00Z")
+            .env("TERM", "xterm-256color")
+            .env_remove("TRK_DIR")
+            .env_remove("TRK_FORMAT")
+            .arg("dashboard")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        // SAFETY: only async-signal-safe libc calls run between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Self {
+            master,
+            child: command.spawn().unwrap(),
+            output: String::new(),
+        }
+    }
+
+    fn send(&mut self, keys: &[u8]) {
+        self.output.clear();
+        self.master.write_all(keys).unwrap();
+    }
+
+    fn expect(&mut self, text: &str) {
+        self.wait_for(text, false);
+    }
+
+    fn expect_frame(&mut self, text: &str) {
+        self.wait_for(text, true);
+    }
+
+    fn wait_for(&mut self, text: &str, frame: bool) {
+        use std::io::Read;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut answered = 0;
+        loop {
+            let mut buffer = [0; 8192];
+            match self.master.read(&mut buffer) {
+                Ok(n) => self.output.push_str(&String::from_utf8_lossy(&buffer[..n])),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                other => panic!("reading dashboard: {other:?}; {:?}", self.output),
+            }
+            // Behave like a terminal when ratatui queries the cursor on resume.
+            while let Some(position) = self.output[answered..].find("\x1b[6n") {
+                answered += position + 4;
+                self.master.write_all(b"\x1b[1;1R").unwrap();
+            }
+            if let Some(position) = self.output.find(text)
+                && (!frame || self.output[position..].contains("\x1b[?25l"))
+            {
+                return;
+            }
+            assert!(
+                self.child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline,
+                "missing {text:?} in terminal: {:?}",
+                self.output
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for DashboardTerminal {
+    fn drop(&mut self) {
+        check_signal(-i64::from(self.child.id()), "-KILL");
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn dashboard_queue_keys_start_confirm_stop_and_follow_log_without_selection() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    let mut terminal = DashboardTerminal::new(&e);
+    terminal.expect_frame("queue: stopped");
+    terminal.send(b"S");
+    terminal.expect_frame("queue started");
+    assert_eq!(queue_state(&e, "running")["enabled"], true);
+
+    for cancel in [b"n".as_slice(), b"\x1b"] {
+        terminal.send(b"X");
+        terminal.expect_frame("Disable the queue and stop its local runner?");
+        assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
+        terminal.send(cancel);
+        terminal.expect_frame("");
+        terminal.send(b"?");
+        terminal.expect_frame("start the queue in the background");
+        terminal.send(b"?");
+        terminal.expect_frame("");
+        assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
+    }
+    terminal.send(b"X");
+    terminal.expect_frame("Disable the queue and stop its local runner?");
+    terminal.send(b"y");
+    terminal.expect_frame("queue: stopped");
+    assert_eq!(queue_state(&e, "stopped")["enabled"], false);
+
+    std::fs::write(e.trk_dir().join("queue.log"), "dashboard-log-tail\n").unwrap();
+    terminal.send(b"L");
+    terminal.expect("dashboard-log-tail");
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(e.trk_dir().join("queue.log"))
+        .unwrap();
+    writeln!(log, "dashboard-log-followed").unwrap();
+    terminal.expect("dashboard-log-followed");
+    terminal.send(b"\x03");
+    terminal.expect("Press Enter to return to the dashboard");
+    terminal.send(b"\n");
+    terminal.expect_frame("queue stopped");
+    terminal.send(b"q");
+    terminal.expect("\x1b[?1049l");
+    let mut status = None;
+    check_wait_until("the dashboard to quit after returning from the log", || {
+        status = terminal.child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(status.unwrap().success());
+}

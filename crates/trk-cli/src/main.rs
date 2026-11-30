@@ -368,6 +368,7 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Opens a full-screen view that follows the database. Press ? for the keys.\n\
+        S starts the queue; X stops it with confirmation; L follows its log.\n\
         Without a terminal, or with --json, it prints the same snapshot once.\n\
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
