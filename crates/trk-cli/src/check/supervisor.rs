@@ -167,6 +167,8 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let mut retry_at = Instant::now();
     let mut started = Instant::now();
     let mut started_at = jiff::Timestamp::now();
+    let heartbeat_interval = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
+    let mut heartbeat_at = Instant::now() + heartbeat_interval;
     let mut poll_at = Instant::now();
     loop {
         if interrupt.check().is_err() {
@@ -181,7 +183,10 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
         if !supervisor.project_exists() {
             break;
         }
-        supervisor.heartbeat()?;
+        if Instant::now() >= heartbeat_at {
+            supervisor.heartbeat()?;
+            heartbeat_at = Instant::now() + heartbeat_interval;
+        }
         super::lifecycle::bound_log(&env.dir)?;
         let failure = if let Some(child) = supervisor.child.as_mut() {
             if let Some(exit) = child.try_wait()? {
