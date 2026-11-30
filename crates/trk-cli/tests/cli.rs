@@ -209,7 +209,11 @@ send       = ["hc", "send", "{name}", "{text}"]
     }
 
     fn cmd(&self) -> Command {
-        let mut c = Command::cargo_bin("trk").unwrap();
+        Command::from_std(self.std_cmd())
+    }
+
+    fn std_cmd(&self) -> StdCommand {
+        let mut c = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         c.current_dir(self.repo())
             // No ~/.claude here: the skill's Claude Code link is opt-in per test.
             .env("TRK_USER_DIR", self.user_dir())

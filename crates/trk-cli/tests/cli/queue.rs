@@ -1,4 +1,92 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+const QUEUE_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+const QUEUE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// File-backed capture cannot block on EOF held open by an escaped descendant.
+/// Every command owns a process group, killed and reaped even during unwinding.
+struct QueueCommand(std::process::Child);
+
+impl Drop for QueueCommand {
+    fn drop(&mut self) {
+        // SAFETY: this group belongs to a test subprocess, never the test runner.
+        unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+        let _ = self.0.kill();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn queue_output(
+    command: &mut StdCommand,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let stdout = tempfile::NamedTempFile::new()?;
+    let stderr = tempfile::NamedTempFile::new()?;
+    let mut child = QueueCommand(
+        command
+            .stdin(Stdio::null())
+            .stdout(stdout.reopen()?)
+            .stderr(stderr.reopen()?)
+            .process_group(0)
+            .spawn()?,
+    );
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.0.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Kill before reading diagnostics, including descendants retaining capture
+    // descriptors. No reader thread or wait_with_output can outlive the deadline.
+    let pid = child.0.id();
+    drop(child);
+    let stdout = std::fs::read(stdout.path())?;
+    let stderr = std::fs::read(stderr.path())?;
+    match status {
+        Some(status) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "{command:?} (pid {pid}) timed out after {timeout:?}; stdout={}; stderr={}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            ),
+        )),
+    }
+}
+
+fn queue_ok(e: &Env, args: &[&str]) -> Value {
+    let output = queue_output(e.std_cmd().arg("--json").args(args), QUEUE_COMMAND_TIMEOUT)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error}; queue.log={}",
+                std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default()
+            )
+        });
+    assert!(
+        output.status.success(),
+        "{args:?}: {}; stdout={}; stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["ok"], true, "{args:?}: {envelope:#}");
+    assert_eq!(envelope["schema_version"], 6);
+    envelope["data"].clone()
+}
 
 fn assert_queue_surfaces(e: &Env, expected: &Value) {
     for args in [&["whoami"][..], &["queue", "list"][..], &["dashboard"][..]] {
@@ -200,7 +288,7 @@ impl<'a> DetachedQueue<'a> {
     }
 
     fn start(&self, args: &[&str]) -> Value {
-        let result = self.env.ok(args);
+        let result = queue_ok(self.env, args);
         let mut pids = self.pids.lock().unwrap();
         if let Some(pid) = result["supervisor_pid"].as_i64() {
             pids.push(pid);
@@ -214,64 +302,84 @@ impl Drop for DetachedQueue<'_> {
     fn drop(&mut self) {
         // Stop intent before emergency signals so a supervisor cannot replace
         // a runner while the temporary project is being removed.
-        if let Ok(output) = self.env.cmd().args(["--json", "queue", "status"]).output()
-            && let Ok(envelope) = serde_json::from_slice::<Value>(&output.stdout)
+        if let Ok(output) = queue_output(
+            self.env.std_cmd().args(["--json", "queue", "status"]),
+            QUEUE_CLEANUP_TIMEOUT,
+        ) && let Ok(envelope) = serde_json::from_slice::<Value>(&output.stdout)
             && let Some(pid) = envelope["data"]["supervisor"]["pid"].as_i64()
         {
             self.pids
-                .lock()
+                .get_mut()
                 .unwrap_or_else(|error| error.into_inner())
                 .push(pid);
         }
-        let _ = self.env.cmd().args(["--json", "queue", "stop"]).output();
-        for &pid in self
-            .pids
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-        {
-            check_signal(pid, "-STOP");
-        }
-        let Ok(store) = trk_core::Store::open(
+        let _ = queue_output(
+            self.env.std_cmd().args(["--json", "queue", "stop"]),
+            QUEUE_CLEANUP_TIMEOUT,
+        );
+        let mut pids = std::mem::take(
+            self.pids
+                .get_mut()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        if let Ok(store) = trk_core::Store::open_read_only(
             &self.env.trk_dir().join("trk.db"),
             trk_core::StoreOpts::default(),
-        ) else {
-            return;
-        };
-        let Ok(mut statement) = store
-            .conn()
-            .prepare("SELECT pid FROM check_watch WHERE host = ?1")
-        else {
-            return;
-        };
-        let Ok(rows) = statement.query_map([local_host()], |row| row.get::<_, i64>(0)) else {
-            return;
-        };
-        let mut pids = self
-            .pids
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        pids.extend(rows.flatten());
+        ) {
+            // Raw registrations also cover a start killed before publishing JSON,
+            // stale heartbeats, or a failed status command. Never probe via ps here.
+            let _ = store.conn().busy_timeout(Duration::from_millis(100));
+            if let Ok(mut statement) = store.conn().prepare(
+                "SELECT pid FROM check_watch WHERE host = ?1
+                 UNION SELECT json_extract(supervisor, '$.pid') FROM queue_supervisor
+                 WHERE json_extract(supervisor, '$.host') = ?1",
+            ) && let Ok(rows) = statement.query_map([local_host()], |row| row.get::<_, i64>(0))
+            {
+                pids.extend(rows.flatten());
+            }
+        }
         pids.sort_unstable();
         pids.dedup();
-        for pid in pids {
-            check_signal(pid, "-STOP");
-            if let Ok(output) = StdCommand::new("ps")
-                .args(["-ax", "-o", "ppid=,pgid="])
-                .output()
-            {
-                for line in String::from_utf8_lossy(&output.stdout).lines() {
+        // Freeze every known parent before enumerating descendants; a supervisor
+        // must not replace a runner while cleanup discovers its process group.
+        for &pid in &pids {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+        }
+        if let Ok(output) = queue_output(
+            StdCommand::new("ps").args(["-ax", "-o", "pid=,ppid=,pgid="]),
+            QUEUE_CLEANUP_TIMEOUT,
+        ) {
+            let processes: Vec<_> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| {
                     let mut columns = line.split_whitespace();
-                    if columns.next().and_then(|s| s.parse::<i64>().ok()) == Some(pid)
-                        && let Some(group) = columns.next().and_then(|s| s.parse::<i64>().ok())
-                    {
-                        check_signal(-group, "-KILL");
+                    Some((
+                        columns.next()?.parse::<i64>().ok()?,
+                        columns.next()?.parse::<i64>().ok()?,
+                        columns.next()?.parse::<i64>().ok()?,
+                    ))
+                })
+                .collect();
+            let mut index = 0;
+            while index < pids.len() {
+                let parent = pids[index];
+                for &(pid, ppid, group) in &processes {
+                    if ppid == parent && !pids.contains(&pid) {
+                        unsafe {
+                            libc::kill(pid as libc::pid_t, libc::SIGSTOP);
+                            libc::kill(-(group as libc::pid_t), libc::SIGKILL);
+                        }
+                        pids.push(pid);
                     }
                 }
+                index += 1;
             }
-            check_signal(-pid, "-KILL");
-            check_signal(pid, "-KILL");
+        }
+        for pid in pids {
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
         }
     }
 }
@@ -371,7 +479,7 @@ fn dashboard_concurrent_revivals_share_one_supervisor_and_runner() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    e.ok(&["dashboard", "--revive-queue"])["queue"].clone()
+                    queue_ok(&e, &["dashboard", "--revive-queue"])["queue"].clone()
                 })
             })
             .collect();
@@ -399,11 +507,11 @@ fn dashboard_concurrent_revivals_share_one_supervisor_and_runner() {
         for _ in 0..3 {
             scope.spawn(|| {
                 barrier.wait();
-                e.ok(&["dashboard", "--revive-queue"]);
+                queue_ok(&e, &["dashboard", "--revive-queue"]);
             });
         }
         barrier.wait();
-        e.ok(&["queue", "stop"]);
+        queue_ok(&e, &["queue", "stop"]);
     });
     let stopped = e.ok(&["queue", "status"]);
     assert_eq!(stopped["enabled"], false);
@@ -764,7 +872,99 @@ fn lifecycle_concurrent_starts_register_exactly_one_runner() {
         .query_row("SELECT count(*) FROM check_watch", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 1);
-    e.ok(&["queue", "stop"]);
+    queue_ok(&e, &["queue", "stop"]);
+}
+
+#[test]
+fn lifecycle_command_timeout_kills_group_and_retains_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let started = Instant::now();
+    let error = queue_output(
+        StdCommand::new("sh").args([
+            "-c",
+            "echo $$ > \"$1\"; echo startup-output; echo startup-error >&2; \
+             trap '' TERM; sleep 30 & wait",
+            "sh",
+            pid_file.to_str().unwrap(),
+        ]),
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    let message = error.to_string();
+    assert!(message.contains("startup-output"), "{message}");
+    assert!(message.contains("startup-error"), "{message}");
+    let pid: i64 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(message.contains(&format!("pid {pid}")), "{message}");
+    assert!(!check_group_alive(pid));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn lifecycle_command_capture_does_not_wait_for_descendant_eof() {
+    let started = Instant::now();
+    let output = queue_output(
+        StdCommand::new("sh").args(["-c", "sleep 30 & echo captured; echo failed >&2; exit 7"]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"captured\n");
+    assert_eq!(output.stderr, b"failed\n");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
+    use std::os::fd::AsRawFd;
+
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    // Intentionally discard the start response: cleanup must discover both
+    // registrations even if a start never returned JSON to its caller.
+    queue_ok(&e, &["queue", "start", "--pause", "1s", "--no-gc"]);
+    let state = queue_ok(&e, &["queue", "status"]);
+    let pid = state["runner"]["pid"].as_i64().unwrap();
+    let supervisor = state["supervisor"]["pid"].as_i64().unwrap();
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(e.trk_dir().join("queue-control.lock"))
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let barrier = std::sync::Barrier::new(6);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                barrier.wait();
+                let error = queue_output(
+                    e.std_cmd().args(["--json", "queue", "start", "--no-gc"]),
+                    Duration::from_millis(200),
+                )
+                .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            });
+        }
+    });
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let started = Instant::now();
+    // The stop command also blocks behind this lock. Unwinding must reach the
+    // emergency kill path, not wait forever or panic a second time in Drop.
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _cleanup = cleanup;
+        panic!("exercise queue cleanup during unwinding");
+    }));
+    assert!(unwound.is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    check_wait_until("the emergency queue cleanup", || {
+        !check_group_alive(pid) && !check_group_alive(supervisor)
+    });
+    drop(lock);
 }
 
 #[test]
