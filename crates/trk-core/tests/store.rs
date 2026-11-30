@@ -364,19 +364,106 @@ fn launched_actor_cannot_bypass_reclaim_guard_with_metadata_or_steal() {
 
 #[test]
 fn an_expired_lease_returns_the_issue_to_open() {
+    use trk_core::dashboard::Group;
+
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
-    claim(&mut s, AGENT, &id);
+    let original = s
+        .write(AGENT, false, |c| {
+            c.claim(
+                &id,
+                ClaimOpts {
+                    worktree: Some("/tmp/wt".into()),
+                    host: Some("session-host".into()),
+                    agent: Some("implementer".into()),
+                    terminal: Some("live-terminal".into()),
+                    launcher: Some("pinned-profile".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let live_terminal = |launcher: Option<&str>, host: Option<&str>, terminal: Option<&str>| {
+        assert_eq!(launcher, Some("pinned-profile"));
+        assert_eq!(host, Some("session-host"));
+        assert_eq!(terminal, Some("live-terminal"));
+        Some(true)
+    };
     s.opts.now = Some(ts("2026-11-20T10:20:00Z"));
     assert_eq!(ids(&s, "stale-lease"), Vec::<String>::new());
     s.opts.now = Some(ts("2026-11-20T10:31:00Z"));
     assert_eq!(ids(&s, "stale-lease"), vec![id.clone()]);
-    // Any write sweeps.
+    let d = s
+        .read(None, |c| c.dashboard(0, &live_terminal, &|_| Some(true)))
+        .unwrap();
+    let r = d.issues.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(r.state, State::Claimed);
+    assert_eq!(r.group, Group::Attention);
+    assert_eq!(r.attention, ["lease expired"]);
+    let session = r.session.as_ref().unwrap();
+    assert!(session.active);
+    assert_eq!(session.alive, Some(true));
+    let claim = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
+    assert_eq!(claim.id, original.id);
+    assert!(claim.released_at.is_none());
+
+    // Any unrelated write sweeps ownership, even while the terminal is alive.
     create(&mut s, "Other");
     assert_eq!(state(&s, &id), State::Open);
+    assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
     let claims = s.read(None, |c| c.claims(&id)).unwrap();
+    assert_eq!(claims[0].id, original.id);
+    assert!(claims[0].released_at.is_some());
     assert_eq!(claims[0].release_reason.as_deref(), Some("expired"));
+    assert_eq!(claims[0].terminal, original.terminal);
     assert!(ops_of(&s, &id).contains(&"release".to_string()));
+    let d = s
+        .read(None, |c| {
+            c.dashboard(
+                0,
+                &|_, _, _| panic!("released terminals must not be probed"),
+                &|_| panic!("released MCP sessions must not be probed"),
+            )
+        })
+        .unwrap();
+    let r = d.issues.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(r.state, State::Open);
+    assert_eq!(r.group, Group::Attention);
+    assert_eq!(r.attention, ["lease expired; claim released"]);
+    assert!(r.session.is_none());
+}
+
+#[test]
+fn dashboard_reports_a_confirmed_reap_as_an_ended_session() {
+    use trk_core::dashboard::Group;
+
+    let (_d, mut s) = setup();
+    let id = create(&mut s, "Ended work");
+    claim(&mut s, AGENT, &id);
+    let d = s
+        .read(None, |c| {
+            c.dashboard(0, &|_, _, _| Some(false), &|_| Some(false))
+        })
+        .unwrap();
+    let r = d.issues.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(r.attention, ["session ended; reap to release"]);
+    s.write(HUMAN, false, |c| c.reap(&id, "Terminal confirmed gone"))
+        .unwrap();
+    let d = s
+        .read(None, |c| {
+            c.dashboard(
+                0,
+                &|_, _, _| panic!("reaped terminals must not be probed"),
+                &|_| None,
+            )
+        })
+        .unwrap();
+    let r = d.issues.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(r.state, State::Open);
+    assert_eq!(r.group, Group::Attention);
+    assert_eq!(r.attention, ["session ended; claim reaped"]);
+    assert!(r.session.is_none());
+    assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
 }
 
 #[test]

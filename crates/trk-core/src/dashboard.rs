@@ -752,7 +752,7 @@ impl Ctx<'_> {
                     ("reopen", _) if (p["by_condition"] == true || p["by_check"] == true) => {
                         "condition failed; open again"
                     }
-                    ("release", Some("expired")) => "lease expired; session lost",
+                    ("release", Some("expired")) => "lease expired; claim released",
                     ("release", _) if p["reaped"] == true => "session ended; claim reaped",
                     ("release", _)
                         if (p["condition_wake_failed"] == true

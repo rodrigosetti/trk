@@ -1425,6 +1425,25 @@ mod tests {
     }
 
     #[test]
+    fn expired_lease_renders_as_a_released_claim_without_terminal_death() {
+        let (_d, mut s) = sample();
+        s.opts.now = Some("2026-11-20T10:31:00Z".parse().unwrap());
+        s.write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                title: "Unrelated work".into(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let mut ui = ui_of(&s);
+        let text = screen(&mut ui, 140, 40);
+        assert!(text.contains("NEEDS YOU"), "{text}");
+        assert!(text.contains("lease expired; claim released"), "{text}");
+        assert!(!text.contains("session lost"), "{text}");
+        assert!(!text.contains("session ended"), "{text}");
+    }
+
+    #[test]
     fn enter_opens_the_details_with_description_and_history() {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
