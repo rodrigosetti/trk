@@ -68,20 +68,22 @@ fn visible_pane<'a>(
     cwd: &str,
     title: &str,
     terminal: &str,
-    shared: bool,
+    shared_tab: Option<&str>,
 ) -> Option<(&'a str, &'a str)> {
     let space = ui["spaces"].as_array()?.iter().find(|s| s["id"] == space)?;
-    let folder_matches = space["folder"] == cwd
-        || space["folder"].as_str().is_some_and(|folder| {
-            std::fs::canonicalize(folder)
-                .ok()
-                .is_some_and(|path| std::fs::canonicalize(cwd).is_ok_and(|root| root == path))
-        });
-    if !folder_matches || (!shared && space["name"] != title) {
-        return None;
+    if shared_tab.is_none() {
+        let folder_matches = space["folder"] == cwd
+            || space["folder"].as_str().is_some_and(|folder| {
+                std::fs::canonicalize(folder)
+                    .ok()
+                    .is_some_and(|path| std::fs::canonicalize(cwd).is_ok_and(|root| root == path))
+            });
+        if !folder_matches || space["name"] != title {
+            return None;
+        }
     }
     for tab in space["tabs"].as_array()? {
-        if shared && tab["name"] != title {
+        if shared_tab.is_some_and(|id| tab["id"] != id || tab["name"] != title) {
             continue;
         }
         for pane in tab["terminals"].as_array()? {
@@ -146,25 +148,81 @@ pub fn focus(terminal: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Resolve by local project folder, never by focus or display name.
+// Same qualification as trk-tabs/project.js: physical primary Git root (or
+// the exact non-Git directory), with a real tracker directory and database.
+fn project_root(cwd: &str) -> Option<String> {
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            r#"
+set -eu
+export LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1
+command -v git >/dev/null 2>&1 || exit 1
+cd -P -- "$1"
+candidate=$(pwd -P)
+if root=$(git rev-parse --show-toplevel 2>&1); then
+    git_dir=$(git rev-parse --git-dir) || exit 1
+    common_dir=$(git rev-parse --git-common-dir) || exit 1
+    git_dir=$(cd -P -- "$git_dir" && pwd -P) || exit 1
+    common_dir=$(cd -P -- "$common_dir" && pwd -P) || exit 1
+    [ "$git_dir" = "$common_dir" ] || exit 1
+    root=$(cd -P -- "$root" && pwd -P) || exit 1
+else
+    [ "$root" = 'fatal: not a git repository (or any of the parent directories): .git' ] || exit 1
+    root=$candidate
+fi
+[ -d "$root/.trk" ] && [ ! -L "$root/.trk" ] || exit 1
+[ -f "$root/.trk/trk.db" ] && [ ! -L "$root/.trk/trk.db" ] || exit 1
+printf '%s\000' "$root"
+"#,
+            "trk-project",
+            cwd,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let root = String::from_utf8(out.stdout).ok()?;
+    let root = root.strip_suffix('\0')?;
+    (root.starts_with('/') && !root.contains('\0')).then(|| root.to_owned())
+}
+
+/// First live terminal cwd in tab/pane order; creation folder only as fallback.
+fn project_location<'a>(space: &'a Value, terminals: &'a [Value]) -> Option<&'a str> {
+    space["tabs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|tab| tab["terminals"].as_array().into_iter().flatten())
+        .find_map(|pane| {
+            let address = pane["terminal"].as_str()?;
+            terminals.iter().find_map(|terminal| {
+                (terminal["address"] == address && terminal["state"] == "live")
+                    .then(|| terminal["cwd"].as_str().filter(|cwd| !cwd.is_empty()))
+                    .flatten()
+            })
+        })
+        .or_else(|| space["folder"].as_str().filter(|cwd| !cwd.is_empty()))
+}
+
+/// Resolve the dashboard's effective local project, never focus or display name.
 fn project_space<'a>(
     ui: &'a Value,
+    terminals: &[Value],
     cwd: &str,
     origin: Option<&str>,
 ) -> Result<Option<&'a str>, String> {
-    let root = std::fs::canonicalize(cwd).ok();
+    let root = std::fs::canonicalize(cwd).map_err(|e| e.to_string())?;
     let matches = |space: &&Value| {
         space["machine"].is_null()
-            && space["folder"].as_str().is_some_and(|folder| {
-                folder == cwd
-                    || root.as_ref().is_some_and(|root| {
-                        std::fs::canonicalize(folder).is_ok_and(|path| path == *root)
-                    })
-            })
+            && project_location(space, terminals)
+                .and_then(project_root)
+                .is_some_and(|path| std::path::Path::new(&path) == root)
     };
     let spaces = ui["spaces"].as_array().ok_or("Herdr omitted its spaces")?;
     if let Some(origin) = origin
-        && let Some(space) = spaces.iter().filter(matches).find(|s| s["id"] == origin)
+        && let Some(space) = spaces.iter().find(|s| s["id"] == origin).filter(matches)
     {
         return space["id"]
             .as_str()
@@ -196,7 +254,16 @@ pub fn start(
     let ui;
     let target = if shared {
         ui = json_command("herdr-app", &["ls"])?;
-        project_space(&ui, cwd, std::env::var("TRK_HERDR_SPACE").ok().as_deref())?
+        let live = json_command("hc", &["ls", "--json"])?;
+        let terminals = live["terminals"]
+            .as_array()
+            .ok_or("hc omitted its terminals")?;
+        project_space(
+            &ui,
+            terminals,
+            cwd,
+            std::env::var("TRK_HERDR_SPACE").ok().as_deref(),
+        )?
     } else {
         None
     };
@@ -255,10 +322,19 @@ pub fn start(
         .ok_or("creation omitted the space ID; session and claim retained")?;
     let observe = || -> Result<Placement, String> {
         record_session(session_dir, terminal, space, shared)?;
+        let shared_tab = if shared {
+            Some(
+                created["tab"]
+                    .as_str()
+                    .ok_or("creation omitted the tab ID")?,
+            )
+        } else {
+            None
+        };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let ui = json_command("herdr-app", &["ls"])?;
-            if let Some((tab, pane)) = visible_pane(&ui, space, cwd, title, terminal, shared) {
+            if let Some((tab, pane)) = visible_pane(&ui, space, cwd, title, terminal, shared_tab) {
                 return Ok(Placement::Visible {
                     space: space.into(),
                     tab: tab.into(),
@@ -267,7 +343,7 @@ pub fn start(
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "no direct pane for {terminal} observed in intended space {space} with the issue title and launch folder within 2s; placement is unconfirmed"
+                    "no direct pane for {terminal} observed in intended space {space} and issue tab within 2s; placement is unconfirmed"
                 ));
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -294,20 +370,20 @@ mod tests {
             ]}
         ]});
         assert_eq!(
-            visible_pane(&ui, "new", "/wt", "Issue title", "agent", false),
+            visible_pane(&ui, "new", "/wt", "Issue title", "agent", None),
             None
         );
         ui["spaces"][1]["tabs"][0]["terminals"] = json!([{"terminal": "agent", "pane": "p3"}]);
         assert_eq!(
-            visible_pane(&ui, "new", "/wt", "Issue title", "agent", false),
+            visible_pane(&ui, "new", "/wt", "Issue title", "agent", None),
             Some(("tab", "p3"))
         );
         assert_eq!(
-            visible_pane(&ui, "new", "/other", "Issue title", "agent", false),
+            visible_pane(&ui, "new", "/other", "Issue title", "agent", None),
             None
         );
         assert_eq!(
-            visible_pane(&ui, "new", "/wt", "Other title", "agent", false),
+            visible_pane(&ui, "new", "/wt", "Other title", "agent", None),
             None
         );
     }
@@ -323,40 +399,71 @@ mod tests {
 
     #[test]
     fn project_resolution_ignores_names_focus_and_remote_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".trk")).unwrap();
+        std::fs::write(root.join(".trk/trk.db"), "").unwrap();
+        let cwd = root.to_str().unwrap();
         let mut ui = json!({"spaces": [
             {"id": "unrelated", "name": "project", "folder": "/other", "active": true},
-            {"id": "remote", "folder": "/project", "machine": "server"},
-            {"id": "local", "name": "user rename", "folder": "/project", "machine": null}
+            {"id": "remote", "folder": cwd, "machine": "server"},
+            {"id": "local", "name": "user rename", "folder": cwd, "machine": null}
         ]});
-        assert_eq!(project_space(&ui, "/project", None).unwrap(), Some("local"));
+        assert_eq!(project_space(&ui, &[], cwd, None).unwrap(), Some("local"));
         assert_eq!(
-            project_space(&ui, "/project", Some("unrelated")).unwrap(),
+            project_space(&ui, &[], cwd, Some("unrelated")).unwrap(),
             Some("local")
         );
-        assert_eq!(project_space(&ui, "/absent", None).unwrap(), None);
-        ui["spaces"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "second", "folder": "/project", "machine": null}));
-        assert!(project_space(&ui, "/project", None).is_err());
+        ui["spaces"].as_array_mut().unwrap().remove(2);
+        assert_eq!(project_space(&ui, &[], cwd, None).unwrap(), None);
+        ui["spaces"].as_array_mut().unwrap().extend([
+            json!({"id": "local", "folder": cwd}),
+            json!({"id": "second", "folder": cwd}),
+        ]);
+        assert!(project_space(&ui, &[], cwd, None).is_err());
         assert_eq!(
-            project_space(&ui, "/project", Some("second")).unwrap(),
+            project_space(&ui, &[], cwd, Some("second")).unwrap(),
             Some("second")
         );
-        assert!(project_space(&ui, "/project", Some("remote")).is_err());
+        assert!(project_space(&ui, &[], cwd, Some("remote")).is_err());
     }
 
     #[test]
     fn shared_visibility_requires_named_issue_tab_not_project_title() {
-        let ui = json!({"spaces": [{"id": "project", "name": "Project", "folder": "/project", "tabs": [
+        let ui = json!({"spaces": [{"id": "project", "name": "Project", "folder": "/unrelated", "tabs": [
             {"id": "issue-tab", "name": "Issue", "terminals": [{"terminal": "agent", "pane": "pane"}]}
         ]}]});
         assert_eq!(
-            visible_pane(&ui, "project", "/project", "Issue", "agent", true),
+            visible_pane(
+                &ui,
+                "project",
+                "/project",
+                "Issue",
+                "agent",
+                Some("issue-tab")
+            ),
             Some(("issue-tab", "pane"))
         );
         assert_eq!(
-            visible_pane(&ui, "project", "/project", "Other", "agent", true),
+            visible_pane(
+                &ui,
+                "project",
+                "/project",
+                "Other",
+                "agent",
+                Some("issue-tab")
+            ),
+            None
+        );
+        assert_eq!(
+            visible_pane(
+                &ui,
+                "project",
+                "/project",
+                "Issue",
+                "agent",
+                Some("other-tab")
+            ),
             None
         );
     }

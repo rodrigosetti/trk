@@ -104,11 +104,20 @@ do)
         mkdir -p "$target/panes/$pane"
         printf '%s' "$tab_name" > "$target/name"
         printf '%s' "$terminal" > "$target/panes/$pane/terminal"
+        printf '%s' "$folder" > "$target/panes/$pane/cwd"
         case "$TRK_TEST_VISIBILITY" in
         wrong-title) printf 'User renamed tab' > "$target/name" ;;
         sub-agent)
             printf 'unrelated-direct-terminal' > "$target/panes/$pane/terminal"
             printf '%s' "$terminal" > "$target/panes/$pane/sub-agent-terminal"
+            ;;
+        wrong-tab) tab="wrong-tab" ;;
+        wrong-space)
+            mkdir -p spaces/misplaced/tabs
+            printf 'Misplaced' > spaces/misplaced/name
+            printf '%s' "$folder" > spaces/misplaced/folder
+            printf 'null' > spaces/misplaced/machine
+            mv "$target" spaces/misplaced/tabs/
             ;;
         esac
         printf '{"space":"%s","tab":"%s","pane":"%s","terminal":"%s"}' "$space" "$tab" "$pane" "$terminal"
@@ -139,6 +148,17 @@ esac
             (
                 "hc",
                 r#"case "$1" in
+ls)
+    printf '{"terminals":['
+    separator=''
+    for pane in spaces/*/tabs/*/panes/*; do
+        [ -f "$pane/cwd" ] || continue
+        printf '%s{"address":"%s","cwd":"%s","state":"live"}' \
+            "$separator" "$(cat "$pane/terminal")" "$(cat "$pane/cwd")"
+        separator=','
+    done
+    printf ']}'
+    ;;
 send|attach) ;;
 *) exit 5 ;;
 esac
@@ -177,6 +197,25 @@ esac
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(tab.join("name"), title).unwrap();
         std::fs::write(path.join("terminal"), terminal).unwrap();
+        let folder =
+            std::fs::read_to_string(self.e.dir.path().join("spaces").join(space).join("folder"))
+                .unwrap();
+        std::fs::write(path.join("cwd"), folder).unwrap();
+    }
+
+    fn pane_cwd(&self, space: &str, tab: &str, pane: &str, cwd: &Path) {
+        let path = self
+            .e
+            .dir
+            .path()
+            .join("spaces")
+            .join(space)
+            .join("tabs")
+            .join(tab)
+            .join("panes")
+            .join(pane)
+            .join("cwd");
+        std::fs::write(path, cwd.to_str().unwrap()).unwrap();
     }
 
     fn cmd(&self) -> Command {
@@ -389,6 +428,97 @@ fn herdr_matching_dashboard_origin_disambiguates_exact_local_spaces() {
 }
 
 #[test]
+fn herdr_swapped_creation_folders_use_live_project_and_exact_dashboard_origin() {
+    for origin in [Some("origin"), None] {
+        let ui = Herdr::new();
+        let other = ui.e.dir.path().join("other-project");
+        std::fs::create_dir(&other).unwrap();
+        let nested = ui.root().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let alias = ui.e.dir.path().join("project-alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        ui.space("origin", "Unrelated display name", &other, None);
+        ui.space("duplicate", "Project display name", &ui.root(), None);
+        for space in ["origin", "duplicate"] {
+            ui.pane(
+                space,
+                "first",
+                "First",
+                "lead",
+                &format!("{space}-terminal"),
+            );
+            ui.pane_cwd(space, "first", "lead", &alias);
+            ui.pane(
+                space,
+                "second",
+                "Second",
+                "later",
+                &format!("{space}-later"),
+            );
+            ui.pane_cwd(space, "second", "later", &other);
+        }
+        let id = ui.issue("Review swapped spaces");
+        let mut command = ui.cmd();
+        if let Some(origin) = origin {
+            command.env("TRK_HERDR_SPACE", origin);
+            let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+            assert_eq!(launched["placement"]["status"], "visible");
+            assert_eq!(launched["placement"]["space"], origin);
+            let calls = ui.creations();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][1], "tab.new");
+            assert_eq!(option(&calls[0], "--space"), origin);
+        } else {
+            let output = command
+                .args(["--json", "run", &id, "--harness", "omp"])
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("several local Herdr spaces")
+            );
+            assert!(ui.creations().is_empty());
+        }
+    }
+}
+
+#[test]
+fn herdr_live_unqualified_project_never_falls_back_to_creation_folder() {
+    for linked in [false, true] {
+        let ui = Herdr::new();
+        let elsewhere = ui.e.dir.path().join("elsewhere");
+        if linked {
+            assert!(
+                StdCommand::new("git")
+                    .current_dir(ui.root())
+                    .args(["worktree", "add", "-q", "-b", "side"])
+                    .arg(&elsewhere)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            std::fs::create_dir(&elsewhere).unwrap();
+        }
+        ui.space("stale", "Project", &ui.root(), None);
+        ui.pane("stale", "first", "First", "lead", "stale-terminal");
+        ui.pane_cwd("stale", "first", "lead", &elsewhere);
+        let id = ui.issue("Review current project");
+        let mut command = ui.cmd();
+        command.env("TRK_HERDR_SPACE", "stale");
+        let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+        assert_eq!(launched["placement"]["status"], "visible");
+        let calls = ui.creations();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0][1], "space.new");
+    }
+}
+
+#[test]
 fn herdr_mismatched_dashboard_origins_fall_back_to_exact_local_folder() {
     for origin in ["wrong-folder", "remote", "missing"] {
         let ui = Herdr::new();
@@ -432,7 +562,7 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"]["code"], "internal");
         assert!(ui.creations().is_empty());
-        assert!(ui.calls("hc").is_empty());
+        assert!(ui.calls("hc").iter().all(|args| args == &["ls", "--json"]));
     }
 }
 
@@ -466,7 +596,7 @@ fn herdr_dedicated_worktree_launch_still_creates_issue_named_space() {
 
 #[test]
 fn herdr_shared_visibility_requires_named_tab_and_direct_returned_terminal() {
-    for failure in ["wrong-title", "sub-agent"] {
+    for failure in ["wrong-title", "sub-agent", "wrong-tab", "wrong-space"] {
         let ui = Herdr::new();
         ui.space("project", "Project", &ui.root(), None);
         let id = ui.issue("Visible review");

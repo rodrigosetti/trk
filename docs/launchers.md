@@ -39,12 +39,16 @@ rename existing sessions: later operations use the address recorded on the claim
 `driver = "herdr"` supplies Herdr's start, exists, focus, close and rename defaults;
 the seed's attach and send still use `hc`. Worktree-backed runs open a new space
 named with the issue title and rooted in the launch directory. Runs without a
-worktree open named issue tabs in the local space whose folder is the primary
-project, regardless of focus or display name. Dashboard launches prefer their
-own space only when its project folder and machine match. With no matching space,
-the first launch creates the project space with the issue as its first named tab;
-later launches reuse it. Multiple matching spaces require launching from the
-intended project's dashboard rather than guessing.
+worktree open named issue tabs in the local space whose effective project is the
+primary checkout, regardless of focus or display name. Like the dashboard, this
+uses the first live terminal cwd in tab order, resolved to its canonical project
+root; the creation folder is used only when no live terminal cwd is available.
+Dashboard launches prefer their exact space ID only when its effective project
+and machine match. With no matching space, the first launch creates the project
+space with the issue as its first named tab; later launches reuse it. Multiple
+matching spaces require launching from the intended project's dashboard rather
+than guessing. Shared placement verifies the returned terminal in the expected
+tab and space, not the space's creation folder.
 JSON includes the actual terminal address and `placement` (`visible` or `failed`).
 Observation timeout warns without ending the session. An uncertain creation
 response retains the claim and never starts a duplicate session. When Herdr is
