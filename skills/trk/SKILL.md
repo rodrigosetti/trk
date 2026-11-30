@@ -1,6 +1,6 @@
 ---
 name: trk
-description: Use when the user tracks work with trk, the local issue tracker and agent launcher. Trigger when asked to find ready work, file or update issues, claim, close or reopen them, leave an issue waiting on a condition (a merge, a PR, a decision), run the waiting queue with `trk queue run`, add notes or blockers, query what is open, blocked or waiting, or start, watch and steer agent sessions with `trk run`. Not for sessions started by `trk run`, which work through their trk MCP tools.
+description: Use when the user tracks work with trk, the local issue tracker and agent launcher. Trigger when asked to find ready work, file or update issues, claim, close or reopen them, leave an issue waiting on a condition (a merge, a PR, a decision), run the waiting queue with `trk queue run`, add notes or blockers, query what is open, blocked or waiting, or start, watch and steer agent sessions with `trk run`. Sessions started by `trk run` use their trk MCP tools, except for explicit human requests to create issues as described below.
 ---
 
 # trk
@@ -16,13 +16,15 @@ open → claimed → closed
 
 ## Inside a trk session? Stop here
 
-If you have trk MCP tools (`get_task`, `release`, `wait`) or `TRK_ACTOR` starts with `agent:`, `trk run` started you. Use those tools only, not this skill or the CLI.
+If you have trk MCP tools (`get_task`, `release`, `wait`) or `TRK_ACTOR` starts with `agent:`, `trk run` started you. Use those tools for your assigned issue and autonomous follow-ups, not this skill or the CLI.
+
+One narrow exception: an explicit human request to create/file a new issue follows **Create** below, even in an agent-scoped session or after its original issue is closed. The request itself authorizes that creation as the configured human actor; do not require a second instruction to use that actor. This does not restore the original claim or authorize resume or other lifecycle actions.
 
 ## Rules
 
 - Pass `--json` on every command and read the envelope: `{"ok": true, "data": …}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On an error, do what `hint` says and retry. Do not guess around it.
 - Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
-- Normally you act as the user, with their default actor. Do not pass `--as` unless they ask. Never change identity to evade permissions; CLI `resume` requires the human's authorization, not an agent impersonating them.
+- Normally use the default actor. For an explicit human request to create/file an issue, resolve the configured human identity and pass per-command `--as human:<configured email>` as described under **Create**, even when `TRK_ACTOR` is agent-scoped. Do not persistently change actor settings or export/unset `TRK_ACTOR` in the session. This creation-only authorization is not blanket permission to impersonate the human or evade permissions; CLI `resume` still requires the human's authorization.
 - CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use MCP chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, type and epic membership.
 - Do not use `--force` or close someone else's claim unless the user asks.
 - Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
@@ -75,6 +77,20 @@ for all settings and agent, type, and prompt lookup rules.
 ## Create
 
 Only the title is required. Write a description that lets someone start cold: what is needed, why, and how to tell it is done.
+
+For an explicit human request, create as the configured human, not the session's agent. Resolve the identity with `env -u TRK_ACTOR trk whoami --json`: removing the override for this read only lets trk resolve `[user] email` from project/user configuration using its normal precedence and user-directory rules. Read `.data.actor` and require a nonempty `human:<email>` identity. If none is configured, ask the human to supply/configure it; never invent an email or substitute an agent identity.
+
+```bash
+# The request to file this issue authorizes this creation only.
+human_actor=$(env -u TRK_ACTOR trk whoami --json |
+  jq -er '.data.actor // empty | select(startswith("human:") and length > 6)') &&
+  trk --as "$human_actor" create "Add preset migration guidance" --json \
+    -d "Document how existing projects adopt the new presets without overwriting configuration."
+```
+
+Use this per-command `--as` even if the session's original issue is already closed; creating the new issue does not resume or reopen it. Autonomous agent-discovered follow-ups are different: retain agent attribution and use MCP `report_followup`, not this human-actor path. A refused autonomous follow-up does not authorize switching actors.
+
+Other creation examples (using the default actor):
 
 ```bash
 printf '%s\n' "Crashed agents must not retain claims. Add a lease to agent" \
