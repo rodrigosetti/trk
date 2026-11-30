@@ -445,6 +445,26 @@ enum QueueCmd {
     List,
     /// Show the whole check schedule without acquiring the queue or running anything
     Schedule,
+    /// Enable the queue and start or adopt a detached local runner (human only)
+    Start {
+        /// Maximum idle interval and cleanup cadence
+        #[arg(long, default_value = "30s")]
+        pause: String,
+        /// Skip automatic closed-issue cleanup
+        #[arg(long)]
+        no_gc: bool,
+    },
+    /// Disable the queue and gracefully stop local watchers (human only)
+    Stop,
+    /// Inspect desired enablement, runner identity, timing, log and last failure
+    Status,
+    /// Print the runner log, optionally following new output
+    Log {
+        #[arg(short = 'f', long)]
+        follow: bool,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        lines: usize,
+    },
     /// Run due conditions serially
     Run {
         /// Run only this issue's condition, due or not
@@ -621,8 +641,15 @@ fn main() {
         };
         std::process::exit(code);
     }
+    let streaming = matches!(
+        &cli.cmd,
+        Cmd::Queue {
+            cmd: Some(QueueCmd::Log { .. })
+        }
+    );
     match commands::dispatch(&g, cli.cmd, completed, &r) {
-        Ok(out) => r.emit(out),
+        Ok(out) if !streaming => r.emit(out),
+        Ok(_) => {}
         Err(e) => {
             r.error(&e);
             std::process::exit(e.exit_code());

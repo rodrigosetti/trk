@@ -1,5 +1,6 @@
 //! Presence, not ownership: the queue lock alone still serializes passes.
 
+use std::cell::Cell;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ const HEARTBEAT: Duration = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
 pub(super) struct Watch<'a> {
     env: &'a Env,
     actor: String,
+    managed: Cell<bool>,
     stop: Option<mpsc::Sender<()>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -27,6 +29,11 @@ impl<'a> Watch<'a> {
         let pid = i64::from(std::process::id());
         let host = hostname();
         let mut store = env.store()?;
+        let managed = store.read(None, |c| c.queue_setting())?.enabled
+            || std::env::var(super::lifecycle::MANAGED_PID)
+                .ok()
+                .and_then(|pid| pid.parse::<u32>().ok())
+                == Some(std::process::id());
         store.write(&actor, false, |c| {
             c.check_watch_register(pid, host)?;
             c.check_watch_pause(pid, host, pause.as_secs() as i64)
@@ -34,12 +41,14 @@ impl<'a> Watch<'a> {
         let mut watch = Self {
             env,
             actor: actor.clone(),
+            managed: Cell::new(managed),
             stop: None,
             worker: None,
         };
         let (stop, receiver) = mpsc::channel();
         watch.stop = Some(stop);
         // A separate connection also refreshes during long checks and GC.
+        let dir = env.dir.clone();
         watch.worker = Some(
             thread::Builder::new()
                 .name("check-heartbeat".into())
@@ -48,6 +57,9 @@ impl<'a> Watch<'a> {
                         match receiver.recv_timeout(HEARTBEAT) {
                             Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                             Err(RecvTimeoutError::Timeout) => {
+                                if let Err(error) = super::lifecycle::bound_log(&dir) {
+                                    eprintln!("trk queue: log truncation failed: {error}");
+                                }
                                 if let Err(error) = store
                                     .write(&actor, false, |c| c.check_watch_heartbeat(pid, host))
                                 {
@@ -62,6 +74,19 @@ impl<'a> Watch<'a> {
                 })?,
         );
         Ok(watch)
+    }
+
+    pub(super) fn managed(&self) -> bool {
+        self.managed.get()
+    }
+
+    /// Disabled manual watches retain their old behavior until first enabled.
+    pub(super) fn enabled(&self, store: &trk_core::Store) -> Result<bool> {
+        let enabled = store.read(None, |c| c.queue_setting())?.enabled;
+        if enabled {
+            self.managed.set(true);
+        }
+        Ok(enabled || !self.managed.get())
     }
 
     pub(super) fn pass(&self, finished: bool) -> Result<()> {

@@ -87,6 +87,10 @@ Pretty `trk show` displays the same nonzero count as a `wakes` line while claime
 | `trk resume <ID> MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
+| `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable and launch a detached watcher, or adopt an existing local watcher; pause defaults to `30s` |
+| `trk queue stop` | Human-only: disable shared intent and stop verified local watchers; report remote runners |
+| `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
+| `trk queue log [-f or --follow] [-n N or --lines N]` | Show the last 20 log lines by default, optionally following output |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |
 | `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run waiting conditions, one at a time, then optionally clean up closed-as-done resources |
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
@@ -190,6 +194,36 @@ tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
 `[run] verify` is an opaque shell string, default `""` even when omitted. Conditions receive it as `TRK_VERIFY`; prompt templates receive `{{ verify }}`. It is the sole local verification command; no review or approval is required. The local recipe merges the base into the issue worktree (aborting conflicts), runs nonempty verification there, then guards the primary checkout's branch and fast-forwards it with `git merge --ff-only "$TRK_BRANCH"`. Verification failures are normalized to exit 1, including exit 75, so they cannot retry or fall through to landing. Empty verification skips only verification, not merging, with no fallback test command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test.
 
 Include dependency setup in the command when needed, for example `verify = "npm ci && npm test"`. Verification shares the whole condition's `[queue] timeout` (default 10m) and holds the serialized queue. Use a fast subset or increase the timeout for slow suites.
+
+`trk queue start` executes conditions by launching a detached `queue run --watch`,
+not merely setting a flag. It returns after watcher registration, adopts an existing
+live local watcher, and serializes concurrent start/stop operations with
+`.trk/queue-control.lock` held through registration. The child starts a new session
+with null stdin and append-mode stdout/stderr in `.trk/queue.log`; no terminal
+must remain open. Start and stop reject agent actors.
+Adoption retains the watcher's existing pause, cleanup options and output destination;
+foreground output is not retroactively redirected into the queue log.
+
+`trk queue status --json` returns `enabled`, `set_by`, `set_at`, `status`, nullable
+`runner`, `log_path` and nullable `last_failure`. Intent is persisted separately
+from liveness: `running` means enabled with an idle runner, `working` means a live
+runner owns the condition pass (even when disabled), `stopped` disabled without
+a runner, `down` enabled without a runner, and `unmanaged` disabled with an idle runner.
+`runner` uses the existing nested identity/timing snapshot. Start JSON also reports top-level `pid`, `host`,
+`log_path`, `adopted` and `enabled`; stop reports `enabled: false`, `stopped`,
+remote runners and the outcome.
+
+Stop signals only verified local watchers, never remote PIDs. Managed remote
+watchers observe disabled intent at a safe boundary. A manual watcher started
+while disabled remains unmanaged until it observes enabled intent, then exits
+at a disabled boundary (including idle polling). One-shot runs are independent
+of enablement. A crashed runner leaves an enabled queue down; no automatic
+restart occurs. Re-exec preserves runner identity and log redirection.
+
+`queue log` reads `.trk/queue.log`; `--follow` is long-running. Logs exceeding
+1 MiB are truncated in place at start, watch-pass boundaries, idle polls and
+heartbeats, preserving the inode across re-exec; bursts may briefly exceed that threshold. Logs and
+control files are Git-excluded local runtime state.
 
 `trk queue schedule` inspects the shared dashboard schedule without executing
 conditions or cleanup or acquiring the queue lock. Human waits are excluded.

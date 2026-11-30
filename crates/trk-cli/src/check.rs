@@ -5,6 +5,7 @@
 //! else wakes its live session or returns it to open with the output as a note.
 //! Only one queue runner runs at a time, so conditions that merge never race.
 
+pub(crate) mod lifecycle;
 mod restart;
 mod schedule;
 mod view;
@@ -1210,9 +1211,13 @@ pub fn check(
         let mut next_gc = Instant::now();
         // Runs until interrupted; each result is printed as it happens.
         loop {
+            if !watch.enabled(&store)? {
+                return Ok(Out::Silent(json!({"disabled": true})));
+            }
+            lifecycle::bound_log(&env.dir)?;
             interrupt.check()?;
             if executable.changed()? {
-                executable.restart(env, &completed)?;
+                executable.restart(env, &completed, watch.managed())?;
             }
             let collect_gc = Instant::now() >= next_gc;
             let mut busy = false;
@@ -1241,6 +1246,9 @@ pub fn check(
                     eprintln!("{}", renderer.warning(&busy_text(&holder)));
                 }
                 Err(e) => {
+                    if interrupt.check().is_ok() {
+                        lifecycle::failure(env, &e.message())?;
+                    }
                     failed = true;
                     if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
                     {
@@ -1250,6 +1258,10 @@ pub fn check(
                 }
             }
             watch.pass(true)?;
+            lifecycle::bound_log(&env.dir)?;
+            if !watch.enabled(&store)? {
+                return Ok(Out::Silent(json!({"disabled": true})));
+            }
             // Forced/preview passes must not replay unchanged work at every poll.
             // Busy holders are polled without repeatedly taking/probing the lock;
             // the maximum idle interval still retries stale-holder recovery.
@@ -1259,6 +1271,7 @@ pub fn check(
                 until = until.min(next_gc);
             }
             let mut poll_at = Instant::now();
+            let mut enable_poll = Instant::now();
             let mut due_at = until;
             if due_driven {
                 watch.next_pass(until)?;
@@ -1269,8 +1282,15 @@ pub fn check(
                     break;
                 }
                 interrupt.check()?;
+                if now >= enable_poll {
+                    if !watch.enabled(&store)? {
+                        return Ok(Out::Silent(json!({"disabled": true})));
+                    }
+                    lifecycle::bound_log(&env.dir)?;
+                    enable_poll = now + Duration::from_millis(250);
+                }
                 if executable.changed()? {
-                    executable.restart(env, &completed)?;
+                    executable.restart(env, &completed, watch.managed())?;
                 }
                 if due_driven && now >= poll_at {
                     let delay = store.read(None, |c| {
@@ -1299,7 +1319,7 @@ pub fn check(
         }
     }
     if executable.changed()? {
-        executable.restart(env, &completed)?;
+        executable.restart(env, &completed, false)?;
     }
     match pass(env, &a, &interrupt, &executable, &completed, true)? {
         Err(holder) => {
@@ -1316,7 +1336,7 @@ pub fn check(
         Ok(pass) => {
             completed.extend(pass.results);
             if executable.changed()? {
-                executable.restart(env, &completed)?;
+                executable.restart(env, &completed, false)?;
             }
             let results = completed;
             let mut text = if results.is_empty() {
