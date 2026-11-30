@@ -21,8 +21,13 @@ trk wait orch-4kq -r "verify and merge into base branch" --condition "$local_con
 
 # Done once the PR is merged; wake for conflicts or failed head-commit CI.
 # gh's built-in jq filter reads the head commit's check runs and statuses.
+# Retry transport failures up to three attempts, two seconds apart; other errors fail now.
 pr_condition=$(cat <<'CONDITION'
-result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
+error_file=$(mktemp) || exit 1
+trap 'rm -f "$error_file"' 0
+attempt=1
+while :; do
+  if result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
   if .state == "MERGED" then "merged"
   elif .state == "CLOSED" then "PR closed without merging"
   elif .mergeable == "CONFLICTING" then "PR conflicts with base branch \(.baseRefName)"
@@ -39,7 +44,22 @@ result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheck
     if length > 0 then "CI failed on head \($head):\n" + join("\n")
     else "waiting" end
   end
-') || exit "$?"
+  ' 2>"$error_file"); then
+    break
+  fi
+  case "$(cat "$error_file")" in
+    *"error connecting to "*|*"i/o timeout"*|*"TLS handshake timeout"*|*"connection refused"*|*"connection reset by peer"*)
+      if [ "$attempt" -lt 3 ]; then
+        attempt=$((attempt + 1))
+        sleep 2
+        continue
+      fi
+      ;;
+  esac
+  printf "%s\n" "could not read PR status" >&2
+  cat "$error_file" >&2
+  exit 1
+done
 case "$result" in
   merged) exit 0 ;;
   waiting) exit 75 ;;
@@ -67,6 +87,13 @@ trk queue run --no-gc         # run conditions without automatic cleanup (also w
 trk queue unlock        # human-only stale-lock recovery; inspect/stop old conditions first
 trk list state=waiting    # what is waiting, on what, and when its condition runs next
 ```
+
+The PR example retries connection failures and dial, TLS handshake, or read timeouts
+within each condition run, not across queue passes. After three failed attempts it
+fails with `could not read PR status` and the actual error; authentication,
+permission, and other query errors fail immediately. Pending checks and unknown
+mergeability remain waiting unless a conflict, failed head CI, or closed-unmerged
+PR is present. Review threads and merging remain manual unless a person asks.
 
 To continue work after a successful condition instead of closing immediately, set
 `--on-pass wake` on that wait (MCP: `on_pass: "wake"`):
