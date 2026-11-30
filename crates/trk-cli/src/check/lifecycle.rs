@@ -28,9 +28,9 @@ pub(super) fn human(env: &Env) -> Result<&str> {
     if !matches!(ActorId::parse(actor)?, ActorId::Human { .. }) {
         return Err(Error::new(
             Code::NotPermitted,
-            "only a human may start or stop the queue",
+            "only a human may control the queue lifecycle",
         )
-        .with_hint("ask the human to run `trk queue start` or `trk queue stop`"));
+        .with_hint("ask the human to run `trk queue start`, `trk queue stop`, or `trk dashboard --revive-queue`"));
     }
     Ok(actor)
 }
@@ -163,6 +163,28 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let _control = control(env)?;
     let mut store = env.store()?;
     store.write(actor, false, |c| c.set_queue_enabled(true))?;
+    start_runner(env, &mut store, actor, pause, no_gc)
+}
+
+/// Explicit dashboard opt-in: never enable intent or replace a live remote runner.
+pub(crate) fn revive(env: &Env) -> Result<()> {
+    let actor = human(env)?;
+    let _control = control(env)?;
+    let mut store = env.store()?;
+    let state = store.read(None, |c| c.queue())?;
+    if state.setting.enabled && state.runner.is_none() && state.supervisor.is_none() {
+        start_runner(env, &mut store, actor, "30s", false)?;
+    }
+    Ok(())
+}
+
+fn start_runner(
+    env: &Env,
+    store: &mut trk_core::Store,
+    actor: &str,
+    pause: &str,
+    no_gc: bool,
+) -> Result<Out> {
     let state = store.read(None, |c| c.queue())?;
     if let Some(supervisor) = state.supervisor
         && hostname() == Some(supervisor.host.as_str())

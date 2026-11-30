@@ -182,6 +182,7 @@ pub(super) fn dispatch(
         Cmd::Dashboard {
             wait_change,
             timeout,
+            revive_queue,
         } => {
             if wait_change.is_some() && !g.json {
                 return Err(bad_args("--wait-change requires --json"));
@@ -194,6 +195,7 @@ pub(super) fn dispatch(
                 g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
                 wait_change.as_deref(),
                 timeout.as_deref(),
+                revive_queue,
             )
         }
         Cmd::Attach { id } => run::attach(&env, &id),
