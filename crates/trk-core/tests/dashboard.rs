@@ -1174,3 +1174,26 @@ fn queue_status_rejects_a_stale_local_lock_even_if_its_pid_has_a_live_watcher() 
         );
     }
 }
+
+#[test]
+fn queue_enablement_changes_etag_without_issue_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = snapshot(&store);
+    store
+        .write(HUMAN, false, |c| c.set_queue_enabled(true))
+        .unwrap();
+    let after = snapshot(&store);
+    assert_eq!(after["generated_at"], before["generated_at"]);
+    assert_eq!(after["issues"], before["issues"]);
+    assert_eq!(after["activity"], before["activity"]);
+    assert_eq!(after["queue"]["enabled"], true);
+    assert_ne!(after["etag"], before["etag"]);
+}

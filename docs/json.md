@@ -99,6 +99,7 @@ are excluded from the hash:
 - `data.etag` itself
 - `data.generated_at`
 - `data.queue_runner.heartbeat_at`
+- `data.queue.runner.heartbeat_at` (the same runner, also exposed under `queue`)
 
 All other snapshot fields participate, including runner presence and liveness.
 Heartbeat-only updates do not change the token, but a stale runner disappearing

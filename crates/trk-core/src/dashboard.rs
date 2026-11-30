@@ -235,10 +235,11 @@ impl Dashboard {
             counts,
             issues,
             check_runner,
+            queue,
             check_runs,
             activity,
         } = self;
-        let runner = check_runner.as_ref().map(|runner| {
+        fn runner_content(runner: &CheckRunner) -> impl Serialize + '_ {
             let CheckRunner {
                 pid,
                 host,
@@ -266,7 +267,14 @@ impl Dashboard {
                 current_started_at,
                 timeout_seconds,
             )
-        });
+        }
+        let runner = check_runner.as_ref().map(runner_content);
+        let QueueState {
+            setting,
+            runner: queue_runner,
+            status,
+        } = queue;
+        let queue = (setting, queue_runner.as_ref().map(runner_content), status);
         struct HashWriter(Sha256);
         impl std::io::Write for HashWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -281,7 +289,9 @@ impl Dashboard {
         let mut writer = HashWriter(Sha256::new());
         serde_json::to_writer(
             &mut writer,
-            &(max_wakes, counts, issues, runner, check_runs, activity),
+            &(
+                max_wakes, counts, issues, runner, queue, check_runs, activity,
+            ),
         )?;
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut etag = String::with_capacity(64);
