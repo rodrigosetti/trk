@@ -79,7 +79,7 @@ async function dashboard(state) {
         if (state.hc) return state.hc(args);
         throw new Error("Unexpected core command");
       },
-      agents: () => [], terminals: () => state.terminals ?? [], theme: () => ({}), settings: () => ({}),
+      agents: () => state.agents ?? [], terminals: () => state.terminals ?? [], theme: () => ({}), settings: () => ({}),
       notify: (message) => notifications.push(message), checking: () => state.checking ?? true, shared: (key) => state.shared?.get(key),
       setShared: (key, value) => state.shared?.set(key, value), setBadge() {}, setAgentOrder: (order) => { state.agentOrder = order; },
       nextCommand: () => state.nextCommand?.() ?? new Promise(() => {}), window: () => state.window === null ? null : { visible: state.visible ?? true }, layout() {},
@@ -1367,6 +1367,83 @@ async function queueDashboard(overrides = {}) {
     },
   };
 }
+
+const sidebarCounts = (state, on = null, root = "/current-project") =>
+  Object.values(state.shared.get("trk.issueCounts")?.[JSON.stringify([on, root])] ?? {}).at(-1);
+
+test("sidebar counts follow loaded groups and live blocked sessions without extra reads", async () => {
+  const h = await queueDashboard();
+  try {
+    assert.equal(sidebarCounts(h.state), undefined, "unloaded is not zero");
+    await h.snapshot({ issues: [] });
+    assert.deepEqual(sidebarCounts(h.state), { attention: 0, running: 0, ready: 0 });
+    const issues = ["attention", "running", "ready", "waiting", "blocked"].map((group, i) => ({
+      ...sortIssues()[0], id: group, group, state: group === "running" ? "claimed" : "open",
+      attention: group === "attention" ? ["review"] : [], session: { terminal: `t-${i}` },
+    }));
+    await h.snapshot({ issues });
+    assert.deepEqual(sidebarCounts(h.state), { attention: 1, running: 1, ready: 1 });
+    h.state.agents = [{ address: "t-1", status: "blocked" }];
+    const reads = h.executions.length;
+    const tree = h.view.render();
+    assert.deepEqual(content(findElement(tree, "group-attention")).slice(0, 2), ["NEEDS YOU", "2"]);
+    assert.deepEqual(sidebarCounts(h.state), { attention: 2, running: 0, ready: 1 });
+    h.state.agents = [];
+    h.state.panes.push({ terminal: "t-1", status: "blocked" });
+    h.view.render();
+    assert.deepEqual(sidebarCounts(h.state), { attention: 2, running: 0, ready: 1 });
+    h.state.panes.pop();
+    h.view.render();
+    assert.deepEqual(sidebarCounts(h.state), { attention: 1, running: 1, ready: 1 });
+    assert.equal(h.executions.length, reads, "Herdr status changes do not fetch another dashboard");
+    issues[2].group = "running";
+    await h.snapshot({ issues });
+    assert.deepEqual(sidebarCounts(h.state), { attention: 1, running: 2, ready: 0 });
+    h.view.loadError(new Error("project unavailable"));
+    assert.equal(sidebarCounts(h.state), undefined, "failed dashboard hides rather than zeroing counts");
+  } finally { await h.view.close(); }
+});
+
+test("sidebar snapshots isolate machine/project keys and remove only their producer on close", async () => {
+  const shared = new Map();
+  const local = await queueDashboard({ shared });
+  const remoteState = spaceState();
+  remoteState.spaces[1].machine = "vps";
+  const remote = await queueDashboard({ ...remoteState, shared });
+  const copy = await queueDashboard({ shared });
+  try {
+    await local.snapshot({ issues: [sortIssues()[0]] });
+    await remote.snapshot({ issues: [] });
+    await copy.snapshot({ issues: [sortIssues()[0]] });
+    assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 1 });
+    assert.deepEqual(sidebarCounts(remote.state, "vps"), { attention: 0, running: 0, ready: 0 });
+    await copy.view.close();
+    assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 1 });
+    local.view.context = { cwd: "/second", on: null, root: null, revision: 0 };
+    await local.snapshot({ issues: [] });
+    assert.deepEqual(sidebarCounts(local.state, null, "/second"), { attention: 0, running: 0, ready: 0 });
+    assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 1 }, "visiting another project retains its last snapshot");
+    local.view.loadError(new Error("second unavailable"));
+    assert.equal(sidebarCounts(local.state, null, "/second"), undefined);
+    assert.ok(sidebarCounts(local.state));
+    await local.view.close();
+    assert.equal(sidebarCounts(local.state), undefined);
+    assert.ok(sidebarCounts(remote.state, "vps"), "local cleanup cannot remove remote counts");
+  } finally { await copy.view.close(); await local.view.close(); await remote.view.close(); }
+  assert.deepEqual(shared.get("trk.issueCounts"), {});
+});
+
+test("superseded dashboard responses cannot publish sidebar counts", async () => {
+  const h = await pollingDashboard({ shared: new Map() });
+  try {
+    h.view.want = { cwd: "/another", on: "vps" };
+    await h.tick();
+    h.polls[0].resolve(reply({ issues: [sortIssues()[0]], etag: "stale" }));
+    await flush();
+    assert.deepEqual(sidebarCounts(h.state), { attention: 0, running: 0, ready: 0 });
+    assert.deepEqual(sidebarCounts(h.state, "vps", "/another"), { attention: 0, running: 0, ready: 0 });
+  } finally { await h.close(); }
+});
 
 function queueState(status = "stopped", overrides = {}) {
   return {

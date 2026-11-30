@@ -188,6 +188,8 @@ export default class Trk extends View {
     this.want = null;
     this.loading = false;
     this.polling = false;
+    this.countSource = `${Date.now()}-${Math.random()}`;
+    this.countProjects = new Set();
     this.handle = cx.focus_handle();
     this.legacyTerminals = new Set();
     this.input = InputState.new({ placeholder: "" });
@@ -214,6 +216,7 @@ export default class Trk extends View {
 
   async close() {
     this.closed = true;
+    this.clearCounts(this.countProjects);
     const root = this.context?.root;
     this.context = null;
     this.publish(root, 0);
@@ -336,6 +339,8 @@ export default class Trk extends View {
     const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
     this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
     this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
+    this.readSessions();
+    this.publishCounts();
     this.announce(context);
     this.migrateQueue(context);
     if (this.view === "issues" && this.selected && !this.data.issues.some((i) => i.id === this.selected)) { this.selected = null; this.detail = null; }
@@ -346,6 +351,7 @@ export default class Trk extends View {
   }
 
   loadError(e) {
+    if (this.context?.root) this.clearCounts([JSON.stringify([this.context.on ?? null, this.context.root])]);
     this.enter(null);
     this.error = e.message;
     this.data = null;
@@ -439,6 +445,49 @@ export default class Trk extends View {
 
   groupOf(issue) {
     return this.reasons(issue).length ? "attention" : issue.group;
+  }
+
+  readSessions() {
+    this.agentsBy = new Map(agents().map((a) => [a.address, a]));
+    this.panesBy = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    this.liveTerminals = new Set(terminals().filter((x) => x.state === "live").map((x) => x.address));
+  }
+
+  /** Last loaded counts stay available when this dashboard visits another project. */
+  publishCounts() {
+    if (checking() || this.closed || !this.data || !this.context?.root) return;
+    const key = JSON.stringify([this.context.on ?? null, this.context.root]);
+    if (key !== this.project) return;
+    const counts = { attention: 0, running: 0, ready: 0 };
+    for (const issue of this.data.issues) {
+      const group = this.groupOf(issue);
+      if (Object.hasOwn(counts, group)) counts[group]++;
+    }
+    const all = shared("trk.issueCounts") ?? {};
+    const before = all[key]?.[this.countSource];
+    if (before && Object.keys(counts).every((group) => counts[group] === before[group])) return;
+    const sources = { ...all[key] };
+    // Last changed producer wins when several dashboards show the same project.
+    delete sources[this.countSource];
+    sources[this.countSource] = counts;
+    this.countProjects.add(key);
+    setShared("trk.issueCounts", { ...all, [key]: sources });
+  }
+
+  clearCounts(keys) {
+    if (checking()) return;
+    const all = { ...(shared("trk.issueCounts") ?? {}) };
+    let changed = false;
+    for (const key of keys) {
+      this.countProjects.delete(key);
+      if (!all[key]?.[this.countSource]) continue;
+      const sources = { ...all[key] };
+      delete sources[this.countSource];
+      if (Object.keys(sources).length) all[key] = sources;
+      else delete all[key];
+      changed = true;
+    }
+    if (changed) setShared("trk.issueCounts", all);
   }
 
   /** The Dock badge counts what needs you across every project some copy shows. */
@@ -1039,9 +1088,8 @@ export default class Trk extends View {
         this.error = null;
       }
     }
-    this.agentsBy = new Map(agents().map((a) => [a.address, a]));
-    this.panesBy = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    this.liveTerminals = new Set(terminals().filter((x) => x.state === "live").map((x) => x.address));
+    this.readSessions();
+    this.publishCounts();
     this.wide = (this.size?.width ?? 0) >= WIDE;
     const now = Date.now();
     const root = v_flex().id("trk").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))

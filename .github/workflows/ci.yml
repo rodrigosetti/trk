@@ -61,4 +61,4 @@ jobs:
         with:
           node-version: '24'
       - name: Test Herdr mod
-        run: node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs
+        run: node --experimental-vm-modules --test herdr/mods/*/*.test.mjs

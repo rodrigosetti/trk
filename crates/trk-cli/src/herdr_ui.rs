@@ -7,7 +7,7 @@
 //! (`trk herdr open`); Herdr keeps that pane with its tab, so the panel
 //! stays in the space until it is closed.
 //!
-//! Both mod folders (`mods/trk/`, `mods/trk-tabs/`) are machine-owned.
+//! The trk, trk-tabs and trk-spaces mod folders are machine-owned.
 //! The single trk layout is installed separately from activation; upgrades back up old copies.
 
 use std::path::{Path, PathBuf};
@@ -50,13 +50,28 @@ const TABS_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const SPACES_FILES: &[(&str, &str)] = &[
+    (
+        "main.js",
+        include_str!("../../../herdr/mods/trk-spaces/main.js"),
+    ),
+    (
+        "mod.json",
+        include_str!("../../../herdr/mods/trk-spaces/mod.json"),
+    ),
+];
+
 /// The layout's files, relative to `layouts/`; the layout itself first.
 const LAYOUT_FILES: &[(&str, &str)] = &[
     ("trk.json", include_str!("../../../herdr/layouts/trk.json")),
     ("trk.svg", include_str!("../../../herdr/layouts/trk.svg")),
 ];
 
-const MODS: &[(&str, &[(&str, &str)])] = &[("trk", MOD_FILES), ("trk-tabs", TABS_FILES)];
+const MODS: &[(&str, &[(&str, &str)])] = &[
+    ("trk", MOD_FILES),
+    ("trk-tabs", TABS_FILES),
+    ("trk-spaces", SPACES_FILES),
+];
 
 const KEY_SECTION: &str = "layout:trk";
 const DISPATCH: &str = "trk-tabs.dispatch:";
@@ -792,11 +807,13 @@ mod tests {
     }
 
     #[test]
-    fn install_refresh_and_uninstall_manage_both_mods_and_one_layout() {
+    fn install_refresh_and_uninstall_manage_all_mods_and_one_layout() {
         let tmp = herdr_home();
         let app = tmp.path();
         refresh(app).unwrap();
-        assert!(!app.join("mods/trk-tabs").exists());
+        for (name, _) in MODS {
+            assert!(!app.join("mods").join(name).exists());
+        }
         install(app, opts(true)).unwrap();
         assert_eq!(state(app), "missing");
         install(app, opts(false)).unwrap();
@@ -810,13 +827,15 @@ mod tests {
         assert!(!app.join("layouts/main-trk.json").exists());
         std::fs::write(app.join("mods/trk-tabs/project.js"), "old").unwrap();
         std::fs::write(app.join("mods/trk-tabs/personal"), "mine").unwrap();
+        std::fs::write(app.join("mods/trk-spaces/main.js"), "old").unwrap();
         assert_eq!(state(app), "outdated");
         refresh(app).unwrap();
         assert_eq!(state(app), "current");
         assert!(same(&app.join("mods/trk-tabs/personal"), "mine"));
         uninstall(app, false).unwrap();
-        assert!(!app.join("mods/trk").exists());
-        assert!(!app.join("mods/trk-tabs").exists());
+        for (name, _) in MODS {
+            assert!(!app.join("mods").join(name).exists());
+        }
         assert!(!app.join("layouts/trk.json").exists());
     }
 

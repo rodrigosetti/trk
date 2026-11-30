@@ -112,7 +112,7 @@ restarts, until you close it in Herdr. Opening again goes to the panel that is t
 where you never open it are untouched.
 
 ```sh
-trk herdr install                # install both mods and the single trk layout; does not activate it
+trk herdr install                # install trk mods and the single trk layout; does not activate it
 herdr-app do layout.switch --name trk
 herdr-app do layout.switch --name main  # revert to stock Herdr
 trk herdr uninstall              # remove mods and unedited layout; preserve personal overrides
@@ -134,7 +134,7 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   to local paths. Unsupported shells or unreachable machines fail closed with ordinary tabs.
   Probes are asynchronous, cached, invalidated by project changes/local filesystem events,
   and rechecked at most once a minute when idle (also the remote fallback).
-- Plain `trk herdr install` installs this layout and its `trk-tabs` companion. Activation is
+- Plain `trk herdr install` installs this layout and its `trk-tabs` and `trk-spaces` companions. Activation is
   separate: `herdr-app do layout.switch --name trk`; revert with
   `herdr-app do layout.switch --name main`. Stock `main` and unrelated layouts are untouched.
 - Installation replaces the former split-view `trk` and sidebar-button `main-trk` variants.
@@ -156,13 +156,22 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   command-veto API; this layout does not change those native command semantics.
   Switch back to `main` before uninstalling.
 - `./install.sh` and `trk install` refresh installed mods and migrate their layout; neither
-  installs into a Herdr setup without trk. Both mod folders are machine-owned, while symlinked
+  installs into a Herdr setup without trk. All three mod folders are machine-owned, while symlinked
   development copies are left alone. Legacy edited layouts are backed up before replacement;
   edits to the current `trk` layout survive later installs and refreshes. A machine snapshot
   under `backups/trk-layouts/installed.json` distinguishes installed files from personal edits.
 - Issues are grouped as in the dashboard. A session whose agent Herdr reports as blocked moves to
   **Needs you**; a working one shows a spinner. New needs-you issues post a toast, and the Dock
   badge counts them across the projects shown.
+- In the **trk** layout only, space rows show compact **! Needs you**, **↻ In flight** and
+  **○ Ready** counts; hover for all three labels and totals. Needs you is emphasized.
+  Counts come from loaded dashboards, including claimed sessions Herdr reports as blocked,
+  and update with those dashboards and live session status—there is no separate issue poller.
+  Each machine/project keeps its last loaded counts while the dashboard visits another project.
+  No data means no counts; a loaded empty project shows zeros. Closing its last dashboard or a
+  failed dashboard read removes its counts. Linked worktree rows never inherit their parent’s counts.
+  Space names, Git ↑/↓ indicators and row interactions stay unchanged; switching to **main**
+  restores Herdr’s original sidebar.
 - Select an issue for its description, notes and timeline, and to go to or peek at its session,
   run it, send text, resume, Run condition now, add notes, change priority, release, reopen or close.
   Run and destructive buttons ask for a second click on the same button. Confirmation
@@ -195,5 +204,5 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   with epic grouping on; omitted or other values start flat. For example:
   `herdr-app do tab.new --mod trk --props '{"sort": "updated", "group": "epic"}'`.
   Run the dashboard regressions with
-  `node --experimental-vm-modules --test herdr/mods/trk/*.test.mjs`.
+  `node --experimental-vm-modules --test herdr/mods/*/*.test.mjs`.
 

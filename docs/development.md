@@ -16,7 +16,7 @@ GitHub Actions runs the workspace tests, lint, and Herdr mod tests on
 covers both the minimum supported Rust version (MSRV), read from
 `workspace.package.rust-version` in `Cargo.toml`, and current stable. Herdr mod
 tests use Node.js 24 and
-`node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs`.
+`node --experimental-vm-modules --test herdr/mods/*/*.test.mjs`.
 
 The mod suite requires Cargo: its contract regression builds the current CLI in
 the worktree's `target/`, installs an isolated temporary project, and renders real

@@ -22,7 +22,7 @@
           "id": "sidebar-lists",
           "type": "column",
           "children": [
-            { "id": "spaces", "type": "block", "size": { "weight": 1 }, "min": 90, "content": { "mod": "spaces" } },
+            { "id": "spaces", "type": "block", "size": { "weight": 1 }, "min": 90, "content": { "mod": "trk-spaces" } },
             { "id": "agents", "type": "block", "size": { "weight": 1 }, "min": 90, "content": { "mod": "agents" } }
           ]
         },
