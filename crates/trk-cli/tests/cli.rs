@@ -622,16 +622,20 @@ ls)
     else
         printf '{"spaces":[
           {"id":"unrelated","name":"Reviewed title","tabs":[{"terminals":[{"terminal":"other"}]}]},
-          {"id":"origin","name":"%s","tabs":[{"terminals":[{"terminal":"exact-origin"}]}]},
+          {"id":"origin","name":"%s","tabs":[{"id":"origin-tab","name":"%s","terminals":[{"terminal":"exact-origin"}]}]},
           {"id":"replacement","name":"Replacement","tabs":[{"terminals":[{"terminal":"new-session"}]}]}
-        ]}' "$(cat space-name)"
+        ]}' "$(cat space-name)" "$(cat tab-name)"
     fi
     ;;
 do)
-    [ "$2" = space.rename ] && [ "$3" = --id ] && [ "$4" = origin ]
-    [ "$5" = --name ]
+    case "$2:$4" in
+        tab.rename:origin-tab) target=tab-name ;;
+        space.rename:origin) target=space-name ;;
+        *) exit 1 ;;
+    esac
+    [ "$3" = --id ] && [ "$5" = --name ]
     [ "$TRK_TEST_UI_FAILURE" != rename ] || exit 1
-    printf '%s' "$6" > space-name
+    printf '%s' "$6" > "$target"
     printf 'renamed\n' >> renames
     ;;
 *) exit 1 ;;
@@ -654,7 +658,8 @@ esac
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::write(e.dir.path().join("space-name"), "Reviewed title").unwrap();
+        std::fs::write(e.dir.path().join("space-name"), "Project").unwrap();
+        std::fs::write(e.dir.path().join("tab-name"), "Reviewed title").unwrap();
         Self { e, bin }
     }
 

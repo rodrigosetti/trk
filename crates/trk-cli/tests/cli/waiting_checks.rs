@@ -38,7 +38,7 @@ fn passing_check_wakes_with_no_failure_budget_and_original_actor_can_close() {
         messages.contains("verify the installed binary after landing"),
         "{messages}"
     );
-    assert_eq!(ui.text("space-name"), "Reviewed title");
+    assert_eq!(ui.text("tab-name"), "Reviewed title");
     assert_eq!(ui.text("renames"), "");
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", original["actor"].as_str().unwrap());
@@ -64,7 +64,8 @@ fn pass_woken_session_can_wait_for_another_check_without_a_wake_loop() {
     let after = ui.text("messages");
     assert!(after.starts_with(&messages));
     assert_eq!(after.matches("condition-pass-wake").count(), 1, "{after}");
-    assert_eq!(ui.text("space-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("tab-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("space-name"), "Project");
 }
 
 #[test]
@@ -119,7 +120,7 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
 }
 
 #[test]
-fn waiting_check_marks_only_the_origin_space_once_and_preserves_notifications() {
+fn waiting_check_marks_only_the_origin_tab_once_and_preserves_notifications() {
     let ui = WaitingUi::new();
     let id = ui.waiting("exit 0", true);
     let replacement = ui.e.create(&["Replacement session"]);
@@ -129,14 +130,15 @@ fn waiting_check_marks_only_the_origin_space_once_and_preserves_notifications() 
     assert_eq!(result["result"], "passed");
     assert_eq!(result["state"], "closed");
     assert_eq!(ui.e.ok(&["show", &id])["close_reason"], "done");
-    assert_eq!(ui.text("space-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("tab-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("space-name"), "Project");
     let messages = ui.text("messages");
     assert!(messages.starts_with("exact-origin\n"), "{messages}");
     assert_eq!(ui.e.ok(&["show", &replacement])["state"], "claimed");
 
     ui.e.ok(&["reopen", &id]);
     // A new tracked actor may use the same terminal; the retired actor cannot
-    // reclaim after reopen. Keep exercising idempotent marking of that space.
+    // reclaim after reopen. Keep exercising idempotent marking of that tab.
     let mut store = trk_core::Store::open(
         &ui.e.trk_dir().join("trk.db"),
         trk_core::StoreOpts {
@@ -160,7 +162,8 @@ fn waiting_check_marks_only_the_origin_space_once_and_preserves_notifications() 
         .unwrap();
     ui.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
     assert_eq!(ui.check(&id, "")["state"], "closed");
-    assert_eq!(ui.text("space-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("tab-name"), "[closed] Reviewed title");
+    assert_eq!(ui.text("space-name"), "Project");
     assert_eq!(ui.text("renames"), "renamed\n");
 }
 
@@ -187,10 +190,11 @@ fn waiting_check_normalizes_edge_markers_and_preserves_embedded_literal_text() {
         ),
     ] {
         let ui = WaitingUi::new();
-        std::fs::write(ui.e.dir.path().join("space-name"), title).unwrap();
+        std::fs::write(ui.e.dir.path().join("tab-name"), title).unwrap();
         let id = ui.waiting("exit 0", false);
         assert_eq!(ui.check(&id, "")["state"], "closed");
-        assert_eq!(ui.text("space-name"), expected);
+        assert_eq!(ui.text("tab-name"), expected);
+        assert_eq!(ui.text("space-name"), "Project");
         assert_eq!(
             ui.text("renames"),
             if title == expected { "" } else { "renamed\n" },
@@ -200,7 +204,7 @@ fn waiting_check_normalizes_edge_markers_and_preserves_embedded_literal_text() {
 }
 
 #[test]
-fn failed_and_retrying_waiting_checks_do_not_mark_spaces_closed() {
+fn failed_and_retrying_waiting_checks_do_not_mark_tabs_closed() {
     for (exit, result, state) in [(1, "woken", "claimed"), (75, "retry", "waiting")] {
         let ui = WaitingUi::new();
         ui.e.set_config("max_wakes = 5", "");
@@ -208,7 +212,8 @@ fn failed_and_retrying_waiting_checks_do_not_mark_spaces_closed() {
         let out = ui.check(&id, "");
         assert_eq!(out["result"], result);
         assert_eq!(out["state"], state);
-        assert_eq!(ui.text("space-name"), "Reviewed title");
+        assert_eq!(ui.text("tab-name"), "Reviewed title");
+        assert_eq!(ui.text("space-name"), "Project");
         assert_eq!(ui.text("renames"), "");
         let messages = ui.text("messages");
         if exit == 1 {
@@ -445,7 +450,7 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
         assert_eq!(ui.e.ok(&["show", &id])["state"], "closed", "{mode}");
         let renamed = matches!(mode, "dormant" | "no-send" | "send");
         assert_eq!(
-            ui.text("space-name"),
+            ui.text("tab-name"),
             if renamed {
                 "[closed] Reviewed title"
             } else {
@@ -453,6 +458,7 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
             },
             "{mode}"
         );
+        assert_eq!(ui.text("space-name"), "Project", "{mode}");
         let notified = matches!(mode, "dormant" | "rename");
         assert_eq!(!ui.text("messages").is_empty(), notified, "{mode}");
     }
@@ -962,4 +968,46 @@ fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
     assert!(!e.repo().join("queued-schedule-must-not-run").exists());
     std::fs::write(e.repo().join("release"), "").unwrap();
     assert!(runner.wait().success());
+}
+
+#[test]
+fn waiting_check_preserves_historical_dedicated_space_marking() {
+    let ui = WaitingUi::new();
+    let id = ui.e.create(&["Historical worktree issue"]);
+    let worktree = ui.e.dir.path().join("issue-worktree");
+    assert!(
+        StdCommand::new("git")
+            .current_dir(ui.e.repo())
+            .args(["worktree", "add", "-q", "-b", &id])
+            .arg(&worktree)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut store = trk_core::Store::open(
+        &ui.e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .write("agent:omp:legacy-session", false, |c| {
+            c.claim(
+                &id,
+                trk_core::ops::ClaimOpts {
+                    worktree: Some(worktree.to_string_lossy().into_owned()),
+                    host: Some(local_host()),
+                    terminal: Some("exact-origin".into()),
+                    launcher: Some("herdr".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    ui.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
+    assert_eq!(ui.check(&id, "")["state"], "closed");
+    assert_eq!(ui.text("space-name"), "[closed] Project");
+    assert_eq!(ui.text("tab-name"), "Reviewed title");
 }

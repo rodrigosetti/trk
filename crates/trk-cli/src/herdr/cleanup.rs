@@ -45,7 +45,8 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
         return Ok(None);
     };
     if harness.is_empty() || uuid::Uuid::parse_str(session).is_err() {
-        return Err("Herdr session actor does not contain a harness and UUID".into());
+        // Historical/manual actors need not name a trk run session directory.
+        return Ok(None);
     }
     let directory = env.sessions_dir().join(session);
     let path = directory.join("herdr-session.json");
