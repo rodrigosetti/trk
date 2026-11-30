@@ -64,6 +64,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Herdr's **Unclaim** action now uses `trk release`, refreshing the issue after success and retaining CLI ownership checks and error hints.
 - Failed migration retries now preserve historical recovery points and replace only one pending snapshot; five-snapshot retention advances only after a successful migration, without pruning manual backups.
 - Scoped seeded omp MCP registrations to a per-session plugin instead of workspace auto-discovery; updated restricted tool names and documented selective profile migration and stale-registration cleanup without overwriting custom config or unrelated servers.
 - Reconciled documentation with JSON schema 6, the seeded `change` default type, and MCP wait success actions and acknowledgements; no behavior changes.
@@ -78,7 +79,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Restored GC classification of historical claim paths: local primary-checkout claims own no disposable Git resources, and absent outside-root paths are reported as absent. Existing outside-root worktrees and branches held by stale Git registrations remain protected.
 - Foreground `trk run --fg` now releases unfinished sessions' claims with an exit-status note, including on handled interrupts, without changing closed, waiting, handed-back or replacement sessions.
 - Herdr issue rows now indent beneath rendered epic subheaders, including **No epic**, while preserving shared responsive columns; grouping off and entirely unassigned state groups remain flat.
-- Human unclaim permission errors now include the issue-specific `trk unclaim <ID> --force` recovery command; Herdr shows CLI error hints in a wrapping status footer.
+- Human release permission errors now include the issue-specific `trk release <ID> --force` recovery command; Herdr shows CLI error hints in a wrapping status footer.
 - Waiting queue recovery distinguishes recycled PIDs from live runners, retains surviving process-group protection, and offers audited human-only `trk queue unlock` recovery for stale or changed-host locks.
 - Queue watchers retry failed queue cleanup with bounded backoff, exit non-zero if ownership cannot be released, and recover their own abandoned local lock only after its condition process group is gone.
 - Working-session spinners in the Herdr dashboard now prefix the issue title instead of occupying a separate row; titles still wrap and links and other statuses remain below.

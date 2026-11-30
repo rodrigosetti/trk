@@ -397,8 +397,8 @@ test("working rows prefix the title once and omit empty metadata without losing 
 
 test("unclaim failures show the CLI recovery hint in the dashboard status", async () => {
   const state = spaceState();
-  const message = "orch-123 is claimed by agent:omp:s1; only the claimant may unclaim it";
-  const hint = "run `trk unclaim orch-123 --force` to override (recorded)";
+  const message = "orch-123 is claimed by agent:omp:s1; only the claimant may release it";
+  const hint = "run `trk release orch-123 --force` to override (recorded)";
   state.output = {
     code: 5, stderr: "",
     stdout: JSON.stringify({ ok: false, error: { code: "not_claimant", message, hint } }),
@@ -406,13 +406,13 @@ test("unclaim failures show the CLI recovery hint in the dashboard status", asyn
   const { view } = await dashboard(state);
   let pending;
   const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
-  view.act(cx, "unclaim orch-123", ["unclaim", "orch-123"]);
+  view.act(cx, "release orch-123", ["release", "orch-123"]);
   await pending;
   assert.equal(view.status.level, "error");
   assert.equal(view.busy, null);
   view.data = { issues: [] };
   view.folded = new Set();
-  assert.ok(content(view.render()).includes(`unclaim orch-123: ${message}\n${hint}`));
+  assert.ok(content(view.render()).includes(`release orch-123: ${message}\n${hint}`));
 });
 
 test("CLI errors without hints retain their message and fallback diagnostics", async () => {
@@ -426,11 +426,11 @@ test("CLI errors without hints retain their message and fallback diagnostics", a
     ["", "", "trk exited 5"],
   ]) {
     state.output = { code: 5, stdout, stderr };
-    await assert.rejects(view.trk(["unclaim", "orch-123"]), { message: expected });
+    await assert.rejects(view.trk(["release", "orch-123"]), { message: expected });
   }
 });
 
-test("current CLI renders notes and resumes the original session only with human authorization", async () => {
+test("current CLI renders notes, releases claims and resumes sessions only with human authorization", async () => {
   const repo = fileURLToPath(new URL("../../../", import.meta.url));
   const target = join(repo, "target");
   execFileSync("cargo", ["build", "--locked", "-p", "trk-cli", "--target-dir", target], { cwd: repo, stdio: "pipe" });
@@ -455,7 +455,7 @@ test("current CLI renders notes and resumes the original session only with human
         return { code: result.status, stdout: result.stdout, stderr: result.stderr };
       },
     };
-    const { view } = await dashboard(state);
+    const { view, executions } = await dashboard(state);
     const pending = [];
     const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
     const settle = async () => { while (pending.length) await pending.shift(); };
@@ -479,6 +479,49 @@ test("current CLI renders notes and resumes the original session only with human
     await settle();
     assert.equal(view.status.text, `note ${issue.id}: done`);
     assert.ok(content(view.render()).includes("Note submitted from the dashboard"));
+
+    cli(["--json", "claim", issue.id]);
+    view.load(cx, true);
+    await settle();
+    const clickUnclaim = () => findElement(view.render(), `unclaim-${issue.id}`).click({}, cx);
+    const beforeUnclaim = executions.length;
+    clickUnclaim();
+    assert.deepEqual(content(findElement(view.render(), `unclaim-${issue.id}`)), ["Unclaim?"]);
+    assert.equal(executions.length, beforeUnclaim, "the first click only confirms");
+    clickUnclaim();
+    clickUnclaim();
+    await settle();
+    const releases = executions.filter((e) => e.args.includes("release"));
+    assert.equal(releases.length, 1, "confirmed Unclaim dispatches once");
+    assert.equal(releases[0].command, "trk");
+    assert.deepEqual(releases[0].args, ["--json", "release", issue.id]);
+    assert.equal(releases[0].options.cwd, folder);
+    assert.equal(view.status.text, `release ${issue.id}: done`);
+    const released = JSON.parse(cli(["--json", "show", issue.id])).data;
+    assert.equal(released.state, "open");
+    assert.equal(released.claim, null);
+    assert.equal(view.data.issues.find((i) => i.id === issue.id).state, "open");
+    assert.equal(view.detail.state, "open");
+    assert.equal(view.detail.claim, null);
+    tree = view.render();
+    assert.ok(content(findElement(tree, `detail-${issue.id}`)).some((text) => text.includes("· open ·")));
+    assert.equal(findElement(tree, `unclaim-${issue.id}`), undefined);
+    assert.ok(findElement(tree, `run-${issue.id}`));
+
+    cli(["--json", "claim", issue.id, "--as", "agent:omp:other"]);
+    const claimed = JSON.parse(cli(["--json", "show", issue.id])).data;
+    view.load(cx, true);
+    await settle();
+    clickUnclaim();
+    clickUnclaim();
+    await settle();
+    assert.equal(view.status.level, "error");
+    assert.ok(content(view.render()).includes(view.status.text));
+    assert.ok(view.status.text.includes(`trk release ${issue.id} --force`));
+    assert.deepEqual(JSON.parse(cli(["--json", "show", issue.id])).data, claimed);
+    assert.equal(view.data.issues.find((i) => i.id === issue.id).state, "claimed");
+    assert.equal(view.detail.claim.actor, claimed.claim.actor);
+    assert.ok(findElement(view.render(), `unclaim-${issue.id}`));
 
     // Isolated launcher records deliveries instead of touching the user's terminals.
     await writeFile(join(folder, ".trk", "config.toml"), `

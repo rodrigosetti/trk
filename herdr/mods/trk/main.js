@@ -837,7 +837,7 @@ export default class Trk extends View {
     if (issue.state === "waiting" && issue.waiting?.condition) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's condition, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
     list.push(this.button(t, `edit-${id}`, "Edit", () => { this.reveal(); run("terminal.open", { argv: ["trk", "edit", id], folder: this.context.root, place: "down" }); }, { tip: "Open trk edit in a pane below" }));
-    if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `unclaim ${id}`, ["unclaim", id]); }, { danger: true }));
+    if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
     if (issue.state === "waiting") list.push(this.button(t, `reopen-${id}`, "Reopen", (cx) => { if (this.confirmed(`reopen-${id}`, cx)) this.act(cx, `reopen ${id}`, ["reopen", id]); }, { danger: true }));
     list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
     return h_flex().flex_wrap().gap(6).children(list);
