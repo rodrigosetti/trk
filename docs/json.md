@@ -86,6 +86,54 @@ trk log orch-4kq --format jsonl
 trk show orch-4kq --json | jq '.data.derived'
 ```
 
+## Dashboard long polling
+
+Every `trk dashboard --json` snapshot includes `data.etag`, an opaque, stable
+hash of the snapshot. Compare it as a string; do not parse it. Only these paths
+are excluded from the hash:
+
+- `data.etag` itself
+- `data.generated_at`
+- `data.queue_runner.heartbeat_at`
+
+All other snapshot fields participate, including runner presence and liveness.
+Heartbeat-only updates do not change the token, but a stale runner disappearing
+from `queue_runner` does, even without a database write.
+
+Use `trk dashboard --json --wait-change <ETAG> [--timeout <DURATION>]` to wait
+for a different snapshot. An empty token (`--wait-change ""`) or a stale token
+returns immediately. A matching token waits until the snapshot changes or the
+timeout expires. The timeout defaults to `240s`, is capped at `300s` (larger
+durations are clamped), and accepts the usual duration units such as seconds
+and minutes. `--timeout 0s` returns immediately.
+
+Long polling requires the literal `--json` flag: automatic JSON output,
+`TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
+`--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
+Both a change and a timeout return the latest complete snapshot in the ordinary
+`{"ok":true,"schema_version":6,"data":...}` success envelope and exit 0.
+On timeout the token may be unchanged; no separate timeout result is emitted.
+
+The command uses one read-only database connection, checks SQLite
+`PRAGMA data_version` every 250 ms, and recomputes the snapshot at least every
+2 seconds to observe time-based liveness changes. It starts no server and takes
+no write transaction or lockfile. SIGTERM and SIGPIPE terminate the wait promptly.
+
+For example, a shell client can fetch an initial snapshot and then long-poll,
+ignoring unchanged timeout responses:
+
+```sh
+etag=''
+while :; do
+  snapshot=$(trk dashboard --json --wait-change "$etag") || exit $?
+  next=$(printf '%s\n' "$snapshot" | jq -er '.data.etag') || exit $?
+  if [ "$next" != "$etag" ]; then
+    printf '%s\n' "$snapshot" # Replace with your snapshot consumer.
+  fi
+  etag=$next
+done
+```
+
 ## Issue objects
 
 The normal issue representation contains:
@@ -156,54 +204,6 @@ lock holder is preferred, then the oldest watcher, with stable host/PID ties.
 Only the live queue lock holder's current condition is reported. Expired watchers,
 dead/reused local PIDs and unverified remote one-shot locks never establish a
 running condition; reads do not remove their stored rows.
-
-## Dashboard long polling
-
-Every `trk dashboard --json` snapshot includes `data.etag`, an opaque, stable
-hash of the snapshot. Compare it as a string; do not parse it. Only these paths
-are excluded from the hash:
-
-- `data.etag` itself
-- `data.generated_at`
-- `data.queue_runner.heartbeat_at`
-
-All other snapshot fields participate, including runner presence and liveness.
-Heartbeat-only updates do not change the token, but a stale runner disappearing
-from `queue_runner` does, even without a database write.
-
-Use `trk dashboard --json --wait-change <ETAG> [--timeout <DURATION>]` to wait
-for a different snapshot. An empty token (`--wait-change ""`) or a stale token
-returns immediately. A matching token waits until the snapshot changes or the
-timeout expires. The timeout defaults to `240s`, is capped at `300s` (larger
-durations are clamped), and accepts the usual duration units such as seconds
-and minutes. `--timeout 0s` returns immediately.
-
-Long polling requires the literal `--json` flag: automatic JSON output,
-`TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
-`--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
-Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":6,"data":...}` success envelope and exit 0.
-On timeout the token may be unchanged; no separate timeout result is emitted.
-
-The command uses one read-only database connection, checks SQLite
-`PRAGMA data_version` every 250 ms, and recomputes the snapshot at least every
-2 seconds to observe time-based liveness changes. It starts no server and takes
-no write transaction or lockfile. SIGTERM and SIGPIPE terminate the wait promptly.
-
-For example, a shell client can fetch an initial snapshot and then long-poll,
-ignoring unchanged timeout responses:
-
-```sh
-etag=''
-while :; do
-  snapshot=$(trk dashboard --json --wait-change "$etag") || exit $?
-  next=$(printf '%s\n' "$snapshot" | jq -er '.data.etag') || exit $?
-  if [ "$next" != "$etag" ]; then
-    printf '%s\n' "$snapshot" # Replace with your snapshot consumer.
-  fi
-  etag=$next
-done
-```
 
 ## Queue schedule
 

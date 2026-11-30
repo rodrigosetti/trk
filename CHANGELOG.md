@@ -9,6 +9,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Local, per-project SQLite issue tracking with a CLI and per-issue MCP server.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
+- Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
 - Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
 - Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
@@ -35,7 +36,6 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Agent epic context: briefings and templates expose membership and active epic descriptions; MCP follow-ups can select existing active epics, with no epic-management tools. Interactive skill guidance covers explicit epic curation and omitting assignments when none fits.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
-- Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
 
 ### Changed
 
