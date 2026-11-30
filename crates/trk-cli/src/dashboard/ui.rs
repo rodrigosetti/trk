@@ -284,6 +284,13 @@ pub fn describe(e: &Event) -> String {
         }
         "reopen" => "reopened".into(),
         "note" => format!("note: {}", first_line(p["body"].as_str().unwrap_or(""))),
+        "set" if p["queue"]["to"].is_boolean() => {
+            if p["queue"]["to"] == true {
+                "enabled queue merges".into()
+            } else {
+                "disabled queue merges".into()
+            }
+        }
         "set" => match p["changes"].as_object() {
             Some(c) => format!(
                 "changed {}",

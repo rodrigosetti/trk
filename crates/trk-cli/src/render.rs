@@ -651,6 +651,13 @@ impl Renderer {
                 p["to"].as_str().unwrap_or("")
             ),
             "epic_archive" => format!("archived epic {}", p["name"].as_str().unwrap_or("")),
+            "set" if p["queue"]["to"].is_boolean() => {
+                if p["queue"]["to"] == true {
+                    "enabled queue merges".to_owned()
+                } else {
+                    "disabled queue merges".to_owned()
+                }
+            }
             "set" => {
                 let ch: Vec<String> = p["changes"]
                     .as_object()
