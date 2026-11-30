@@ -159,6 +159,48 @@ procedure locally rather than editing it as part of a source upgrade.
 `trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
 Running agent sessions keep the binary they started with.
 
+### Migrating omp session MCP registration
+
+Older omp profiles wrote issue/actor-bound servers to workspace `.omp/mcp.json`.
+A bare omp in that checkout could inherit the issue's tracker identity; concurrent
+launches could overwrite each other's registrations or project MCP servers.
+The seeded profile now passes `--plugin-dir {{ session_dir }}/trk` and writes
+`{{ session_dir }}/trk/.mcp.json`, loaded only by that launched process.
+
+`trk install` reports profile drift but preserves existing config. Do not use
+`--force` to migrate a customized profile. Finish active sessions, back up the
+config and workspace MCP files, then make these targeted edits to `[harness.omp]`
+in `.trk/config.toml` and any shared user config that supplies this profile:
+
+1. Add `"--plugin-dir", "{{ session_dir }}/trk"` to `args`, before the briefing.
+   Keep existing model, config overlay, and custom arguments.
+2. In `files`, rename only the `.omp/mcp.json` key to
+   `"{{ session_dir }}/trk/.mcp.json"`. Keep its `mcp_servers` rendering template
+   and unrelated generated files. This moves **all** configured session servers,
+   not just trk. Compare with the current
+   [seed profile](https://github.com/rodrigosetti/trk/blob/main/seed/config.toml).
+3. In the read-only `--tools` argument, change `mcp__trk_{{ tool }}` to
+   `mcp__trk_trk_{{ tool }}`. Keep the plugin directory named `trk`; omp 19.4.0
+   incorporates both the plugin directory and server names in tool names.
+4. Inspect `.omp/mcp.json` in the primary checkout and existing issue worktrees
+   (`git worktree list --porcelain` lists them). For each suspected generated
+   entry, compare its complete command, args and env with a retained
+   `.trk/sessions/<session>/mcp.json` or that session's launch record. A trk entry
+   runs `trk mcp --issue … --actor … --agent …` with that project's `TRK_DIR`;
+   a server named `trk` alone is **not** proof of ownership. Remove only entries
+   confirmed to be stale session registrations, including any extra servers
+   confirmed by the same record. Preserve all unrelated servers and other JSON
+   fields; remove the file only if nothing remains. If ownership cannot be
+   established, review it manually rather than deleting it. Previously overwritten
+   user registrations must be restored from backups; trk cannot reconstruct them.
+5. Run `trk agent check --json`, then preview with
+   `trk run ID --harness omp --dry-run --json`: `argv` must select the session
+   plugin, and `files` must not target workspace MCP config. Restart omp processes
+   after cleanup; already-running processes may retain the old registration.
+
+These are local configuration/cleanup steps, not automatic deletions during
+installation. Fresh manual omp processes do not load the session plugin.
+
 ### Active sessions during upgrades
 
 Finish active sessions before a schema-changing upgrade. Running MCP servers keep the

@@ -332,7 +332,7 @@ fn launch_spec_for_omp() {
     let i = spec.argv.iter().position(|a| a == "--tools").unwrap();
     assert_eq!(
         spec.argv[i + 1],
-        "read,grep,glob,lsp,todo,mcp__trk_get_task,mcp__trk_add_note"
+        "read,grep,glob,lsp,todo,mcp__trk_trk_get_task,mcp__trk_trk_add_note"
     );
     assert_eq!(spec.model.as_deref(), Some("openai-codex/gpt-6-luna"));
     assert!(
@@ -340,7 +340,7 @@ fn launch_spec_for_omp() {
             .windows(2)
             .any(|args| args == ["--model", "openai-codex/gpt-6-luna"])
     );
-    let mcp = &spec.files["/wt/orch-abc/.omp/mcp.json"];
+    let mcp = &spec.files["/state/u1/trk/.mcp.json"];
     let v: serde_json::Value = serde_json::from_str(mcp).unwrap();
     assert_eq!(
         v["mcpServers"]["trk"]["args"],
@@ -355,6 +355,12 @@ fn launch_spec_for_omp() {
         ])
     );
     assert_eq!(v["mcpServers"]["trk"]["env"]["TRK_DIR"], "/proj/.trk");
+    assert!(
+        spec.argv
+            .windows(2)
+            .any(|args| args == ["--plugin-dir", "/state/u1/trk"])
+    );
+    assert!(spec.files.keys().all(|path| path.starts_with("/state/u1/")));
     assert!(
         spec.shell_command
             .starts_with("cd /wt/orch-abc && exec env TRK_ACTOR=agent:omp:u1 omp")

@@ -103,7 +103,7 @@ fn seed_profiles_build_complete_launch_specs() {
             }
             let mcp = r#"{"mcpServers":{"trk":{"command":"/bin/trk","args":["mcp","--issue","proj-abc","--actor","agent:reviewer:session","--agent","reviewer"],"env":{"TRK_DIR":"/project/.trk"}}}}"#;
             if name == "omp" {
-                assert_eq!(actual.files["/work/proj-abc/.omp/mcp.json"], mcp);
+                assert_eq!(actual.files["/state/session/trk/.mcp.json"], mcp);
             }
             if name == "pi" {
                 assert_eq!(actual.files["/state/session/mcp.json"], mcp);

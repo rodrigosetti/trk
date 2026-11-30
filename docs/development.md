@@ -97,11 +97,18 @@ Before installing the release, users should finish active sessions and follow th
 
 - **Harness names**: the Claude Code profile is `claude-code`, matching `agent:claude-code:<id>`.
   A harness is registered the first time one of its sessions acts.
-- **omp** (verified live): reads `<worktree>/.omp/mcp.json` and shows MCP server instructions to the
-  model, so no folding is needed. Its `--tools` flag hides MCP tools that are not listed, so profiles
-  use a MiniJinja loop over `trk_tools` to prefix each tool name with `mcp__trk_`.
+- **omp** (verified on 19.4.0): loads session MCP servers from
+  `<session_dir>/trk/.mcp.json` through `--plugin-dir <session_dir>/trk`, never
+  workspace `.omp/mcp.json`. MCP server instructions reach the model without folding.
+  The plugin directory and server names namespace tools as `mcp__trk_trk_<tool>`.
+  Its `--tools` flag hides unlisted MCP tools; the read-only allowlist uses that namespace.
   It keeps `write` available even with a restricted `--tools` list, so `builtin_tools = "read-only"`
   is not fully enforced there.
+  The optional live discovery regression runs without model calls:
+  `cargo test -p trk-cli --test cli session_files::omp_live_session_plugin_discovery -- --ignored`.
+  It requires omp 19.4.0 on PATH and uses its
+  [extension tool-discovery API](https://github.com/can1357/oh-my-pi/blob/v19.4.0/packages/coding-agent/src/extensibility/extensions/types.ts)
+  to inspect active MCP tools in normal, restricted, and fresh manual processes.
 - **Claude Code** (verified live on 2026-11-24, version **2.1.331**, `--model sonnet`,
   resolved to Sonnet 5.5): tested in throwaway Git repositories through `trk install`
   and `trk run`, with Herdr/`hc` terminals. The original profile stopped at workspace

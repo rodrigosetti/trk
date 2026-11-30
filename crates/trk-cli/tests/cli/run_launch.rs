@@ -253,9 +253,9 @@ fn agent_preview_and_run_dry_run() {
     // and writes the files.
     let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
     let wt = PathBuf::from(spec["worktree"].as_str().unwrap());
-    assert!(wt.join(".omp/mcp.json").exists());
-    let exclude = std::fs::read_to_string(e.repo().join(".git/info/exclude")).unwrap();
-    assert!(exclude.contains("/.omp/mcp.json"));
+    let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
+    assert!(session.join("trk/.mcp.json").is_file());
+    assert!(!wt.join(".omp").exists());
     let branch = StdCommand::new("git")
         .current_dir(&wt)
         .args(["branch", "--show-current"])

@@ -139,15 +139,16 @@ prefer = ["omp", "claude-code", "codex", "opencode", "pi"]
 
 [harness.omp]
 command = "omp"
-args    = ["--config", "{{ session_dir }}/omp.yml", "{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
+args    = ["--config", "{{ session_dir }}/omp.yml", "--plugin-dir", "{{ session_dir }}/trk", "{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
 model   = "openai-codex/gpt-6-luna"
 model_args = ["--model", "{{ model }}"]
-# .omp/mcp.json goes in the worktree (added to .git/info/exclude). The overlay
-# hides the `trk` skill: sessions reach trk through MCP only.
-files   = { ".omp/mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''', "{{ session_dir }}/omp.yml" = "skills:\n  ignoredSkills: [trk]\n" }
+# Only this process loads the session plugin; never write workspace MCP config.
+# Keep the plugin directory named trk: omp includes it in MCP tool names.
+# The overlay hides the `trk` skill: sessions reach trk through MCP only.
+files   = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''', "{{ session_dir }}/omp.yml" = "skills:\n  ignoredSkills: [trk]\n" }
 # omp hides MCP tools not named in --tools, so the trk tools are listed. omp
 # keeps `write` available even then: read-only is not fully enforced.
-builtin_tools = { read-only = ["--tools", "read,grep,glob,lsp,todo,{% for tool in trk_tools %}mcp__trk_{{ tool }}{% if not loop.last %},{% endif %}{% endfor %}"] }
+builtin_tools = { read-only = ["--tools", "read,grep,glob,lsp,todo,{% for tool in trk_tools %}mcp__trk_trk_{{ tool }}{% if not loop.last %},{% endif %}{% endfor %}"] }
 
 [harness.claude-code]
 command = "claude"
