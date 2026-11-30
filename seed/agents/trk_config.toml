@@ -1,0 +1,8 @@
+name        = "trk_config"
+description = "Updates project-local trk configuration in the primary main checkout"
+
+instructions = "prompts/trk_config.instructions.md.j2"
+briefing     = "prompts/briefing.md.j2"
+
+[harness]
+builtin_tools = "default"                # full shell access
