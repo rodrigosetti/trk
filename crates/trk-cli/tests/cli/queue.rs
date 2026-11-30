@@ -1024,6 +1024,92 @@ fn lifecycle_status_retains_fatal_runner_failure() {
 }
 
 #[test]
+fn lifecycle_healthy_supervisor_defers_enablement_reads() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--no-gc"]);
+    let pid = started["pid"].as_i64().unwrap();
+    // Isolate the supervisor from the runner's own enablement reads.
+    assert!(check_signal(pid, "-STOP"));
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    // A read would now fail, rather than silently hiding unnecessary polling.
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TABLE saved_queue_setting AS SELECT * FROM queue_setting;
+             DELETE FROM queue_setting;",
+        )
+        .unwrap();
+    let mut heartbeat = store
+        .read(None, |c| c.queue_supervisor())
+        .unwrap()
+        .unwrap()
+        .heartbeat_at;
+    for _ in 0..2 {
+        check_wait_until("the healthy supervisor's next heartbeat", || {
+            let current = store
+                .read(None, |c| c.queue_supervisor())
+                .unwrap()
+                .expect("healthy supervisor must not read enablement");
+            if current.heartbeat_at == heartbeat {
+                return false;
+            }
+            heartbeat = current.heartbeat_at;
+            true
+        });
+    }
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO queue_setting SELECT * FROM saved_queue_setting;
+             DROP TABLE saved_queue_setting;",
+        )
+        .unwrap();
+    assert!(check_signal(pid, "-CONT"));
+    assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
+}
+
+#[test]
+fn lifecycle_disable_racing_child_exit_does_not_restart_or_record_failure() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--no-gc"]);
+    assert!(check_signal(started["pid"].as_i64().unwrap(), "-STOP"));
+    queue_enabled(&e, false);
+    assert!(check_signal(started["pid"].as_i64().unwrap(), "-KILL"));
+    check_wait_until("the disabled supervisor to exit after its child", || {
+        !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
+    });
+    let stopped = queue_state(&e, "stopped");
+    assert_eq!(stopped["runner"], Value::Null);
+    assert_eq!(stopped["supervisor"], Value::Null);
+    assert_eq!(stopped["last_failure"], Value::Null);
+}
+
+#[test]
+fn lifecycle_supervisor_bounds_unresponsive_child_shutdown() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--no-gc"]);
+    let pid = started["pid"].as_i64().unwrap();
+    let supervisor = started["supervisor_pid"].as_i64().unwrap();
+    assert!(check_signal(pid, "-STOP"));
+    let stopped_at = std::time::Instant::now();
+    assert!(check_signal(supervisor, "-TERM"));
+    check_wait_until(
+        "the supervisor to kill and reap its unresponsive child",
+        || !check_group_alive(supervisor),
+    );
+    assert!(!check_group_alive(pid));
+    assert!(stopped_at.elapsed() < std::time::Duration::from_secs(9));
+    let down = queue_state(&e, "down");
+    assert_eq!(down["runner"], Value::Null);
+    assert_eq!(down["supervisor"], Value::Null);
+    assert_eq!(down["last_failure"], Value::Null);
+}
+
+#[test]
 fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
@@ -1032,6 +1118,10 @@ fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
     let killed_at = std::time::Instant::now();
     assert!(check_signal(pid, "-KILL"));
     let restarting = queue_state(&e, "restarting");
+    assert!(
+        killed_at.elapsed() < std::time::Duration::from_secs(2),
+        "the supervisor must notice child exit within one poll plus scheduling headroom"
+    );
     assert_eq!(restarting["runner"], Value::Null);
     assert_eq!(restarting["supervisor"]["pid"], started["supervisor_pid"]);
     let failure = &restarting["last_failure"];
@@ -1122,18 +1212,27 @@ fn lifecycle_stop_or_disable_during_backoff_cancels_retry_without_failure() {
 
 #[test]
 fn lifecycle_missing_project_ends_supervisor() {
-    let e = Env::new();
-    let cleanup = DetachedQueue::new(&e);
-    let started = cleanup.start(&["queue", "start", "--no-gc"]);
-    let saved = e.dir.path().join("removed-project-state");
-    std::fs::rename(e.trk_dir(), &saved).unwrap();
-    check_wait_until("the supervisor with missing project to exit", || {
-        !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
-    });
-    check_wait_until("the runner with missing project to exit", || {
-        !check_group_alive(started["pid"].as_i64().unwrap())
-    });
-    std::fs::rename(saved, e.trk_dir()).unwrap();
+    for missing in ["root", "dir", "db"] {
+        let e = Env::new();
+        let cleanup = DetachedQueue::new(&e);
+        let started = cleanup.start(&["queue", "start", "--no-gc"]);
+        let path = match missing {
+            "root" => e.repo(),
+            "dir" => e.trk_dir(),
+            "db" => e.trk_dir().join("trk.db"),
+            _ => unreachable!(),
+        };
+        let saved = e.dir.path().join("removed-project-state");
+        std::fs::rename(&path, &saved).unwrap();
+        check_wait_until("the supervisor with missing project to exit", || {
+            !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
+        });
+        check_wait_until("the runner with missing project to exit", || {
+            !check_group_alive(started["pid"].as_i64().unwrap())
+        });
+        assert!(!path.exists(), "{missing} must not be recreated");
+        std::fs::rename(saved, path).unwrap();
+    }
 }
 
 /// Drive an isolated controlling terminal, never the test runner's/user's tty.
