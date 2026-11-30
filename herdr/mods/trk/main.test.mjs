@@ -8,7 +8,6 @@ import test from "node:test";
 import { SourceTextModule, SyntheticModule } from "node:vm";
 
 const source = await readFile(new URL("./main.js", import.meta.url), "utf8");
-const watcherSource = await readFile(new URL("./watcher.js", import.meta.url), "utf8");
 
 // Retain rendered content and conditional children; native checks cover styling.
 class Element {
@@ -25,6 +24,7 @@ class Element {
   children(nodes) { this.nodes.push(...nodes); return this; }
   when(condition, apply) { return condition ? apply(this) : this; }
   id(value) { this.elementId = value; return this; }
+  tooltip(value) { this.tooltipText = value; return this; }
   on_click(action) { this.click = action; return this; }
 }
 
@@ -86,9 +86,7 @@ async function dashboard(state) {
     },
   };
   const mod = new SourceTextModule(source);
-  const watcherMod = new SourceTextModule(watcherSource);
   await mod.link((name) => {
-    if (name === "./watcher.js") return watcherMod;
     const exports = modules[name];
     return new SyntheticModule(Object.keys(exports), function () {
       for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
@@ -122,13 +120,14 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 async function pollingDashboard(overrides = {}) {
   let now = 100000;
   const timers = new Map();
+  let redraws = 0;
   const polls = [];
   const plain = [];
   const state = { ...spaceState(), checking: false, ...overrides };
   let sendCommand;
   state.nextCommand = () => new Promise((resolve) => { sendCommand = resolve; });
   const cx = {
-    focus_handle: () => ({ focus() {}, is_focused: () => false }), notify() {},
+    focus_handle: () => ({ focus() {}, is_focused: () => false }), notify() { redraws++; },
     timer: { every: (ms, run) => timers.set(ms, run) },
     spawn: (run) => { run(cx).catch((e) => { state.failure = e; }); },
   };
@@ -154,6 +153,7 @@ async function pollingDashboard(overrides = {}) {
   await flush();
   return {
     ...panel, state, cx, polls, plain, tick,
+    get redraws() { return redraws; },
     advance: (ms) => { now += ms; },
     command: async (name) => { sendCommand(name); await flush(); },
     async close() {
@@ -179,10 +179,9 @@ test("long polls return their etag, stay single-flight, and maintain snapshots/d
       assert.equal(h.polls[0].options.cwd, "/current-project");
       assert.equal(h.polls[0].options.on, remote ? "vps" : null);
       await h.tick();
-      await h.tick(10000);
       await h.tick(1000);
       assert.equal(h.polls.length, 1);
-      assert.equal(h.plain.length, 1, "supervision and render ticks must not fetch snapshots");
+      assert.equal(h.plain.length, 1, "render ticks must not fetch snapshots");
 
       h.view.selected = "fresh";
       h.view.open = true;
@@ -238,7 +237,7 @@ test("hidden windows finish the current poll then pause and resume when shown", 
     await flush();
     await h.tick();
     h.advance(60000);
-    await h.tick(10000);
+    await h.tick();
     assert.equal(h.polls.length, 1);
     assert.equal(h.plain.length, 1);
     h.state.visible = true;
@@ -1349,68 +1348,335 @@ test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard a
   assert.ok(content(view.render()).includes("No failed condition runs."));
 });
 
-test("Waiting Queue alone exposes local watcher controls while both tabs retain status", async () => {
-  const state = { ...spaceState(), props: { watchQueue: true }, shared: new Map() };
-  const { view, commands } = await dashboard(state);
-  state.window = null;
+async function queueDashboard(overrides = {}) {
+  const state = { ...spaceState(), shared: new Map(), window: null, ...overrides };
+  state.exec = async (_command, args, options) => args.includes("whoami")
+    ? reply({ root: options.cwd, dir: `${options.cwd}/.trk` })
+    : state.output;
+  const panel = await dashboard(state);
   state.checking = false;
-  const runner = { pid: 1234, host: "local-host", busy: false };
-  let live = runner;
-  state.terminals = [{ address: "t-watch", pid: runner.pid, state: "live", labels: {} }];
-  state.exec = async (command) => ({ code: 0, stderr: "", stdout: command === "hostname" ? "local-host\n"
-    : JSON.stringify({ ok: true, schema_version: 6, data: { issues: [], queue_runner: live } }) });
-  state.run = (name, args) => {
-    if (name === "terminal.peek") return;
-    assert.equal(name, "terminal.kill");
-    assert.equal(args.terminal, "t-watch");
-    state.terminals[0].state = "finished";
-    live = null;
+  const loc = panel.view.location();
+  panel.view.context = { ...loc, key: JSON.stringify(loc), root: null, revision: 0 };
+  return {
+    ...panel, state,
+    async snapshot(data, args = ["dashboard"]) {
+      state.output = reply(data);
+      const context = panel.view.context;
+      await panel.view.readDashboard(sortContext, context, context.revision, args);
+    },
   };
-  view.context = { cwd: "/project", root: "/project", dir: "/project/.trk", on: null, watchSpace: "current" };
-  view.data = { issues: [], queue_runner: runner };
-  view.watcher.observe(view.watcherContext());
-  await view.watcher.tick();
-  let tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue running"]);
-  for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
-  findElement(tree, "view-queue").click({}, sortContext);
-  tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue running"]);
-  assert.deepEqual(content(findElement(tree, "check-watcher-controls")), ["Peek", "Restart", "Stop"]);
-  findElement(tree, "watcher-peek").click({}, sortContext);
-  assert.deepEqual(commands.at(-1), { name: "terminal.peek", args: { terminal: "t-watch" } });
-  runner.busy = true;
-  assert.deepEqual(content(findElement(view.render(), "check-watcher")), ["queue evaluating"]);
-  findElement(tree, "view-issues").click({}, sortContext);
-  tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue evaluating"]);
-  assert.equal(findElement(tree, "check-watcher-controls"), undefined);
-  findElement(tree, "view-queue").click({}, sortContext);
-  tree = view.render();
-  const pending = [];
-  const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
-  findElement(tree, "watcher-stop").click({}, cx);
-  while (pending.length) await pending.shift();
-  await view.watcher.tick();
-  tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue stopped"]);
-  assert.ok(findElement(tree, "watcher-restart"), "Restart remains available after persistent Stop");
-  findElement(tree, "view-issues").click({}, sortContext);
-  tree = view.render();
-  assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue stopped"]);
-  assert.equal(findElement(tree, "check-watcher-controls"), undefined);
+}
+
+function queueState(status = "stopped", overrides = {}) {
+  return {
+    status, enabled: status !== "stopped" && status !== "unmanaged",
+    set_at: "2026-11-28T11:00:00Z", set_by: "human",
+    runner: null, supervisor: null, last_failure: null, log_path: "/current-project/.trk/queue.log",
+    ...overrides,
+  };
+}
+
+test("the queue status chip is read-only and reflects every CLI status in both views", async () => {
+  const { view, commands, executions } = await dashboard(spaceState());
+  for (const status of ["running", "working", "stopped", "down", "unmanaged", "restarting"]) {
+    view.data = {
+      issues: [], queue: queueState(status),
+      queue_runner: { pid: 999, host: "obsolete-host", busy: status !== "working" },
+    };
+    for (const tab of ["issues", "queue"]) {
+      view.view = tab;
+      const tree = view.render();
+      const chip = findElement(tree, "queue-status");
+      assert.ok(chip, `${status} is visible in ${tab}`);
+      assert.deepEqual(content(chip), [`queue ${status}`]);
+      assert.equal(Object.hasOwn(chip, "click"), false, "the header is not a control");
+      for (const id of ["check-watcher", "watcher-peek", "watcher-restart", "watcher-stop"]) {
+        assert.equal(findElement(tree, id), undefined);
+      }
+    }
+  }
+  view.data = { issues: [] };
+  assert.equal(findElement(view.render(), "queue-status"), undefined, "older snapshots do not invent status");
+  assert.deepEqual(commands, []);
+  assert.deepEqual(executions, []);
 });
 
-test("external watcher header identifies PID and host without process controls", async () => {
-  const { view } = await dashboard({ ...spaceState(), props: { watchQueue: true } });
-  view.context = { root: "/project", dir: "/project/.trk", on: null, watchSpace: "current" };
-  view.data = { issues: [], queue_runner: { pid: 1234, host: "other-host", busy: true } };
-  for (const tab of ["issues", "queue"]) {
-    view.view = tab;
-    const tree = view.render();
-    assert.deepEqual(content(findElement(tree, "check-watcher")), ["queue evaluating · external 1234@other-host"]);
-    for (const id of ["watcher-peek", "watcher-restart", "watcher-stop"]) assert.equal(findElement(tree, id), undefined);
+test("queue status tooltips retain runner identity, failure diagnostics and a live retry countdown", async () => {
+  const { view } = await dashboard(spaceState());
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    const runner = { pid: 4321, host: "remote-host", busy: false };
+    const failure = {
+      at: "2026-11-28T11:59:00Z", message: "runner exited unexpectedly",
+      exit: 17, signal: 9, consecutive_failures: 3,
+      next_retry_at: "2026-11-28T12:00:30Z",
+    };
+    view.data = { issues: [], queue: queueState("running", { runner }) };
+    let tip = findElement(view.render(), "queue-status").tooltipText;
+    assert.match(tip, /4321/);
+    assert.match(tip, /remote-host/);
+    view.data.queue = queueState("restarting", {
+      last_failure: failure,
+      supervisor: { pid: 5678, host: "remote-host" },
+    });
+    tip = findElement(view.render(), "queue-status").tooltipText;
+    for (const detail of ["runner exited unexpectedly", "2026-11-28", "11:59", "17", "9", "3", "30s"]) {
+      assert.ok(tip.includes(detail), detail);
+    }
+    Date.now = () => now + 10000;
+    assert.match(findElement(view.render(), "queue-status").tooltipText, /20s/);
+    view.data.queue = queueState("stopped", { last_failure: { ...failure, next_retry_at: null } });
+    tip = findElement(view.render(), "queue-status").tooltipText;
+    assert.match(tip, /runner exited unexpectedly/, "stopping does not hide recorded failure");
+    assert.doesNotMatch(tip, /20s|30s/, "cancelled retries do not retain a countdown");
+  } finally { Date.now = originalNow; }
+});
+
+test("queue controls require the Queue view, a queue snapshot and a resolved database", async () => {
+  const h = await queueDashboard();
+  try {
+    await h.snapshot({ issues: [], queue: queueState() });
+    const ids = ["queue-start", "queue-stop", "queue-log"];
+    for (const id of ids) assert.equal(findElement(h.view.render(), id), undefined);
+    findElement(h.view.render(), "view-queue").click({}, sortContext);
+    for (const id of ids) assert.ok(findElement(h.view.render(), id), id);
+    const dir = h.view.context.dir;
+    h.view.context.dir = null;
+    for (const id of ids) assert.equal(findElement(h.view.render(), id), undefined);
+    h.view.context.dir = dir;
+    h.view.data = { issues: [] };
+    for (const id of ids) assert.equal(findElement(h.view.render(), id), undefined);
+    h.view.data = { issues: [], queue: queueState() };
+    findElement(h.view.render(), "view-issues").click({}, sortContext);
+    for (const id of ids) assert.equal(findElement(h.view.render(), id), undefined);
+  } finally { await h.view.close(); }
+});
+
+test("retry countdowns keep redrawing without a live runner or waiting issues", async () => {
+  const h = await pollingDashboard();
+  try {
+    h.polls[0].resolve(reply({
+      etag: "retrying", issues: [], queue: queueState("restarting", {
+        last_failure: {
+          at: new Date(70000).toISOString(), message: "runner crashed",
+          exit: 1, signal: null, consecutive_failures: 1,
+          next_retry_at: new Date(130000).toISOString(),
+        },
+      }),
+    }));
+    await flush();
+    assert.match(findElement(h.view.render(), "queue-status").tooltipText, /30s/);
+    const redraws = h.redraws;
+    h.advance(1000);
+    await h.tick(1000);
+    assert.equal(h.redraws, redraws + 1);
+    assert.match(findElement(h.view.render(), "queue-status").tooltipText, /29s/);
+    assert.equal(h.plain.length, 1, "countdown redraws do not reload the dashboard");
+    assert.equal(h.polls.length, 2, "countdown redraws do not start another long poll");
+  } finally { await h.close(); }
+});
+
+test("queue Start and confirmed Stop dispatch once while busy and refresh the snapshot", async () => {
+  const h = await queueDashboard({ props: { view: "queue" } });
+  const pending = [];
+  const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
+  const drain = async () => { while (pending.length) await pending.shift(); };
+  try {
+    await h.snapshot({ issues: [], queue: queueState() });
+    const exec = h.state.exec;
+    let finish;
+    h.state.exec = (command, args, options) => args.includes("queue")
+      ? new Promise((resolve) => { finish = resolve; })
+      : exec(command, args, options);
+    const click = (id) => findElement(h.view.render(), id).click({}, cx);
+    click("queue-start");
+    click("queue-start");
+    click("queue-stop");
+    assert.equal(h.view.busy, "queue start");
+    assert.equal(h.view.confirm, null, "busy controls cannot arm Stop");
+    assert.deepEqual(h.executions.filter((e) => e.args.includes("queue")).map((e) => e.args),
+      [["--json", "queue", "start"]]);
+    h.state.output = reply({ issues: [], queue: queueState("running") });
+    finish(reply({}));
+    await drain();
+    assert.equal(h.view.busy, null);
+    assert.equal(h.view.status.text, "queue start: done");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-status")), ["queue running"]);
+    assert.equal(h.executions.filter((e) => e.args.at(-1) === "dashboard").length, 2);
+
+    click("queue-stop");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop?"]);
+    assert.equal(h.executions.filter((e) => e.args.includes("stop")).length, 0);
+    await h.snapshot({ issues: [], queue: queueState("working") });
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop?"], "refresh retains confirmation");
+    click("queue-stop");
+    click("queue-stop");
+    click("queue-start");
+    assert.equal(h.view.busy, "queue stop");
+    assert.equal(h.view.confirm, null);
+    assert.deepEqual(h.executions.filter((e) => e.args.includes("stop")).map((e) => e.args),
+      [["--json", "queue", "stop"]]);
+    h.state.output = reply({ issues: [], queue: queueState() });
+    finish(reply({}));
+    await drain();
+    assert.equal(h.view.status.text, "queue stop: done");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-status")), ["queue stopped"]);
+    assert.equal(h.executions.filter((e) => e.args.at(-1) === "dashboard").length, 4);
+    click("queue-stop");
+    click("view-issues");
+    click("view-queue");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop"], "leaving Queue cancels confirmation");
+  } finally { await h.view.close(); }
+});
+
+test("queue controls and Log use the selected local, remote or fixed project", async () => {
+  for (const mode of ["local", "remote", "fixed"]) {
+    const state = spaceState();
+    state.props = { view: "queue", ...(mode === "fixed" ? { fixedTab: true } : {}) };
+    if (mode !== "local") state.spaces[1].machine = "vps";
+    state.shared = new Map(mode === "fixed" ? [
+      ["trk-tabs.project", { space: "current", cwd: "/srv/pinned project", on: "vps", epoch: 1 }],
+    ] : []);
+    const h = await queueDashboard(state);
+    const pending = [];
+    const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
+    try {
+      await h.snapshot({ issues: [], queue: queueState() });
+      const cwd = mode === "fixed" ? "/srv/pinned project" : "/current-project";
+      const exec = h.state.exec;
+      h.state.exec = (command, args, options) => args.includes("queue") ? reply({}) : exec(command, args, options);
+      findElement(h.view.render(), "queue-start").click({}, cx);
+      while (pending.length) await pending.shift();
+      const start = h.executions.find((e) => e.args.includes("start"));
+      assert.deepEqual(start.args, ["--json", ...(mode === "fixed" ? ["--dir", `${cwd}/.trk`] : []), "queue", "start"]);
+      assert.equal(start.options.cwd, cwd);
+      assert.equal(start.options.on, mode === "local" ? null : "vps");
+      findElement(h.view.render(), "queue-log").click({}, cx);
+      assert.deepEqual(h.commands, [{
+        name: "terminal.open", args: {
+          argv: ["trk", "--dir", `${cwd}/.trk`, "queue", "log", "-f"],
+          folder: cwd, place: "down", name: "Queue log",
+        },
+      }], "terminal.open inherits the focused space's machine without an on argument");
+    } finally { await h.view.close(); }
   }
+});
+
+test("legacy opt-in hints only for unset queue intent and never starts the queue", async () => {
+  for (const props of [{}, { watchQueue: false }, { watchQueue: true }]) {
+    for (const queue of [null, queueState("stopped"), queueState("running"),
+      queueState("stopped", { set_at: null }), queueState("stopped", { set_at: undefined })]) {
+      const h = await queueDashboard({ props });
+      try {
+        await h.snapshot({ issues: [], ...(queue ? { queue } : {}) });
+        const hinted = props.watchQueue === true && queue != null && queue.set_at == null;
+        assert.deepEqual(h.notifications, hinted ? [{
+          title: "Queue supervision moved to trk",
+          body: "queue supervision moved to trk; Start to enable",
+          level: "info",
+        }] : []);
+        assert.equal(h.state.shared.get("trk.queue.migrationHints")?.[JSON.stringify([null, "/current-project/.trk"])],
+          hinted ? true : undefined);
+        assert.ok(h.executions.every((e) => e.args.includes("dashboard") || e.args.includes("whoami")),
+          "legacy opt-in must never run queue start, hostname or a watcher");
+        assert.deepEqual(h.commands, []);
+      } finally { await h.view.close(); }
+    }
+  }
+});
+
+test("migration hints survive refresh, panel copies and reloads while separating machine and database keys", async () => {
+  const shared = new Map();
+  const data = { issues: [], queue: queueState("stopped", { set_at: null }) };
+  const first = await queueDashboard({ props: { watchQueue: true }, shared });
+  await first.snapshot(data);
+  await first.snapshot(data, ["dashboard", "--wait-change", "", "--timeout", "240s"]);
+  assert.equal(first.notifications.length, 1);
+  const copy = await queueDashboard({ props: { watchQueue: true }, shared });
+  try {
+    await copy.snapshot(data);
+    assert.deepEqual(copy.notifications, [], "simultaneous panels share the migration hint");
+  } finally { await copy.view.close(); await first.view.close(); }
+  const reloaded = await queueDashboard({ props: { watchQueue: true }, shared });
+  try {
+    await reloaded.snapshot(data);
+    assert.deepEqual(reloaded.notifications, [], "reloading does not repeat a hint");
+  } finally { await reloaded.view.close(); }
+  for (const [on, folder] of [["vps", "/current-project"], ["other-vps", "/current-project"], [null, "/another-project"]]) {
+    const state = spaceState();
+    state.spaces[1].machine = on;
+    state.panes.find((p) => p.pane === "first-pane").cwd = folder;
+    const h = await queueDashboard({ ...state, props: { watchQueue: true }, shared });
+    try {
+      await h.snapshot(data);
+      await h.snapshot(data);
+      assert.equal(h.notifications.length, 1, `${on}:${folder}`);
+      assert.equal(shared.get("trk.queue.migrationHints")[JSON.stringify([on, `${folder}/.trk`])], true);
+    } finally { await h.view.close(); }
+  }
+  assert.equal(Object.keys(shared.get("trk.queue.migrationHints")).length, 4);
+});
+
+test("accepted local snapshots kill only exact-label live legacy terminals once per view address", async () => {
+  const dir = "/current-project/.trk";
+  const legacy = { address: "legacy", state: "live", labels: { "trk.queue.dir": dir } };
+  const h = await queueDashboard({ terminals: [
+    legacy, { ...legacy },
+    { ...legacy, address: "finished", state: "finished" },
+    { ...legacy, address: "other-project", labels: { "trk.queue.dir": "/other/.trk" } },
+    { ...legacy, address: "prefix-match", labels: { "trk.queue.dir": `${dir}/child` } },
+    { ...legacy, address: "remote/legacy" },
+    { ...legacy, address: "unlabelled", labels: {} },
+  ] });
+  try {
+    const data = { issues: [], queue: queueState() };
+    await h.snapshot(data);
+    await h.snapshot(data);
+    assert.deepEqual(h.commands, [{ name: "terminal.kill", args: { terminal: "legacy" } }]);
+    h.state.terminals.push({ ...legacy, address: "late-legacy" });
+    await h.snapshot(data, ["dashboard", "--wait-change", "", "--timeout", "240s"]);
+    await h.snapshot(data);
+    assert.deepEqual(h.commands, [
+      { name: "terminal.kill", args: { terminal: "legacy" } },
+      { name: "terminal.kill", args: { terminal: "late-legacy" } },
+    ], "poll snapshots clean newly discovered terminals without repeating kills");
+    assert.ok(h.executions.every((e) => e.args.includes("dashboard") || e.args.includes("whoami")));
+  } finally { await h.view.close(); }
+  assert.equal(h.commands.length, 2, "closing a panel never kills terminals");
+});
+
+test("remote snapshots neither clean local-looking legacy terminals nor start watchers", async () => {
+  const state = spaceState();
+  state.spaces[1].machine = "vps";
+  const h = await queueDashboard({
+    ...state, props: { watchQueue: true },
+    terminals: [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/current-project/.trk" } }],
+  });
+  await h.snapshot({ issues: [], queue: queueState("stopped", { set_at: null }) });
+  await h.view.close();
+  assert.deepEqual(h.commands, []);
+  assert.ok(h.executions.every((e) => e.args.includes("dashboard") || e.args.includes("whoami")));
+  assert.ok(h.executions.every((e) => e.options.on === "vps"));
+});
+
+test("superseded snapshots cannot clean legacy terminals or publish migration hints", async () => {
+  const h = await queueDashboard({ props: { watchQueue: true } });
+  try {
+    await h.snapshot({ issues: [], queue: queueState() });
+    h.state.terminals = [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/current-project/.trk" } }];
+    let finish;
+    h.state.exec = () => new Promise((resolve) => { finish = resolve; });
+    const context = h.view.context;
+    const pending = h.view.readDashboard(sortContext, context, context.revision, ["dashboard"]);
+    context.revision++;
+    finish(reply({ issues: [], queue: queueState("stopped", { set_at: null }) }));
+    await pending;
+    assert.deepEqual(h.commands, []);
+    assert.deepEqual(h.notifications, []);
+    assert.equal(h.state.shared.get("trk.queue.migrationHints"), undefined);
+  } finally { await h.view.close(); }
 });
 
 function waitingCondition(id, phase, waiting = {}) {
