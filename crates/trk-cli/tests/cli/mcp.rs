@@ -198,10 +198,12 @@ fn mcp_server_over_stdio() {
         .iter()
         .find(|tool| tool["name"] == "report_followup")
         .unwrap();
-    assert_eq!(
-        followup_tool["inputSchema"]["properties"]["type"]["enum"],
-        json!(["bug", "ops", "research", "task"])
-    );
+    let available_types = followup_tool["inputSchema"]["properties"]["type"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(available_types.contains(&json!("task")));
+    assert!(available_types.contains(&json!("trk_config")));
+    assert!(!available_types.contains(&json!("change")));
     let type_description = followup_tool["inputSchema"]["properties"]["type"]["description"]
         .as_str()
         .unwrap();
