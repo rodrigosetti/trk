@@ -177,6 +177,8 @@ pub struct QueueState {
     #[serde(flatten)]
     pub setting: crate::queue::QueueSetting,
     pub runner: Option<CheckRunner>,
+    pub supervisor: Option<crate::queue::QueueSupervisor>,
+    pub last_failure: Option<crate::queue::QueueFailure>,
     pub status: QueueStatus,
 }
 
@@ -184,6 +186,7 @@ pub struct QueueState {
 #[serde(rename_all = "snake_case")]
 pub enum QueueStatus {
     Running,
+    Restarting,
     Working,
     Stopped,
     Down,
@@ -272,9 +275,20 @@ impl Dashboard {
         let QueueState {
             setting,
             runner: queue_runner,
+            supervisor,
+            last_failure,
             status,
         } = queue;
-        let queue = (setting, queue_runner.as_ref().map(runner_content), status);
+        let supervisor = supervisor
+            .as_ref()
+            .map(|supervisor| (&supervisor.pid, &supervisor.host, &supervisor.started_at));
+        let queue = (
+            setting,
+            queue_runner.as_ref().map(runner_content),
+            supervisor,
+            last_failure,
+            status,
+        );
         struct HashWriter(Sha256);
         impl std::io::Write for HashWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -387,6 +401,8 @@ impl Ctx<'_> {
 
     fn queue_with_runner(&self, runner: Option<CheckRunner>) -> Result<QueueState> {
         let setting = self.queue_setting()?;
+        let supervisor = self.queue_supervisor()?;
+        let last_failure = self.queue_failure()?;
         // `busy` alone also includes stale locks and locks owned by another process.
         let working = if let Some(runner) = runner.as_ref().filter(|r| r.busy) {
             self.check_lock()?.is_some_and(|(pid, host, started, _)| {
@@ -405,6 +421,7 @@ impl Ctx<'_> {
             match (setting.enabled, runner.is_some()) {
                 (true, true) => QueueStatus::Running,
                 (false, true) => QueueStatus::Unmanaged,
+                (true, false) if supervisor.is_some() => QueueStatus::Restarting,
                 (true, false) => QueueStatus::Down,
                 (false, false) => QueueStatus::Stopped,
             }
@@ -412,6 +429,8 @@ impl Ctx<'_> {
         Ok(QueueState {
             setting,
             runner,
+            supervisor,
+            last_failure,
             status,
         })
     }

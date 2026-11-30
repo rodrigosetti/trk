@@ -34,6 +34,8 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
             "set_by": null,
             "set_at": null,
             "runner": null,
+            "supervisor": null,
+            "last_failure": null,
             "status": "stopped",
         }),
     );
@@ -62,6 +64,8 @@ fn queue_settings_round_trip_through_all_read_only_json_surfaces() {
             "set_by": setting.set_by,
             "set_at": setting.set_at,
             "runner": null,
+            "supervisor": null,
+            "last_failure": null,
             "status": "down",
         }),
     );
@@ -197,16 +201,37 @@ impl<'a> DetachedQueue<'a> {
 
     fn start(&self, args: &[&str]) -> Value {
         let result = self.env.ok(args);
-        self.pids
-            .lock()
-            .unwrap()
-            .push(result["pid"].as_i64().unwrap());
+        let mut pids = self.pids.lock().unwrap();
+        if let Some(pid) = result["supervisor_pid"].as_i64() {
+            pids.push(pid);
+        }
+        pids.push(result["pid"].as_i64().unwrap());
         result
     }
 }
 
 impl Drop for DetachedQueue<'_> {
     fn drop(&mut self) {
+        // Stop intent before emergency signals so a supervisor cannot replace
+        // a runner while the temporary project is being removed.
+        if let Ok(output) = self.env.cmd().args(["--json", "queue", "status"]).output()
+            && let Ok(envelope) = serde_json::from_slice::<Value>(&output.stdout)
+            && let Some(pid) = envelope["data"]["supervisor"]["pid"].as_i64()
+        {
+            self.pids
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(pid);
+        }
+        let _ = self.env.cmd().args(["--json", "queue", "stop"]).output();
+        for &pid in self
+            .pids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+        {
+            check_signal(pid, "-STOP");
+        }
         let Ok(store) = trk_core::Store::open(
             &self.env.trk_dir().join("trk.db"),
             trk_core::StoreOpts::default(),
@@ -266,6 +291,7 @@ fn queue_state(e: &Env, expected: &str) -> Value {
     check_wait_until("the expected queue lifecycle state", || {
         state = e.ok(&["queue", "status"]);
         state["status"] == expected
+            && (expected != "restarting" || state["last_failure"]["next_retry_at"].is_string())
     });
     state
 }
@@ -288,6 +314,8 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     let log = log.canonicalize().unwrap();
     let started = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
     let pid = started["pid"].as_i64().unwrap();
+    let supervisor = started["supervisor_pid"].as_i64().unwrap();
+    assert_ne!(supervisor, pid);
     assert_eq!(started["host"], local_host());
     assert_eq!(started["enabled"], true);
     assert_eq!(started["adopted"], false);
@@ -303,6 +331,8 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     );
     let state = queue_state(&e, "running");
     assert_eq!(state["runner"]["pid"], pid);
+    assert_eq!(state["supervisor"]["pid"], supervisor);
+    assert_eq!(state["supervisor"]["host"], local_host());
     assert_eq!(state["runner"]["host"], local_host());
     assert_eq!(state["runner"]["pause_seconds"], 1);
     assert_eq!(state["set_by"], "human:alice@example.com");
@@ -342,7 +372,13 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     assert!(excluded.status.success());
     assert!(excluded.stdout.is_empty(), "{:?}", excluded.stdout);
     assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
-    assert_eq!(queue_state(&e, "stopped")["runner"], Value::Null);
+    let stopped = queue_state(&e, "stopped");
+    assert_eq!(stopped["runner"], Value::Null);
+    assert_eq!(stopped["supervisor"], Value::Null);
+    assert_eq!(stopped["last_failure"], Value::Null);
+    check_wait_until("the stopped supervisor to exit", || {
+        !check_group_alive(supervisor)
+    });
 }
 
 #[test]
@@ -363,6 +399,8 @@ fn lifecycle_start_is_idempotent_and_adopts_a_manual_watcher() {
     let adopted = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
     assert_eq!(adopted["pid"], manual.child.id());
     assert_eq!(adopted["adopted"], true);
+    assert_eq!(adopted["supervisor_pid"], Value::Null);
+    assert_eq!(queue_state(&e, "running")["supervisor"], Value::Null);
     assert_eq!(queue_state(&e, "running")["runner"]["pause_seconds"], 3600);
     e.ok(&["queue", "stop"]);
     manual.wait();
@@ -670,6 +708,11 @@ fn lifecycle_detached_restart_preserves_pid_registration_and_open_log() {
     assert_eq!(envelope["ok"], true);
     let pid = envelope["data"]["pid"].as_i64().unwrap();
     cleanup.pids.lock().unwrap().push(pid);
+    cleanup
+        .pids
+        .lock()
+        .unwrap()
+        .push(envelope["data"]["supervisor_pid"].as_i64().unwrap());
     let before = queue_state(&e, "running");
     let log = e.trk_dir().join("queue.log");
     let inode = std::fs::metadata(&log).unwrap().ino();
@@ -740,8 +783,16 @@ fn lifecycle_status_retains_fatal_runner_failure() {
     let mut state = Value::Null;
     check_wait_until("the runner failure to be retained", || {
         state = e.ok(&["queue", "status"]);
-        state["status"] == "down" && state["last_failure"]["message"].is_string()
+        state["status"] == "restarting"
+            && state["last_failure"]["consecutive_failures"] == 1
+            && state["last_failure"]["message"].is_string()
     });
+    assert!(
+        state["last_failure"]["exit"]
+            .as_i64()
+            .is_some_and(|exit| exit != 0)
+    );
+    assert_eq!(state["last_failure"]["signal"], Value::Null);
     assert!(
         state["last_failure"]["message"]
             .as_str()
@@ -754,4 +805,117 @@ fn lifecycle_status_retains_fatal_runner_failure() {
         .parse::<jiff::Timestamp>()
         .unwrap();
     e.ok(&["queue", "stop"]);
+}
+
+#[test]
+fn lifecycle_crashed_child_restarts_and_retains_durable_failure() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--no-gc"]);
+    let pid = started["pid"].as_i64().unwrap();
+    let killed_at = std::time::Instant::now();
+    assert!(check_signal(pid, "-KILL"));
+    let restarting = queue_state(&e, "restarting");
+    assert_eq!(restarting["runner"], Value::Null);
+    assert_eq!(restarting["supervisor"]["pid"], started["supervisor_pid"]);
+    let failure = &restarting["last_failure"];
+    assert_eq!(failure["signal"], libc::SIGKILL);
+    assert_eq!(failure["exit"], Value::Null);
+    assert_eq!(failure["consecutive_failures"], 1);
+    assert!(!failure["message"].as_str().unwrap().is_empty());
+    let at = failure["at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    let retry = failure["next_retry_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    assert_eq!(retry.as_second() - at.as_second(), 10);
+    let dashboard = e.ok(&["dashboard"]);
+    assert_eq!(dashboard["queue"]["status"], "restarting");
+    assert_eq!(dashboard["queue"]["last_failure"], *failure);
+    assert_eq!(
+        dashboard["queue"]["supervisor"]["pid"],
+        started["supervisor_pid"]
+    );
+    let adopted = e.ok(&["queue", "start", "--no-gc"]);
+    assert_eq!(adopted["adopted"], true);
+    assert_eq!(adopted["pid"], Value::Null);
+    assert_eq!(adopted["supervisor_pid"], started["supervisor_pid"]);
+    assert_eq!(e.ok(&["queue", "status"])["last_failure"], *failure);
+    let pretty = e
+        .cmd()
+        .args(["--format", "pretty", "queue", "status"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    let text = String::from_utf8(pretty.stdout).unwrap();
+    assert!(text.contains("supervisor pid:"), "{text}");
+    assert!(text.contains("restarting in "), "{text}");
+    assert!(text.contains("after 1 failures"), "{text}");
+    // The shared helper's ten-second deadline is too tight for production backoff.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let replacement = loop {
+        let state = e.ok(&["queue", "status"]);
+        if state["status"] == "running" && state["runner"]["pid"] != pid {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(killed_at.elapsed() >= std::time::Duration::from_secs(10));
+    assert_eq!(replacement["supervisor"]["pid"], started["supervisor_pid"]);
+    assert_eq!(replacement["last_failure"]["at"], failure["at"]);
+    assert_eq!(replacement["last_failure"]["consecutive_failures"], 1);
+    assert_eq!(replacement["last_failure"]["next_retry_at"], Value::Null);
+    e.ok(&["queue", "stop"]);
+    let stopped = queue_state(&e, "stopped");
+    assert_eq!(stopped["last_failure"], replacement["last_failure"]);
+}
+
+#[test]
+fn lifecycle_stop_or_disable_during_backoff_cancels_retry_without_failure() {
+    for stop in [true, false] {
+        let e = Env::new();
+        let cleanup = DetachedQueue::new(&e);
+        let started = cleanup.start(&["queue", "start", "--no-gc"]);
+        assert!(check_signal(started["pid"].as_i64().unwrap(), "-KILL"));
+        let restarting = queue_state(&e, "restarting");
+        if stop {
+            e.ok(&["queue", "stop"]);
+        } else {
+            queue_enabled(&e, false);
+        }
+        let supervisor = started["supervisor_pid"].as_i64().unwrap();
+        check_wait_until("the disabled supervisor to exit", || {
+            !check_group_alive(supervisor)
+        });
+        let stopped = queue_state(&e, "stopped");
+        assert_eq!(stopped["supervisor"], Value::Null);
+        assert_eq!(stopped["runner"], Value::Null);
+        let mut failure = restarting["last_failure"].clone();
+        failure["next_retry_at"] = Value::Null;
+        assert_eq!(stopped["last_failure"], failure);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(queue_state(&e, "stopped")["last_failure"], failure);
+    }
+}
+
+#[test]
+fn lifecycle_missing_project_ends_supervisor() {
+    let e = Env::new();
+    let cleanup = DetachedQueue::new(&e);
+    let started = cleanup.start(&["queue", "start", "--no-gc"]);
+    let saved = e.dir.path().join("removed-project-state");
+    std::fs::rename(e.trk_dir(), &saved).unwrap();
+    check_wait_until("the supervisor with missing project to exit", || {
+        !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
+    });
+    check_wait_until("the runner with missing project to exit", || {
+        !check_group_alive(started["pid"].as_i64().unwrap())
+    });
+    std::fs::rename(saved, e.trk_dir()).unwrap();
 }

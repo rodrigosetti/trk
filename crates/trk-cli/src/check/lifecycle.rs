@@ -18,11 +18,12 @@ use crate::env::{Env, git_exclude};
 use crate::render::Out;
 
 pub(super) const MANAGED_PID: &str = "_TRK_QUEUE_MANAGED_PID";
+pub(super) const SUPERVISOR_PID: &str = "_TRK_QUEUE_SUPERVISOR_PID";
 const LOG_CAP: u64 = 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
-fn human(env: &Env) -> Result<&str> {
+pub(super) fn human(env: &Env) -> Result<&str> {
     let actor = env.actor()?;
     if !matches!(ActorId::parse(actor)?, ActorId::Human { .. }) {
         return Err(Error::new(
@@ -54,7 +55,7 @@ pub(crate) fn run(
 }
 
 fn exclude_runtime(env: &Env) {
-    for name in ["queue.log", "queue-control.lock", "queue-failure.json"] {
+    for name in ["queue.log", "queue-control.lock", "queue-supervisor.lock"] {
         if let Ok(path) = env.dir.join(name).strip_prefix(&env.root) {
             git_exclude(&env.root, &format!("/{}", path.display()));
         }
@@ -97,30 +98,35 @@ pub(super) fn bound_log(dir: &Path) -> std::io::Result<()> {
 }
 
 pub(super) fn failure(env: &Env, message: &str) -> Result<()> {
-    exclude_runtime(env);
-    let value = json!({"at": jiff::Timestamp::now().to_string(), "message": message});
-    // Atomic replacement keeps concurrent read-only status calls consistent.
-    let mut file = tempfile::NamedTempFile::new_in(&env.dir)?;
-    serde_json::to_writer(&mut file, &value)?;
-    file.persist(env.dir.join("queue-failure.json"))
-        .map_err(|e| e.error)?;
-    Ok(())
+    let mut store = env.store()?;
+    store.write(env.actor()?, false, |c| {
+        let previous = c.queue_failure()?;
+        c.record_queue_failure(&trk_core::queue::QueueFailure {
+            at: jiff::Timestamp::now().to_string(),
+            message: message.to_owned(),
+            exit: None,
+            signal: None,
+            consecutive_failures: previous.as_ref().map_or(0, |f| f.consecutive_failures),
+            next_retry_at: None,
+        })
+    })
 }
 
 pub(crate) fn status(env: &Env) -> Result<Out> {
     let queue = env.store()?.read(None, |c| c.queue())?;
     let mut data = serde_json::to_value(&queue)?;
     data["log_path"] = json!(env.dir.join("queue.log"));
-    data["last_failure"] = match File::open(env.dir.join("queue-failure.json")) {
-        Ok(file) => serde_json::from_reader(file)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(error) => return Err(error.into()),
-    };
     let mut text = format!(
         "queue: {} (enabled: {})",
         data["status"].as_str().unwrap(),
         queue.setting.enabled
     );
+    if let Some(supervisor) = &queue.supervisor {
+        text.push_str(&format!(
+            "\nsupervisor pid: {}\nhost: {}",
+            supervisor.pid, supervisor.host
+        ));
+    }
     if let Some(runner) = queue.runner {
         text.push_str(&format!("\npid: {}\nhost: {}\nstarted: {}\nheartbeat: {}\nlast pass started: {}\nlast pass finished: {}\nnext pass: {}",
             runner.pid, runner.host.as_deref().unwrap_or("?"), runner.started_at, runner.heartbeat_at,
@@ -135,6 +141,18 @@ pub(crate) fn status(env: &Env) -> Result<Out> {
             data["last_failure"]["message"].as_str().unwrap_or("?"),
             data["last_failure"]["at"].as_str().unwrap_or("?")
         ));
+        if let Some(failure) = &queue.last_failure
+            && let Some(retry) = failure.next_retry_at.as_deref()
+            && let Ok(retry) = retry.parse::<jiff::Timestamp>()
+            && queue.supervisor.is_some()
+            && queue.setting.enabled
+        {
+            text.push_str(&format!(
+                "\nrestarting in {}s after {} failures",
+                (retry.as_second() - jiff::Timestamp::now().as_second()).max(0),
+                failure.consecutive_failures
+            ));
+        }
     }
     Ok(Out::Text(text, data))
 }
@@ -145,12 +163,24 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let _control = control(env)?;
     let mut store = env.store()?;
     store.write(actor, false, |c| c.set_queue_enabled(true))?;
+    let state = store.read(None, |c| c.queue())?;
+    if let Some(supervisor) = state.supervisor
+        && hostname() == Some(supervisor.host.as_str())
+    {
+        return started(
+            env,
+            state.runner.map(|r| r.pid),
+            &supervisor.host,
+            true,
+            Some(supervisor.pid),
+        );
+    }
     if let Some(watch) = store
         .read(None, |c| c.queue_watchers())?
         .into_iter()
         .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
     {
-        return started(env, watch.pid, &watch.host, true);
+        return started(env, Some(watch.pid), &watch.host, true, None);
     }
     bound_log(&env.dir)?;
     let log = OpenOptions::new()
@@ -161,7 +191,14 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     command
         .current_dir(&env.root)
         .args([
-            "--as", actor, "--format", "pretty", "queue", "run", "--watch", pause,
+            "--as",
+            actor,
+            "--format",
+            "pretty",
+            "queue",
+            "supervise",
+            "--pause",
+            pause,
         ])
         .env("TRK_DIR", env.dir_env())
         .stdin(Stdio::null())
@@ -185,42 +222,63 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     loop {
         if let Some(exit) = child.try_wait()? {
             let message = format!(
-                "queue runner exited during startup: {exit}; see {}",
+                "queue supervisor exited during startup: {exit}; see {}",
                 env.dir.join("queue.log").display()
             );
             failure(env, &message)?;
             return Err(Error::new(Code::InvalidState, message));
         }
-        if let Some(watch) = store
-            .read(None, |c| c.queue_watchers())?
-            .into_iter()
-            .find(|watch| watch.pid == pid && hostname() == Some(watch.host.as_str()))
+        let state = store.read(None, |c| c.queue())?;
+        if let Some(supervisor) = state.supervisor
+            && supervisor.pid == pid
+            && (state.runner.is_some()
+                || state
+                    .last_failure
+                    .as_ref()
+                    .is_some_and(|f| f.next_retry_at.is_some()))
         {
-            return started(env, pid, &watch.host, false);
+            return started(
+                env,
+                state.runner.map(|r| r.pid),
+                &supervisor.host,
+                false,
+                Some(pid),
+            );
         }
         if Instant::now() >= deadline {
-            // A delayed child must remain adoptable after releasing the control
-            // lock. Publish its real identity; registration refreshes this same
-            // row when startup completes, and a crash is filtered as down.
+            // Publish the live supervisor, not a fictitious watcher. A later
+            // start adopts it even if worker initialization is still pending.
             store.write(actor, false, |c| {
-                c.check_watch_register(pid, hostname())?;
-                c.check_watch_pause(pid, hostname(), parse_duration(pause)?.as_secs().max(1))
+                c.set_queue_supervisor(Some(&trk_core::queue::QueueSupervisor {
+                    pid,
+                    host: hostname().unwrap_or("").to_owned(),
+                    started_at: jiff::Timestamp::now().to_string(),
+                    heartbeat_at: jiff::Timestamp::now().to_string(),
+                }))
             })?;
-            return started(env, pid, hostname().unwrap_or(""), false);
+            return started(env, None, hostname().unwrap_or(""), false, Some(pid));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
 }
 
-fn started(env: &Env, pid: i64, host: &str, adopted: bool) -> Result<Out> {
+fn started(
+    env: &Env,
+    pid: Option<i64>,
+    host: &str,
+    adopted: bool,
+    supervisor_pid: Option<i64>,
+) -> Result<Out> {
     let log = env.dir.join("queue.log");
     Ok(Out::Text(
         format!(
-            "{} queue runner {pid} on {host}\nlog: {}",
+            "{} queue runner {} on {host}{}\nlog: {}",
             if adopted { "adopted" } else { "started" },
+            pid.map_or_else(|| "pending".to_owned(), |pid| pid.to_string()),
+            supervisor_pid.map_or_else(String::new, |pid| format!(" (supervisor {pid})")),
             log.display()
         ),
-        json!({"enabled": true, "pid": pid, "host": host, "log_path": log, "adopted": adopted}),
+        json!({"enabled": true, "pid": pid, "supervisor_pid": supervisor_pid, "host": host, "log_path": log, "adopted": adopted}),
     ))
 }
 
@@ -233,28 +291,34 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
     let (local, remote): (Vec<_>, Vec<_>) = watches
         .into_iter()
         .partition(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()));
+    let supervisor = store
+        .read(None, |c| c.queue_supervisor())?
+        .filter(|s| !s.host.is_empty() && hostname() == Some(s.host.as_str()));
+    if let Some(supervisor) = &supervisor {
+        signal(supervisor.pid, &supervisor.started_at)?;
+    }
     for watch in &local {
-        // Recheck birth time immediately before signalling; never kill a reused pid.
-        if process_started_before(watch.pid, &watch.started_at) {
-            let pid = i32::try_from(watch.pid)
-                .map_err(|_| Error::new(Code::InvalidState, "invalid queue runner pid"))?;
-            // SAFETY: only a verified local positive runner pid is signalled.
-            if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(error.into());
-                }
-            }
-        }
+        signal(watch.pid, &watch.started_at)?;
     }
     let deadline = Instant::now() + STOP_TIMEOUT;
     let stopped = loop {
         let remaining = store.read(None, |c| c.queue_watchers())?;
-        if !remaining.iter().any(|watch| {
-            local.iter().any(|old| {
-                old.pid == watch.pid && old.host == watch.host && old.started_at == watch.started_at
+        let supervisor_alive = store
+            .read(None, |c| c.queue_supervisor())?
+            .is_some_and(|s| {
+                supervisor
+                    .as_ref()
+                    .is_some_and(|old| old.pid == s.pid && old.started_at == s.started_at)
+            });
+        if !supervisor_alive
+            && !remaining.iter().any(|watch| {
+                local.iter().any(|old| {
+                    old.pid == watch.pid
+                        && old.host == watch.host
+                        && old.started_at == watch.started_at
+                })
             })
-        }) {
+        {
             break true;
         }
         if Instant::now() >= deadline {
@@ -262,6 +326,9 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
         }
         std::thread::sleep(Duration::from_millis(25));
     };
+    if stopped {
+        store.write(actor, false, |c| c.clear_queue_retry())?;
+    }
     let outcome = if !stopped {
         "timeout"
     } else if !remote.is_empty() {
@@ -284,6 +351,23 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
         text,
         json!({"enabled": false, "stopped": stopped && remote.is_empty(), "outcome": outcome, "remote": remote}),
     ))
+}
+
+fn signal(pid: i64, started_at: &str) -> Result<()> {
+    // Recheck birth time immediately before signalling; never kill a reused pid.
+    if pid <= 0 || !process_started_before(pid, started_at) {
+        return Ok(());
+    }
+    let pid = i32::try_from(pid)
+        .map_err(|_| Error::new(Code::InvalidState, "invalid queue process pid"))?;
+    // SAFETY: only a verified local positive process pid is signalled.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn log(env: &Env, follow: bool, lines: usize) -> Result<Out> {

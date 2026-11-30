@@ -1,7 +1,7 @@
 //! Persisted per-project queue enablement, controlled only by human actors.
 
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{Code, Error, Result};
@@ -23,7 +23,95 @@ pub struct QueueWatcher {
     pub started_at: String,
 }
 
+/// Persisted identity of the process responsible for restarting the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSupervisor {
+    pub pid: i64,
+    pub host: String,
+    pub started_at: String,
+    pub heartbeat_at: String,
+}
+
+/// Most recent runner failure, retained after stopping or disabling the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueFailure {
+    pub at: String,
+    pub message: String,
+    pub exit: Option<i32>,
+    pub signal: Option<i32>,
+    pub consecutive_failures: u32,
+    pub next_retry_at: Option<String>,
+}
+
 impl Ctx<'_> {
+    /// Read only a live supervisor, using physical time rather than the issue clock.
+    pub fn queue_supervisor(&self) -> Result<Option<QueueSupervisor>> {
+        let value: Option<String> = self.conn.query_row(
+            "SELECT supervisor FROM queue_supervisor WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let supervisor = value
+            .as_deref()
+            .map(serde_json::from_str::<QueueSupervisor>)
+            .transpose()?;
+        Ok(supervisor.filter(|supervisor| {
+            let fresh = supervisor
+                .heartbeat_at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|heartbeat| {
+                    heartbeat
+                        >= jiff::Timestamp::now()
+                            - jiff::SignedDuration::from_secs(crate::ops::CHECK_WATCH_EXPIRY_SECS)
+                });
+            fresh
+                && (supervisor.host.is_empty()
+                    || crate::system::hostname() != Some(supervisor.host.as_str())
+                    || crate::system::process_started_before(
+                        supervisor.pid,
+                        &supervisor.started_at,
+                    ))
+        }))
+    }
+
+    /// Replace or clear observed supervisor identity without erasing failures.
+    pub fn set_queue_supervisor(&self, supervisor: Option<&QueueSupervisor>) -> Result<()> {
+        let value = supervisor.map(serde_json::to_string).transpose()?;
+        self.conn.execute(
+            "UPDATE queue_supervisor SET supervisor = ?1 WHERE id = 1",
+            [value],
+        )?;
+        Ok(())
+    }
+
+    pub fn queue_failure(&self) -> Result<Option<QueueFailure>> {
+        let value: Option<String> = self.conn.query_row(
+            "SELECT last_failure FROM queue_supervisor WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(value.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn record_queue_failure(&self, failure: &QueueFailure) -> Result<()> {
+        self.conn.execute(
+            "UPDATE queue_supervisor SET last_failure = ?1 WHERE id = 1",
+            [serde_json::to_string(failure)?],
+        )?;
+        Ok(())
+    }
+
+    /// Cancel a pending restart while retaining the complete failure diagnostic.
+    pub fn clear_queue_retry(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE queue_supervisor
+             SET last_failure = json_set(last_failure, '$.next_retry_at', NULL)
+             WHERE id = 1 AND last_failure IS NOT NULL",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// All live watches, including remote hosts; controls must only signal local identities.
     pub fn queue_watchers(&self) -> Result<Vec<QueueWatcher>> {
         Ok(self

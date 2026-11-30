@@ -150,18 +150,19 @@ skips and their reasons are shown once per issue per run, rather than on every w
 ### Detached queue lifecycle
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
-project queue and launch a detached `queue run --watch` runner. Pause defaults
-to `30s`; `--no-gc` disables that runner's automatic cleanup. Start returns after
-watcher registration, not after conditions finish. It adopts an existing live
+project queue and launch a detached supervisor with a `queue run --watch` child.
+Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Start
+returns after watcher registration, not after conditions finish. It adopts an existing live
 local watcher instead of launching a duplicate. Concurrent start/stop operations
 serialize through `.trk/queue-control.lock`, held through child registration.
 The runner starts a new session with null stdin and appends stdout/stderr to
 `.trk/queue.log`; no spare terminal is required.
 Adoption keeps that watcher's existing pause, cleanup options and output destination;
-it cannot redirect an already running foreground watcher into the queue log.
+it cannot redirect an already running foreground watcher into the queue log or
+add supervision to it.
 
 `trk queue stop` disables the shared queue intent and stops verified local
-watchers. It reports remote runners rather than signaling remote PIDs; a remote
+watchers and their supervisor, cancelling pending retries. It reports remote runners rather than signaling remote PIDs; a remote
 watcher that has observed enablement exits when it next observes disabled intent
 at a safe boundary. Stop does not bypass the queue lock or stale-lock recovery.
 Both start and stop are human-only; agents must not impersonate a human to use them.
@@ -170,19 +171,31 @@ Manual one-shot runs remain available regardless of intent. A manually launched
 watcher while the flag is off is **unmanaged** and continues running. Once it
 observes enabled intent (including adoption by start), it becomes managed and
 exits at a disabled boundary; idle polling can observe this without another pass.
-An enabled queue with no live runner is **down**: a crashed runner is not
-automatically restarted. Run start again to recover.
+The detached supervisor restarts unexpected child exits after 10 seconds, doubling
+the delay for consecutive failures up to five minutes. Five minutes of stable
+running resets the failure streak. Disabling intent exits the supervisor without
+restarting; an active condition can finish at the watcher's safe boundary.
+Stop interrupts local work instead. Neither stop nor disable counts as a failure.
+An enabled queue without a live runner or supervisor is **down**. Recovery after a
+reboot or supervisor loss is not automatic; a human must run start again.
 
 `trk queue status [--json]` is read-only and available to all actors. It separates
 persisted intent (`enabled`, `set_by`, `set_at`) from observed `status` and
-nullable `runner`, with `log_path` and nullable `last_failure` for diagnostics.
+nullable `runner` and `supervisor`, with `log_path` and nullable `last_failure`
+for diagnostics. Supervisor identity contains `pid`, `host`, `started_at` and
+`heartbeat_at`; it is shown only while live.
 Status is `running` (enabled, live idle runner), `working` (a live runner owns the
-condition pass, even if disabled), `stopped` (disabled, no live runner), `down`
-(enabled, no live runner), or `unmanaged` (disabled, live idle runner).
+condition pass, even if disabled), `restarting` (enabled, live supervisor, no runner),
+`stopped` (disabled, no live runner), `down` (enabled, neither runner nor supervisor),
+or `unmanaged` (disabled, live idle runner). Dashboards expose the same queue state.
+The durable `last_failure` contains `at`, `message`, nullable `exit` and `signal`,
+`consecutive_failures` and nullable `next_retry_at`. It survives replacement,
+stop and disable; cancelling or completing a retry clears only its retry timestamp.
 Runner identity and timing use the same nested runner snapshot as the dashboards;
 intent alone does not prove liveness.
-Start JSON also reports `pid`, `host`, `log_path`, `adopted` and `enabled`;
-stop reports `enabled: false`, `stopped`, remote runners and the outcome.
+Start JSON also reports `pid` (the child runner), nullable `supervisor_pid`, `host`,
+`log_path`, `adopted` and `enabled`; adoption of a manual watcher has no supervisor.
+Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
 `trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,
 optionally following new output. The log is truncated in place when over 1 MiB

@@ -8,6 +8,7 @@
 pub(crate) mod lifecycle;
 mod restart;
 mod schedule;
+pub(crate) mod supervisor;
 mod view;
 mod watch;
 

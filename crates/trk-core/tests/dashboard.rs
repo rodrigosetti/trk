@@ -1197,3 +1197,73 @@ fn queue_enablement_changes_etag_without_issue_activity() {
     assert_eq!(after["queue"]["enabled"], true);
     assert_ne!(after["etag"], before["etag"]);
 }
+
+#[test]
+fn supervisor_restart_state_and_diagnostics_change_etag_but_heartbeats_do_not() {
+    use trk_core::queue::{QueueFailure, QueueSupervisor};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let now = jiff::Timestamp::now();
+    let mut supervisor = QueueSupervisor {
+        pid: 41,
+        host: "remote.invalid".into(),
+        started_at: now.to_string(),
+        heartbeat_at: now.to_string(),
+    };
+    store
+        .write(HUMAN, false, |c| {
+            c.set_queue_enabled(true)?;
+            c.set_queue_supervisor(Some(&supervisor))
+        })
+        .unwrap();
+    let restarting = snapshot(&store);
+    assert_eq!(restarting["queue"]["status"], "restarting");
+    assert_eq!(restarting["queue"]["supervisor"]["pid"], 41);
+    assert!(restarting["queue"]["runner"].is_null());
+    supervisor.heartbeat_at = (now + jiff::SignedDuration::from_secs(1)).to_string();
+    store
+        .write(HUMAN, false, |c| c.set_queue_supervisor(Some(&supervisor)))
+        .unwrap();
+    assert_eq!(snapshot(&store)["etag"], restarting["etag"]);
+    supervisor.pid = 42;
+    store
+        .write(HUMAN, false, |c| c.set_queue_supervisor(Some(&supervisor)))
+        .unwrap();
+    let new_identity = snapshot(&store);
+    assert_ne!(new_identity["etag"], restarting["etag"]);
+    let failure = QueueFailure {
+        at: now.to_string(),
+        message: "runner crashed".into(),
+        exit: None,
+        signal: Some(9),
+        consecutive_failures: 2,
+        next_retry_at: Some((now + jiff::SignedDuration::from_secs(20)).to_string()),
+    };
+    store
+        .write(HUMAN, false, |c| c.record_queue_failure(&failure))
+        .unwrap();
+    let failed = snapshot(&store);
+    assert_ne!(failed["etag"], new_identity["etag"]);
+    assert_eq!(failed["queue"]["last_failure"]["signal"], 9);
+    store
+        .write(HUMAN, false, |c| c.clear_queue_retry())
+        .unwrap();
+    let cancelled = snapshot(&store);
+    assert_ne!(cancelled["etag"], failed["etag"]);
+    assert!(cancelled["queue"]["last_failure"]["next_retry_at"].is_null());
+    store
+        .write(HUMAN, false, |c| c.set_queue_supervisor(None))
+        .unwrap();
+    let down = snapshot(&store);
+    assert_eq!(down["queue"]["status"], "down");
+    assert_eq!(down["queue"]["last_failure"]["message"], "runner crashed");
+    store
+        .write(HUMAN, false, |c| c.set_queue_enabled(false))
+        .unwrap();
+    let stopped = snapshot(&store);
+    assert_eq!(stopped["queue"]["status"], "stopped");
+    assert_eq!(
+        stopped["queue"]["last_failure"],
+        down["queue"]["last_failure"]
+    );
+}

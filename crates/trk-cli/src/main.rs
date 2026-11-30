@@ -462,6 +462,14 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
+    /// Internal detached watcher supervisor
+    #[command(hide = true)]
+    Supervise {
+        #[arg(long, default_value = "30s")]
+        pause: String,
+        #[arg(long)]
+        no_gc: bool,
+    },
     /// Disable the queue and gracefully stop local watchers (human only)
     Stop,
     /// Inspect desired enablement, runner identity, timing, log and last failure

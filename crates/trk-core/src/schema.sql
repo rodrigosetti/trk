@@ -266,3 +266,11 @@ WHERE i.state = 'open'
     SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
     WHERE d.dst = i.id AND b.state <> 'closed'
   );
+
+-- Observed queue supervisor and durable most recent runner failure.
+CREATE TABLE queue_supervisor (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  supervisor   TEXT CHECK (supervisor IS NULL OR json_valid(supervisor)),
+  last_failure TEXT CHECK (last_failure IS NULL OR json_valid(last_failure))
+);
+INSERT INTO queue_supervisor (id) VALUES (1);

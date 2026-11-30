@@ -317,7 +317,7 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 12] {
+fn migrations() -> [M<'static>; 13] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -335,6 +335,7 @@ fn migrations() -> [M<'static>; 12] {
         ),
         M::up(include_str!("check_schedule.sql")),
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
+        M::up(include_str!("queue_supervisor.sql")),
     ]
 }
 
@@ -749,6 +750,33 @@ mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue};
     use crate::view::With;
+    #[test]
+    fn supervisor_migration_preserves_enabled_queue_and_initializes_empty_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..12])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute("UPDATE queue_setting SET enabled = 1 WHERE id = 1", [])
+            .unwrap();
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert!(store.read(None, |c| c.queue_setting()).unwrap().enabled);
+        assert!(
+            store
+                .read(None, |c| c.queue_supervisor())
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.read(None, |c| c.queue_failure()).unwrap().is_none());
+        assert_eq!(
+            store.read(None, |c| c.issue("trk-old")).unwrap().title,
+            "Existing issue"
+        );
+    }
 
     #[test]
     fn queue_settings_migration_preserves_v11_data_and_backs_up_before_defaulting_off() {
@@ -900,6 +928,13 @@ mod tests {
                 set_at: None,
             }
         );
+        assert!(
+            store
+                .read(None, |c| c.queue_supervisor())
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.read(None, |c| c.queue_failure()).unwrap().is_none());
         let enabled = store
             .write("human:alice@example.com", false, |c| {
                 c.set_queue_enabled(true)

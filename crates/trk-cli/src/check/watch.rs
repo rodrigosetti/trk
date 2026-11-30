@@ -33,7 +33,12 @@ impl<'a> Watch<'a> {
             || std::env::var(super::lifecycle::MANAGED_PID)
                 .ok()
                 .and_then(|pid| pid.parse::<u32>().ok())
-                == Some(std::process::id());
+                == Some(std::process::id())
+            || std::env::var(super::lifecycle::SUPERVISOR_PID)
+                .ok()
+                .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+                // SAFETY: getppid only reads this process's parent identity.
+                == Some(unsafe { libc::getppid() });
         store.write(&actor, false, |c| {
             c.check_watch_register(pid, host)?;
             c.check_watch_pause(pid, host, pause.as_secs() as i64)

@@ -283,20 +283,29 @@ trk queue run --no-gc --json      # run conditions without automatic cleanup
 Each result is `passed`, `retry`, `woken` (failed condition, original session woken), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
-to enable the queue and launch a detached watcher, or adopt an existing local one.
-It executes conditions in the background and returns after registration; it needs
-no spare terminal. `trk queue stop` disables intent and stops verified local
-watchers, reporting remote runners rather than signaling remote PIDs. Start/stop
+to enable the queue and launch a supervised detached watcher, or adopt an existing
+local one without adding supervision. It executes conditions in the background and
+returns after registration; it needs no spare terminal. `trk queue stop` disables
+intent, cancels retries and stops verified local watchers and their supervisor,
+reporting remote runners rather than signaling remote PIDs. Start/stop
 are human-only: agents must not call them or impersonate humans. Concurrent lifecycle
 operations serialize through registration. Foreground `trk queue run --watch`
 remains available, but do not start it yourself since it never returns.
 
 Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
-describe persisted intent; `status` and nullable `runner` describe observed
-liveness, with `log_path` and nullable `last_failure` for diagnostics. States are
-`running` (enabled/idle), `working` (live runner owns the condition pass),
-`stopped` (disabled/no runner), `down` (enabled/no runner) and `unmanaged` (disabled/idle runner). A crash stays
-down; there is no automatic restart. Ask a human to start it again.
+describe persisted intent; `status` and nullable `runner` and `supervisor` describe
+observed liveness, with `log_path` and durable nullable `last_failure` for diagnostics.
+States are `running` (enabled/idle), `working` (live runner owns the condition pass),
+`restarting` (enabled/live supervisor/no runner), `stopped` (disabled/no runner),
+`down` (enabled/no runner or supervisor) and `unmanaged` (disabled/idle runner).
+Detached child failures restart after 10s, doubling to a 5m cap; 5m stable running
+resets the streak. Stop or disable cancels retries without recording a failure.
+Failure fields are `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`
+and nullable `next_retry_at`; history survives replacement and stop, while the
+retry timestamp clears. Supervisor identity is `pid`, `host`, `started_at`,
+`heartbeat_at`; start's `pid` remains the child, with a separate `supervisor_pid`.
+There is no automatic recovery after reboot or supervisor loss; ask a human to start
+an enabled-down queue again.
 
 A manual watcher started while disabled stays unmanaged until it observes enabled
 intent; after that it exits at a disabled boundary, including idle polling.

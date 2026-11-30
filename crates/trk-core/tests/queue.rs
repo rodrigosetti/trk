@@ -172,3 +172,125 @@ fn transaction_failure_and_dry_run_roll_back_setting_metadata_and_audit() {
         assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
     }
 }
+
+#[test]
+fn supervisor_filters_dead_reused_and_expired_identities_without_deleting_them() {
+    use trk_core::queue::QueueSupervisor;
+    let (_dir, mut store) = setup();
+    let now = jiff::Timestamp::now().to_string();
+    let local = trk_core::system::hostname().unwrap().to_string();
+    let pid = i64::from(std::process::id());
+    for (host, pid, started, heartbeat, live) in [
+        (local.clone(), pid, now.clone(), now.clone(), true),
+        (
+            local.clone(),
+            i64::from(i32::MAX),
+            now.clone(),
+            now.clone(),
+            false,
+        ),
+        (
+            local,
+            pid,
+            "2000-01-01T00:00:00Z".into(),
+            now.clone(),
+            false,
+        ),
+        (
+            "remote.invalid".into(),
+            i64::from(i32::MAX),
+            now.clone(),
+            now.clone(),
+            true,
+        ),
+        (
+            String::new(),
+            i64::from(i32::MAX),
+            now.clone(),
+            now.clone(),
+            true,
+        ),
+        (
+            "remote.invalid".into(),
+            pid,
+            now.clone(),
+            "2000-01-01T00:00:00Z".into(),
+            false,
+        ),
+    ] {
+        let supervisor = QueueSupervisor {
+            pid,
+            host,
+            started_at: started,
+            heartbeat_at: heartbeat,
+        };
+        store
+            .write(HUMAN, false, |c| c.set_queue_supervisor(Some(&supervisor)))
+            .unwrap();
+        assert_eq!(
+            store.read(None, |c| c.queue_supervisor()).unwrap(),
+            live.then_some(supervisor),
+        );
+        let persisted: Option<String> = store
+            .conn()
+            .query_row(
+                "SELECT supervisor FROM queue_supervisor WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            persisted.is_some(),
+            "liveness reads must not delete stored identities"
+        );
+    }
+}
+
+#[test]
+fn queue_failure_survives_stop_disable_and_reopen_while_retry_can_be_cleared() {
+    use trk_core::queue::{QueueFailure, QueueSupervisor};
+    let (dir, mut store) = setup();
+    let now = jiff::Timestamp::now().to_string();
+    let supervisor = QueueSupervisor {
+        pid: 41,
+        host: "remote.invalid".into(),
+        started_at: now.clone(),
+        heartbeat_at: now.clone(),
+    };
+    let mut failure = QueueFailure {
+        at: now,
+        message: "runner lost its database".into(),
+        exit: Some(1),
+        signal: None,
+        consecutive_failures: 3,
+        next_retry_at: Some("2026-12-01T00:00:00Z".into()),
+    };
+    store
+        .write(HUMAN, false, |c| {
+            c.set_queue_enabled(true)?;
+            c.set_queue_supervisor(Some(&supervisor))?;
+            c.record_queue_failure(&failure)
+        })
+        .unwrap();
+    store
+        .write(HUMAN, false, |c| {
+            c.set_queue_enabled(false)?;
+            c.set_queue_supervisor(None)?;
+            c.clear_queue_retry()
+        })
+        .unwrap();
+    failure.next_retry_at = None;
+    let opts = store.opts.clone();
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
+    assert_eq!(
+        store.read(None, |c| c.queue_failure()).unwrap(),
+        Some(failure)
+    );
+    assert!(
+        store
+            .read(None, |c| c.queue_supervisor())
+            .unwrap()
+            .is_none()
+    );
+}

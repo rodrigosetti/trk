@@ -195,30 +195,41 @@ tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
 
 Include dependency setup in the command when needed, for example `verify = "npm ci && npm test"`. Verification shares the whole condition's `[queue] timeout` (default 10m) and holds the serialized queue. Use a fast subset or increase the timeout for slow suites.
 
-`trk queue start` executes conditions by launching a detached `queue run --watch`,
-not merely setting a flag. It returns after watcher registration, adopts an existing
+`trk queue start` executes conditions by launching a detached supervisor with a
+`queue run --watch` child, not merely setting a flag. It returns after watcher registration, adopts an existing
 live local watcher, and serializes concurrent start/stop operations with
 `.trk/queue-control.lock` held through registration. The child starts a new session
 with null stdin and append-mode stdout/stderr in `.trk/queue.log`; no terminal
 must remain open. Start and stop reject agent actors.
 Adoption retains the watcher's existing pause, cleanup options and output destination;
-foreground output is not retroactively redirected into the queue log.
+foreground output is not retroactively redirected and manual adoption adds no supervisor.
 
 `trk queue status --json` returns `enabled`, `set_by`, `set_at`, `status`, nullable
-`runner`, `log_path` and nullable `last_failure`. Intent is persisted separately
-from liveness: `running` means enabled with an idle runner, `working` means a live
-runner owns the condition pass (even when disabled), `stopped` disabled without
-a runner, `down` enabled without a runner, and `unmanaged` disabled with an idle runner.
-`runner` uses the existing nested identity/timing snapshot. Start JSON also reports top-level `pid`, `host`,
+`runner` and `supervisor`, `log_path` and durable nullable `last_failure`. Intent is
+persisted separately from liveness: `running` means enabled with an idle runner,
+`working` means a live runner owns the condition pass (even when disabled),
+`restarting` enabled with a live supervisor but no runner, `stopped` disabled without
+a runner, `down` enabled without a runner or supervisor, and `unmanaged` disabled
+with an idle runner. Dashboards expose the same queue state.
+`runner` uses the existing nested identity/timing snapshot. Live `supervisor`
+contains `pid`, `host`, `started_at`, `heartbeat_at`. `last_failure` contains
+`at`, `message`, nullable `exit`/`signal`, `consecutive_failures`, and nullable
+`next_retry_at`; it survives replacement, stop and disable, with the retry
+timestamp cleared when cancelled or launched.
+Start JSON also reports top-level child `pid`, nullable `supervisor_pid`, `host`,
 `log_path`, `adopted` and `enabled`; stop reports `enabled: false`, `stopped`,
 remote runners and the outcome.
 
-Stop signals only verified local watchers, never remote PIDs. Managed remote
-watchers observe disabled intent at a safe boundary. A manual watcher started
-while disabled remains unmanaged until it observes enabled intent, then exits
-at a disabled boundary (including idle polling). One-shot runs are independent
-of enablement. A crashed runner leaves an enabled queue down; no automatic
-restart occurs. Re-exec preserves runner identity and log redirection.
+Stop signals only verified local watchers and their supervisor, never remote PIDs,
+and cancels pending retries. Managed remote watchers observe disabled intent at a
+safe boundary. A manual watcher started while disabled remains unmanaged until
+it observes enabled intent, then exits at a disabled boundary (including idle polling).
+One-shot runs are independent of enablement. Unexpected supervised child exits
+retry after 10s, doubling to a 5m cap; 5m stable running resets the streak.
+Disable exits the supervisor without restarting and lets active work reach a safe
+boundary; stop interrupts local work. Neither counts as a failure. Reboot or loss
+of the supervisor leaves an enabled queue down until a human starts it again.
+Re-exec preserves runner identity and log redirection.
 
 `queue log` reads `.trk/queue.log`; `--follow` is long-running. Logs exceeding
 1 MiB are truncated in place at start, watch-pass boundaries, idle polls and
