@@ -1,0 +1,174 @@
+use serde_json::json;
+use trk_core::queue::QueueSetting;
+use trk_core::{Code, Error, Store, StoreOpts};
+
+const HUMAN: &str = "human:alice@example.com";
+const OTHER_HUMAN: &str = "human:bob@example.com";
+const AGENT: &str = "agent:omp:queue-test";
+const INITIAL_TIME: &str = "2026-11-20T10:00:00Z";
+const LATER_TIME: &str = "2026-11-20T11:00:00Z";
+
+fn setup() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOpts {
+        now: Some(INITIAL_TIME.parse().unwrap()),
+        ..Default::default()
+    };
+    let store = Store::install(&dir.path().join("trk.db"), opts).unwrap();
+    (dir, store)
+}
+
+fn setting(store: &Store) -> QueueSetting {
+    store.read(None, |c| c.queue_setting()).unwrap()
+}
+
+fn disabled_default() -> QueueSetting {
+    QueueSetting {
+        enabled: false,
+        set_by: None,
+        set_at: None,
+    }
+}
+
+#[test]
+fn queue_defaults_disabled_and_changes_survive_reopen() {
+    let (dir, mut store) = setup();
+    assert_eq!(setting(&store), disabled_default());
+    let unchanged = store
+        .write(HUMAN, false, |c| c.set_queue_enabled(false))
+        .unwrap();
+    assert_eq!(unchanged, disabled_default());
+    assert!(store.read(None, |c| c.all_events()).unwrap().is_empty());
+    let opts = store.opts.clone();
+    drop(store);
+    let mut store = Store::open(&dir.path().join("trk.db"), opts.clone()).unwrap();
+    assert_eq!(setting(&store), disabled_default());
+
+    let enabled = store
+        .write(HUMAN, false, |c| c.set_queue_enabled(true))
+        .unwrap();
+    assert_eq!(
+        enabled,
+        QueueSetting {
+            enabled: true,
+            set_by: Some(HUMAN.into()),
+            set_at: Some(INITIAL_TIME.into()),
+        }
+    );
+    drop(store);
+    let mut store = Store::open(&dir.path().join("trk.db"), opts.clone()).unwrap();
+    assert_eq!(setting(&store), enabled);
+    let disabled = store
+        .write(HUMAN, false, |c| c.set_queue_enabled(false))
+        .unwrap();
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
+    assert_eq!(setting(&store), disabled);
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.set_by.as_deref(), Some(HUMAN));
+}
+
+#[test]
+fn changes_are_attributed_and_audited_but_same_value_sets_are_not() {
+    let (_dir, mut store) = setup();
+    let enabled = store
+        .write(HUMAN, false, |c| c.set_queue_enabled(true))
+        .unwrap();
+    store.opts.now = Some(LATER_TIME.parse().unwrap());
+    assert_eq!(
+        store
+            .write(OTHER_HUMAN, false, |c| c.set_queue_enabled(true))
+            .unwrap(),
+        enabled
+    );
+    let disabled = store
+        .write(OTHER_HUMAN, false, |c| c.set_queue_enabled(false))
+        .unwrap();
+    assert_eq!(
+        disabled,
+        QueueSetting {
+            enabled: false,
+            set_by: Some(OTHER_HUMAN.into()),
+            set_at: Some(LATER_TIME.into()),
+        }
+    );
+    store.opts.now = Some("2026-11-20T12:00:00Z".parse().unwrap());
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.set_queue_enabled(false))
+            .unwrap(),
+        disabled
+    );
+    let events = store.read(None, |c| c.all_events()).unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, actor, at, from, to) in [
+        (&events[0], HUMAN, INITIAL_TIME, false, true),
+        (&events[1], OTHER_HUMAN, LATER_TIME, true, false),
+    ] {
+        assert!(event.issue_id.is_none());
+        assert_eq!(event.op, "set");
+        assert_eq!(event.actor, actor);
+        assert_eq!(event.at, at);
+        assert_eq!(event.payload, json!({"queue": {"from": from, "to": to}}));
+    }
+}
+
+#[test]
+fn agents_and_missing_actors_cannot_change_or_reaffirm_enablement() {
+    let (_dir, mut store) = setup();
+    store
+        .write(HUMAN, false, |c| c.ensure_actor(AGENT, Some(HUMAN)))
+        .unwrap();
+    for enabled in [false, true] {
+        store
+            .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
+            .unwrap();
+        let before = setting(&store);
+        let events = store.read(None, |c| c.all_events()).unwrap();
+        for requested in [false, true] {
+            for actor in [AGENT, "agent:omp:without-human"] {
+                let error = store
+                    .write(actor, false, |c| c.set_queue_enabled(requested))
+                    .unwrap_err();
+                assert_eq!(error.code(), Code::NotPermitted);
+            }
+            let error = store
+                .read(None, |c| c.set_queue_enabled(requested))
+                .unwrap_err();
+            assert_eq!(error.code(), Code::NotPermitted);
+            assert_eq!(setting(&store), before);
+            assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+        }
+    }
+}
+
+#[test]
+fn transaction_failure_and_dry_run_roll_back_setting_metadata_and_audit() {
+    let (_dir, mut store) = setup();
+    for enabled in [false, true] {
+        store
+            .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
+            .unwrap();
+        let before = setting(&store);
+        let events = store.read(None, |c| c.all_events()).unwrap();
+        store.opts.now = Some(LATER_TIME.parse().unwrap());
+        let proposed = store
+            .write(OTHER_HUMAN, true, |c| c.set_queue_enabled(!enabled))
+            .unwrap();
+        assert_eq!(proposed.enabled, !enabled);
+        assert_eq!(proposed.set_by.as_deref(), Some(OTHER_HUMAN));
+        assert_eq!(proposed.set_at.as_deref(), Some(LATER_TIME));
+        assert_eq!(setting(&store), before);
+        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+
+        let error = store
+            .write(OTHER_HUMAN, false, |c| {
+                c.set_queue_enabled(!enabled)?;
+                Err::<(), _>(Error::new(Code::BadArgs, "abort transaction"))
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::BadArgs);
+        assert_eq!(setting(&store), before);
+        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+    }
+}

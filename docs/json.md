@@ -37,6 +37,10 @@ listed below. Version 6 renames waiting and queue fields; see the
 [migration reference](#schema-6-migration). Consumers should tolerate additional
 keys, test `ok`, and handle optional fields rather than infer success from the data shape.
 
+Per-project queue enablement adds `queue` to `whoami`, `queue list` and
+`dashboard` within schema **6**. It removes or renames no fields, so no JSON
+schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
+
 The type of `data` depends on the command:
 
 | Command/result | JSON `data` |
@@ -44,10 +48,10 @@ The type of `data` depends on the command:
 | `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
-| `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic changes with null `issue_id`. |
+| `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |
-| `queue` / `queue list` | Object with waiting `issues` and `queue_runner` status. |
+| `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
@@ -204,6 +208,50 @@ lock holder is preferred, then the oldest watcher, with stable host/PID ties.
 Only the live queue lock holder's current condition is reported. Expired watchers,
 dead/reused local PIDs and unverified remote one-shot locks never establish a
 running condition; reads do not remove their stored rows.
+
+### Project queue enablement
+
+`whoami`, `queue list` (including bare `queue`) and `dashboard` expose the same
+`queue` object:
+
+```json
+{
+  "enabled": false,
+  "set_by": null,
+  "set_at": null,
+  "runner": null,
+  "status": "stopped"
+}
+```
+
+`enabled` is persisted once per project database, defaulting to false.
+`set_by` is the human actor ID and `set_at` the RFC 3339 UTC timestamp of the last
+change; both are null until the first change. Repeating the current value
+preserves attribution and creates no event. Reads need no actor; core writes
+require a human actor, including disabling. An agent acting on behalf of a human
+cannot change it.
+
+`runner` has exactly the shape and liveness rules of `dashboard.queue_runner`
+above. `whoami.queue_running` remains the raw queue lock record, not a live-runner
+probe. `queue list.lock` likewise reports the raw lock independently of `queue`.
+
+| `queue.status` | Meaning |
+| --- | --- |
+| `working` | The selected live runner owns the queue lock, whether enabled or disabled. Takes precedence over other statuses. |
+| `running` | Enabled, with a live runner that does not own the lock. |
+| `unmanaged` | Disabled, with a live runner that does not own the lock (for example a manual watcher). |
+| `down` | Enabled, without a live runner. |
+| `stopped` | Disabled, without a live runner. |
+
+A stale lock alone does not imply `working`. Setting enablement does not launch
+or stop anything yet. Manual `queue run` and `queue run --watch` retain their
+existing behavior regardless of the setting.
+
+Every actual change appends a project-wide `set` event with null `issue_id`,
+the human `actor`, timestamp `at`, and payload
+`{"queue":{"from":false,"to":true}}` (or the reverse). `log` and dashboard
+`activity` include these events; pretty timelines describe who enabled or
+disabled queue merges.
 
 ## Queue schedule
 

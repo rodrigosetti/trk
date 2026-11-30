@@ -21,6 +21,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Explicit ID-scoped `trk gc --legacy-hc` recovery for independently verified historical hc sessions missing launcher profiles, with finished-session identity checks and append-only GC receipts.
 - Replaced `default`/`minimal` presets with `local` (implicit merge) and `github` (PR), sharing implementer/researcher agents and `change` (default), `bug`, and `research` types. Existing config and legacy resources are preserved; see the upgrade manual for migration.
 - Added the `ops` type and full-shell `operator` agent to both presets for recorded, verified running-service operations without worktrees or landing recipes. Destructive/irreversible work requires direct in-session approval; repository fixes become follow-up `change` issues.
+- Added the `trk_config` type and dedicated full-shell configuration agent to both presets. It verifies the primary checkout on `main`, changes only project-local trk configuration, validates before any tracked-only commit, and closes directly without a merge or PR; existing customizations are preserved by normal installation.
 - Configuration reference links and user-layer guidance in installed config and skill files, plus a manual link in CLI help.
 - Native draggable list/details split in the Herdr dashboard, retaining pane sizes while browsing issues.
 - Theme-colored issue-type badges in Herdr dashboard rows and details, with readable labels and stable colors for custom types.
@@ -36,6 +37,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Agent epic context: briefings and templates expose membership and active epic descriptions; MCP follow-ups can select existing active epics, with no epic-management tools. Interactive skill guidance covers explicit epic curation and omitting assignments when none fits.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
+- Persisted per-project queue enablement, defaulting off, with human-only core changes and attributed timeline events. `whoami`, `queue list` and `dashboard` expose additive schema-6 `queue` intent, live runner and running/working/stopped/down/unmanaged status; manual queue runs and watchers are unchanged.
 
 ### Changed
 

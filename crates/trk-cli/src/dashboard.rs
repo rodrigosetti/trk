@@ -1442,4 +1442,21 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
     }
+
+    #[test]
+    fn queue_setting_changes_show_actor_and_action_in_activity() {
+        let (_dir, mut store) = sample();
+        for enabled in [true, false] {
+            store
+                .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
+                .unwrap();
+        }
+        let mut ui = ui_of(&store);
+        let text = screen(&mut ui, 140, 40);
+        assert!(text.contains("enabled queue merges"), "{text}");
+        assert!(text.contains("disabled queue merges"), "{text}");
+        for line in text.lines().filter(|line| line.contains("queue merges")) {
+            assert!(line.contains("alice"), "{line}");
+        }
+    }
 }

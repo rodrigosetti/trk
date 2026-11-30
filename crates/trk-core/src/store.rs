@@ -317,7 +317,7 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 11] {
+fn migrations() -> [M<'static>; 12] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -334,6 +334,7 @@ fn migrations() -> [M<'static>; 11] {
             "ALTER TABLE check_run ADD COLUMN wake TEXT CHECK (wake IS NULL OR json_valid(wake));",
         ),
         M::up(include_str!("check_schedule.sql")),
+        M::up(include_str!("queue_settings.sql")).foreign_key_check(),
     ]
 }
 
@@ -748,6 +749,172 @@ mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue};
     use crate::view::With;
+
+    #[test]
+    fn queue_settings_migration_preserves_v11_data_and_backs_up_before_defaulting_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..11])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute_batch(
+            "INSERT INTO check_lock (id, pid, host, started_at, pgid)
+             VALUES (1, 41, 'old-host', '2026-11-20T10:00:00Z', 51);
+             INSERT INTO check_watch
+               (pid, host, started_at, heartbeat_at, pause_seconds, next_pass_at)
+             VALUES (41, 'old-host', '2026-11-20T10:00:00Z',
+                     '2026-11-20T10:01:00Z', 120, '2026-11-20T10:03:00Z');
+             INSERT INTO check_run
+               (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated, wake)
+             VALUES ('trk-old', 'woken', '2026-11-20T10:00:00Z', 12, 0, 0,
+                     'preserved output', 0, '{\"actor\":\"agent:omp:old\"}');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            migrations().len() as u32
+        );
+        assert_eq!(
+            store.read(None, |c| c.queue_setting()).unwrap(),
+            crate::queue::QueueSetting {
+                enabled: false,
+                set_by: None,
+                set_at: None,
+            }
+        );
+        let backups: Vec<_> = std::fs::read_dir(dir.path().join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup = Store {
+            conn: Connection::open(&backups[0]).unwrap(),
+            opts: StoreOpts::default(),
+        };
+        assert_eq!(
+            backup
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            11
+        );
+        assert_eq!(
+            backup
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name = 'queue_setting'",
+                    [],
+                    |row| row.get::<_, u32>(0),
+                )
+                .unwrap(),
+            0
+        );
+        for database in [&store, &backup] {
+            assert_eq!(
+                database.read(None, |c| c.issue("trk-old")).unwrap().title,
+                "Existing issue"
+            );
+            let events = database.read(None, |c| c.all_events()).unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].seq, 7);
+            assert_eq!(events[1].seq, 41);
+            assert_eq!(events[1].payload["body"], "preserved searchable reply");
+            assert_eq!(
+                database.read(None, |c| c.check_lock()).unwrap(),
+                Some((
+                    41,
+                    Some("old-host".into()),
+                    "2026-11-20T10:00:00Z".into(),
+                    Some(51),
+                ))
+            );
+            assert_eq!(
+                database
+                    .conn
+                    .query_row(
+                        "SELECT pause_seconds, next_pass_at FROM check_watch
+                         WHERE pid = 41 AND host = 'old-host'",
+                        [],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .unwrap(),
+                (120, "2026-11-20T10:03:00Z".into())
+            );
+            assert_eq!(
+                database
+                    .conn
+                    .query_row(
+                        "SELECT output, wake FROM check_run WHERE issue_id = 'trk-old'",
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    )
+                    .unwrap(),
+                (
+                    "preserved output".into(),
+                    "{\"actor\":\"agent:omp:old\"}".into(),
+                )
+            );
+        }
+        assert_eq!(
+            store.read(None, |c| c.all_events()).unwrap(),
+            backup.read(None, |c| c.all_events()).unwrap()
+        );
+        drop(backup);
+        drop(store);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert!(!store.read(None, |c| c.queue_setting()).unwrap().enabled);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("backups"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn latest_schema_supports_attributed_queue_settings_without_migrations() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut store = Store {
+            conn,
+            opts: StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            store.read(None, |c| c.queue_setting()).unwrap(),
+            crate::queue::QueueSetting {
+                enabled: false,
+                set_by: None,
+                set_at: None,
+            }
+        );
+        let enabled = store
+            .write("human:alice@example.com", false, |c| {
+                c.set_queue_enabled(true)
+            })
+            .unwrap();
+        assert!(enabled.enabled);
+        assert_eq!(enabled.set_by.as_deref(), Some("human:alice@example.com"));
+        assert_eq!(enabled.set_at.as_deref(), Some("2026-11-20T10:00:00Z"));
+        let events = store.read(None, |c| c.all_events()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload,
+            json!({"queue": {"from": false, "to": true}})
+        );
+    }
 
     #[test]
     fn watch_migration_preserves_queue_owner_and_supports_multiple_watchers() {

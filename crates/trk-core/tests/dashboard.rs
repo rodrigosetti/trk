@@ -1082,3 +1082,95 @@ fn wake_diagnostics_persist_without_reclassifying_new_lifecycles() {
         .unwrap();
     assert_eq!(store.read(None, |c| c.notes(&id)).unwrap().len(), 1);
 }
+
+#[test]
+fn queue_status_combines_intent_liveness_and_lock_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let host = Some("remote-queue-test-host");
+    for enabled in [false, true] {
+        store
+            .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
+            .unwrap();
+        let absent = if enabled { "down" } else { "stopped" };
+        let idle = if enabled { "running" } else { "unmanaged" };
+        let state = snapshot(&store);
+        assert_eq!(state["queue"]["enabled"], enabled);
+        assert_eq!(state["queue"]["status"], absent);
+        assert_eq!(state["queue"]["runner"], Value::Null);
+
+        // No condition is needed for a live watcher to own the queue lock.
+        store
+            .write(HUMAN, false, |c| c.check_watch_register(41, host))
+            .unwrap();
+        let state = snapshot(&store);
+        assert_eq!(state["queue"]["status"], idle);
+        assert_eq!(state["queue"]["runner"], state["queue_runner"]);
+        assert_eq!(state["queue"]["runner"]["pid"], 41);
+
+        // `busy` can come from an unverified lock belonging to another host.
+        store
+            .write(HUMAN, false, |c| {
+                c.check_lock_take(41, Some("different-host"))
+            })
+            .unwrap();
+        let state = snapshot(&store);
+        assert_eq!(state["queue"]["runner"]["busy"], true);
+        assert_eq!(state["queue"]["status"], idle);
+
+        store
+            .write(HUMAN, false, |c| c.check_lock_take(41, host))
+            .unwrap();
+        assert_eq!(snapshot(&store)["queue"]["status"], "working");
+
+        // An expired heartbeat cannot turn a stale lock into a working runner.
+        let expired = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(31)).to_string();
+        store
+            .conn()
+            .execute("UPDATE check_watch SET heartbeat_at = ?1", [&expired])
+            .unwrap();
+        let state = snapshot(&store);
+        assert_eq!(state["queue"]["status"], absent);
+        assert!(state["queue"]["runner"].is_null());
+        assert!(store.read(None, |c| c.check_lock()).unwrap().is_some());
+        store
+            .write(HUMAN, false, |c| {
+                c.check_lock_release(41)?;
+                c.check_watch_release(41, host)
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn queue_status_rejects_a_stale_local_lock_even_if_its_pid_has_a_live_watcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let host = trk_core::system::hostname().unwrap();
+    let pid = i64::from(std::process::id());
+    store
+        .write(HUMAN, false, |c| {
+            c.check_watch_register(pid, Some(host))?;
+            c.check_lock_take(pid, Some(host))
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE check_lock SET started_at = '2000-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    for enabled in [false, true] {
+        store
+            .write(HUMAN, false, |c| c.set_queue_enabled(enabled))
+            .unwrap();
+        let state = snapshot(&store);
+        assert_eq!(state["queue"]["runner"]["pid"], pid);
+        assert_eq!(state["queue"]["runner"]["busy"], true);
+        assert_eq!(
+            state["queue"]["status"],
+            if enabled { "running" } else { "unmanaged" }
+        );
+    }
+}
