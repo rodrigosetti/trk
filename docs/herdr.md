@@ -30,8 +30,10 @@ including failed runs and failure wakes, but not successful wakes, retries, or s
 results. It never hides Upcoming. Wake failures retain their diagnostic and next-action text.
 
 The panel reads `condition_runs`, waiting schedules and `queue_runner` from the store-backed
-`trk dashboard --json` snapshot on its normal database-change/10-second refresh
-(remote panels use the timer). ETAs are estimates based on retained per-issue run durations,
+`trk dashboard --json` snapshot, refreshed by long-polling `--wait-change` in both local
+and remote spaces. Polling pauses while the window is hidden; buttons and `trk.refresh`
+still load immediately. Older trk versions without this flag use a 10-second timer instead.
+ETAs are estimates based on retained per-issue run durations,
 with a 30-second default for conditions without history; earlier conditions can change their timing.
 Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
 earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,

@@ -82,7 +82,7 @@ async function dashboard(state) {
       agents: () => [], terminals: () => state.terminals ?? [], theme: () => ({}), settings: () => ({}),
       notify: (message) => notifications.push(message), checking: () => state.checking ?? true, shared: (key) => state.shared?.get(key),
       setShared: (key, value) => state.shared?.set(key, value), setBadge() {}, setAgentOrder: (order) => { state.agentOrder = order; },
-      nextCommand() {}, watchFolder() {}, layout() {},
+      nextCommand: () => state.nextCommand?.() ?? new Promise(() => {}), window: () => state.window === null ? null : { visible: state.visible ?? true }, layout() {},
     },
   };
   const mod = new SourceTextModule(source);
@@ -96,7 +96,7 @@ async function dashboard(state) {
   });
   await mod.evaluate();
   const view = new mod.namespace.default();
-  view.init({}, { focus_handle: () => ({ focus() { state.hasFocus = true; }, is_focused: () => state.hasFocus ?? false }) });
+  view.init({}, state.cx ?? { focus_handle: () => ({ focus() { state.hasFocus = true; }, is_focused: () => state.hasFocus ?? false }) });
   return { view, commands, executions, notifications };
 }
 
@@ -115,6 +115,222 @@ function spaceState() {
     focused: { pane: "first-pane" },
   };
 }
+
+const reply = (data, schema_version = 6) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+
+async function pollingDashboard(overrides = {}) {
+  let now = 100000;
+  const timers = new Map();
+  const polls = [];
+  const plain = [];
+  const state = { ...spaceState(), checking: false, ...overrides };
+  let sendCommand;
+  state.nextCommand = () => new Promise((resolve) => { sendCommand = resolve; });
+  const cx = {
+    focus_handle: () => ({ focus() {}, is_focused: () => false }), notify() {},
+    timer: { every: (ms, run) => timers.set(ms, run) },
+    spawn: (run) => { run(cx).catch((e) => { state.failure = e; }); },
+  };
+  state.cx = cx;
+  state.exec = async (_command, args, options) => {
+    if (args.includes("--wait-change")) return new Promise((resolve, reject) => polls.push({ args, options, resolve, reject }));
+    if (args.includes("whoami")) return reply({ root: options.cwd, dir: `${options.cwd}/.trk` });
+    if (args.includes("dashboard")) {
+      plain.push({ args, options });
+      return reply({ issues: [], etag: "initial" });
+    }
+    if (args.includes("show")) return reply({ id: args[2], notes: [{ body: "fresh detail" }] });
+    throw new Error(`Unexpected command: ${args}`);
+  };
+  const originalNow = Date.now;
+  Date.now = () => now;
+  const panel = await dashboard(state);
+  const tick = async (ms = 300) => {
+    timers.get(ms)(cx);
+    await flush();
+    if (state.failure) throw state.failure;
+  };
+  await flush();
+  return {
+    ...panel, state, cx, polls, plain, tick,
+    advance: (ms) => { now += ms; },
+    command: async (name) => { sendCommand(name); await flush(); },
+    async close() {
+      await panel.view.close();
+      for (const poll of polls) poll.resolve(reply({ issues: [], etag: "closed" }));
+      await flush();
+      Date.now = originalNow;
+      if (state.failure) throw state.failure;
+    },
+  };
+}
+
+test("long polls return their etag, stay single-flight, and maintain snapshots/details locally and remotely", async () => {
+  for (const remote of [false, true]) {
+    const state = spaceState();
+    if (remote) state.spaces[1].machine = "vps";
+    const h = await pollingDashboard(state);
+    try {
+      assert.equal(h.plain.length, 1);
+      assert.equal(h.polls.length, 1);
+      assert.deepEqual(h.polls[0].args, ["--json", "dashboard", "--wait-change", "initial", "--timeout", "240s"]);
+      assert.equal(h.polls[0].options.timeout, 300000);
+      assert.equal(h.polls[0].options.cwd, "/current-project");
+      assert.equal(h.polls[0].options.on, remote ? "vps" : null);
+      await h.tick();
+      await h.tick(10000);
+      await h.tick(1000);
+      assert.equal(h.polls.length, 1);
+      assert.equal(h.plain.length, 1, "supervision and render ticks must not fetch snapshots");
+
+      h.view.selected = "fresh";
+      h.view.open = true;
+      h.view.expandedChecks.add(9);
+      h.view.render();
+      h.polls[0].resolve(reply({
+        etag: "next", issues: [{ ...sortIssues()[0], id: "fresh", attention: ["review"] }],
+        condition_runs: [],
+      }));
+      await flush();
+      assert.equal(h.polls.length, 2);
+      assert.equal(h.polls[1].args.at(-3), "next");
+      assert.equal(h.view.detail.notes[0].body, "fresh detail");
+      assert.equal(h.view.expandedChecks.size, 0);
+      assert.equal(h.view.data.issues[0].id, "fresh");
+      assert.ok(h.notifications.some((n) => n.title === "fresh needs you"));
+      h.polls[1].resolve(reply({ etag: "removed", issues: [] }, 7));
+      await flush();
+      assert.equal(h.view.selected, null);
+      assert.equal(h.view.detail, null);
+      assert.match(h.view.error, /installed trk writes 7/);
+    } finally { await h.close(); }
+  }
+});
+
+test("context switches discard old poll results and errors without overlapping polls", async () => {
+  for (const fail of [false, true]) {
+    const h = await pollingDashboard();
+    try {
+      h.view.want = { cwd: "/other-project", on: "vps" };
+      await h.tick();
+      assert.equal(h.plain.length, 2, "new context loads immediately");
+      assert.equal(h.polls.length, 1, "old poll still owns the single-flight slot");
+      if (fail) h.polls[0].reject(new Error("old context failed"));
+      else h.polls[0].resolve(reply({ etag: "stale", issues: [{ id: "stale" }] }));
+      await flush();
+      assert.equal(h.view.error, null);
+      assert.equal(h.view.context.root, "/other-project");
+      assert.deepEqual(h.view.data.issues, []);
+      assert.equal(h.polls.length, 2);
+      assert.equal(h.polls[1].options.cwd, "/other-project");
+      assert.equal(h.polls[1].options.on, "vps");
+      assert.equal(h.polls[1].args.at(-3), "initial");
+    } finally { await h.close(); }
+  }
+});
+
+test("hidden windows finish the current poll then pause and resume when shown", async () => {
+  const h = await pollingDashboard();
+  try {
+    h.state.visible = false;
+    h.polls[0].resolve(reply({ etag: "hidden", issues: [] }));
+    await flush();
+    await h.tick();
+    h.advance(60000);
+    await h.tick(10000);
+    assert.equal(h.polls.length, 1);
+    assert.equal(h.plain.length, 1);
+    h.state.visible = true;
+    await h.tick();
+    assert.equal(h.polls.length, 2);
+    assert.equal(h.polls[1].args.at(-3), "hidden");
+  } finally { await h.close(); }
+  const hidden = await pollingDashboard({ visible: false });
+  try {
+    assert.equal(hidden.polls.length, 0);
+    hidden.state.visible = true;
+    await hidden.tick();
+    assert.equal(hidden.polls.length, 1);
+  } finally { await hidden.close(); }
+});
+
+test("poll errors surface and back off from 2 seconds to a minute, resetting on success", async () => {
+  const h = await pollingDashboard();
+  try {
+    for (const delay of [2000, 4000, 8000, 16000, 32000, 60000, 60000]) {
+      const count = h.polls.length;
+      h.polls.at(-1).reject(new Error("connection lost"));
+      await flush();
+      assert.equal(h.view.error, "cannot run trk: connection lost");
+      assert.equal(h.view.context.fallback, false);
+      h.advance(delay - 1);
+      await h.tick();
+      assert.equal(h.polls.length, count);
+      h.advance(1);
+      await h.tick();
+      assert.equal(h.polls.length, count + 1);
+    }
+    h.polls.at(-1).resolve(reply({ etag: "recovered", issues: [] }));
+    await flush();
+    assert.equal(h.view.error, null);
+    const count = h.polls.length;
+    h.polls.at(-1).reject(new Error("failed again"));
+    await flush();
+    h.advance(2000);
+    await h.tick();
+    assert.equal(h.polls.length, count + 1);
+  } finally { await h.close(); }
+});
+
+test("older trk falls back to visible-only 10-second loads for that context", async () => {
+  const h = await pollingDashboard();
+  try {
+    h.polls[0].resolve({ code: 2, stdout: "", stderr: "error: unexpected argument '--wait-change' found" });
+    await flush();
+    assert.match(h.view.error, /unexpected argument/);
+    h.advance(9999);
+    await h.tick();
+    assert.equal(h.plain.length, 1);
+    h.advance(1);
+    await h.tick();
+    assert.equal(h.plain.length, 2);
+    assert.equal(h.view.error, null);
+    assert.equal(h.polls.length, 1);
+    h.state.visible = false;
+    h.advance(10000);
+    await h.tick();
+    assert.equal(h.plain.length, 2);
+    h.state.visible = true;
+    await h.tick();
+    assert.equal(h.plain.length, 3);
+    h.view.want = { cwd: "/new", on: "vps" };
+    await h.tick();
+    assert.equal(h.polls.length, 2, "capability fallback must not leak into a new context");
+  } finally { await h.close(); }
+});
+
+test("explicit refresh and writes load immediately while a poll is pending and supersede its result", async () => {
+  const h = await pollingDashboard({ props: { fixedTab: true }, shared: new Map([
+    ["trk-tabs.project", { space: "current", cwd: "/pinned", on: "vps", epoch: 1 }],
+  ]) });
+  try {
+    assert.deepEqual(h.polls[0].args.slice(0, 3), ["--json", "--dir", "/pinned/.trk"]);
+    await h.command("refresh");
+    assert.equal(h.plain.length, 2);
+    assert.equal(h.polls.length, 1);
+    h.polls[0].resolve(reply({ etag: "obsolete", issues: [{ id: "obsolete" }] }));
+    await flush();
+    assert.deepEqual(h.view.data.issues, []);
+    assert.equal(h.polls[1].args.at(-3), "initial");
+    const exec = h.state.exec;
+    h.state.exec = (command, args, options) => args.includes("note") ? reply({}) : exec(command, args, options);
+    h.view.act(h.cx, "note example", ["note", "example", "--", "new note"]);
+    await flush();
+    assert.equal(h.view.status.text, "note example: done");
+    assert.equal(h.executions.filter((e) => e.args.at(-1) === "dashboard").length, 3);
+  } finally { await h.close(); }
+});
 
 test("unpinned dashboard follows space switches and remote live directories", async () => {
   const state = spaceState();
@@ -569,6 +785,8 @@ test("sort row buttons and keyboard cycle, reverse and respect prompts and modif
 test("sort stays within groups and drives navigation and agent order without losing selection on refresh", async () => {
   const state = { ...spaceState(), props: { focus: "agent", sort: "updated" } };
   const { view } = await dashboard(state);
+  view.context = { root: "/current-project", cwd: "/current-project" };
+  view.enter(view.context.root);
   const issues = sortIssues();
   issues[0].group = "running";
   issues[3].group = "blocked";
@@ -586,7 +804,6 @@ test("sort stays within groups and drives navigation and agent order without los
     view.key({ key_char }, sortContext);
     assert.equal(view.selected, selected);
   }
-  view.context = { root: "/current-project", cwd: "/current-project" };
   state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues: [...issues, attention].reverse() } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
@@ -1135,6 +1352,7 @@ test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard a
 test("Waiting Queue alone exposes local watcher controls while both tabs retain status", async () => {
   const state = { ...spaceState(), props: { watchQueue: true }, shared: new Map() };
   const { view, commands } = await dashboard(state);
+  state.window = null;
   state.checking = false;
   const runner = { pid: 1234, host: "local-host", busy: false };
   let live = runner;

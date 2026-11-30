@@ -16,7 +16,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel, InputState, Input, TextView, Tabs, Tab } from "gpui-base";
 import {
   exec, spaces, panes, agents, terminals, theme, settings, props, run, notify, checking,
-  shared, setShared, setBadge, setAgentOrder, nextCommand, watchFolder,
+  shared, setShared, setBadge, setAgentOrder, nextCommand, window,
 } from "herdr";
 import { WatcherSupervisor } from "./watcher.js";
 
@@ -95,6 +95,8 @@ const PROMPTS = {
 };
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 300;
+const RETRY_MS = 2000;
+const MAX_RETRY_MS = 60000;
 const WIDE = 720;
 const EPIC_ROW_INDENT = 12;
 
@@ -187,7 +189,7 @@ export default class Trk extends View {
     this.root = null;
     this.want = null;
     this.loading = false;
-    this.loadedAt = 0;
+    this.polling = false;
     this.handle = cx.focus_handle();
     this.watcher = new WatcherSupervisor();
     this.input = InputState.new({ placeholder: "" });
@@ -198,7 +200,7 @@ export default class Trk extends View {
     if (checking()) return;
     this.want = this.location();
     this.follow(cx);
-    cx.timer.every(REFRESH_MS, (cx) => { this.load(cx); this.supervise(cx); });
+    cx.timer.every(REFRESH_MS, (cx) => this.supervise(cx));
     cx.timer.every(1000, (cx) => {
       if (this.data?.queue_runner || this.data?.issues.some((i) => i.waiting?.condition)) cx.notify();
     });
@@ -216,6 +218,7 @@ export default class Trk extends View {
   }
 
   async close() {
+    this.closed = true;
     this.watcher.close();
     const root = this.context?.root;
     this.context = null;
@@ -288,9 +291,15 @@ export default class Trk extends View {
       }
       this.fixedFocused = this.handle.is_focused() || this.inputFocused;
     }
-    if (!loc || this.context?.key === key) return;
-    this.context = { key, ...loc, root: null, watchSpace: loc.space ?? spaces().find((s) => s.active)?.id };
-    this.load(cx, true);
+    if (this.closed) return;
+    if (loc && this.context?.key !== key) {
+      this.context = {
+        key, ...loc, root: null, watchSpace: loc.space ?? spaces().find((s) => s.active)?.id,
+        etag: "", revision: 0, nextPoll: 0, backoff: RETRY_MS, fallback: false,
+      };
+      this.load(cx, true);
+    }
+    this.poll(cx);
   }
 
   /** A different project starts over; another folder of the same one keeps the selection. */
@@ -311,51 +320,87 @@ export default class Trk extends View {
     const context = this.context;
     if (!context || (this.loading && !restart)) return;
     this.loading = true;
+    // An explicit load supersedes any pending poll, including its error.
+    context.revision = (context.revision ?? 0) + 1;
+    const revision = context.revision;
     cx.spawn(async (cx) => {
       try {
-        if (!context.cwd) throw new Error("This space has no folder yet.");
-        const [out, who] = await Promise.all([this.trk(["dashboard"]), context.root ? null : this.trk(["whoami"])]);
-        if (this.context !== context) return;
-        if (who) {
-          context.root = who.data.root;
-          context.dir = who.data.dir;
-          this.enter(context.root);
-          this.watch(cx, context);
-        }
-        this.data = out.data;
-        const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
-        this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
-        this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
-        this.loadedAt = Date.now();
-        this.announce(context);
-        this.supervise(cx);
-        if (this.view === "issues" && this.selected && !this.data.issues.some((i) => i.id === this.selected)) { this.selected = null; this.detail = null; }
-        if (this.selected && this.open) {
-          cx.notify();
-          await this.loadDetail(context);
-        }
+        await this.readDashboard(cx, context, revision, ["dashboard"]);
       } catch (e) {
-        if (this.context === context) { this.enter(null); this.error = e.message; this.data = null; }
+        if (this.context === context && context.revision === revision) this.loadError(e);
       } finally {
-        if (this.context === context) { this.loading = false; cx.notify(); }
+        if (this.context === context && context.revision === revision) { this.loading = false; cx.notify(); }
+        this.poll(cx);
       }
     });
   }
 
-  /** Reloads when the database changes. Worktrees live under .trk too, so only its own files count. */
-  watch(cx, context) {
-    if (context.on) return;
+  /** Plain loads and polls maintain exactly the same dashboard/detail state. */
+  async readDashboard(cx, context, revision, args, timeout) {
+    if (!context.cwd) throw new Error("This space has no folder yet.");
+    const [out, who] = await Promise.all([this.trk(args, timeout), context.root ? null : this.trk(["whoami"])]);
+    if (this.context !== context || context.revision !== revision) return;
+    if (who) {
+      context.root = who.data.root;
+      context.dir = who.data.dir;
+    }
+    this.enter(context.root);
+    context.etag = out.data.etag ?? "";
+    this.data = out.data;
+    const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
+    this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
+    this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
+    this.announce(context);
+    this.supervise(cx);
+    if (this.view === "issues" && this.selected && !this.data.issues.some((i) => i.id === this.selected)) { this.selected = null; this.detail = null; }
+    if (this.selected && this.open) {
+      cx.notify();
+      await this.loadDetail(context);
+    }
+  }
+
+  loadError(e) {
+    this.enter(null);
+    this.error = e.message;
+    this.data = null;
+  }
+
+  /** One outstanding poll per copy, even while an abandoned context finishes. */
+  poll(cx) {
+    const context = this.context;
+    if (checking() || this.closed || !context?.cwd || this.polling || this.loading || !window()?.visible) return;
+    if (Date.now() < context.nextPoll) return;
+    if (context.fallback) {
+      context.nextPoll = Date.now() + REFRESH_MS;
+      this.load(cx);
+      return;
+    }
+    this.polling = true;
+    const revision = context.revision;
     cx.spawn(async (cx) => {
       try {
-        while (this.context === context) {
-          const paths = await watchFolder(context.dir);
-          if (this.context !== context) return;
-          const db = `${context.dir}/trk.db`;
-          if (!paths.some((p) => p === context.dir || p.startsWith(db))) continue;
-          if (Date.now() - this.loadedAt < 400) continue;
-          this.load(cx);
+        await this.readDashboard(cx, context, revision,
+          ["dashboard", "--wait-change", context.etag ?? "", "--timeout", "240s"], 300000);
+        if (this.context === context && context.revision === revision) {
+          context.backoff = RETRY_MS;
+          context.nextPoll = 0;
         }
-      } catch { /* too many watches, or none on this platform: the timer still refreshes */ }
+      } catch (e) {
+        if (this.context === context && context.revision === revision) {
+          if (/(?:unexpected|unknown|unrecognized) (?:argument|option|flag)[^\n]*['"`]?--wait-change/i.test(e.message)) {
+            context.fallback = true;
+            context.nextPoll = Date.now() + REFRESH_MS;
+          } else {
+            context.nextPoll = Date.now() + context.backoff;
+            context.backoff = Math.min(context.backoff * 2, MAX_RETRY_MS);
+          }
+          this.loadError(e);
+        }
+      } finally {
+        this.polling = false;
+        cx.notify();
+        this.poll(cx);
+      }
     });
   }
 
