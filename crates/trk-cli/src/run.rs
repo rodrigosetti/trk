@@ -702,9 +702,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
     }
     let message = message.trim();
     if message.is_empty() {
-        return Err(trk_core::error::bad_args(
-            "resume needs a nonempty message",
-        ));
+        return Err(trk_core::error::bad_args("resume needs a nonempty message"));
     }
     crate::check::with_queue_lock(env, || {
         let mut store = env.store()?;
