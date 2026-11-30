@@ -1030,22 +1030,6 @@ test("fixed dashboard pins its database and remote machine, and refuses stale ac
   assert.equal(view.detail, null);
 });
 
-test("ordinary and remote dashboards carry their exact origin only for issue launches", async () => {
-  for (const remote of [false, true]) {
-    const state = spaceState();
-    state.spaces[1].machine = remote ? "vps" : null;
-    const { view, executions } = await dashboard(state);
-    view.context = view.location();
-    await view.trk(["run", "issue"]);
-    await view.trk(["send", "issue", "hello"]);
-    assert.equal(executions[0].command, "env");
-    assert.deepEqual(executions[0].args, ["TRK_HERDR_SPACE=current", "trk", "--json", "run", "issue"]);
-    assert.equal(executions[0].options.on, remote ? "vps" : null);
-    assert.equal(executions[1].command, "trk");
-    assert.deepEqual(executions[1].args, ["--json", "send", "issue", "hello"]);
-  }
-});
-
 test("native focus returning to the same hidden pane reveals ordinary work, but dashboard prompts keep selection", async () => {
   const state = spaceState();
   state.props = { fixedTab: true };
@@ -1806,3 +1790,20 @@ test("Upcoming copies IDs without selecting and opens details once across queue 
     assert.equal(findElement(view.render(), "detail-a"), undefined);
   }
 });
+
+test("ordinary and remote dashboards carry their exact origin only for issue launches", async () => {
+  for (const remote of [false, true]) {
+    const state = spaceState();
+    state.spaces[1].machine = remote ? "vps" : null;
+    const { view, executions } = await dashboard(state);
+    view.context = view.location();
+    await view.trk(["run", "issue"]);
+    await view.trk(["send", "issue", "hello"]);
+    assert.equal(executions[0].command, "env");
+    assert.deepEqual(executions[0].args, ["TRK_HERDR_SPACE=current", "trk", "--json", "run", "issue"]);
+    assert.equal(executions[0].options.on, remote ? "vps" : null);
+    assert.equal(executions[1].command, "trk");
+    assert.deepEqual(executions[1].args, ["--json", "send", "issue", "hello"]);
+  }
+});
+
