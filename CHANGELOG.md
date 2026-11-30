@@ -9,6 +9,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Local, per-project SQLite issue tracking with a CLI and per-issue MCP server.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
+- Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.
 - Persistent `trk queue run --watch` presence between passes, with heartbeats, bounded stale detection, re-exec continuity, independent multiple watchers, and shared dashboard liveness.
 - Human-only `trk queue start`/`stop` with race-safe detached startup and local watcher adoption, read-only `queue status`, and bounded `queue log` output with follow support; crashed runners remain down until explicitly started.

@@ -100,6 +100,9 @@ mod queue;
 #[path = "cli/ergonomics.rs"]
 mod ergonomics;
 
+#[path = "cli/dashboard_wait.rs"]
+mod dashboard_wait;
+
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()
 }
