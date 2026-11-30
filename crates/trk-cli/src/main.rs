@@ -372,6 +372,9 @@ enum Cmd {
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
     Dashboard {
+        /// Revive an enabled queue with no live runner or supervisor (human only)
+        #[arg(long)]
+        revive_queue: bool,
         /// Wait until the snapshot differs from this token (requires --json)
         #[arg(long, value_name = "ETAG")]
         wait_change: Option<String>,

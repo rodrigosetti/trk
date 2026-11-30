@@ -306,6 +306,222 @@ fn manual_queue(e: &Env) -> CheckRunner {
 }
 
 #[test]
+fn dashboard_revival_preserves_intent_and_requires_explicit_opt_in() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    let stopped = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["runner"], Value::Null);
+    assert_eq!(stopped["supervisor"], Value::Null);
+
+    queue_enabled(&e, true);
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let stale = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)).to_string();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_queue_supervisor(Some(&trk_core::queue::QueueSupervisor {
+                pid: 42,
+                host: "remote.invalid".to_owned(),
+                started_at: stale.clone(),
+                heartbeat_at: stale.clone(),
+            }))
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO check_watch (pid, host, started_at, heartbeat_at) VALUES (42, 'remote.invalid', ?1, ?1)",
+            [&stale],
+        )
+        .unwrap();
+    drop(store);
+    let down = e.ok(&["dashboard"])["queue"].clone();
+    assert_eq!(down["status"], "down");
+    let id = e.waiting("recover after reboot", "touch \"$TRK_REPO/revived\"");
+    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(revived["enabled"], true);
+    assert!(revived["supervisor"]["pid"].is_i64());
+    assert!(revived["runner"]["pid"].is_i64());
+    assert_eq!(revived["set_by"], down["set_by"]);
+    assert_eq!(revived["set_at"], down["set_at"]);
+    check_wait_until("the revived runner to execute a waiting condition", || {
+        e.ok(&["show", &id])["state"] == "closed"
+    });
+    assert!(e.repo().join("revived").is_file());
+
+    let again = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(again["supervisor"]["pid"], revived["supervisor"]["pid"]);
+    assert_eq!(again["runner"]["pid"], revived["runner"]["pid"]);
+    e.ok(&["queue", "stop"]);
+    let stopped = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["runner"], Value::Null);
+    assert_eq!(stopped["supervisor"], Value::Null);
+}
+
+#[test]
+fn dashboard_concurrent_revivals_share_one_supervisor_and_runner() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    queue_enabled(&e, true);
+    let barrier = std::sync::Barrier::new(6);
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    e.ok(&["dashboard", "--revive-queue"])["queue"].clone()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let first = &results[0];
+    assert!(first["runner"]["pid"].is_i64());
+    assert!(first["supervisor"]["pid"].is_i64());
+    for result in &results {
+        assert_eq!(result["runner"]["pid"], first["runner"]["pid"]);
+        assert_eq!(result["supervisor"]["pid"], first["supervisor"]["pid"]);
+    }
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let count: i64 = store
+        .conn()
+        .query_row("SELECT count(*) FROM check_watch", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                barrier.wait();
+                e.ok(&["dashboard", "--revive-queue"]);
+            });
+        }
+        barrier.wait();
+        e.ok(&["queue", "stop"]);
+    });
+    let stopped = e.ok(&["queue", "status"]);
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["runner"], Value::Null);
+    assert_eq!(stopped["supervisor"], Value::Null);
+}
+
+#[test]
+fn dashboard_revival_rejects_nonhumans_and_invalid_options_without_starting() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    e.set_config(
+        "email = \"alice@example.com\"",
+        "# no configured human identity",
+    );
+    for enabled in [false, true] {
+        queue_enabled(&e, enabled);
+        for actor in [Some("agent:omp:queue-controller"), None] {
+            let mut command = e.cmd();
+            if let Some(actor) = actor {
+                command.env("TRK_ACTOR", actor);
+            } else {
+                command.env_remove("TRK_ACTOR");
+            }
+            let output = command
+                .args(["--json", "dashboard", "--revive-queue"])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{actor:?}: {output:?}");
+            let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["ok"], false);
+            assert_eq!(
+                envelope["error"]["code"],
+                if actor.is_some() {
+                    "not_permitted"
+                } else {
+                    "bad_args"
+                }
+            );
+            assert_eq!(e.ok(&["queue", "status"])["enabled"], enabled);
+            assert_eq!(e.ok(&["queue", "status"])["supervisor"], Value::Null);
+        }
+    }
+    let (_, envelope) = e.run(&[
+        "dashboard",
+        "--revive-queue",
+        "--wait-change",
+        "",
+        "--timeout",
+        "invalid",
+    ]);
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(e.ok(&["queue", "status"])["status"], "down");
+    let revived = e.ok(&[
+        "dashboard",
+        "--revive-queue",
+        "--wait-change",
+        "",
+        "--timeout",
+        "0s",
+    ]);
+    assert!(revived["queue"]["supervisor"]["pid"].is_i64());
+}
+
+#[test]
+fn dashboard_revival_leaves_local_and_remote_live_processes_alone() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    let mut manual = manual_queue(&e);
+    queue_state(&e, "unmanaged");
+    queue_enabled(&e, true);
+    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(revived["runner"]["pid"], manual.child.id());
+    assert_eq!(revived["supervisor"], Value::Null);
+    assert_eq!(revived["runner"]["pause_seconds"], 3600);
+    e.ok(&["queue", "stop"]);
+    manual.wait();
+
+    queue_enabled(&e, true);
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let now = jiff::Timestamp::now().to_string();
+    let remote = trk_core::queue::QueueSupervisor {
+        pid: 42,
+        host: "remote.invalid".to_owned(),
+        started_at: now.clone(),
+        heartbeat_at: now.clone(),
+    };
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_queue_supervisor(Some(&remote))
+        })
+        .unwrap();
+    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(
+        revived["supervisor"],
+        serde_json::to_value(&remote).unwrap()
+    );
+    assert_eq!(revived["runner"], Value::Null);
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_queue_supervisor(None)
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO check_watch (pid, host, started_at, heartbeat_at) VALUES (42, 'remote.invalid', ?1, ?1)",
+            [&now],
+        )
+        .unwrap();
+    let revived = e.ok(&["dashboard", "--revive-queue"])["queue"].clone();
+    assert_eq!(revived["runner"]["host"], "remote.invalid");
+    assert_eq!(revived["runner"]["pid"], 42);
+    assert_eq!(revived["supervisor"], Value::Null);
+}
+
+#[test]
 fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);

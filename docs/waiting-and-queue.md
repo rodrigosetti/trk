@@ -176,8 +176,20 @@ the delay for consecutive failures up to five minutes. Five minutes of stable
 running resets the failure streak. Disabling intent exits the supervisor without
 restarting; an active condition can finish at the watcher's safe boundary.
 Stop interrupts local work instead. Neither stop nor disable counts as a failure.
-An enabled queue without a live runner or supervisor is **down**. Recovery after a
-reboot or supervisor loss is not automatic; a human must run start again.
+An enabled queue without a live runner or supervisor is **down**. By default,
+recovery after a reboot or supervisor loss requires a human to run start again.
+
+For opt-in recovery when opening a dashboard, use `trk dashboard --revive-queue`
+(also supported with `--json` and `--wait-change`). Before reading the dashboard,
+it revives an enabled queue only if no live runner or supervisor exists, local or
+remote. It is human-only, never enables a disabled queue, and serializes with
+start/stop and other revivals to avoid duplicate supervisors. A newly revived
+runner uses the default `30s` pause and configured automatic cleanup; custom
+start options are not restored. Existing runners and pending supervisor retries
+are left alone. Recovery runs once at dashboard startup, not on every refresh;
+stop remains effective while the dashboard stays open. Ordinary dashboard reads
+remain read-only. No launchd/systemd service is installed, so unattended boot-time
+recovery still requires an external human-configured launcher.
 
 `trk queue status [--json]` is read-only and available to all actors. It separates
 persisted intent (`enabled`, `set_by`, `set_at`) from observed `status` and

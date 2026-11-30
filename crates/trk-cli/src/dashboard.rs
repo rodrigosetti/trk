@@ -101,9 +101,14 @@ pub fn dashboard(
     json: bool,
     wait_change: Option<&str>,
     timeout: Option<&str>,
+    revive_queue: bool,
 ) -> Result<Out> {
+    let timeout = timeout.map(wait_timeout).transpose()?;
+    if revive_queue {
+        crate::check::lifecycle::revive(env)?;
+    }
     if let Some(etag) = wait_change {
-        let timeout = wait_timeout(timeout.unwrap_or("240s"))?;
+        let timeout = timeout.unwrap_or(Duration::from_secs(240));
         let snap = wait_snapshot(env, etag, timeout)?;
         return Ok(Out::Data(serde_json::to_value(snap)?));
     }
