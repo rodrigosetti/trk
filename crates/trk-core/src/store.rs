@@ -221,7 +221,11 @@ fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<(
     } else {
         None
     };
-    match Migrations::from_slice(migrations).to_latest(conn) {
+    let result = Migrations::from_slice(migrations).to_latest(conn);
+    let backup = backup
+        .map(|backup| finish_migration_backup(path, &backup, result.is_ok()))
+        .transpose()?;
+    match result {
         Err(rusqlite_migration::Error::MigrationDefinition(
             MigrationDefinitionError::DatabaseTooFarAhead,
         )) => {
@@ -272,11 +276,34 @@ fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
         path.file_name().unwrap_or_default().to_string_lossy()
     );
     let backup = directory.join(format!(
-        "{prefix}{:020}-{:016x}.db",
+        "{prefix}{:020}-{:016x}.db.attempt",
         jiff::Timestamp::now().as_nanosecond(),
         rand::random::<u64>()
     ));
     conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+    Ok(backup)
+}
+
+fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Result<PathBuf> {
+    let directory = path.with_file_name("backups");
+    let prefix = format!(
+        "{}.migration-",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let pending = directory.join(format!("{prefix}pending.db"));
+    // Failed retries replace one recovery point without consuming history slots.
+    // Rename only after VACUUM completes, so a failed snapshot cannot replace it.
+    if !succeeded {
+        std::fs::rename(attempt, &pending)?;
+        return Ok(pending);
+    }
+    let backup = attempt.with_extension("");
+    std::fs::rename(attempt, &backup)?;
+    match std::fs::remove_file(&pending) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
 
     // Only our timestamp/random names are eligible; manual backups stay intact.
     let mut automatic = Vec::new();
@@ -1309,6 +1336,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn failed_migration_retries_preserve_history_until_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let directory = dir.path().join("backups");
+        let pending = directory.join("trk.db.migration-pending.db");
+        let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let steps = [
+            M::up("CREATE TABLE existing(value TEXT); INSERT INTO existing VALUES ('current');"),
+            M::up("ALTER TABLE existing ADD COLUMN added TEXT;"),
+        ];
+        Migrations::from_slice(&steps[..1])
+            .to_latest(&mut conn)
+            .unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let old: Vec<_> = (0..AUTOMATIC_BACKUP_LIMIT)
+            .map(|i| {
+                let backup =
+                    directory.join(format!("trk.db.migration-{i:020}-0000000000000000.db"));
+                conn.execute("UPDATE existing SET value = ?1", [format!("history-{i}")])
+                    .unwrap();
+                conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
+                    .unwrap();
+                backup
+            })
+            .collect();
+        let manual = directory.join("manual.db");
+        conn.execute("VACUUM INTO ?1", [manual.to_string_lossy()])
+            .unwrap();
+        let manual_bytes = std::fs::read(&manual).unwrap();
+        conn.execute("UPDATE existing SET value = 'current'", [])
+            .unwrap();
+        drop(conn);
+
+        let broken = [
+            M::up("CREATE TABLE existing(value TEXT);"),
+            M::up(
+                "UPDATE existing SET value = 'lost';
+                 CREATE TABLE partial(value TEXT);
+                 INSERT INTO missing VALUES (1);",
+            ),
+        ];
+        let value = |path: &Path| {
+            let conn =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .unwrap();
+            assert_eq!(
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                1
+            );
+            assert!(conn.prepare("SELECT added FROM existing").is_err());
+            assert!(conn.prepare("SELECT * FROM partial").is_err());
+            conn.query_row("SELECT value FROM existing", [], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        // More ordinary opens than the historical retention limit must not age it.
+        for _ in 0..AUTOMATIC_BACKUP_LIMIT + 2 {
+            let mut conn = Connection::open(&path).unwrap();
+            assert!(migrate(&mut conn, &path, &broken).is_err());
+            assert_eq!(value(&path), "current");
+            assert_eq!(value(&pending), "current");
+            for (i, backup) in old.iter().enumerate() {
+                assert_eq!(value(backup), format!("history-{i}"));
+            }
+            assert_eq!(
+                std::fs::read_dir(&directory).unwrap().count(),
+                AUTOMATIC_BACKUP_LIMIT + 2
+            );
+            assert_eq!(std::fs::read(&manual).unwrap(), manual_bytes);
+        }
+
+        // Refresh the pending copy when an operator repairs the input.
+        let mut conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE existing SET value = 'repaired'", [])
+            .unwrap();
+        assert!(migrate(&mut conn, &path, &broken).is_err());
+        assert_eq!(value(&pending), "repaired");
+        migrate(&mut conn, &path, &steps).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            2
+        );
+        assert!(!pending.exists());
+        assert!(!old[0].exists());
+        for (i, backup) in old.iter().enumerate().skip(1) {
+            assert_eq!(value(backup), format!("history-{i}"));
+        }
+        let entries: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), AUTOMATIC_BACKUP_LIMIT + 1);
+        let promoted = entries
+            .iter()
+            .find(|backup| !old.contains(backup) && **backup != manual)
+            .unwrap();
+        assert_eq!(value(promoted), "repaired");
+        assert_eq!(std::fs::read(&manual).unwrap(), manual_bytes);
     }
 
     #[test]

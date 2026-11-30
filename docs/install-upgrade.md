@@ -121,11 +121,18 @@ migration prints one stderr line with the old/new SQLite versions and the backup
 JSON stdout is unchanged. New empty databases and already-current schemas create no
 automatic backup or notice.
 
-Automatic snapshots are named `trk.db.migration-<timestamp>-<random>.db`. trk retains
-the five newest automatic snapshots for that database, always preserving the current
-attempt's snapshot even if the clock moved backwards. Manual backups are not pruned.
-If creating or pruning backups fails, migration does not start. Failed migrations
-roll back schema/data changes and leave their pre-migration snapshot in place.
+After a successful migration, its snapshot is named
+`trk.db.migration-<timestamp>-<random>.db` and retention advances: trk keeps the five
+newest historical automatic snapshots for that database, always preserving that
+migration's snapshot even if the clock moved backwards. Manual backups are not pruned.
+Failed migrations roll back schema/data changes and replace a separate
+`trk.db.migration-pending.db` snapshot, leaving all historical snapshots intact.
+Repeated failures keep only this one pending copy; it is refreshed from the current
+input on each attempt and removed after a successful migration. While an attempt is
+running, its consistent snapshot has an additional `.attempt` suffix.
+If snapshot creation fails, migration does not start. Promotion and pruning happen
+only after migration commits; a cleanup error is reported but cannot roll back the
+committed migration or remove its snapshot.
 These database-only snapshots do not replace backing up configuration and other `.trk/`
 files. To inspect an old snapshot without migrating it, use SQLite directly, not trk.
 

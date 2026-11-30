@@ -64,6 +64,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Failed migration retries now preserve historical recovery points and replace only one pending snapshot; five-snapshot retention advances only after a successful migration, without pruning manual backups.
 - Scoped seeded omp MCP registrations to a per-session plugin instead of workspace auto-discovery; updated restricted tool names and documented selective profile migration and stale-registration cleanup without overwriting custom config or unrelated servers.
 - Reconciled documentation with JSON schema 6, the seeded `change` default type, and MCP wait success actions and acknowledgements; no behavior changes.
 - Fresh claims now refuse reuse of a launched actor on the same issue after expiry, reopen or replacement, with human recovery guidance instead of silently dropping wake routing; headless claims, active-claim idempotence and genuinely new sessions remain supported.
