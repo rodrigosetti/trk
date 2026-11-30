@@ -2,7 +2,7 @@
 // you, live sessions and waiting conditions. The data is `trk dashboard --json`
 // (the snapshot the terminal dashboard draws); every action runs `trk` itself.
 //
-// Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue", watchQueue?: boolean }
+// Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue" }
 //   folder  show this project instead of the shown space's.
 //   select  the issue to start on, with its detail open.
 //   focus   "agent": selecting an issue shows its session in an agent block.
@@ -10,7 +10,6 @@
 //   group  "epic": bucket issues by epic inside each state group; flat by default.
 //   view  "queue": start on recorded condition executions; issues by default.
 //   fixedTab  layout-owned dashboard; project/machine come from trk-tabs, never discovery.
-//   watchQueue  true: supervise local queue watchers; off by default (conditions can land merges).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel, InputState, Input, TextView, Tabs, Tab } from "gpui-base";
@@ -18,7 +17,6 @@ import {
   exec, spaces, panes, agents, terminals, theme, settings, props, run, notify, checking,
   shared, setShared, setBadge, setAgentOrder, nextCommand, window,
 } from "herdr";
-import { WatcherSupervisor } from "./watcher.js";
 
 /** The envelope version of `trk --json` this mod was written against. */
 const SCHEMA = 6;
@@ -191,7 +189,7 @@ export default class Trk extends View {
     this.loading = false;
     this.polling = false;
     this.handle = cx.focus_handle();
-    this.watcher = new WatcherSupervisor();
+    this.legacyTerminals = new Set();
     this.input = InputState.new({ placeholder: "" });
     this.input.on("submit", (_e, cx) => this.submit(cx));
     this.inputFocused = false;
@@ -200,9 +198,9 @@ export default class Trk extends View {
     if (checking()) return;
     this.want = this.location();
     this.follow(cx);
-    cx.timer.every(REFRESH_MS, (cx) => this.supervise(cx));
     cx.timer.every(1000, (cx) => {
-      if (this.data?.queue_runner || this.data?.issues.some((i) => i.waiting?.condition)) cx.notify();
+      if (this.data?.queue_runner || this.data?.queue?.last_failure?.next_retry_at ||
+          this.data?.issues.some((i) => i.waiting?.condition)) cx.notify();
     });
     // render() only notes where the shown space is: work started from render's cx stalls.
     cx.timer.every(FOLLOW_MS, (cx) => this.follow(cx));
@@ -219,7 +217,6 @@ export default class Trk extends View {
 
   async close() {
     this.closed = true;
-    this.watcher.close();
     const root = this.context?.root;
     this.context = null;
     this.publish(root, 0);
@@ -294,7 +291,7 @@ export default class Trk extends View {
     if (this.closed) return;
     if (loc && this.context?.key !== key) {
       this.context = {
-        key, ...loc, root: null, watchSpace: loc.space ?? spaces().find((s) => s.active)?.id,
+        key, ...loc, root: null,
         etag: "", revision: 0, nextPoll: 0, backoff: RETRY_MS, fallback: false,
       };
       this.load(cx, true);
@@ -351,7 +348,7 @@ export default class Trk extends View {
     this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
     this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
     this.announce(context);
-    this.supervise(cx);
+    this.migrateQueue(context);
     if (this.view === "issues" && this.selected && !this.data.issues.some((i) => i.id === this.selected)) { this.selected = null; this.detail = null; }
     if (this.selected && this.open) {
       cx.notify();
@@ -404,33 +401,24 @@ export default class Trk extends View {
     });
   }
 
-  /** Opt-in registration follows projects; the controller keeps watching remembered spaces. */
-  supervise(cx) {
-    if (checking()) return;
-    const context = this.watcherContext();
-    if (props()?.watchQueue === true && context?.dir) this.watcher.observe(context);
-    cx.spawn(async (cx) => {
-      await this.watcher.tick();
-      cx.notify();
-    });
-  }
-
-  watcherContext() {
-    return this.context ? { ...this.context, space: this.context.watchSpace ?? this.context.space } : null;
-  }
-
-  watcherAction(cx, action) {
-    const context = this.watcherContext();
-    const runner = this.data?.queue_runner;
-    cx.spawn(async (cx) => {
-      try {
-        await this.watcher[action](context, runner);
-        this.load(cx);
-      } catch (e) {
-        this.status = { level: "error", text: `Queue watcher: ${e.message}` };
+  /** Retire old panel-owned terminals without enabling the project's queue. */
+  migrateQueue(context) {
+    if (checking() || !context.dir) return;
+    if (!context.on) {
+      for (const terminal of terminals()) {
+        if (terminal.state !== "live" || typeof terminal.address !== "string" ||
+            terminal.address.includes("/") || terminal.labels?.["trk.queue.dir"] !== context.dir ||
+            this.legacyTerminals.has(terminal.address)) continue;
+        this.legacyTerminals.add(terminal.address);
+        run("terminal.kill", { terminal: terminal.address });
       }
-      cx.notify();
-    });
+    }
+    if (props()?.watchQueue !== true || !this.data?.queue || this.data.queue.set_at != null) return;
+    const key = JSON.stringify([context.on ?? null, context.dir]);
+    const seen = shared("trk.queue.migrationHints") ?? {};
+    if (seen[key]) return;
+    setShared("trk.queue.migrationHints", { ...seen, [key]: true });
+    notify({ title: "Queue supervision moved to trk", body: "queue supervision moved to trk; Start to enable", level: "info" });
   }
 
   async loadDetail(context) {
@@ -861,30 +849,37 @@ export default class Trk extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(eventText(e)))))));
   }
 
-  watcherChip(t) {
-    const context = this.watcherContext();
-    const runner = this.data?.queue_runner;
-    const optIn = props()?.watchQueue === true;
-    if (!runner && !optIn) return null;
-    const state = this.watcher.status(context, runner);
-    return div().id("check-watcher").flex_none().text_size(10.5)
-      .text_color(state.label === "evaluating" ? t.working : state.label === "running" ? t.done : t.dim)
-      .tooltip(state.detail).child(state.external ? `queue ${state.label} · external ${runner?.pid ?? ""}@${runner?.host ?? "unknown"}` : `queue ${state.label}`);
+  queueChip(t, now) {
+    const queue = this.data?.queue;
+    if (!queue) return null;
+    const failure = queue.last_failure;
+    const detail = [
+      `Queue ${queue.status} · ${queue.enabled ? "enabled" : "disabled"}`,
+      queue.runner ? `runner pid ${queue.runner.pid} on ${queue.runner.host}` : null,
+      failure ? `Last failure at ${failure.at}: ${failure.message}` : null,
+      failure ? `${failure.consecutive_failures} consecutive failures` : null,
+      failure?.exit != null ? `exit ${failure.exit}` : null,
+      failure?.signal != null ? `signal ${failure.signal}` : null,
+      failure?.next_retry_at ? `Restart ${countdown(failure.next_retry_at, now)} (${failure.next_retry_at})` : null,
+    ].filter(Boolean).join("\n");
+    const tone = queue.status === "working" || queue.status === "restarting" ? t.working
+      : queue.status === "running" ? t.done : queue.status === "down" ? t.blocked : t.dim;
+    return div().id("queue-status").flex_none().text_size(10.5).text_color(tone)
+      .tooltip(detail).child(`queue ${queue.status}`);
   }
 
-  watcherControls(t) {
-    const context = this.watcherContext();
-    const runner = this.data?.queue_runner;
-    const optIn = props()?.watchQueue === true;
-    if (!runner && !optIn) return null;
-    const state = this.watcher.status(context, runner);
-    const supported = optIn && context?.dir && !context.on && spaces().some((s) => s.id === context.space && !s.machine);
-    if (!state.terminal && (!supported || state.external)) return null;
-    return h_flex().id("check-watcher-controls").flex_none().gap(3).items_center()
-      .when(Boolean(state.terminal), (el) => el.child(this.button(t, "watcher-peek", "Peek", () => run("terminal.peek", { terminal: state.terminal }), { tip: "Peek at the watcher's raw terminal log" })))
-      .when(Boolean(supported) && !state.external, (el) => el
-        .child(this.button(t, "watcher-restart", "Restart", (cx) => this.watcherAction(cx, "restart"), { tip: "Restart trk queue run --watch; conditions can land queued merges" }))
-        .child(this.button(t, "watcher-stop", "Stop", (cx) => this.watcherAction(cx, "stop"), { tip: "Stop queue supervision for this project in every panel until Restart" })));
+  queueControls(t) {
+    if (!this.data?.queue || !this.context?.dir) return null;
+    return h_flex().id("queue-controls").flex_none().gap(3).items_center()
+      .child(this.button(t, "queue-start", "Start", (cx) => this.act(cx, "queue start", ["queue", "start"]),
+        { tip: "Enable the queue and start its runner; conditions can land queued merges" }))
+      .child(this.button(t, "queue-stop", "Stop", (cx) => {
+        if (this.confirmed("queue-stop", cx)) this.act(cx, "queue stop", ["queue", "stop"]);
+      }, { danger: true, tip: "Disable the queue and stop its runner for this project" }))
+      .child(this.button(t, "queue-log", "Log", () => run("terminal.open", {
+        argv: ["trk", "--dir", this.context.dir, "queue", "log", "-f"],
+        folder: this.context.cwd, place: "down", name: "Queue log",
+      }), { tip: "Follow trk queue log in a pane below" }));
   }
 
   header(t, title, now) {
@@ -895,11 +890,11 @@ export default class Trk extends View {
       runner.pause_seconds != null ? `every ${runner.pause_seconds}s` : null,
       `runner pid ${runner.pid}`,
     ].filter(Boolean).join(" · ") : "no runner";
-    const watcher = this.watcherChip(t);
+    const queue = this.queueChip(t, now);
     const reapable = this.data?.issues.some((i) => i.attention.some((a) => a.startsWith("session ended")));
     return h_flex().min_h(40).py(4).flex_wrap().flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(title))
-      .when(Boolean(watcher), (el) => el.child(watcher))
+      .when(Boolean(queue), (el) => el.child(queue))
       .when(Boolean(this.data), (el) => el.child(div().id("check-schedule").flex_none().text_size(10.5).text_color(t.dim)
         .when(!runner && Boolean(c?.waiting), (el) => el.tooltip("Waiting issues have conditions, and no `trk queue run --watch` is running"))
         .child(schedule)))
@@ -929,7 +924,7 @@ export default class Trk extends View {
   }
 
   viewRow(t) {
-    const controls = this.view === "queue" ? this.watcherControls(t) : null;
+    const controls = this.view === "queue" ? this.queueControls(t) : null;
     return h_flex().id("views").min_h(32).px(8).py(4).gap(6).flex_wrap().flex_none().items_center()
       .child(Tabs.new("view-tabs").flex().flex_row().flex_none().border_b(1).border_color(t.border).children(["issues", "queue"].map((view) =>
         Tab.new(`view-${view}`).selected(this.view === view).h(28).px(10).flex().items_center()

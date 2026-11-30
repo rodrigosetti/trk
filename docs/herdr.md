@@ -40,51 +40,28 @@ earlier lifecycle events are not backfilled. The store retains 100 runs globally
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
 memory; set `"view": "queue"` in mod props to start on Waiting Queue.
 
-### Optional queue watcher
+### Queue controls
 
-By default the panel **never starts a watcher**. Explicitly opt a panel in with
-`"watchQueue": true`:
+The panel never starts the queue on load. **Waiting Queue** has **Start**, **Stop**
+and **Log** controls, for local and remote projects alike. Start runs `trk queue start`:
+**this enables waiting conditions, including session-requested merges**. Stop requires
+a second click, then runs `trk queue stop` to disable the queue and stop its runner.
+These settings belong to the project, not the panel; closing a panel, space or Herdr
+does not stop an enabled queue.
 
-```sh
-herdr-app do tab.new --mod trk --props '{"folder": "/path/to/project", "watchQueue": true}'
-```
+The noninteractive header chip reads the dashboard's `queue` status on both tabs:
+**queue running**, **queue working**, **queue stopped**, **queue restarting**,
+**queue down** or **queue unmanaged**. Its tooltip includes runner identity and the
+last failure, consecutive failure count and restart backoff when present.
+**Log** opens `trk queue log -f` in a pane below, pinned to the project's database.
+The detached runner and its restart policy are owned by trk, not Herdr.
 
-In a personal layout, add the same prop to its trk block's `content.props` (alongside
-`"fixedTab": true` for the installed trk layout). Installation never enables it.
-
-**This enables the waiting queue, including session-requested merges.** The noninteractive
-header chip stays visible on both tabs and shows **queue running**, **queue working**
-(the queue is busy), or **queue stopped**. Watcher controls appear only on **Waiting Queue**:
-**Peek** opens the watcher's raw terminal log; **Restart** resumes supervision; **Stop**
-pauses that project across all panel copies until Restart, including after panel/app restarts.
-Failures and restart backoff appear in the status chip's tooltip.
-
-Supervision is local only; `context.on` remote projects are not started or controlled.
-It first reads the project's watcher liveness record. An existing watcher is adopted,
-not duplicated: a local Herdr watcher offers Peek/Restart/Stop; a watcher outside Herdr
-shows its PID, host and **external**, with no process controls. The panel never signals
-an external watcher. After it disappears from the liveness record (including its normal
-staleness window), an opted-in panel can start its own.
-
-Managed watchers start already hidden via `hc run --bg`, with a unique project name to
-serialize racing panel launches. `terminal.open` has no supported parked placement;
-opening and then parking would briefly create a pane. Closing/killing a managed watcher
-causes it to return while supervision is enabled; repeated failures/exits back off
-(10 seconds up to 5 minutes). An interrupted startup lease expires within 2 minutes.
-There is no watcher stream buffered in the mod.
-
-Herdr starts a mod copy when first shown; its timers then continue in background tabs
-and hidden layout blocks. An opted-in following panel remembers projects it has seen
-and supervises them even while another space is shown. A never-shown panel has not started.
-Managed watchers carry their owning space's ID. Parking removes Herdr's own space labels,
-so space closure alone does **not** reliably kill a parked terminal: live trk panels stop
-managed watchers whose owning space disappeared, and an observing copy's `close()` hook
-requests cleanup of managed watchers when that copy is removed or the app quits. Another opted-in copy may
-restart the watcher if its owning space still exists. Closing the owning space also
-pauses that project until Restart, even if it is later opened in a new space.
-Cleanup on quit is bounded/best-effort: a crash or forced termination can leave a watcher
-running without a UI. Stop it with `hc kill <address>` (find it with `hc ls --json`, custom
-labels `trk.queue.dir` / `trk.queue.space`); do not rely on closing the app to stop merges.
+On upgrade, the panel stops live local hc terminals labelled `trk.queue.dir` for
+the loaded project that the former supervisor left behind. It never starts a
+replacement automatically. Legacy opted-in panels show a one-time migration hint
+if the project's queue setting has never been set; use Start to enable it explicitly.
+For a project not opened in the panel, run `trk queue stop` there to clean up
+leftover local watchers before choosing whether to Start.
 
 ### Dashboard controls
 
@@ -214,6 +191,6 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   Invalid sort values fall back to Priority ascending. Set `"group": "epic"` to start
   with epic grouping on; omitted or other values start flat. For example:
   `herdr-app do tab.new --mod trk --props '{"sort": "updated", "group": "epic"}'`.
-  Run the dashboard and watcher regressions with
+  Run the dashboard regressions with
   `node --experimental-vm-modules --test herdr/mods/trk/*.test.mjs`.
 
