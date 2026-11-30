@@ -8,6 +8,7 @@ pub mod error;
 pub mod model;
 pub mod ops;
 pub mod query;
+pub mod queue;
 pub mod seed;
 pub mod store;
 pub mod system;

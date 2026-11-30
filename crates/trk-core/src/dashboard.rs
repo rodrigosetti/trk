@@ -170,6 +170,25 @@ pub struct CheckRunner {
     pub timeout_seconds: Option<i64>,
 }
 
+/// Persisted intent and observed runner state; reading never starts a runner.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueueState {
+    #[serde(flatten)]
+    pub setting: crate::queue::QueueSetting,
+    pub runner: Option<CheckRunner>,
+    pub status: QueueStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStatus {
+    Running,
+    Working,
+    Stopped,
+    Down,
+    Unmanaged,
+}
+
 /// A completed condition execution, including output even when it passed or retried.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentCheckRun {
@@ -194,6 +213,7 @@ pub struct Dashboard {
     pub issues: Vec<DashIssue>,
     #[serde(rename = "queue_runner")]
     pub check_runner: Option<CheckRunner>,
+    pub queue: QueueState,
     /// The latest 100 executions, newest first, with at most 4096 output bytes each.
     #[serde(rename = "condition_runs")]
     pub check_runs: Vec<RecentCheckRun>,
@@ -278,6 +298,42 @@ fn overdue_check(
 }
 
 impl Ctx<'_> {
+    /// Project intent plus the same live runner used by waiting schedules.
+    pub fn queue(&self) -> Result<QueueState> {
+        self.queue_with_runner(self.queue_runner()?)
+    }
+
+    fn queue_with_runner(&self, runner: Option<CheckRunner>) -> Result<QueueState> {
+        let setting = self.queue_setting()?;
+        // `busy` alone also includes stale locks and locks owned by another process.
+        let working = if let Some(runner) = runner.as_ref().filter(|r| r.busy) {
+            self.check_lock()?.is_some_and(|(pid, host, started, _)| {
+                pid == runner.pid
+                    && host.as_deref().unwrap_or("") == runner.host.as_deref().unwrap_or("")
+                    && (host.as_deref().is_none_or(|host| {
+                        host.is_empty() || crate::system::hostname() != Some(host)
+                    }) || crate::system::process_started_before(pid, &started))
+            })
+        } else {
+            false
+        };
+        let status = if working {
+            QueueStatus::Working
+        } else {
+            match (setting.enabled, runner.is_some()) {
+                (true, true) => QueueStatus::Running,
+                (false, true) => QueueStatus::Unmanaged,
+                (true, false) => QueueStatus::Down,
+                (false, false) => QueueStatus::Stopped,
+            }
+        };
+        Ok(QueueState {
+            setting,
+            runner,
+            status,
+        })
+    }
+
     /// Read runner identity once, keeping a stale queue lock distinct from a
     /// live process. Remote one-shot locks have no heartbeat to establish life.
     pub fn queue_runner(&self) -> Result<Option<CheckRunner>> {
@@ -755,7 +811,8 @@ impl Ctx<'_> {
 
         let mut st = self.conn.prepare(
             "SELECT seq, issue_id, actor, at, op, payload FROM event
-             WHERE issue_id IS NOT NULL ORDER BY seq DESC LIMIT ?1",
+             WHERE issue_id IS NOT NULL OR (op = 'set' AND json_type(payload, '$.queue.to') IN ('true', 'false'))
+             ORDER BY seq DESC LIMIT ?1",
         )?;
         let activity = st
             .query_map([activity as i64], |r| {
@@ -799,6 +856,7 @@ impl Ctx<'_> {
             max_wakes: self.opts.max_wakes,
             counts,
             issues: out,
+            queue: self.queue_with_runner(schedule.runner.clone())?,
             check_runner: schedule.runner,
             check_runs,
             activity,

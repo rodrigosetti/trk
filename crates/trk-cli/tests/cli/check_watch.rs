@@ -11,10 +11,16 @@ fn spawn(e: &Env) -> CheckRunner {
 
 pub(super) fn snapshot(e: &Env, pid: u32, busy: bool) -> Value {
     let mut watcher = Value::Null;
+    let mut queue = Value::Null;
     check_wait_until("the expected watcher dashboard state", || {
-        watcher = e.ok(&["dashboard"])["queue_runner"].clone();
+        let dashboard = e.ok(&["dashboard"]);
+        watcher = dashboard["queue_runner"].clone();
+        queue = dashboard["queue"].clone();
         watcher["pid"] == pid && watcher["busy"] == busy
     });
+    assert_eq!(queue["enabled"], false);
+    assert_eq!(queue["runner"], watcher);
+    assert_eq!(queue["status"], if busy { "working" } else { "unmanaged" });
     assert_eq!(watcher["host"], local_host());
     for field in ["started_at", "heartbeat_at"] {
         watcher[field]
@@ -81,6 +87,7 @@ fn idle_watcher_is_visible_refreshes_heartbeat_and_cleans_up_on_signal() {
         "clean shutdown must delete the registration"
     );
     assert_eq!(e.ok(&["dashboard"])["queue_runner"], Value::Null);
+    assert_eq!(e.ok(&["dashboard"])["queue"]["status"], "stopped");
 }
 
 #[test]

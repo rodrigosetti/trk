@@ -9,7 +9,8 @@ use crate::skill;
 
 pub(super) fn whoami(env: &Env) -> Result<Out> {
     let store = env.store()?;
-    let (counts, lock) = store.read(None, |c| Ok((c.counts()?, c.check_lock()?)))?;
+    let (counts, lock, queue) =
+        store.read(None, |c| Ok((c.counts()?, c.check_lock()?, c.queue()?)))?;
     let data = json!({
         "version": env!("TRK_VERSION"),
         "actor": env.actor,
@@ -23,6 +24,7 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "default_type": env.user.issues.default_type,
         "issues": counts,
         "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
+        "queue": queue,
     });
     Ok(Out::Data(data))
 }

@@ -1134,17 +1134,17 @@ pub fn unlock(env: &Env) -> Result<Out> {
 /// Read-only queue inspection, including human waits and independent lock status.
 pub fn list(env: &Env) -> Result<Out> {
     let store = env.store()?;
-    let (issues, runner, lock) = store.read(env.actor.as_deref(), |c| {
+    let (issues, queue, lock) = store.read(env.actor.as_deref(), |c| {
         Ok((
             c.list("state=waiting", Some("next-run"), None)?,
-            c.queue_runner()?,
+            c.queue()?,
             c.check_lock()?,
         ))
     })?;
     let lock = lock.map(|(pid, host, started, pgid)| {
         json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})
     });
-    let mut text = match &runner {
+    let mut text = match &queue.runner {
         Some(runner) => format!(
             "queue: runner {} on {} ({})",
             runner.pid,
@@ -1188,7 +1188,7 @@ pub fn list(env: &Env) -> Result<Out> {
     }
     Ok(Out::Text(
         text,
-        json!({"issues": issues, "queue_runner": runner, "lock": lock}),
+        json!({"issues": issues, "queue_runner": queue.runner, "queue": queue, "lock": lock}),
     ))
 }
 
