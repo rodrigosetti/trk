@@ -15,6 +15,9 @@ mod concurrency;
 #[path = "gc/sessions.rs"]
 mod sessions;
 
+#[path = "gc/herdr.rs"]
+mod herdr;
+
 struct GcEnv {
     e: Env,
     bin: PathBuf,
@@ -38,6 +41,14 @@ cd "$TRK_TEST_UI"
 printf '%s\n' "$*" >> herdr-calls
 case "$1" in
 ls)
+    if [ -f herdr-ui ]; then
+        if [ -f pane-closed ] && [ -f herdr-ui-after-close ]; then
+            cat herdr-ui-after-close
+        else
+            cat herdr-ui
+        fi
+        exit 0
+    fi
     printf '{"spaces":['
     separator=''
     for space in target history active current shared decoy; do
@@ -53,6 +64,15 @@ ls)
     printf ']}'
     ;;
 do)
+    if [ "$2" = pane.close ]; then
+        [ "$#" = 4 ] && [ "$3" = --pane ] && [ "$4" = pane-target ]
+        : > pane-closed
+        exit 0
+    fi
+    if [ "$2" = tab.rename ] || [ "$2" = space.rename ]; then
+        [ "$#" = 6 ] && [ "$3" = --id ] && [ "$5" = --name ]
+        exit 0
+    fi
     [ "$#" = 6 ] && [ "$2" = space.close ] && [ "$3" = --id ] && [ "$5" = --confirmed ] && [ "$6" = true ]
     case "$4" in target|history|active|current|shared|decoy) ;; *) exit 1 ;; esac
     [ ! -f "closed-spaces/$4" ]
@@ -188,6 +208,46 @@ esac
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("mcp.json"), "secret").unwrap();
         path.canonicalize().unwrap()
+    }
+
+    fn herdr_session_claim(
+        &self,
+        id: &str,
+        terminal: &str,
+        space: &str,
+        shared: bool,
+        host: &str,
+    ) -> PathBuf {
+        let session = uuid::Uuid::new_v4().to_string();
+        let actor = format!("agent:omp:{session}");
+        self.store_at("2026-11-20T10:00:00Z")
+            .write(&actor, false, |context| {
+                context.claim(
+                    id,
+                    trk_core::ops::ClaimOpts {
+                        terminal: Some(terminal.into()),
+                        host: Some(host.into()),
+                        launcher: Some("herdr".into()),
+                        on_behalf_of: Some("human:alice@example.com".into()),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let path = self.e.trk_dir().join("sessions").join(session);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join("herdr-session.json"),
+            serde_json::to_vec(&json!({
+                "terminal": terminal,
+                "space": space,
+                "shared": shared,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        path
     }
 
     fn close_at(&self, id: &str, reason: &str, now: &str) {

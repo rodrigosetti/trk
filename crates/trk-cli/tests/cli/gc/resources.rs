@@ -350,7 +350,12 @@ fn gc_dry_run_reports_removals_without_changing_resources_or_notes() {
 fn gc_collects_every_historical_local_claim_not_only_the_latest() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Closed issue"]);
-    fixture.claim(&id, Some(&fixture.e.repo()), "term-history", &fixture.host);
+    fixture.claim(
+        &id,
+        Some(&fixture.e.repo()),
+        "missing-terminal",
+        &fixture.host,
+    );
     fixture.e.ok(&["release", &id]);
     let first = fixture.worktree(&id);
     fixture.claim(&id, Some(&first), "term-history", &fixture.host);
@@ -375,7 +380,7 @@ fn gc_collects_every_historical_local_claim_not_only_the_latest() {
     gc_status(issue, "session", "removed");
     gc_status(issue, "worktree", "removed");
     gc_status(issue, "branch", "removed");
-    assert_eq!(issue["session"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(issue["session"]["items"].as_array().unwrap().len(), 3);
     assert_eq!(issue["worktree"]["items"].as_array().unwrap().len(), 2);
     assert!(!first.exists());
     assert!(!second.exists());

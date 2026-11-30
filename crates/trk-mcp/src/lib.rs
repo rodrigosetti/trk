@@ -54,9 +54,12 @@ struct Inner {
     routing: trk_agent::routing::Routing,
 }
 
+type CloseObserver = dyn Fn(&str) + Send + Sync;
+
 #[derive(Clone)]
 pub struct TrkServer {
     inner: Arc<Inner>,
+    on_close: Option<Arc<CloseObserver>>,
 }
 
 const TASK_URI: &str = "trk://task";
@@ -155,6 +158,7 @@ impl TrkServer {
                 instructions,
                 routing,
             }),
+            on_close: None,
         })
     }
 
@@ -185,6 +189,12 @@ impl TrkServer {
         };
         if ok && name == "get_task" {
             out["routing"] = json!(self.inner.routing);
+        }
+        if ok
+            && name == "close"
+            && let Some(on_close) = &self.on_close
+        {
+            on_close(&self.inner.session.issue);
         }
         (ok, out)
     }
@@ -340,9 +350,10 @@ impl ServerHandler for TrkServer {
 }
 
 /// Serve over stdio until the client disconnects.
-pub fn serve(args: McpArgs) -> anyhow::Result<()> {
+pub fn serve(args: McpArgs, on_close: impl Fn(&str) + Send + Sync + 'static) -> anyhow::Result<()> {
     let lease = args.opts.agent_lease;
-    let server = TrkServer::new(args)?;
+    let mut server = TrkServer::new(args)?;
+    server.on_close = Some(Arc::new(on_close));
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

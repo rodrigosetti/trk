@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 use trk_agent::harness::subst;
 use trk_core::error::{Code, Error, Result};
+use trk_core::model::Claim;
 
 use crate::env::Env;
 
@@ -268,7 +269,7 @@ impl Launcher {
         Ok(false)
     }
 
-    pub fn rename(&self, name: &str, title: &str) -> Result<()> {
+    pub fn rename(&self, env: &Env, claim: &Claim, name: &str, title: &str) -> Result<()> {
         if let Some((ok, out)) = self.operation(self.rename.as_deref(), name, Some(title), false)? {
             if !ok {
                 return Err(Error::new(
@@ -277,7 +278,8 @@ impl Launcher {
                 ));
             }
         } else if self.is_herdr() {
-            crate::herdr::mark_closed(name).map_err(|reason| Error::new(Code::Internal, reason))?;
+            crate::herdr::mark_closed(env, claim)
+                .map_err(|reason| Error::new(Code::Internal, reason))?;
         }
         Ok(())
     }

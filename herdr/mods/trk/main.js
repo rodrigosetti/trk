@@ -235,26 +235,32 @@ export default class Trk extends View {
     }
     const space = spaces().find((s) => s.active);
     const folder = props()?.folder;
-    if (folder) return { cwd: folder, on: null };
+    if (folder) return { cwd: folder, on: null, space: space?.id ?? null };
     // Mod tabs have no cwd; space.folder is only where the space was created.
     // Resolve in space tab order so focusing the dashboard cannot change its project.
     const all = panes();
     const on = space?.machine ?? null;
     for (const tab of space?.tabs ?? []) {
       const pane = all.find((p) => p.tab === tab.id && p.terminal && p.cwd);
-      if (pane) return { cwd: pane.cwd, on };
+      if (pane) return { cwd: pane.cwd, on, space: space?.id ?? null };
     }
-    return { cwd: space?.folder || null, on };
+    return { cwd: space?.folder || null, on, space: space?.id ?? null };
   }
 
   async trk(args, timeout = 30000) {
-    const { cwd, on } = this.context ?? this.location();
+    const { cwd, on, space } = this.context ?? this.location();
     const pin = props()?.fixedTab ? this.location() : null;
     if (pin && (!pin.cwd || JSON.stringify(pin) !== this.context?.key)) throw new Error("This dashboard's project is no longer selected.");
     let r;
     try {
       const project = pin ? ["--dir", `${cwd}/.trk`] : [];
-      r = await exec("trk", ["--json", ...project, ...args], { cwd: cwd || undefined, on, timeout });
+      const argv = ["--json", ...project, ...args];
+      // exec has no environment option. Pass the origin only to launches;
+      // the CLI validates its folder and machine before using this space.
+      const launch = args[0] === "run" || (args[0] === "create" && args.includes("--run"));
+      r = launch && space
+        ? await exec("env", [`TRK_HERDR_SPACE=${space}`, "trk", ...argv], { cwd: cwd || undefined, on, timeout })
+        : await exec("trk", argv, { cwd: cwd || undefined, on, timeout });
     } catch (e) {
       throw new Error(`cannot run trk: ${e?.message ?? e}`);
     }
