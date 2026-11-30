@@ -15,7 +15,8 @@ use trk_core::system::hostname;
 use crate::env::Env;
 use crate::render::Out;
 
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_secs(1);
+const SHUTDOWN_POLL: Duration = Duration::from_millis(100);
 const STABLE: Duration = Duration::from_secs(300);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
@@ -57,7 +58,7 @@ impl Supervisor<'_> {
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(SHUTDOWN_POLL),
                 _ => break,
             }
         }
@@ -165,20 +166,22 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     let mut retry_at = Instant::now();
     let mut started = Instant::now();
     let mut started_at = jiff::Timestamp::now();
-    let mut heartbeat_at = Instant::now();
+    let mut poll_at = Instant::now();
     loop {
-        if !supervisor.project_exists() || interrupt.check().is_err() {
+        if interrupt.check().is_err() {
             break;
         }
-        let enabled = supervisor.store.read(None, |c| c.queue_setting())?.enabled;
-        if !enabled && supervisor.child.is_none() {
+        // Signals stay responsive without probing the child, paths, or SQLite.
+        if Instant::now() < poll_at {
+            std::thread::sleep(SHUTDOWN_POLL);
+            continue;
+        }
+        poll_at = Instant::now() + POLL;
+        if !supervisor.project_exists() {
             break;
         }
-        if Instant::now() >= heartbeat_at {
-            supervisor.heartbeat()?;
-            super::lifecycle::bound_log(&env.dir)?;
-            heartbeat_at = Instant::now() + Duration::from_secs(1);
-        }
+        supervisor.heartbeat()?;
+        super::lifecycle::bound_log(&env.dir)?;
         let failure = if let Some(child) = supervisor.child.as_mut() {
             if let Some(exit) = child.try_wait()? {
                 supervisor.child.take();
@@ -200,7 +203,9 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
             } else {
                 None
             }
-        } else if enabled && Instant::now() >= retry_at {
+        } else if !supervisor.store.read(None, |c| c.queue_setting())?.enabled {
+            break;
+        } else if Instant::now() >= retry_at {
             started = Instant::now();
             started_at = jiff::Timestamp::now();
             match worker(env, pause, no_gc)?.spawn() {
@@ -240,7 +245,7 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
                 .store
                 .write(env.actor()?, false, |c| c.record_queue_failure(&failure))?;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(SHUTDOWN_POLL);
     }
     Ok(Out::Silent(json!({"supervisor_stopped": true})))
 }
