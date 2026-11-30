@@ -10,6 +10,7 @@ Keep build outputs local to each issue worktree; do not point `CARGO_TARGET_DIR`
 or `--target-dir` at the primary checkout. Seed-dependent tests materialize the
 installer's embedded defaults in temporary directories, so their binaries also
 work after the checkout they were compiled in has been removed.
+PR landing recipe tests also require `jq` on `PATH`; they stub `gh` and make no network calls.
 
 GitHub Actions runs the workspace tests, lint, and Herdr mod tests on
 `ubuntu-latest` and `macos-latest` for pushes and pull requests. The Rust matrix

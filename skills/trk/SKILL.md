@@ -158,8 +158,13 @@ Use `wait` instead of `close` when your part is finished but the issue is not do
 ```bash
 # Done once the PR is merged; wake for conflicts or failed head-commit CI.
 # gh's built-in jq filter reads the head commit's check runs and statuses.
+# Retry transport failures up to three attempts, two seconds apart; other errors fail now.
 pr_condition=$(cat <<'CONDITION'
-result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
+error_file=$(mktemp) || exit 1
+trap 'rm -f "$error_file"' 0
+attempt=1
+while :; do
+  if result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
   if .state == "MERGED" then "merged"
   elif .state == "CLOSED" then "PR closed without merging"
   elif .mergeable == "CONFLICTING" then "PR conflicts with base branch \(.baseRefName)"
@@ -176,7 +181,22 @@ result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheck
     if length > 0 then "CI failed on head \($head):\n" + join("\n")
     else "waiting" end
   end
-') || exit "$?"
+  ' 2>"$error_file"); then
+    break
+  fi
+  case "$(cat "$error_file")" in
+    *"error connecting to "*|*"i/o timeout"*|*"TLS handshake timeout"*|*"connection refused"*|*"connection reset by peer"*)
+      if [ "$attempt" -lt 3 ]; then
+        attempt=$((attempt + 1))
+        sleep 2
+        continue
+      fi
+      ;;
+  esac
+  printf "%s\n" "could not read PR status" >&2
+  cat "$error_file" >&2
+  exit 1
+done
 case "$result" in
   merged) exit 0 ;;
   waiting) exit 75 ;;
@@ -230,6 +250,12 @@ The condition is a shell command that `trk queue run` runs later, unattended, wi
 | anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; keep the output in a note |
 
 The PR states describe the example, not built-in PR handling. By default the agent opens the PR and waits; trk closes the issue when it merges. The agent fixes reported base-branch conflicts and failed head-commit CI unattended. Review threads and merging belong to the human unless they ask the agent to handle them. The condition names the conflicting base or prints failed jobs and their URLs.
+
+The PR example tries each status lookup at most three times, two seconds apart,
+for connection failures and dial, TLS handshake, or read timeouts. Exhausted
+transport retries fail with `could not read PR status` and the actual error;
+authentication, permission, and other query errors fail immediately. Retries are
+bounded within a condition run; they do not turn an indefinite outage into exit 75.
 
 It may do the remaining work or only look. It may run more than once, so it must be safe to repeat, non-interactive and non-blocking (no `--watch`). Let real failures exit non-zero on their own; do not turn them into 75. It sees `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO` (the primary checkout), `TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`, default empty). Use quoted `"$TRK_BASE"` in landing conditions rather than assuming a branch name.
 

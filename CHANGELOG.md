@@ -64,6 +64,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- PR landing conditions now retry transient GitHub connection and timeout failures up to three times per run, then report the actual lookup error; authentication and permission failures still surface immediately.
 - Herdr's **Unclaim** action now uses `trk release`, refreshing the issue after success and retaining CLI ownership checks and error hints.
 - Failed migration retries now preserve historical recovery points and replace only one pending snapshot; five-snapshot retention advances only after a successful migration, without pruning manual backups.
 - Scoped seeded omp MCP registrations to a per-session plugin instead of workspace auto-discovery; updated restricted tool names and documented selective profile migration and stale-registration cleanup without overwriting custom config or unrelated servers.
