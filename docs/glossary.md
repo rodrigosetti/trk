@@ -7,8 +7,8 @@ Use these terms consistently in commands, prompts and discussion:
 | **Actor** | The identity attributed to an action: `human:<email>` or `agent:<harness>:<session-id>`. |
 | **Claimant** | The actor holding an issue's active claim. A waiting session has no active claim. |
 | **Release** | The claimant returns a claimed issue to `open`. Closing or waiting **ends its claim**, but is not a release action. |
-| **Wake** | The waiting queue restarts the original eligible waiting session after a condition result. Restoring its claim is the mechanism, not another name for the action. |
-| **Resume** | A human restarts a waiting session through `trk resume`, or the same session reports an actual human chat reply through MCP `resume` when enabled for a wait without a condition. |
+| **Wake** | The waiting queue restores the original eligible live waiting session's claim after a condition result so that session can continue. |
+| **Resume** | Restoration of a live waiting session's claim, authorized by a human through `trk resume`, or by the same session reporting an actual human chat reply through MCP `resume` when enabled for a wait without a condition. |
 | **Condition** | A noninteractive, repeat-safe shell command run later by the **waiting queue**. Exit 0 passes, exit 75 requests a **retry**, and other exits or a timeout fail. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |
 | **Blocker** | An issue that must close before another issue becomes ready. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |
@@ -16,6 +16,8 @@ Use these terms consistently in commands, prompts and discussion:
 | **Landing** | Delivery into the base branch. The built-in landing kinds are `merge` (local delivery) and `pr` (pull-request delivery). |
 | **Verify** | The opaque shell command configured as `[run] verify`, also exposed as `TRK_VERIFY`. An empty command skips verification, not the local landing merge. |
 | **Turn** | One period of agent work ending in a tracker action such as close, wait or release. |
+
+Wake and resume continue an existing live session; neither starts a new one.
 
 ## Distinctions in practice
 

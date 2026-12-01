@@ -74,8 +74,8 @@ session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.
 
 **Safety:** agents write conditions that run later, unattended, **as you**. Inspect an
-issue's full command with `trk show <ID>` or preview the queue with
-`trk queue run --dry-run` before running it.
+issue's full command with `trk show <ID>` or preview all currently queued commands,
+including those not yet due, with `trk queue run --all --dry-run` before starting a watcher.
 
 For Claude Code, see the [unattended permission policy](docs/configuration.md#claude-code-permissions)
 and [live verification notes](docs/development.md#notes-on-the-implementation).

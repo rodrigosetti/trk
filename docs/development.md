@@ -196,8 +196,10 @@ do not maintain parallel release pipelines.
 - **Unverified harness profiles**: the Codex, OpenCode and pi profiles were not run live.
 - **Session liveness** comes from the local claim's terminal via its pinned launcher's `exists` operation or Herdr driver.
   MCP pid, host and exit metadata in `actor.meta` report MCP status separately, not session death.
-- **`trk queue run` lock**: a row holding the pid and host of the running pass. A holder whose process
-  is gone on this machine is replaced; a holder on another host is never replaced automatically.
+- **`trk queue run` lock**: a row holding the runner's PID, host, start time and active
+  condition process group. Automatic recovery requires the same-host runner and its
+  condition group to be confirmed gone. A dead runner PID alone is insufficient:
+  a live condition group, ambiguous process identity, or unknown/remote host retains the lock.
 - **`TRK_NOW`** fixes the clock, for tests.
 
 ## Building the manual

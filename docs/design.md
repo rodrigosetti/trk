@@ -142,8 +142,8 @@ small:
   restore the original eligible session or reopen the issue.
 
 `on_pass` defaults to `close`; `wake` requires a condition. A successful pass wake does
-not consume the failure-wake budget or change `wake_count`. The session finishes
-the pending work and explicitly closes; a subsequent passing condition closes normally,
+not consume the failure-wake budget or change `wake_count`, even when `[queue] max_wakes = 0`.
+The session finishes the pending work and explicitly closes; a subsequent passing condition closes normally,
 and a second pass-wake request may be refused. Unavailable restoration or delivery
 reopens with a note that the condition passed and its wait reason is still pending.
 Expiry of the restored claim's lease also opens with a pending-work note. Until
@@ -156,10 +156,11 @@ does not make a terminal dead, but must reconnect with the same identity before
 using tools. Unknown or remote liveness does not authorize restoration.
 
 A restored claim has a fresh lease and preserves actor, worktree, host, agent,
-terminal and launcher. Automatic restoration increments persistent `wake_count`,
-even if message delivery fails. Waiting preserves the count; a fresh explicit
-claim, including stealing, resets it; an idempotent claim by its claimant does not.
-Human-authorized CLI resume and agent-reported chat resume neither increment nor reset it. Failed delivery ends
+terminal and launcher. Failed-condition restoration increments persistent `wake_count`,
+even if message delivery fails; successful pass wake does not. Waiting preserves the
+count; a fresh explicit claim, including stealing, resets it; an idempotent claim by
+its claimant does not. Human-authorized CLI resume and agent-reported chat resume
+neither increment nor reset it. Failed delivery ends
 only the exact restored claim, never a replacement claim or subsequent session
 state. Successful delivery is not proof that an agent read or executed a request.
 
