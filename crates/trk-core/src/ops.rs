@@ -1120,7 +1120,7 @@ impl Ctx<'_> {
                 "inspect `trk show {id}` and coordinate with the current claimant; this is not a waiting session to resume"
             ),
             State::Waiting => format!(
-                "ask the human to explicitly authorize resume with `trk resume {id} -m \"resume instructions\"`"
+                "ask the human to explicitly authorize resume with `trk resume {id} \"resume instructions\"`"
             ),
         };
         let refused = |message: &str| {
@@ -1185,7 +1185,7 @@ impl Ctx<'_> {
         if self.actor().is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
-                .with_hint("ask the human to run `trk resume <ID> -m \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool"));
+                .with_hint(format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool")));
         }
         Ok(())
     }

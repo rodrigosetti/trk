@@ -1260,11 +1260,9 @@ mod tests {
             assert!(!ok, "{scenario}: {out}");
             assert_eq!(out["error"]["code"], "not_permitted", "{scenario}: {out}");
             if scenario == "checked" {
-                assert!(
-                    out["error"]["hint"]
-                        .as_str()
-                        .unwrap()
-                        .contains("trk resume")
+                assert_eq!(
+                    out["error"]["hint"],
+                    format!("ask the human to explicitly authorize resume with `trk resume {issue} \"resume instructions\"`")
                 );
             }
             let after = store
