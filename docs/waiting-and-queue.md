@@ -484,12 +484,14 @@ A passing condition with the default `on_pass: "close"` still best-effort sends 
 informational message that the issue is closed. Exit 75 does not notify or restore a claim.
 
 With the Herdr driver, a passing condition that closes the issue also best-effort prepends `[closed] `
-to the current name of the space containing the original waiting session's exact
-terminal, keeping the marker visible even when a long title is truncated. User
-renames and embedded literal `[closed]` text are preserved. An existing leading
-marker is not duplicated; old trailing ` [closed]` markers are moved to the front.
-This does not require a live agent or successful notification; missing UI/spaces
-or rename failures never change the condition result. Failed and retrying conditions leave
+to the current name of the owned issue tab in a shared project space, or of the
+dedicated space containing the original waiting session's exact terminal. Shared
+project-space names and other tabs are unchanged. The leading marker stays visible
+even when a long title is truncated. User renames and embedded literal `[closed]`
+text are preserved. An existing leading marker is not duplicated; old trailing
+` [closed]` markers are moved to the front. This does not require a live agent or
+successful notification; missing UI, tabs or spaces, uncertain ownership, or rename
+failures never change the condition result. Failed and retrying conditions leave
 titles unchanged.
 
 `trk queue run` detects replacement of its executable, including same-version builds.

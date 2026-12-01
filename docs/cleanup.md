@@ -59,13 +59,19 @@ Runs without a recorded issue worktree have no worktree or branch resources for 
 collect; their recorded sessions remain eligible for normal session cleanup.
 
 GC also removes `.trk/sessions/<uuid>/` for every historical local agent claim,
-including runs without a terminal or worktree. Directory cleanup is independent of
-terminal and Git cleanup, but obeys the same issue eligibility, host, age, reservation
-and dry-run gates. Only UUID session IDs establish directory ownership. Symlinked
-session directories, paths resolving outside `.trk/sessions/` (including through a
-symlinked sessions root), and directories containing the current working directory
-are skipped. Symlinks inside a collected directory are removed without following
-their targets. Skipped directories keep the issue eligible for a later cleanup pass.
+including runs without a terminal or worktree. Directory cleanup is normally independent
+of terminal and Git cleanup, but obeys the same issue eligibility, host, age, reservation
+and dry-run gates. If terminal cleanup is skipped and the session directory contains
+Herdr ownership metadata (`herdr-session.json`), or its presence cannot be checked,
+GC retains the directory so a later terminal cleanup can prove ownership. The
+`session_dir` outcome reports `skipped` with the reason
+`session directory retained while terminal cleanup is skipped`: this is deliberate
+metadata retention, not a failed directory deletion.
+Only UUID session IDs establish directory ownership. Symlinked session directories,
+paths resolving outside `.trk/sessions/` (including through a symlinked sessions root),
+and directories containing the current working directory are skipped. Symlinks inside
+a collected directory are removed without following their targets. Skipped directories
+keep the issue eligible for a later cleanup pass.
 
 New session directories and newly created harness-file directories are owner-only
 (`0700`); generated files, including profile-specific files outside the session
@@ -113,10 +119,13 @@ write notes.
 
 JSON uses the normal envelope with `data: {dry_run, issues}`. Each issue has `id` and
 `session`, `session_dir`, `worktree`, `branch` outcomes with `status` (`removed`, `absent`, `skipped`) and
-`reason`. Session, session-directory and worktree outcomes also have `items`, identifying
-each `terminal` / `space` or `path` with its own status and reason. Dry runs write no notes and remove
-nothing: planned removals use `removed` with a `would remove ...` reason and
-`dry_run: true`. Real removals append caller-attributed notes; rerunning when resources
+`reason`. Session, session-directory and worktree outcomes include `items` only when
+the collection is nonempty, identifying each `terminal` / `space` or `path` with its own
+status and reason. An omitted `items` field means there are no per-resource entries,
+not that the resource outcome is missing: all four outcomes remain present with
+their status and reason. Dry runs write no notes and remove nothing: planned removals
+use `removed` with a `would remove ...` reason and `dry_run: true`.
+Real removals append caller-attributed notes; rerunning when resources
 are already absent adds no cleanup notes, except for the first successful legacy-hc
 recovery receipt described above.
 
