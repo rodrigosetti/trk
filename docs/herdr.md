@@ -123,7 +123,9 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   or drag behavior; the layout's close shortcuts ignore it. Other spaces retain ordinary tabs.
   The project follows the space's first live terminal folder in tab order, falling back to its
   creation folder, never keyboard focus. Git metadata and physical paths distinguish linked
-  worktrees from primary checkouts; only the resolved root's real `.trk/trk.db` qualifies.
+  worktrees from primary checkouts. Within a primary checkout, the nearest ancestor with
+  `.trk/trk.db`, up to the Git root, identifies the project; nested trackers remain distinct.
+  Only a real tracker directory and database qualify.
   Non-Git folders must have their own database, not an ancestor's.
   Selection is remembered per space while the layout is active; discovering a database never
   selects its dashboard. Existing dashboard tabs, terminals, names, ordering and splits stay put.

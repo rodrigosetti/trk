@@ -40,9 +40,11 @@ rename existing sessions: later operations use the address recorded on the claim
 the seed's attach and send still use `hc`. Worktree-backed runs open a new space
 named with the issue title and rooted in the launch directory. Runs without a
 worktree open named issue tabs in the local space whose effective project is the
-primary checkout, regardless of focus or display name. Like the dashboard, this
-uses the first live terminal cwd in tab order, resolved to its canonical project
-root; the creation folder is used only when no live terminal cwd is available.
+same tracker root in the primary checkout, regardless of focus or display name.
+Like the dashboard, this uses the first live terminal cwd in tab order, resolved
+to the nearest tracker within that checkout; separate nested trackers in one Git
+repository remain separate projects. Non-Git folders must have their own tracker.
+The creation folder is used only when no live terminal cwd is available.
 Dashboard launches prefer their exact space ID only when its effective project
 and machine match. With no matching space, the first launch creates the project
 space with the issue as its first named tab; later launches reuse it. Multiple

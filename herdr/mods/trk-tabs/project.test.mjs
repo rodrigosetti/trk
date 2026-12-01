@@ -111,7 +111,7 @@ test("linked worktrees are excluded with shared or their own tracker database", 
   assert.deepEqual(await probe(root), { cwd: root, on: null });
 });
 
-test("a Git checkout cannot inherit a tracker or use a subdirectory's tracker", async (t) => {
+test("a Git checkout cannot inherit an outside tracker or discover a descendant's", async (t) => {
   const parent = await fixture(t);
   await database(parent);
   const root = await repository(parent);
@@ -119,8 +119,50 @@ test("a Git checkout cannot inherit a tracker or use a subdirectory's tracker", 
   const nested = join(root, "nested");
   await mkdir(nested);
   await database(nested);
-  assert.equal(await probe(nested), null);
+  assert.deepEqual(await probe(nested), { cwd: nested, on: null });
   assert.equal(await probe(root), null);
+});
+
+test("nearest nested trackers remain distinct within one primary checkout", async (t) => {
+  const parent = await fixture(t);
+  const root = await repository(parent);
+  await database(root);
+  const api = join(root, "services", "api's folder");
+  const web = join(root, "services", "web");
+  for (const project of [api, web]) {
+    await database(project);
+    const source = join(project, "src");
+    await mkdir(source);
+    assert.deepEqual(await probe(project), { cwd: project, on: null });
+    assert.deepEqual(await probe(source), { cwd: project, on: null });
+  }
+  const alias = join(parent, "api-alias");
+  await symlink(join(api, "src"), alias);
+  assert.deepEqual(await probe(alias), { cwd: api, on: null });
+  assert.deepEqual(await probe(root), { cwd: root, on: null });
+  assert.deepEqual(await probe(join(root, "services")), { cwd: root, on: null });
+
+  const linked = join(parent, "linked");
+  await git(root, "worktree", "add", "--quiet", "--detach", linked, "HEAD");
+  const linkedProject = join(linked, "services", "api");
+  await database(linkedProject);
+  assert.equal(await probe(linkedProject), null);
+});
+
+test("an unsafe nested tracker cannot fall back to the repository tracker", async (t) => {
+  const parent = await fixture(t);
+  const root = await repository(parent);
+  await database(root);
+  const backing = join(parent, "backing");
+  await database(backing);
+  const nested = join(root, "nested");
+  await mkdir(nested);
+  await symlink(join(backing, ".trk"), join(nested, ".trk"));
+  assert.equal(await probe(nested), null);
+  await rm(join(nested, ".trk"));
+  await mkdir(join(nested, ".trk"));
+  await symlink(join(backing, ".trk", "trk.db"), join(nested, ".trk", "trk.db"));
+  assert.equal(await probe(nested), null);
 });
 
 test("non-Git folders require their own database, not an ancestor's", async (t) => {

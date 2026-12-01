@@ -20,6 +20,12 @@ if root=$(git rev-parse --show-toplevel 2>&1); then
   common_dir=$(cd -P -- "$common_dir" && pwd -P) || exit 1
   [ "$git_dir" = "$common_dir" ] || exit 1
   root=$(cd -P -- "$root" && pwd -P) || exit 1
+  while [ ! -f "$candidate/.trk/trk.db" ]; do
+    [ "$candidate" != "$root" ] || exit 1
+    cd -P ..
+    candidate=$(pwd -P)
+  done
+  root=$candidate
 else
   # Only ordinary non-repositories qualify here; Git errors fail closed.
   [ "$root" = 'fatal: not a git repository (or any of the parent directories): .git' ] || exit 1

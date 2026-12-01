@@ -412,6 +412,66 @@ fn herdr_first_shared_launch_creates_project_with_named_first_tab_then_reuses_it
 }
 
 #[test]
+fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
+    let ui = Herdr::new();
+    let api = ui.root().join("services/api's folder");
+    let web = ui.root().join("services/web");
+    let run = |cwd: &Path, args: &[&str]| {
+        let mut command = ui.cmd();
+        command
+            .current_dir(cwd)
+            .env("TRK_HERDR_SPACE", "created-space-1");
+        resume::success(command, args)
+    };
+    for project in [&api, &web] {
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        run(project, &["--dir", ".trk", "install"]);
+        std::fs::copy(
+            ui.e.trk_dir().join("config.toml"),
+            project.join(".trk/config.toml"),
+        )
+        .unwrap();
+    }
+    let alias = ui.e.dir.path().join("api-alias");
+    std::os::unix::fs::symlink(api.join("src"), &alias).unwrap();
+    for (index, (project, title, space)) in [
+        (&api, "First API review", "created-space-1"),
+        (&api, "Second API review", "created-space-1"),
+        (&web, "First web review", "created-space-3"),
+        (&web, "Second web review", "created-space-3"),
+        (&ui.root(), "Repository review", "created-space-5"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let issue = run(project, &["create", title, "--type", "research"]);
+        let id = issue["id"].as_str().unwrap();
+        let launched = run(project, &["run", id, "--harness", "omp"]);
+        assert_eq!(launched["placement"]["status"], "visible");
+        assert_eq!(launched["placement"]["space"], space);
+        let shown = run(project, &["show", id]);
+        assert_eq!(
+            shown["claim"]["terminal"],
+            format!("worker/terminal-{}", index + 1)
+        );
+        let calls = ui.creations();
+        let call = &calls[index];
+        assert_eq!(option(call, "--folder"), project.to_str().unwrap());
+        if index == 1 || index == 3 {
+            assert_eq!(call[1], "tab.new");
+            assert_eq!(option(call, "--space"), space);
+            assert_eq!(option(call, "--name"), title);
+        } else {
+            assert_eq!(call[1], "space.new");
+            assert_eq!(option(call, "--tab"), title);
+        }
+        if index == 0 {
+            ui.pane_cwd(space, "issue-tab-1", "issue-pane-1", &alias);
+        }
+    }
+}
+
+#[test]
 fn herdr_matching_dashboard_origin_disambiguates_exact_local_spaces() {
     let ui = Herdr::new();
     ui.space("duplicate", "repo", &ui.root(), None);

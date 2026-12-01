@@ -148,8 +148,8 @@ pub fn focus(terminal: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-// Same qualification as trk-tabs/project.js: physical primary Git root (or
-// the exact non-Git directory), with a real tracker directory and database.
+// Same qualification as trk-tabs/project.js: nearest tracker within a physical
+// primary Git checkout (or the exact non-Git directory), with a real database.
 fn project_root(cwd: &str) -> Option<String> {
     let out = Command::new("sh")
         .args([
@@ -167,6 +167,12 @@ if root=$(git rev-parse --show-toplevel 2>&1); then
     common_dir=$(cd -P -- "$common_dir" && pwd -P) || exit 1
     [ "$git_dir" = "$common_dir" ] || exit 1
     root=$(cd -P -- "$root" && pwd -P) || exit 1
+    while [ ! -f "$candidate/.trk/trk.db" ]; do
+        [ "$candidate" != "$root" ] || exit 1
+        cd -P ..
+        candidate=$(pwd -P)
+    done
+    root=$candidate
 else
     [ "$root" = 'fatal: not a git repository (or any of the parent directories): .git' ] || exit 1
     root=$candidate
