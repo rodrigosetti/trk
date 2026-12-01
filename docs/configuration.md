@@ -26,7 +26,12 @@ the lower layer. Named `[harness.<name>]` profiles and `[views.<name>]` views th
 inherit unspecified keys. Project `[user]` identity and `[issues] prefix` take precedence;
 when absent they can inherit from the user layer. Built-in defaults fill absent settings,
 but do not supply agent/type/template files or harness profiles.
-Launcher operations are optional. Omitted skill settings use `.agents/skills/trk` without links.
+Launcher operations are capability-dependent: non-Herdr profiles require a nonempty
+`start` argv, and CLI resume/automatic wake delivery require `send` on the claim's
+pinned profile. A selected available profile without a usable `start` fails with
+`config_invalid`, not fallback to the next profile. See [launcher profiles](launchers.md)
+for optional operations and Herdr's driver defaults.
+Omitted skill settings use `.agents/skills/trk` without links.
 `[issues] prefix` names new issues (`<prefix>-<base32>`); normal installation writes the
 directory name, or `trk install --prefix NAME`. Changing it later only affects new issues.
 `[issues] default_type` selects the type for CLI and editor creation and MCP follow-ups

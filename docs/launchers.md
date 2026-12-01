@@ -4,22 +4,32 @@
 When writing a built-in config, `trk install` probes Herdr's UI, `hc ls` and
 `tmux -V`, then keeps available profiles in that order, including tmux automatically.
 All three profile definitions remain in the config. An `available` argv must succeed;
-without it a profile is usable (the Herdr driver probes its UI). No available profile
-is an error before claiming or starting a session; the hint lists profiles tried and
+without it a non-Herdr profile passes the availability check (the Herdr driver probes
+its UI). Selection skips unavailable profiles, not invalid configurations: the first
+available non-Herdr profile must have a nonempty `start` argv, otherwise launch fails
+with `config_invalid` rather than trying the next profile. If no profile is available,
+launch fails before claiming or starting a session; the hint lists profiles tried and
 suggests installing a launcher, editing `[launcher] use`, or `trk run --foreground`.
 The selected name is recorded on the claim, and attach/focus, send, resume, conditions and
 GC keep using that profile even after `use` changes. Keep profiles needed by historical
 sessions in the config.
 
-Profiles accept optional `available`, `start`, `attach`, `send`, `exists`, `focus`,
-`close` and `rename` argv arrays. Missing operations are skipped. Entries remain
-separate arguments, with substitutions `{name}` (session address), `{cwd}`,
+Profiles accept `available`, `start`, `attach`, `send`, `exists`, `focus`,
+`close` and `rename` argv arrays. Herdr's driver supplies start; other profiles
+require a nonempty `start`. Other operations can be omitted, but their capabilities
+are then unavailable: CLI resume and automatic wake delivery require a nonempty
+`send` on the claim's pinned profile, never another profile from `use`.
+Missing attach, send, close and rename commands are skipped where optional;
+see [session liveness](sessions.md) for `exists` and driver behavior.
+Entries remain separate arguments, with substitutions `{name}` (session address), `{cwd}`,
 `{shell_command}` (launch command including directory and environment), `{text}`
 and `{title}`. By default (`start_output = "line"`), start's first stdout line
 replaces the generated session name; empty stdout retains it. With
 `start_output = "json"`, stdout must be a JSON object with a nonempty string
 `address`; an invalid response retains the claim and reports an error to avoid
-launching a duplicate session. Stderr is diagnostics, never a session address.
+launching a duplicate session. Inspect the claim and launcher before retrying;
+see [failed-launch recovery](issues.md#quick-start). Stderr is diagnostics, never
+a session address.
 The hc seed uses `hc run --json --bg` and `start_output = "json"` to bind the
 terminal object's address. Existing configs are preserved on install: add
 `start_output = "json"` under `[launcher.hc]` and `--json` to its `hc run` argv

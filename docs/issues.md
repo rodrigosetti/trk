@@ -34,8 +34,17 @@ trk log orch-4kq
 Use `trk create "Fix the bug" -d "Reproduction details" --run` to create an issue and
 immediately launch its agent, equivalent to `trk run <new-ID>` with default routing
 and launcher settings. It returns the run result (JSON `data.issue` is the new ID).
-`--run` cannot be combined with `--dry-run`. If launching fails, the issue stays saved;
-the error identifies it so you can fix the cause and retry with `trk run <ID>`.
+`--run` cannot be combined with `--dry-run`. If launching fails, the issue stays saved
+and the error identifies it. Fix the cause, then inspect `trk show <ID> --json`
+(`state`, `derived.ready`, and the claim's `host`, `launcher` and `terminal`).
+An unconfirmed Herdr creation or invalid `start_output = "json"` address retains the
+claim because a session may already be running. The recorded terminal may still be
+the generated name rather than the actual address: inspect the launcher on the
+recorded host directly, and use `trk attach <ID>` if the address is usable.
+If the session exists, continue there instead of launching another. Release a retained
+claim only after confirming no session is running. Retry with `trk run <ID>` only
+after the issue is open and ready (`derived.ready` is true); force/reopen is not
+unconditional recovery for an uncertain launch.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
 JSON output is the versioned API (`schema_version: 6`), and errors use the same envelope with a
