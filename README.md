@@ -11,10 +11,11 @@ form a serialized queue that can verify and land the work.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
 may change without notice.
 
-**Upgrading:** finish active sessions first, update your source checkout, re-run
-`./install.sh`, then run `trk install --preset local` (or `github`) in each project.
-See the [upgrade manual](docs/install-upgrade.md), [changelog](CHANGELOG.md), and
-[release steps](docs/development.md#releasing-010).
+**Upgrading:** finish active sessions, stop the queue, and back up the full `.trk/`
+directory before replacing the binary through its installation channel. Then run
+`trk install --preset local` (or `github`) in each project without `--force`.
+See [upgrade, recovery, and uninstall](docs/install-upgrade.md),
+the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
 
 ## Prerequisites
 
@@ -33,6 +34,11 @@ cd trk
 ```
 
 The binary goes in `~/.cargo/bin`; put that directory on `PATH`.
+
+Native macOS arm64 and Linux x86-64 archives are published on
+[GitHub Releases](https://github.com/rodrigosetti/trk/releases). See
+[archive installation](docs/install-upgrade.md#release-archives) for supported
+systems, checksums, and installation without Rust.
 
 ## Quick start
 

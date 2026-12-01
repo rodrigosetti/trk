@@ -14,19 +14,73 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Installation
 
+The binary, project data, shared user configuration, and optional Herdr integration
+are separate. There is no self-updater. Use the same binary channel for upgrades
+and removals, and check `command -v trk` and `trk --version` afterward so another
+copy on `PATH` does not hide the replacement.
+
+#### Release archives
+
+Download from [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
+Published archives support arm64 macOS 15+ and x86-64 Linux with glibc 2.35+
+(Ubuntu 22.04+); other systems need a source build. Git is needed for project setup;
+Rust, Herdr, and an agent harness are not needed just to track issues.
+
+In an empty download directory, select the release and target explicitly:
+
+```sh
+set -eu
+version=0.1.0
+target=aarch64-apple-darwin
+# Linux x86-64: target=x86_64-unknown-linux-gnu
+archive="trk-$version-$target.tar.gz"
+url="https://github.com/rodrigosetti/trk/releases/download/v$version"
+curl --fail --location --remote-name "$url/$archive"
+curl --fail --location --remote-name "$url/SHA256SUMS"
+grep "  ${archive}$" SHA256SUMS > selected.sha256
+shasum -a 256 --check selected.sha256
+# Linux alternative: sha256sum --check selected.sha256
+tar -xzf "$archive"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "trk-$version-$target/trk" "$HOME/.local/bin/trk.next"
+mv -f "$HOME/.local/bin/trk.next" "$HOME/.local/bin/trk"
+"$HOME/.local/bin/trk" --version
+```
+
+Stop on a checksum error; do not extract or install that archive. Checksums detect
+corruption, not an independently authenticated publisher. Keep `RELEASE.json`
+with the downloaded archive for the build commit and platform floors.
+Put `~/.local/bin` on `PATH`. An upgrade repeats this replacement **after the
+backup procedure below**; it does not run project setup or refresh Herdr.
+
+#### Source / Cargo installation
+
+From a checkout of the desired revision:
+
 ```sh
 ./install.sh
 ```
 
-This builds a release binary and installs it to `~/.cargo/bin/trk`. It also refreshes
-the Herdr mod if already installed.
+This builds with locked dependencies and installs the `trk-cli` package's `trk`
+binary to `${CARGO_HOME:-$HOME/.cargo}/bin/trk`. It also refreshes Herdr mods
+**if already installed**. To replace only the binary, without that refresh, use:
 
-The dashboard consumes [JSON schema 6](json.md#schema-6-migration), with the current
-waiting and queue field names. If it reports an incompatible JSON version, upgrade the binary from
-corrected source before refreshing: `trk herdr install --if-installed` refreshes
-the machine-wide mods without reinstalling project seeds. Development mod-folder
-symlinks are left untouched; update their source separately. Personal layouts
-are preserved by the installer.
+```sh
+cargo install --path crates/trk-cli --locked --force
+```
+
+Select the intended tag or commit before rebuilding; see the
+[release steps](development.md#releasing-010). Use the original Cargo installation
+root if you customized it. Do not install an archive over a Cargo-managed binary:
+remove the old channel's binary first if changing channels.
+
+#### Optional Herdr refresh
+
+After replacing the binary, `trk herdr install --if-installed` refreshes existing
+machine-wide mods without reseeding projects. `./install.sh` and `trk install`
+already perform this refresh. Development mod-folder symlinks are left untouched;
+update their source separately. Personal layouts are preserved. See
+[Herdr](herdr.md) if the dashboard reports an incompatible JSON schema.
 
 trk keeps no global database; an optional user configuration can be shared across projects.
 Set up each project:
@@ -155,15 +209,46 @@ Successful setup ends with one `Next:` command to create an issue
 
 ### Upgrading existing projects
 
-Finish active sessions and back up `.trk/` before upgrading. After changing or pulling
-this checkout, run `./install.sh` again, then select `trk install --preset local` or
-`trk install --preset github` in each project (or retain its custom `--from` or
-shared-config `--minimal` installation). These options still select what files to install;
-the provenance record does not change the implicit `local` selection.
-Installation applies schema migrations, refreshes the agent skill, adds missing files,
-keeps existing configuration files, and lists files that differ from the seed.
-For `config.toml`, only harness-profile differences count as drift, not project identity
-or formatting. `--force` rewrites supplied files but still does not prune other files.
+1. Using the **old binary**, finish active sessions, preserve uncommitted work and
+   handoffs, and stop their MCP servers. Inspect `trk sessions`. Replacing a binary
+   does not replace running processes.
+2. As the human operator, run `trk queue stop`, then `trk queue status --json`.
+   Wait until no runner, supervisor, or condition is active. Stop remote watchers
+   on their hosts and any manual one-shot runs too; disabled intent alone is not
+   proof that all writers have stopped. Close dashboard observers while replacing
+   or restoring state. Older versions without `queue stop` require stopping their
+   foreground watchers manually. Do not launch new commands during the copy.
+3. Back up the **entire `.trk/` directory**, not just `trk.db`, to a location
+   outside it. Retain the exact old binary and record `trk --version` alongside
+   the backup. For example, after all writers have stopped:
+
+   ```sh
+   project=/absolute/path/to/project
+   backup=/safe/path/project-trk-before-upgrade.tar.gz
+   tar -C "$project" -czf "$backup" .trk
+   cp "$(command -v trk)" /safe/path/trk-before-upgrade
+   trk --version > /safe/path/trk-before-upgrade.version
+   tar -tzf "$backup"                 # inspect the archive before proceeding
+   ```
+
+   Include config, agents, types, prompts, session files, worktrees, logs, and any
+   SQLite WAL/SHM files present; do not omit them with a database-only copy.
+   Back up project source/uncommitted work separately if it lives outside `.trk/`.
+   Shared user resources (resolved by `trk whoami`) and optional Herdr settings
+   also live outside `.trk/`; back them up separately if changing them.
+   For monorepos or custom `--dir`, copy the actual tracker directory instead.
+4. Replace the binary using its [installation channel](#installation). Confirm
+   `command -v trk` and `trk --version` before opening any project.
+5. In each project, run `trk install --preset local` or `trk install --preset github`,
+   or retain its custom `--from` or shared-config `--minimal` selection. Provenance
+   does not change the implicit `local` selection. Installation migrates the database,
+   refreshes the skill and installed Herdr mods, adds missing files, keeps existing
+   configuration, and lists files that differ from the seed. For `config.toml`, only
+   harness-profile differences count as drift, not project identity or formatting.
+   **Do not use `--force` for an ordinary upgrade**: it rewrites supplied files.
+6. Check an existing issue with `trk show ID`, review configuration drift, then
+   restart harness/MCP connections with the new executable. As the human, restart
+   the queue with `trk queue start` only when ready for conditions to run.
 
 Any command that opens an older database (including `trk list`) applies pending schema
 migrations. Before changing an existing schema, trk creates a consistent `VACUUM INTO`
@@ -186,6 +271,10 @@ only after migration commits; a cleanup error is reported but cannot roll back t
 committed migration or remove its snapshot.
 These database-only snapshots do not replace backing up configuration and other `.trk/`
 files. To inspect an old snapshot without migrating it, use SQLite directly, not trk.
+
+`trk backup /path/to/copy.db` is also database-only. It opens the database and can
+migrate it first, so it is not a substitute for a pre-upgrade full-directory copy
+made with the old binary stopped.
 
 The blocker-mode migration gives every existing issue `blocker_mode = "all"`,
 matching the default for new issues. **Readiness changes:** only blockers closed
@@ -273,3 +362,68 @@ harness's MCP connection with that executable and the original project directory
 and actor. Call `get_task` after reconnecting. Restarting does not claim an issue or bypass
 blocker/claimant checks; if the claim has expired, preserve the handoff for the human.
 
+### Recovery / rollback
+
+Prefer fixing forward with a compatible binary when project data must retain
+post-upgrade changes. `newer_database` means the executable is too old, not that
+the database needs resetting. Never edit `PRAGMA user_version` to force a downgrade.
+
+To return to a pre-upgrade state, use the **matching old binary and full backup
+together**. Restoring discards subsequent tracker changes from the active copy;
+preserve that copy for inspection first.
+
+1. Finish sessions and stop all queue/MCP/dashboard processes as above, using the
+   compatible current binary. Do not restore over live SQLite connections.
+2. Keep the upgraded directory intact and extract the full pre-upgrade backup at
+   the **original project path**:
+
+   ```sh
+   project=/absolute/path/to/project
+   backup=/safe/path/project-trk-before-upgrade.tar.gz
+   mv "$project/.trk" "$project/.trk.after-upgrade"
+   tar -C "$project" -xzf "$backup"
+   ```
+
+   Choose an unused preservation path. Do not overlay the backup onto the migrated
+   directory or leave migrated WAL/SHM files beside a restored database.
+   Session/worktree paths can be absolute; this is recovery in place, not relocation.
+3. Restore the retained binary to the same channel's installation path (or rebuild
+   its exact recorded source revision). Check its version, then use that executable
+   to run `trk show ID` and inspect the restored config before resuming.
+   Do not open the restored database with the newer binary: that migrates it again.
+4. Restore separately backed-up shared settings/Herdr resources if they changed.
+   Refresh installed Herdr mods from the matching binary if needed. Restart only
+   compatible MCP connections; review old claims, waiting conditions and worktrees
+   before the human starts the queue.
+
+If only an automatic migration snapshot is available, it can recover database
+contents, **not configuration or session files**. Preserve the current directory,
+stop all processes, and restore the snapshot as `trk.db` without the migrated
+database's WAL/SHM companions. Use the binary that matches that snapshot and inspect
+configuration compatibility manually. Do not treat this as full project recovery.
+
+### Uninstall
+
+Ordinary uninstall removes the executable, **not project data**. Finish sessions
+and stop the queue first; deleting the file does not stop running servers.
+
+If removing the optional Herdr integration too, do it **before** removing trk:
+switch to the stock `main` layout, close trk panels, then run
+`trk herdr uninstall`. It removes installed mods and unedited layout resources,
+preserving personal overrides; see [Herdr cleanup](herdr.md).
+
+| Binary channel | Removal |
+| --- | --- |
+| Release archive at the path above | `rm "$HOME/.local/bin/trk"` |
+| Source installed by `./install.sh` / Cargo | `cargo uninstall trk-cli` |
+
+For a custom archive path, remove only that executable; for a custom Cargo root,
+use `cargo uninstall --root /original/install/root trk-cli`. Check `command -v trk`
+for other installed copies. Removing a source checkout is separate and unnecessary.
+
+Keep each project's `.trk/` (including its database, config, sessions and worktrees),
+shared user resources, and generated project agent skills. Reinstalling a compatible
+binary can open that existing state without starting over. No `trk uninstall`
+command deletes project data. Removing `.trk/`, shared config, skills, or worktrees
+is a separate, explicit data-deletion decision; back up first and review uncommitted
+work. Do not use `trk gc` as an uninstall step.
