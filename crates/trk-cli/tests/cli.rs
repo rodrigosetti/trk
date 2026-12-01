@@ -43,6 +43,8 @@ mod user_config;
 
 #[path = "cli/install_detection.rs"]
 mod install_detection;
+#[path = "cli/install_source.rs"]
+mod install_source;
 #[path = "cli/skill.rs"]
 mod skill;
 

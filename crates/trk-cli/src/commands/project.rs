@@ -5,7 +5,7 @@ use trk_core::error::Result;
 
 use crate::env::Env;
 use crate::render::Out;
-use crate::skill;
+use crate::{install_source, skill};
 
 pub(super) fn whoami(env: &Env) -> Result<Out> {
     let store = env.store()?;
@@ -22,6 +22,7 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "worktrees": env.worktrees_dir(),
         "skill": skill::configured_state(&env.root, &env.user.skill),
         "default_type": env.user.issues.default_type,
+        "install_source": install_source::status(&env.dir),
         "issues": counts,
         "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),
         "queue": queue,

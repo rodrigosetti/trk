@@ -8,6 +8,7 @@ mod env;
 mod gc;
 mod herdr;
 mod herdr_ui;
+mod install_source;
 mod launcher;
 mod render;
 mod run;

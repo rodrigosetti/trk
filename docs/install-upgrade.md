@@ -103,12 +103,24 @@ the TOML-quoted detected base branch. The unquoted `{{LANDING}}` marker becomes 
 TOML-quoted landing value selected by the preset; `--from` defaults it to `"merge"`.
 Other files are copied unchanged, including template markers.
 
+After successful setup, `.trk/install-source.json` records the seed separately from
+user-owned configuration: a built-in preset name, the absolute custom source directory,
+or shared `--minimal` mode. `trk whoami` and install results expose `install_source`
+with `available`, `unknown`, or `unavailable` status. Missing custom directories and
+unreadable or unsupported metadata are unavailable; they never resolve to `local`.
+Normal reinstalls preserve the record, including when different source options are used.
+Existing or partially installed projects without metadata remain unknown: trk does not
+infer provenance from their files or overwrite customizations to reconstruct it.
+Only a successful `--force` reseed replaces provenance; do not use it just to fill in
+missing metadata. Custom sources must not contain the reserved `install-source.json` path.
+
 ### Upgrading existing projects
 
 Finish active sessions and back up `.trk/` before upgrading. After changing or pulling
 this checkout, run `./install.sh` again, then select `trk install --preset local` or
 `trk install --preset github` in each project (or retain its custom `--from` or
-shared-config `--minimal` installation). trk does not remember the selection.
+shared-config `--minimal` installation). These options still select what files to install;
+the provenance record does not change the implicit `local` selection.
 Installation applies schema migrations, refreshes the agent skill, adds missing files,
 keeps existing configuration files, and lists files that differ from the seed.
 For `config.toml`, only harness-profile differences count as drift, not project identity
