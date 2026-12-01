@@ -93,7 +93,9 @@ nested and binary files, with no built-in fallback or preset selection. Only reg
 and directories are accepted; symlinks and special entries are rejected. Supply your own
 `.gitignore` if wanted. A `presets/` directory inside a custom source is ordinary content.
 `--from`, `--preset`, and `--minimal` cannot be combined.
-`--minimal` is unchanged: it writes no agents, types, or prompts and relies on the user layer.
+`--minimal` writes no project agents, types, or prompts and relies on the user layer;
+user-only types are valid for create/edit and MCP follow-ups without local copies.
+Same-filename project definitions shadow user files completely.
 `--list-presets` cannot be combined with install modifiers. Listing works outside a project;
 its JSON data is `{"presets":["github","local"]}`.
 

@@ -62,12 +62,14 @@ returns an error without launching a session. `trk run --dry-run` previews the s
 
 The agent for a run is `--agent` (a one-off override), else the issue type's `agent` mapping.
 The seed types are `change` (default) and `bug` → `implementer`, `research` →
-`researcher`, and `ops` → `operator`.
+`researcher`, `ops` → `operator`, and `trk_config` → its dedicated `trk_config` agent
+for [project configuration changes](configuration.md#type-guidance).
 Use `trk create ... --type ops`, `trk edit <ID> --type research`, and `trk list 'type=ops'`.
-Each `.trk/types/<name>.toml` may set `worktree = true` (the default when omitted)
-or `worktree = false`. This is a type-only setting, not an agent or harness setting;
+Each `types/<name>.toml`, discovered project-first then user by filename, may set
+`worktree = true` (the default when omitted) or `worktree = false`.
+This is a type-only setting, not an agent or harness setting;
 `--agent` does not override it. The `change` and `bug` seeds set it to `true`,
-while research and ops set it to `false`. Inside Git, `true` creates or reuses
+while research, ops and trk_config set it to `false`. Inside Git, `true` creates or reuses
 `.trk/worktrees/<ID>` on a branch named after the issue. New issue branches start at
 the resolved `[run] base`; existing issue branches are reused, so a later session
 on the same issue finds the earlier work. The worktree contains the whole repository;
