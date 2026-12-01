@@ -6,15 +6,23 @@ if both options are present. `--format pretty|json|jsonl` can also be set throug
 otherwise JSON. JSON and JSONL do not contain ANSI styling. Pretty output is a
 view of the same command result, not a separate query.
 
-This chapter covers ordinary CLI command results. The [MCP server](mcp.md) owns
-its stdio transport and does not use this envelope. `trk queue run --watch` prints
-human-readable progress lines as conditions finish, even with a JSON format selected;
-use a single `trk queue run --json` pass for machine-readable results, or
-`trk dashboard --json` for bounded, persisted execution history.
+This chapter covers ordinary CLI command results, not every invocation with
+`--json`. These paths do not produce the success envelope:
+
+- The [MCP server](mcp.md) owns its stdio transport.
+- `trk queue run --watch` prints human-readable progress lines as conditions
+  finish, even with a JSON format selected. Use a single `trk queue run --json`
+  pass for machine-readable results, or `trk dashboard --json` for bounded,
+  persisted execution history.
+- `trk queue log --json` writes raw log text to stdout, with or without
+  `--follow`; it does not wrap that text in JSON. Without `--follow`, a missing
+  or empty log succeeds with empty stdout.
+- Argument-parser errors and help/version output occur before JSON rendering;
+  see [errors and process exits](#errors-and-process-exits).
 
 ## Envelope and version
 
-A successful `--json` command writes one JSON document to stdout:
+An ordinary successful `--json` command writes one JSON document to stdout:
 
 ```json
 {
@@ -431,17 +439,26 @@ every failure supplies a hint or issue ID.
 | --- | --- | --- |
 | 0 | Successful command/result | No error code. |
 | 1 | Internal or compatibility error | `internal`, `db_corrupt`, `newer_database` |
-| 2 | Usage error | `bad_args`, `bad_query` |
+| 2 | Usage error | `bad_args`, `bad_query`; parser failures have no envelope or error code. |
 | 3 | Not found | `not_found`, `ambiguous_id`, `not_installed` |
 | 4 | Validation failure | `invalid_field`, `invalid_state`, `cycle`, `config_invalid` |
 | 5 | Conflict or claimant restriction | `claimed_by_other`, `not_claimant`, `blocked`, `busy`, `not_permitted` |
 
 Argument-parser errors occur before the renderer exists: unknown options,
 missing required CLI arguments and invalid option values use the parser's
-stderr text and exit 2, even with `--json`. Help/version output is also not a JSON
-envelope. Pretty-mode command errors go to stderr. Warnings and diagnostics can
-appear on stderr separately from a valid stdout JSON document; keep the streams
-separate. The MCP server has its own [tool error behavior](mcp.md#tool-results-and-errors).
+stderr text and exit 2, with empty stdout even with `--json`. For example,
+`trk resume orch-4kq -m "continue" --json` uses the removed `-m` option and
+produces a usage diagnostic, not an `ok: false` envelope; pass the message as a
+positional argument instead. Help/version output is also not a JSON envelope.
+
+Keep these parser failures distinct from domain errors after parsing, such as
+`bad_args` or `not_found`, which still use the stdout error envelope above.
+Check the process exit status and keep stdout and stderr separate: when stdout
+is empty on failure, read stderr rather than trying to parse an envelope.
+Empty stdout alone is not a failure (`queue log` can succeed without output).
+Pretty-mode command errors go to stderr. Warnings and diagnostics can appear
+on stderr separately from a valid stdout JSON document. The MCP server has its
+own [tool error behavior](mcp.md#tool-results-and-errors).
 
 Implementation: [renderer](https://github.com/rodrigosetti/trk/blob/main/crates/trk-cli/src/render.rs),
 [read models](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/view.rs),
