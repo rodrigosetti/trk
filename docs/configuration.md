@@ -32,8 +32,11 @@ pinned profile. A selected available profile without a usable `start` fails with
 `config_invalid`, not fallback to the next profile. See [launcher profiles](launchers.md)
 for optional operations and Herdr's driver defaults.
 Omitted skill settings use `.agents/skills/trk` without links.
-`[issues] prefix` names new issues (`<prefix>-<base32>`); normal installation writes the
-directory name, or `trk install --prefix NAME`. Changing it later only affects new issues.
+`[issues] prefix` names new issues (`<prefix>-<base32>`). Normal installation derives
+it from the directory name: lowercase ASCII letters, keep only ASCII letters and
+digits, then remove leading digits; use `trk` if nothing remains. For example,
+`123-My_Project` becomes `myproject`. Override it with `trk install --prefix NAME`.
+Changing it later only affects new issues.
 `[issues] default_type` selects the type for CLI and editor creation and MCP follow-ups
 when no explicit type is supplied; `trk whoami` reports it. The default is `change`.
 Set it to your project's type name (for example,
@@ -272,8 +275,9 @@ and `.trk/worktrees`), without path expansion. Example: `{{ project.name }}:
 {{ type.description }}; wake cap {{ config.queue.max_wakes }}`.
 `trk agent check` renders each actual routed type, including its guidance, with a
 sample issue and its resolved agent. It also retains the representative agent render
-with sample issue/type/project values (project root `/tmp/project`, type `change`
-with description `Sample type description`), using the project's configured settings.
+with sample issue/type/project values (project root `/tmp/project`, type from
+`[issues] default_type`, initially `change`, with description `Sample type description`),
+using the project's configured settings.
 
 The `wait` tool advertises the configured condition interval and wake cap; with
 `max_wakes = 0`, failures reopen the issue instead of waking the session.

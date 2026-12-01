@@ -11,7 +11,7 @@ Use these terms consistently in commands, prompts and discussion:
 | **Resume** | Restoration of a live waiting session's claim, authorized by a human through `trk resume`, or by the same session reporting an actual human chat reply through MCP `resume` when enabled for a wait without a condition. |
 | **Condition** | A noninteractive, repeat-safe shell command run later by the **waiting queue**. Exit 0 passes, exit 75 requests a **retry**, and other exits or a timeout fail. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |
-| **Blocker** | An issue that must close before another issue becomes ready. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |
+| **Blocker** | An issue whose completion can make another issue ready. Only `closed` as `done` satisfies a blocker; `abandoned` never does. The blocked issue's mode requires every blocker (`all`, the default) or at least one (`any`); no blockers satisfies either mode. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |
 | **Cleanup** | Resource removal through `trk gc` or automatic waiting-queue cleanup. **Reap** ends claims of confirmed-gone local sessions; **lease expiry** ends expired claims. These are different operations. |
 | **Landing** | Delivery into the base branch. The built-in landing kinds are `merge` (local delivery) and `pr` (pull-request delivery). |
 | **Verify** | The opaque shell command configured as `[run] verify`, also exposed as `TRK_VERIFY`. An empty command skips verification, not the local landing merge. |
