@@ -212,14 +212,19 @@ through `wait`; they are not filesystem sandboxes.
 
 ### Models and launch arguments
 
+To change only the model, keep the seeded profile's launch arguments and files:
+
 ```toml
 # .trk/config.toml
 [harness.omp]
-command = "omp"
-args = ["--config", "{{ session_dir }}/omp.yml", "{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
-model = "openai-codex/gpt-6-luna"
-model_args = ["--model", "{{ model }}"]
+model = "openai/gpt-4.1"
 ```
+
+Tables merge, so this override retains the seeded `model_args`, `args` and `files`.
+Arrays replace rather than append: if you override `args`, preserve
+`--plugin-dir`, `"{{ session_dir }}/trk"` as separate entries. That session-only
+plugin loads the issue-scoped trk MCP registration from `trk/.mcp.json`; without
+it, the agent loses its tracker tools.
 
 `model` is optional; `model_args` defaults to an empty list and is inserted only
 when a model resolves. Set `model_args` to the harness's model-selection flags.

@@ -51,7 +51,7 @@ async function dashboard(state) {
       InputState: { new: () => ({
         text: "", on() {}, focus() {}, set_value(text) { this.text = text; }, value() { return this.text; },
       }) },
-      Input() {}, TextView: { markdown: (_id, text) => new Element("markdown").child(text) },
+      Input: { new: () => new Element("input") }, TextView: { markdown: (_id, text) => new Element("markdown").child(text) },
     },
     herdr: {
       spaces: () => state.spaces,
@@ -430,7 +430,7 @@ test("CLI errors without hints retain their message and fallback diagnostics", a
   }
 });
 
-test("current CLI renders notes, releases claims and resumes sessions only with human authorization", async () => {
+test("current CLI renders notes, closes issues, releases claims and resumes sessions only with human authorization", async () => {
   const repo = fileURLToPath(new URL("../../../", import.meta.url));
   const target = join(repo, "target");
   execFileSync("cargo", ["build", "--locked", "-p", "trk-cli", "--target-dir", target], { cwd: repo, stdio: "pipe" });
@@ -584,6 +584,31 @@ builtin_tools = { read-only = [] }
       const delivered = (await readFile(join(folder, "deliveries"), "utf8")).slice(deliveries.length);
       assert.ok(delivered.startsWith(`${original.terminal}\n[trk-delivery source=human-resume actor="human:dashboard@example.com"]\n`));
       assert.ok(delivered.endsWith(`\n\n${message}\n[/trk-delivery]\n`));
+    }
+
+    for (const reason of ["done", "abandoned"]) {
+      for (const text of ["", "--outcome='quoted' text\nand a second line"]) {
+        const closing = JSON.parse(cli(["--json", "create", `Close as ${reason} ${text ? "with" : "without"} a note`])).data;
+        view.load(cx, true);
+        await settle();
+        view.select(closing.id, cx);
+        await settle();
+        findElement(view.render(), `close-${closing.id}`).click({}, cx);
+        view.input.set_value(text);
+        findElement(view.render(), reason === "abandoned" ? "prompt-abandon" : "prompt-ok").click({}, cx);
+        await settle();
+        assert.equal(view.status.text, `close ${closing.id} (${reason}): done`);
+        const command = executions.filter((e) => e.args.includes("close")).at(-1);
+        assert.deepEqual(command.args, [
+          "--json", "close", closing.id,
+          ...(reason === "abandoned" ? ["--abandoned"] : []),
+          ...(text ? [`--message=${text}`] : []),
+        ]);
+        const closed = JSON.parse(cli(["--json", "show", closing.id, "--with", "all"])).data;
+        assert.equal(closed.state, "closed");
+        assert.equal(closed.close_reason, reason);
+        assert.deepEqual(closed.notes.map((note) => note.body), text ? [text] : []);
+      }
     }
   } finally {
     await rm(folder, { recursive: true, force: true });
