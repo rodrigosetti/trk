@@ -123,7 +123,8 @@ fn assert_unknown_type(error: &Value, allowed: &[String]) {
     let mut actual: Vec<String> = serde_json::from_value(error["allowed"].clone()).unwrap();
     actual.sort();
     assert_eq!(actual, allowed);
-    assert!(error["hint"].as_str().unwrap().contains(".trk/types/"));
+    let hint = error["hint"].as_str().unwrap();
+    assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
 }
 
 fn project_types(e: &Env) -> Vec<String> {
@@ -230,7 +231,10 @@ fn editor_create_and_edit_reject_changed_unknown_type() {
             .expect("invalid editor type should reopen the editor with validation errors");
         assert!(retry.contains("# error:"), "{retry}");
         assert!(retry.contains("not-a-project-type"), "{retry}");
-        assert!(retry.contains(".trk/types/"), "{retry}");
+        assert!(
+            retry.contains("project's .trk/") && retry.contains("user config directory"),
+            "{retry}"
+        );
         match id {
             Some(id) => assert_eq!(e.ok(&["show", &id]), before.unwrap()),
             None => assert_eq!(e.ok(&["list"]), json!([])),

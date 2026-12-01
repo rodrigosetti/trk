@@ -278,15 +278,22 @@ Launched MCP sessions and conditions receive `TRK_DIR` to preserve project ident
 - Commands can run again after a crash between execution and result recording:
   conditions must be non-interactive and repeat-safe, not assume exactly-once execution.
 
-Migrations apply on open using SQLite `user_version`; a database newer than the
-executable is refused, not downgraded or reset. Running MCP servers require an
-explicit compatible restart after an upgrade. Backups use `VACUUM INTO` for a
-consistent copy.
+Normal read/write opens apply migrations using SQLite `user_version`; a database
+newer than the executable is refused, not downgraded or reset.
+`trk dashboard --json --wait-change ETAG` opens read-only, requires the current
+schema and never migrates it; use `trk list` or `trk install` to migrate first.
+Running MCP servers require an explicit compatible restart after an upgrade.
+Backups use `VACUUM INTO` for a consistent copy.
 
 ### Data model
 
-The baseline [schema](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
-and subsequent migrations define the current database:
+The migration baseline is
+[`schema_v1.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema_v1.sql);
+it and the ordered migrations in
+[`store.rs`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/store.rs)
+define the current database.
+[`schema.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
+is a current-schema snapshot for reference, not the migration baseline:
 
 | Table | Purpose |
 | --- | --- |

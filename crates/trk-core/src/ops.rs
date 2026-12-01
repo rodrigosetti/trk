@@ -192,7 +192,7 @@ fn check_type<'a>(issue_type: &'a str, allowed: &[String]) -> Result<&'a str> {
         Err(
             Error::new(Code::InvalidField, format!("unknown type '{issue_type}'"))
                 .with_detail("allowed", json!(allowed))
-                .with_hint("choose a type from .trk/types/ or add a types/<name>.toml definition"),
+                .with_hint("choose an allowed type or add types/<name>.toml in the project's .trk/ or the user config directory (see `trk whoami --json`); project files shadow same-name user files"),
         )
     }
 }

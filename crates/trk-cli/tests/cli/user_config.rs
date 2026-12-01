@@ -287,6 +287,34 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     );
 }
 
+#[test]
+fn minimal_install_accepts_user_only_types_on_create_and_edit() {
+    let e = Env::with_install(true);
+    shared_config(&e.user_dir());
+    write_file(
+        &e.user_dir(),
+        "types/personal.toml",
+        "description = \"Personal task\"\nagent = \"shared\"\nworktree = false\n",
+    );
+    let id = e.create(&["User-only type", "--type", "personal"]);
+    let shown = e.ok(&["show", &id]);
+    assert_eq!(shown["type"], "personal");
+    assert_eq!(shown["routing"]["type_layer"], "user");
+    let default = e.create(&["Shared default"]);
+    e.ok(&["edit", &default, "--type", "personal"]);
+    assert_eq!(e.ok(&["show", &default])["type"], "personal");
+    let error = e.err(
+        &["create", "Unknown type", "--type", "missing"],
+        4,
+        "invalid_field",
+    );
+    assert_eq!(error["allowed"], json!(["change", "personal"]));
+    let hint = error["hint"].as_str().unwrap();
+    assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
+    e.ok(&["agent", "check"]);
+    assert!(!e.trk_dir().join("types").exists());
+}
+
 struct Mcp {
     child: std::process::Child,
     stdin: std::process::ChildStdin,

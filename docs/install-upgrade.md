@@ -23,7 +23,7 @@ copy on `PATH` does not hide the replacement.
 
 Download from [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
 Published archives support arm64 macOS 15+ and x86-64 Linux with glibc 2.35+
-(Ubuntu 22.04+); other systems need a source build. Git is needed for project setup;
+(Ubuntu 22.04+); other systems need a source build. Projects can live outside Git;
 Rust, Herdr, and an agent harness are not needed just to track issues.
 
 In an empty download directory, select the release and target explicitly:
@@ -61,8 +61,9 @@ From a checkout of the desired revision:
 ./install.sh
 ```
 
-This builds with locked dependencies and installs the `trk-cli` package's `trk`
-binary to `${CARGO_HOME:-$HOME/.cargo}/bin/trk`. It also refreshes Herdr mods
+This builds a release binary with locked dependencies and installs the `trk-cli`
+package's `trk` binary to `$CARGO_HOME/bin/trk` when `CARGO_HOME` is set, otherwise
+`~/.cargo/bin/trk`. Put that directory on `PATH`. It also refreshes Herdr mods
 **if already installed**. To replace only the binary, without that refresh, use:
 
 ```sh
@@ -146,7 +147,9 @@ nested and binary files, with no built-in fallback or preset selection. Only reg
 and directories are accepted; symlinks and special entries are rejected. Supply your own
 `.gitignore` if wanted. A `presets/` directory inside a custom source is ordinary content.
 `--from`, `--preset`, and `--minimal` cannot be combined.
-`--minimal` is unchanged: it writes no agents, types, or prompts and relies on the user layer.
+`--minimal` writes no project agents, types, or prompts and relies on the user layer;
+user-only types are valid for create/edit and MCP follow-ups without local copies.
+Same-filename project definitions shadow user files completely.
 `--list-presets` cannot be combined with install modifiers. Listing works outside a project;
 its JSON data is `{"presets":["github","local"]}`.
 
@@ -239,22 +242,53 @@ Successful setup ends with one `Next:` command to create an issue
    For monorepos or custom `--dir`, copy the actual tracker directory instead.
 4. Replace the binary using its [installation channel](#installation). Confirm
    `command -v trk` and `trk --version` before opening any project.
-5. In each project, run `trk install --preset local` or `trk install --preset github`,
-   or retain its custom `--from` or shared-config `--minimal` selection. Provenance
-   does not change the implicit `local` selection. Installation migrates the database,
-   refreshes the skill and installed Herdr mods, adds missing files, keeps existing
-   configuration, and lists files that differ from the seed. For `config.toml`, only
-   harness-profile differences count as drift, not project identity or formatting.
-   **Do not use `--force` for an ordinary upgrade**: it rewrites supplied files.
-6. Check an existing issue with `trk show ID`, review configuration drift, then
-   restart harness/MCP connections with the new executable. As the human, restart
-   the queue with `trk queue start` only when ready for conditions to run.
 
-Any command that opens an older database (including `trk list`) applies pending schema
-migrations. Before changing an existing schema, trk creates a consistent `VACUUM INTO`
-snapshot in `.trk/backups/` (or `backups/` beside a custom database). A successful
-migration prints one stderr line with the old/new SQLite versions and the backup path;
-JSON stdout is unchanged. New empty databases and already-current schemas create no
+**Before reinstalling or running project commands**, migrate any legacy `[check]`
+table in both `.trk/config.toml` and the shared user `config.toml`, if present.
+The user directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
+`~/.config/trk`. Move `interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace` to
+`[queue]`, move `verify` to `[run]`, and remove `[check]` entirely. Merge into any
+existing destination tables rather than adding duplicate table headers; preserve
+user/project precedence. A project override does not hide a user-layer `[check]`.
+See [waiting-settings migration](configuration.md#migration-waiting-settings).
+`trk install` loads configuration before opening the database, so an unmigrated
+`[check]` fails with `config_invalid` before database migrations can run.
+
+Then reinstall in each project, retaining its original source:
+
+```sh
+trk install --preset local             # projects using the local preset
+trk install --preset github            # projects using the github preset
+trk install --minimal                  # projects inheriting shared user resources
+trk install --from /path/to/team-seed   # projects using this custom source directory
+```
+
+These are alternatives, not a sequence. The source selected **this invocation**
+controls which files are added; provenance does not select it automatically.
+Plain `trk install` implicitly selects `local`. Even without `--force`, it can add
+project agents, types, and prompts that shadow shared definitions. Do not switch a
+minimal or custom-source project to a preset just to upgrade.
+
+Installation applies schema migrations, refreshes the agent skill and installed Herdr
+mods, adds missing files from the selected source, keeps existing configuration files,
+and lists files that differ from the seed. For `config.toml`, only harness-profile
+differences count as drift, not project identity or formatting.
+**Do not use `--force` for an ordinary upgrade**: it rewrites supplied files but
+still does not prune other files.
+
+Check an existing issue with `trk show ID`, review configuration drift, then restart
+harness/MCP connections with the new executable. As the human, restart the queue with
+`trk queue start` only when ready for conditions to run.
+
+Commands that open the database for normal read/write access, including `trk list`
+and `trk install`, apply pending schema migrations. In contrast,
+`trk dashboard --json --wait-change ETAG` opens read-only and requires a current
+schema: it will not migrate an older database. Run `trk install` with the project's
+original source options (or `trk list` after migrating configuration) before observing it.
+Before changing an existing schema, trk creates a consistent `VACUUM INTO` snapshot
+in `.trk/backups/` (or `backups/` beside a custom database). A successful migration
+prints one stderr line with the old/new SQLite versions and the backup path; JSON
+stdout is unchanged. New empty databases and already-current schemas create no
 automatic backup or notice.
 
 After a successful migration, its snapshot is named

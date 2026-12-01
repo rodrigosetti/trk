@@ -12,18 +12,25 @@ Config keys, seed prompts, the database schema across versions, and the Herdr mo
 may change without notice.
 
 **Upgrading:** finish active sessions, stop the queue, and back up the full `.trk/`
-directory before replacing the binary through its installation channel. Then run
-`trk install --preset local` (or `github`) in each project without `--force`.
-See [upgrade, recovery, and uninstall](docs/install-upgrade.md),
+directory and shared configuration before replacing the binary through its installation
+channel. Before reinstalling projects, migrate any legacy `[check]` settings using the
+[upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
+Retain each project's install source: `--preset local`/`github`, `--minimal` for shared
+resources, or the original `--from DIR`. Plain `trk install` selects `local` and adds
+missing project files even without `--force`, potentially shadowing shared definitions.
+See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
 the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
 
 ## Prerequisites
 
-- Rust **1.89+** and Cargo ([rustup](https://rustup.rs)).
-- Git, with `user.name` and `user.email` configured.
-- An available launcher: tmux, [Herdr](https://herdr.dev), or `hc`.
-- An installed, authenticated agent harness, such as Claude Code (`claude`),
-  omp, Codex, OpenCode, or pi.
+- Building from source: Rust **1.89+** and Cargo ([rustup](https://rustup.rs));
+  Git to clone the source checkout.
+- Tracking only: no launcher or agent harness required; projects can live outside Git.
+  Set `[user] email` in configuration or configure Git `user.email` for your identity.
+- Agent runs: an installed, authenticated harness, such as Claude Code (`claude`),
+  omp, Codex, OpenCode, or pi. Use tmux, [Herdr](https://herdr.dev), or `hc` as a
+  launcher, or `trk run ID --foreground` without one.
+- Git-backed workflows: Git with `user.name` and `user.email` configured.
 
 ## Install
 
@@ -33,7 +40,8 @@ cd trk
 ./install.sh
 ```
 
-The binary goes in `~/.cargo/bin`; put that directory on `PATH`.
+The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
+put that directory on `PATH`.
 
 Native macOS arm64 and Linux x86-64 archives are published on
 [GitHub Releases](https://github.com/rodrigosetti/trk/releases). See

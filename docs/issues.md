@@ -13,11 +13,14 @@ open → claimed → closed
                           → open     no live session, wake delivery failed, or a human reopened it
 ```
 
-A turn ends by closing the issue or leaving it **waiting**: the work is done once something
-outside the session happens (a merge, a review, a decision). A waiting issue may carry a shell
-command; `trk queue run` runs those commands until each one passes, fails, or requests a retry.
+A turn ends by closing the issue, releasing it back to **open** for another session,
+or leaving it **waiting**: the work is done once something outside the session happens
+(a merge, a review, a decision). A waiting issue may carry a shell command;
+`trk queue run` runs those commands until each one passes, fails, or requests a retry.
 
 ## Quick start
+
+Replace `orch-4kq` below with the ID returned by the first `trk create`.
 
 ```sh
 cd ~/src/orch && trk install               # .trk/ with the database and config; ids are orch-…
