@@ -60,12 +60,13 @@ fn waiting_on(check: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i6
 #[test]
 fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps() {
     let (_dir, mut store, id, claim, revision) = waiting();
+    let error = store
+        .write(AGENT, false, |c| c.resume(&id, claim, revision, "continue"))
+        .unwrap_err();
+    assert_eq!(error.code(), Code::NotPermitted);
     assert_eq!(
-        store
-            .write(AGENT, false, |c| c.resume(&id, claim, revision, "continue"))
-            .unwrap_err()
-            .code(),
-        Code::NotPermitted
+        error.to_json()["hint"],
+        format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool")
     );
     assert_eq!(
         store
