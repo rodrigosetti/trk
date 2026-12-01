@@ -1,5 +1,7 @@
 /target
 /book
+/dist
+/scripts/__pycache__
 *.db
 *.db-wal
 *.db-shm

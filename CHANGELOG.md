@@ -6,6 +6,8 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
+- Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
+
 - Local, per-project SQLite issue tracking with a CLI and per-issue MCP server.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
