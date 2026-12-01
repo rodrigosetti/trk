@@ -47,6 +47,8 @@ mod install_detection;
 mod install_guided;
 #[path = "cli/install_guided_modes.rs"]
 mod install_guided_modes;
+#[path = "cli/install_source.rs"]
+mod install_source;
 #[path = "cli/skill.rs"]
 mod skill;
 

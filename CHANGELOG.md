@@ -25,6 +25,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Added the `ops` type and full-shell `operator` agent to both presets for recorded, verified running-service operations without worktrees or landing recipes. Destructive/irreversible work requires direct in-session approval; repository fixes become follow-up `change` issues.
 - Added the `trk_config` type and dedicated full-shell configuration agent to both presets. It verifies the primary checkout on `main`, changes only project-local trk configuration, validates before any tracked-only commit, and closes directly without a merge or PR; existing customizations are preserved by normal installation.
 - Configuration reference links and user-layer guidance in installed config and skill files, plus a manual link in CLI help.
+- Project install provenance stored separately from configuration and reported by `install` and `whoami`; legacy projects remain unknown and missing custom sources are unavailable, without guessing a built-in preset.
 - Native draggable list/details split in the Herdr dashboard, retaining pane sizes while browsing issues.
 - Theme-colored issue-type badges in Herdr dashboard rows and details, with readable labels and stable colors for custom types.
 - Aligned Herdr dashboard issue IDs, type badges, and text across sections, with wrapped titles and custom type names that stay within narrow list panes.

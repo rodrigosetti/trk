@@ -8,6 +8,7 @@ use trk_core::seed;
 
 use crate::Global;
 use crate::env::{self, Env};
+use crate::install_source::{self, Source};
 use crate::render::Out;
 use crate::{herdr_ui, launcher, skill};
 
@@ -170,6 +171,27 @@ fn install(
             .map(|(path, content)| (PathBuf::from(path), Cow::Borrowed(content)))
             .collect()
     };
+    if files
+        .keys()
+        .any(|path| path.starts_with(install_source::FILE))
+    {
+        return Err(bad_args(format!(
+            "{} is reserved for machine-owned install provenance",
+            install_source::FILE
+        ))
+        .with_hint("remove install metadata from the source directory, not from the project"));
+    }
+    let source = if minimal {
+        Source::Shared
+    } else if let Some(path) = from {
+        Source::Custom {
+            path: path.canonicalize()?,
+        }
+    } else {
+        Source::Preset {
+            name: preset.to_owned(),
+        }
+    };
     let landing = if minimal || from.is_some() {
         "merge"
     } else {
@@ -189,6 +211,14 @@ fn install(
             .with_hint("edit [issues] prefix in it, or pass --force to rewrite the config"));
         }
     }
+    // Existing or partially installed projects have no provable original source.
+    // Only explicit reseeding may replace their recorded provenance.
+    let record_source = force
+        || match std::fs::read_dir(&dir) {
+            Ok(mut entries) => entries.next().transpose()?.is_none(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e.into()),
+        };
     let email = g
         .actor
         .as_deref()
@@ -249,6 +279,15 @@ fn install(
         trk_core::store::check_prefix(&user.issues.prefix)?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
         trk_core::config::parse_duration(&user.check.interval)?;
+        println!(
+            "Install provenance: {} ({})",
+            dir.join(install_source::FILE).display(),
+            if record_source {
+                "record selected source after confirmation"
+            } else {
+                "preserve existing provenance"
+            }
+        );
         if !setup.confirm(&dir, &files, &user, &root)? {
             return Ok(guided::cancelled());
         }
@@ -307,9 +346,13 @@ fn install(
     trk_core::Store::install(&env.db, env.store_opts()?)?;
     let skill = skill::install(&root, env.checkout().is_some(), &env.user.skill)?;
     let herdr = herdr_ui::refresh(&herdr_ui::app_home())?;
+    if record_source {
+        install_source::record(&dir, source)?;
+    }
+    let install_source = install_source::status(&dir);
 
     let mut text = format!(
-        "project   {}\nconfig    {}\n          wrote {} files{}\ndatabase  {}{}\nprefix    {}\nskill     {}",
+        "project   {}\nconfig    {}\n          wrote {} files{}\ndatabase  {}{}\nprefix    {}\nsource    {}\nskill     {}",
         root.display(),
         dir.display(),
         written.len(),
@@ -321,6 +364,7 @@ fn install(
         env.db.display(),
         if created { " (created)" } else { "" },
         env.user.issues.prefix,
+        install_source,
         skill.lines.join("\n          "),
     );
     if let Some((line, _)) = &herdr {
@@ -400,7 +444,7 @@ fn install(
         text,
         json!({"root": root, "dir": dir, "db": env.db, "db_created": created,
                "prefix": env.user.issues.prefix, "written": written, "kept": kept,
-               "differ": differ, "detected": detected, "skill": skill.data,
+               "differ": differ, "detected": detected, "install_source": install_source, "skill": skill.data,
                "herdr": herdr.map(|(_, data)| data), "warnings": warnings}),
     ))
 }

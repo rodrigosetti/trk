@@ -291,6 +291,7 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
         "types",
         "prompts",
         ".agents/skills/trk",
+        "install-source.json",
     ] {
         assert!(
             preview.contains(target),
@@ -317,6 +318,10 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
     session.confirm("yes\n");
     let output = session.success();
     assert_next_create(&output);
+    assert_eq!(
+        project.data(&["whoami"])["install_source"],
+        json!({"status": "available", "source": {"kind": "preset", "name": "local"}})
+    );
     for relative in [
         "config.toml",
         "trk.db",
@@ -396,6 +401,10 @@ fn github_landing_and_empty_verification_keep_merging_enabled() {
     let config = project.config();
     assert_eq!(config["run"]["landing"].as_str(), Some("pr"));
     assert_eq!(config["run"]["verify"].as_str(), Some(""));
+    assert_eq!(
+        project.data(&["whoami"])["install_source"],
+        json!({"status": "available", "source": {"kind": "preset", "name": "github"}})
+    );
     assert!(
         project
             .env
@@ -575,6 +584,15 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
         assert_eq!(project.snapshot(), before, "shared preview wrote files");
         session.confirm("y\n");
         assert_next_create(&session.success());
+        let expected_source = if source == "2\n" {
+            json!({"kind": "shared"})
+        } else {
+            json!({"kind": "preset", "name": "local"})
+        };
+        assert_eq!(
+            project.data(&["whoami"])["install_source"]["source"],
+            expected_source
+        );
         let shared_after: BTreeMap<_, _> = project
             .snapshot()
             .into_iter()
