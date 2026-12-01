@@ -324,13 +324,15 @@ Both `woken` and `failed` include output. Only one `trk queue run` runs at a tim
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing
-local one without adding supervision. It executes conditions in the background and
-returns after registration; it needs no spare terminal. `trk queue stop` disables
-intent, cancels retries and stops verified local watchers and their supervisor,
-reporting remote runners rather than signaling remote PIDs. Start/stop
-are human-only: agents must not call them or impersonate humans. Concurrent lifecycle
-operations serialize through registration. Foreground `trk queue run --watch`
-remains available, but do not start it yourself since it never returns.
+local supervisor or watcher (manual adoption adds no supervision). It executes
+conditions in the background and normally returns after watcher registration,
+but can succeed with only a live supervisor during startup or retry; it needs no
+spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
+local watchers and their supervisor, reporting remote runners rather than signaling
+remote PIDs. Start/stop are human-only: agents must not call them or impersonate
+humans. Concurrent lifecycle operations serialize until the operation returns,
+including supervisor-only startup. Foreground `trk queue run --watch` remains
+available, but do not start it yourself since it never returns.
 
 Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
 describe persisted intent; `status` and nullable `runner` and `supervisor` describe
@@ -343,7 +345,13 @@ resets the streak. Stop or disable cancels retries without recording a failure.
 Failure fields are `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`
 and nullable `next_retry_at`; history survives replacement and stop, while the
 retry timestamp clears. Supervisor identity is `pid`, `host`, `started_at`,
-`heartbeat_at`; start's `pid` remains the child, with a separate `supervisor_pid`.
+`heartbeat_at`; start's nullable `pid` is the child, with a separate nullable
+`supervisor_pid`. `pid: null` with a non-null `supervisor_pid` means supervisor-only
+startup or retry, not a ready runner or failed start. Re-read `queue status --json`
+for a non-null `runner`; `restarting` means no runner, and
+`last_failure.next_retry_at` identifies a pending retry. Due conditions remain
+stalled with no ETA until a runner is live; a live runner does not mean conditions
+have finished.
 There is no automatic recovery after reboot or supervisor loss; ask a human to start
 an enabled-down queue again.
 
