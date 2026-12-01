@@ -81,7 +81,7 @@ Pretty `trk show` explains whether one or every blocker must finish as done, eve
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
 | `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
 | `trk create [TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create; type defaults to `[issues] default_type` (initially `change`), blocker mode to `all`; epic must already be active |
-| `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; omitted blocker mode is preserved; a set type must exist in `.trk/types/` |
+| `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; omitted blocker mode is preserved; a set type must be discovered in project or user `types/` |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
 | `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
@@ -135,7 +135,7 @@ Condition JSON distinguishes `passed` (closed), `pass_woken` (successful pass wa
 `pass_reopened` (passed but wake unavailable), `woken` (failure wake),
 `failed` (failure reopened), `retry` and `skipped`. Waiting JSON includes `on_pass`.
 
-Issue creation (including MCP `report_followup`) and setting a type require a project `.trk/types/<name>.toml` definition. Unknown or empty types return `invalid_field`: the core error's `detail.allowed` is serialized as `error.allowed`, listing accepted names, with a hint naming `.trk/types/`. The editor uses the same validation. `report_followup` advertises those names as an enum and includes each type's description in the field description. Existing issues whose type definition was removed remain listable, showable and editable without changing their type; leaving it unchanged in the editor is allowed, but explicitly setting an unknown type is refused. `trk agent check` reports an `[issues] default_type` with no matching type file.
+Issue creation (including MCP `report_followup`) and setting a type require a `types/<name>.toml` definition in the project `.trk/` or resolved user directory. Discovery combines both layers by filename: a same-filename project file shadows the user file completely, without merging contents. User-only types are accepted, including with `--minimal`; shared definitions need no local copies. Unknown or empty types return `invalid_field`: the core error's `detail.allowed` is serialized as `error.allowed`, listing accepted names, with a hint to choose one or add a definition in either layer. The editor uses the same validation. `report_followup` advertises the resolved names as an enum and includes each type's description in the field description. Existing issues whose type definition was removed remain listable, showable and editable without changing their type; leaving it unchanged in the editor is allowed, but explicitly setting an unknown type is refused. `trk agent check` reports an `[issues] default_type` missing from both layers.
 
 Epics are optional curated themes, never created implicitly by assignment. Names start with
 a lowercase letter, then use lowercase letters, digits and hyphens. Unknown or archived epic
@@ -157,10 +157,10 @@ schema lists active names and descriptions and uses the same assignment validati
 `get_task` includes current membership. Briefings show membership and an active
 epic menu; template context exposes `issue.epic` and the active `epics` array.
 
-Both built-in presets install implementer/researcher/operator agents and `change`
-(default), `bug`, `research`, and `ops` types. Change and bug use implementer
-worktrees inside Git (session directories outside Git); research uses the researcher
-and ops uses the operator, without worktrees.
+Both built-in presets install implementer/researcher/operator/trk_config agents and
+`change` (default), `bug`, `research`, `ops`, and `trk_config` types. Change and bug
+use implementer worktrees inside Git (session directories outside Git); research
+uses the researcher and ops uses the operator, without worktrees.
 Bug guidance requires reproducing first, a root-cause note, and a regression test.
 Ops performs running-service work with full shell access, shared tracker rules,
 no type guidance and no landing recipe. It records initial state, notes every
@@ -169,11 +169,19 @@ closes with the outcome. Destructive/irreversible actions require direct
 in-session approval, not trk `wait`. Repository fixes become follow-up `change`
 issues instead of edits. Its agent config has a commented cloud/observability
 MCP example; no extra servers ship enabled.
+`trk_config` uses its dedicated full-shell agent without a worktree, scoped only
+to the project's `.trk` configuration—not repository source, built-in presets,
+user settings or other projects. It verifies the primary checkout is on `main`
+before editing and passes `trk agent check --json` after its final edit before
+committing or closing as done. Only changed, already-tracked configuration is
+committed; ignored local settings need no commit. It records validation and any
+commit, then closes directly, without a merge, PR or waiting condition.
+Source/preset changes use `change`; `trk config` is not a command.
 Local selects merge landing without review or approval; GitHub selects PR
 landing and requires authenticated `gh` (install warns when the command is missing).
 The config's unquoted `{{LANDING}}` install marker becomes the selected
-TOML-quoted landing value; `--from` uses `"merge"`. `--minimal` still installs no
-agents, types, or prompts.
+TOML-quoted landing value; `--from` uses `"merge"`. `--minimal` installs no project
+agents, types, or prompts and instead uses the user layer's shared resources.
 
 Finish sessions and back up `.trk/` before upgrading. Installing local/github adds
 missing resources without pruning, even under `--force`; existing config and

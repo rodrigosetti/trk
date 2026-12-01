@@ -36,7 +36,7 @@ Omitted skill settings use `.agents/skills/trk` without links.
 directory name, or `trk install --prefix NAME`. Changing it later only affects new issues.
 `[issues] default_type` selects the type for CLI and editor creation and MCP follow-ups
 when no explicit type is supplied; `trk whoami` reports it. The default is `change`.
-Set it to your project's type name (for example,
+Set it to a type discovered in either layer (for example,
 `default_type = "task"` with `types/task.toml`) before removing or renaming the seed type.
 
 Agents, types, and prompts resolve by filename, **project first, then user**, without
@@ -44,12 +44,23 @@ merging file contents. Template `{% include "prompts/_rules.md.j2" %}` uses the 
 search order, even when the including template comes from the other layer.
 The MCP server uses these same layers when started with `TRK_DIR`.
 
+Issue creation, explicit type edits, the interactive editor and MCP `report_followup`
+accept names discovered from `types/*.toml` in both layers. A same-filename project
+type shadows the user definition completely; a user-only type needs no project copy.
+Unknown or empty names return `invalid_field` with accepted names in `error.allowed`
+and a hint to choose one or add a definition in either layer. MCP advertises these
+resolved names and descriptions in the `report_followup.type` schema.
+Removing a definition does not invalidate existing issues' reads or unrelated edits;
+explicitly setting a missing type is refused. `trk agent check` reports a configured
+`default_type` missing from both layers.
+
 Normal `trk install` still writes complete project settings and all seed files.
 Those project copies override shared settings; remove individual keys/files to inherit.
 For a new project using shared configuration, use `trk install --minimal`: it writes
 only project identity, issue prefix and base branch, plus the database, ignore file and
 CLI skill. Populate the user directory with the shared profiles, agents, types and prompts
-first. Minimal installation does not delete existing project resources.
+first; user-only types work without local copies. Minimal installation does not
+delete existing project resources.
 
 `[run] base` selects the base branch, for example:
 
@@ -96,8 +107,10 @@ report the project/user origins of agents, types and templates.
 ### Type guidance
 
 Both presets install `change` (the default) and `bug`, routed to `implementer` with
-issue worktrees inside Git (session directories outside Git), `research` routed to `researcher`, and `ops` routed to `operator`,
-both without worktrees. `ops` has no guidance snippet: service-operation rules
+issue worktrees inside Git (session directories outside Git), `research` routed to
+`researcher`, `ops` routed to `operator`, and `trk_config` routed to its dedicated
+agent. Research, ops and trk_config all run without worktrees.
+`ops` has no guidance snippet: service-operation rules
 live in the operator instructions. The operator has full shell access through
 `builtin_tools = "default"` and a commented cloud/observability `[[mcp]]` example
 in `agents/operator.toml`; no extra MCP servers are enabled.

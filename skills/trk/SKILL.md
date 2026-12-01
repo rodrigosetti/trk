@@ -55,10 +55,12 @@ not filtered. If no launcher is usable, install one, edit `[launcher] use`, or u
 
 Built-in installs use `--preset local` implicitly; `--preset github` selects PR
 landing and requires installed, authenticated `gh` (install warns when missing).
-Both install implementer/researcher/operator agents and change/bug/research/ops types.
+Both install implementer/researcher/operator/trk_config agents and
+change/bug/research/ops/trk_config types.
 Local landing needs no review or approval: `[run] verify` is the sole
 verification command, and empty skips verification, not merging. `--minimal` remains
-a shared-config install without agents, types, or prompts.
+a shared-config install without project agents, types, or prompts; it uses the user
+layer's resources without needing local copies.
 On upgrade, finish sessions and back up `.trk/`; install adds missing files without
 pruning legacy resources, even with `--force`. After `types/change.toml` is installed,
 manually set `[issues] default_type = "change"` and choose `[run] landing = "merge"`
@@ -109,10 +111,11 @@ Built-in types route:
 - `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
 - `research` → `researcher` without a worktree.
 - `ops` → `operator` without a worktree: deploys, rollbacks, migrations, credential rotation and incident investigation on running services. No type guidance or landing recipe; the operator instructions require initial-state notes, notes before every state-changing command, and verification evidence afterwards. Destructive or irreversible actions require asking the user in the session and proceeding only on their authorizing answer, not trk `wait`. Repository fixes become follow-up `change` issues, not edits. The deliverable is the operation plus its record; close with the outcome.
+- `trk_config` → dedicated `trk_config` agent without a worktree, for only the project's `.trk` configuration—not repository source, built-in presets, user settings or other projects. It verifies the primary checkout is on `main` before editing, passes `trk agent check --json` after its final edit, commits only changed already-tracked configuration (ignored local settings need no commit), records validation and any commit, then closes directly without a merge, PR or waiting condition. Source/preset changes use `change`; `trk config` is not a command.
 
 Change a type with `trk edit <ID> --type research --json`; query with `trk list 'type=ops' --json`. Types do not change lifecycle rules.
 
-Create and type edits accept only names defined in the project's `.trk/types/*.toml`. Unknown types return `invalid_field` with allowed names in `allowed` and a hint pointing to `.trk/types/`; do not guess a type. The editor and MCP `report_followup` enforce the same rule; the MCP schema lists the project types and their descriptions. Removing a definition does not prevent listing, showing or editing other fields of existing issues. `trk agent check` reports a configured `default_type` without a matching definition.
+Create and type edits accept names discovered from `types/*.toml` in the project `.trk/` and resolved user directory. A same-filename project file shadows the user file as a whole; contents do not merge. User-only types are valid, including under `--minimal`; do not duplicate shared definitions locally. Unknown or empty types return `invalid_field` with accepted names in `error.allowed` and a hint to choose one or define it in either layer; do not guess a type. The editor and MCP `report_followup` enforce the same rule; the MCP schema lists the resolved types and their descriptions. Removing a definition does not prevent listing, showing or editing other fields of existing issues. `trk agent check` reports a configured `default_type` missing from both layers.
 
 ## Epics
 

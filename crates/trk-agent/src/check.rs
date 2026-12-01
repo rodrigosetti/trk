@@ -35,7 +35,7 @@ pub fn check_agents(cfg: &ConfigDir, user: &UserConfig) -> Vec<Diagnostic> {
         d.push(Diagnostic::error(
             Some("config.toml"),
             format!(
-                "issues.default_type '{default_type}': .trk/types/{default_type}.toml does not exist"
+                "issues.default_type '{default_type}': types/{default_type}.toml was not found in the project or user config directory (see `trk whoami --json`)"
             ),
         ));
     }

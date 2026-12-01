@@ -153,7 +153,8 @@ fn check_reports_a_missing_default_type_definition() {
         d.level == Level::Error
             && d.file.as_deref() == Some("config.toml")
             && d.message.contains("issues.default_type 'reserch'")
-            && d.message.contains(".trk/types/reserch.toml")
+            && d.message.contains("types/reserch.toml")
+            && d.message.contains("project or user config directory")
     }));
     std::fs::write(
         seed.path.join("types/reserch.toml"),

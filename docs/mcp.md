@@ -38,8 +38,10 @@ An omitted optional argument uses the default described below.
 | `resume` | `message`: string, the actual unmarked human chat reply, verbatim and nonblank | None | Restore this same waiting agent's claim for a conditionless wait when `[wait] chat_resume` is enabled (default). Records an agent report, not human authorization. |
 
 The server populates `report_followup.type`'s schema enum and description from the
-project's installed type definitions. Discover the current schemas with MCP
-`tools/list`; do not assume every project uses the seed types.
+resolved project and user `types/*.toml` definitions; same-filename project files
+shadow user files completely. Discover the current schemas with MCP
+`tools/list`; user-only types are valid, including with `--minimal`, and projects
+need not use the seed types.
 `trk agent preview <agent> --issue <ID> --json` also exposes full schemas in
 `tools[].input_schema`; without `--json`, it summarizes names, required arguments
 and descriptions.
