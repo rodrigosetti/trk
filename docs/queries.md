@@ -7,7 +7,7 @@ Quote the query so your shell does not interpret operators, spaces, or globs.
 ```sh
 trk list 'state!=closed'
 trk ready 'priority<=P1'
-trk list 'state in (open,claimed) type=code-change'
+trk list 'state in (open,claimed) type=change'
 trk list 'epic=auth-rework'
 trk ready 'epic=""'
 trk list 'claimed-by=me'
@@ -57,10 +57,14 @@ Values can be words or quoted strings. Unquoted `me` resolves to the acting acto
 Times accept `now`, relative durations such as `-7d`, `-12h`, and `+30m`, dates
 such as `2026-11-01` (midnight UTC), or RFC 3339 timestamps.
 
-For ordinary text fields, `=` and `!=` accept SQLite globs (`*`, `?`, `[...]`),
-and `~` matches a glob or, without glob characters, a substring. For `text`, use
-`text~"feature flag"` for a full-text phrase. Blocker fields resolve issue IDs,
-including unique suffixes, rather than matching arbitrary strings.
+For ordinary text fields, `=` and `!=` accept SQLite globs (`*`, `?`, `[...]`).
+With `~`, a value containing `*`, `?`, or `[` uses a glob; otherwise it uses
+SQLite `LIKE` with `%` added at both ends. In this nonglob form, `%` matches
+zero or more characters and `_` matches one character; they are not escaped,
+even inside quoted values. For example, `title~"release_1%"` also matches
+`release-12`. For `text`, use `text~"feature flag"` for a full-text phrase.
+Blocker fields resolve issue IDs, including unique suffixes, rather than
+matching arbitrary strings.
 
 ## Output and ordering
 

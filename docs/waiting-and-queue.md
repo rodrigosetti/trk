@@ -430,10 +430,10 @@ Human CLI resume remains available with or without a condition; it is the distin
 human-authorized path described above.
 
 List and ready tables show each issue's type after priority. Filter either command with
-`type=review` (or `type=research` / `type=code-change`); use `--sort type` to order by type:
+`type=change` (or `type=research` / `type=bug`); use `--sort type` to order by type:
 
 ```sh
-trk list type=review --sort type
+trk list type=change --sort type
 trk ready type=research --sort type
 ```
 
