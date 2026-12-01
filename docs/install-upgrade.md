@@ -18,8 +18,9 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 ./install.sh
 ```
 
-This builds a release binary and installs it to `~/.cargo/bin/trk`. It also refreshes
-the Herdr mod if already installed.
+This builds a release binary and installs it to `$CARGO_HOME/bin/trk` when
+`CARGO_HOME` is set, otherwise `~/.cargo/bin/trk`. Put that directory on `PATH`.
+It also refreshes the Herdr mod if already installed.
 
 The dashboard consumes [JSON schema 6](json.md#schema-6-migration), with the current
 waiting and queue field names. If it reports an incompatible JSON version, upgrade the binary from
@@ -155,21 +156,50 @@ Successful setup ends with one `Next:` command to create an issue
 
 ### Upgrading existing projects
 
-Finish active sessions and back up `.trk/` before upgrading. After changing or pulling
-this checkout, run `./install.sh` again, then select `trk install --preset local` or
-`trk install --preset github` in each project (or retain its custom `--from` or
-shared-config `--minimal` installation). These options still select what files to install;
-the provenance record does not change the implicit `local` selection.
-Installation applies schema migrations, refreshes the agent skill, adds missing files,
-keeps existing configuration files, and lists files that differ from the seed.
-For `config.toml`, only harness-profile differences count as drift, not project identity
-or formatting. `--force` rewrites supplied files but still does not prune other files.
+Finish active sessions and back up `.trk/` and any shared user configuration before
+upgrading. After changing or pulling this checkout, run `./install.sh` again.
 
-Any command that opens an older database (including `trk list`) applies pending schema
-migrations. Before changing an existing schema, trk creates a consistent `VACUUM INTO`
-snapshot in `.trk/backups/` (or `backups/` beside a custom database). A successful
-migration prints one stderr line with the old/new SQLite versions and the backup path;
-JSON stdout is unchanged. New empty databases and already-current schemas create no
+**Before reinstalling or running project commands**, migrate any legacy `[check]`
+table in both `.trk/config.toml` and the shared user `config.toml`, if present.
+The user directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
+`~/.config/trk`. Move `interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace` to
+`[queue]`, move `verify` to `[run]`, and remove `[check]` entirely. Merge into any
+existing destination tables rather than adding duplicate table headers; preserve
+user/project precedence. A project override does not hide a user-layer `[check]`.
+See [waiting-settings migration](configuration.md#migration-waiting-settings).
+`trk install` loads configuration before opening the database, so an unmigrated
+`[check]` fails with `config_invalid` before database migrations can run.
+
+Then reinstall in each project, retaining its original source:
+
+```sh
+trk install --preset local             # projects using the local preset
+trk install --preset github            # projects using the github preset
+trk install --minimal                  # projects inheriting shared user resources
+trk install --from /path/to/team-seed   # projects using this custom source directory
+```
+
+These are alternatives, not a sequence. The source selected **this invocation**
+controls which files are added; provenance does not select it automatically.
+Plain `trk install` implicitly selects `local`. Even without `--force`, it can add
+project agents, types, and prompts that shadow shared definitions. Do not switch a
+minimal or custom-source project to a preset just to upgrade.
+
+Installation applies schema migrations, refreshes the agent skill, adds missing files
+from the selected source, keeps existing configuration files, and lists files that
+differ from the seed. For `config.toml`, only harness-profile differences count as drift,
+not project identity or formatting. `--force` rewrites supplied files but still does
+not prune other files.
+
+Commands that open the database for normal read/write access, including `trk list`
+and `trk install`, apply pending schema migrations. In contrast,
+`trk dashboard --json --wait-change ETAG` opens read-only and requires a current
+schema: it will not migrate an older database. Run `trk install` with the project's
+original source options (or `trk list` after migrating configuration) before observing it.
+Before changing an existing schema, trk creates a consistent `VACUUM INTO` snapshot
+in `.trk/backups/` (or `backups/` beside a custom database). A successful migration
+prints one stderr line with the old/new SQLite versions and the backup path; JSON
+stdout is unchanged. New empty databases and already-current schemas create no
 automatic backup or notice.
 
 After a successful migration, its snapshot is named

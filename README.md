@@ -11,18 +11,24 @@ form a serialized queue that can verify and land the work.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
 may change without notice.
 
-**Upgrading:** finish active sessions first, update your source checkout, re-run
-`./install.sh`, then run `trk install --preset local` (or `github`) in each project.
-See the [upgrade manual](docs/install-upgrade.md), [changelog](CHANGELOG.md), and
-[release steps](docs/development.md#releasing-010).
+**Upgrading:** finish active sessions first, back up project/shared configuration,
+update your source checkout, and re-run `./install.sh`. Before reinstalling projects,
+migrate any legacy `[check]` settings using the [upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
+Retain each project's install source: `--preset local`/`github`, `--minimal` for shared
+resources, or the original `--from DIR`. Plain `trk install` selects `local` and adds
+missing project files even without `--force`, potentially shadowing shared definitions.
+See the [changelog](CHANGELOG.md) and [release steps](docs/development.md#releasing-010).
 
 ## Prerequisites
 
-- Rust **1.89+** and Cargo ([rustup](https://rustup.rs)).
-- Git, with `user.name` and `user.email` configured.
-- An available launcher: tmux, [Herdr](https://herdr.dev), or `hc`.
-- An installed, authenticated agent harness, such as Claude Code (`claude`),
-  omp, Codex, OpenCode, or pi.
+- Building from source: Rust **1.89+** and Cargo ([rustup](https://rustup.rs));
+  Git to clone the source checkout.
+- Tracking only: no launcher or agent harness required; projects can live outside Git.
+  Set `[user] email` in configuration or configure Git `user.email` for your identity.
+- Agent runs: an installed, authenticated harness, such as Claude Code (`claude`),
+  omp, Codex, OpenCode, or pi. Use tmux, [Herdr](https://herdr.dev), or `hc` as a
+  launcher, or `trk run ID --foreground` without one.
+- Git-backed workflows: Git with `user.name` and `user.email` configured.
 
 ## Install
 
@@ -32,7 +38,8 @@ cd trk
 ./install.sh
 ```
 
-The binary goes in `~/.cargo/bin`; put that directory on `PATH`.
+The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
+put that directory on `PATH`.
 
 ## Quick start
 
