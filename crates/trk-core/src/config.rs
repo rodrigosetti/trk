@@ -375,6 +375,13 @@ impl ConfigDir {
             )
             .with_hint("run `trk install` in the project's root directory"));
         }
+        self.parse_user_config(&read(&p)?)
+    }
+
+    /// Resolve a proposed project config through the same user-layer merge and
+    /// validation as an installed project, without writing it to disk.
+    pub fn parse_user_config(&self, text: &str) -> Result<UserConfig> {
+        let p = self.path.join("config.toml");
         let mut merged = toml::Value::Table(toml::Table::new());
         if let Some(user) = &self.user_path {
             let user = user.join("config.toml");
@@ -389,7 +396,7 @@ impl ConfigDir {
                 }
             }
         }
-        merge(&mut merged, parse_toml::<toml::Value>(&p, &read(&p)?)?);
+        merge(&mut merged, parse_toml::<toml::Value>(&p, text)?);
         if merged.get("check").is_some() {
             return Err(Error::new(Code::ConfigInvalid, "[check] is no longer supported")
                 .with_hint("rename [check] to [queue] and move verify to [run] in your user and project config.toml"));

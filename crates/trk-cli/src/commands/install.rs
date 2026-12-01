@@ -11,6 +11,8 @@ use crate::env::{self, Env};
 use crate::render::Out;
 use crate::{herdr_ui, launcher, skill};
 
+mod guided;
+
 pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
     let crate::Cmd::Install {
         force,
@@ -19,6 +21,7 @@ pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
         preset,
         from,
         list_presets,
+        guided,
     } = cmd
     else {
         unreachable!()
@@ -29,6 +32,9 @@ pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
             json!({"presets": seed::PRESETS}),
         ));
     }
+    if guided {
+        return guided::run(g, prefix);
+    }
     install(
         g,
         force,
@@ -36,6 +42,7 @@ pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
         preset.as_deref().unwrap_or("local"),
         from.as_deref(),
         minimal,
+        None,
     )
 }
 
@@ -129,13 +136,14 @@ fn detect_seed_profiles(config: &mut String) -> DetectedProfiles {
 
 /// Install the selected source and database, and refresh the agent skill and
 /// installed Herdr mod. Existing config files are kept unless `force`.
-pub(super) fn install(
+fn install(
     g: &Global,
     force: bool,
     prefix: Option<String>,
     preset: &str,
     from: Option<&Path>,
     minimal: bool,
+    guided: Option<&guided::Setup>,
 ) -> Result<Out> {
     let mut files: InstallFiles = if minimal {
         BTreeMap::from([
@@ -181,7 +189,6 @@ pub(super) fn install(
             .with_hint("edit [issues] prefix in it, or pass --force to rewrite the config"));
         }
     }
-    std::fs::create_dir_all(&dir)?;
     let email = g
         .actor
         .as_deref()
@@ -211,11 +218,42 @@ pub(super) fn install(
                 "{{LANDING}}",
                 &toml::Value::String(landing.to_owned()).to_string(),
             );
-        if !minimal && from.is_none() && (!config_path.exists() || force) {
+        if !minimal && from.is_none() && (!config_path.exists() || force) && guided.is_none() {
             detected = Some(detect_seed_profiles(&mut rendered));
+        }
+        if let Some(setup) = guided
+            && !config_path.exists()
+        {
+            setup.apply(&mut rendered);
         }
         *content = Cow::Owned(rendered.into_bytes());
     }
+    if guided.is_some() && config_path.exists() {
+        // A guided rerun must not shadow customized shared resources by adding
+        // new project-local defaults. Refresh only resources already present.
+        files.retain(|rel, _| {
+            rel == Path::new("config.toml")
+                || rel == Path::new(".gitignore")
+                || dir.join(rel).exists()
+        });
+    }
+    if let Some(setup) = guided {
+        let config = trk_core::config::ConfigDir::new(&dir);
+        let user = if config_path.exists() {
+            config.user_config()?
+        } else {
+            let bytes = &files[Path::new("config.toml")];
+            config
+                .parse_user_config(std::str::from_utf8(bytes).expect("rendered config is UTF-8"))?
+        };
+        trk_core::store::check_prefix(&user.issues.prefix)?;
+        trk_core::config::parse_duration(&user.claims.agent_lease)?;
+        trk_core::config::parse_duration(&user.check.interval)?;
+        if !setup.confirm(&dir, &files, &user, &root)? {
+            return Ok(guided::cancelled());
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
     let mut written = vec![];
     let mut kept = vec![];
     // Compare kept files with the selected source, not another preset.
@@ -310,7 +348,7 @@ pub(super) fn install(
         ));
     }
     let mut warnings = skill.warnings.clone();
-    if !minimal && from.is_none() {
+    if !minimal && from.is_none() && guided.is_none_or(|setup| setup.agents) {
         match env.user.run.landing.as_str() {
             "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
                 "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
@@ -328,7 +366,9 @@ pub(super) fn install(
             _ => {}
         }
     }
-    if let Some(detected) = &detected {
+    if let Some(detected) = &detected
+        && guided.is_none_or(|setup| setup.agents)
+    {
         if detected.launchers.is_empty() {
             warnings.push(
                 "no launcher detected: install Herdr, hc, or tmux and edit [launcher] use in config.toml, or run `trk run --foreground`".to_owned(),
@@ -349,9 +389,13 @@ pub(super) fn install(
     for w in &warnings {
         text.push_str(&format!("\nwarning: {w}"));
     }
-    text.push_str(
-        "\n\nNext:\n  trk create \"…\" -d \"…\"\n  trk run                          (start an agent on the first ready issue)\n  trk queue run --watch            (in a spare terminal: runs waiting conditions)",
-    );
+    if guided.is_some() {
+        text.push_str("\n\nNext: trk create \"First task\" -d \"Describe the work\"");
+    } else {
+        text.push_str(
+            "\n\nNext:\n  trk create \"…\" -d \"…\"\n  trk run                          (start an agent on the first ready issue)\n  trk queue run --watch            (in a spare terminal: runs waiting conditions)",
+        );
+    }
     Ok(Out::Text(
         text,
         json!({"root": root, "dir": dir, "db": env.db, "db_created": created,

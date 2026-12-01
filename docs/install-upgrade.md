@@ -103,6 +103,45 @@ the TOML-quoted detected base branch. The unquoted `{{LANDING}}` marker becomes 
 TOML-quoted landing value selected by the preset; `--from` defaults it to `"merge"`.
 Other files are copied unchanged, including template markers.
 
+### Guided project setup
+
+For interactive setup, opt in explicitly:
+
+```sh
+trk install --guided
+```
+
+Both stdin and stdout must be terminals. Guided setup rejects `--json`,
+`--format json` / `jsonl`, and those values of `TRK_FORMAT`; it cannot be combined
+with `--force`, `--preset`, `--from`, `--minimal`, or `--list-presets`.
+`--prefix` is supported for a new configuration. Ordinary `trk install`, including
+scripted and JSON installs, is unchanged and never asks setup questions, even in a terminal.
+
+Choose tracking only (the default) or running agents. Tracking only skips agent
+questions but installs dormant agent/type resources so you can create issues now
+and revisit agent setup later. For a new agent setup, trk detects installed harnesses
+and available launchers; choose a detected harness and a launcher, or foreground
+execution without a launcher. If no supported harness is installed, setup stops
+without writing files. Choose local landing or GitHub PR landing, then enter an
+optional verification command. It is saved, not executed during setup. An empty
+verification command skips verification, **not the local merge**.
+
+The binary installed by `./install.sh` is separate from optional shared user
+defaults and each project's `.trk/` database and configuration. Guided agent
+setup offers shared resources only when they are usable, including valid agent
+routing and an installed harness; otherwise it uses a project-local copy.
+Shared defaults are never rewritten by guided setup.
+
+Before applying anything, trk previews the target files, agent skill, and any
+unchanged shared resources. The final `Apply setup? [y/N]` defaults to no and
+requires `y` or `yes`. Enter `q` at any question to cancel; EOF also cancels.
+Cancellation writes nothing. On reruns, existing configuration bytes and custom
+resources are preserved rather than rewritten; after choosing the mode, setup
+skips the new-configuration questions and goes to preview and confirmation.
+Reruns also avoid adding project resources that would shadow inherited shared files.
+Successful setup ends with one `Next:` command to create an issue
+(`trk create ...`).
+
 ### Upgrading existing projects
 
 Finish active sessions and back up `.trk/` before upgrading. After changing or pulling

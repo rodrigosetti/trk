@@ -84,6 +84,9 @@ enum Cmd {
         /// List built-in presets without installing anything
         #[arg(long, conflicts_with_all = ["force", "prefix", "preset", "from"])]
         list_presets: bool,
+        /// Interactively preview project setup (TTY and pretty output only)
+        #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
+        guided: bool,
     },
     /// Query issues; `@view` runs a saved view
     List {
