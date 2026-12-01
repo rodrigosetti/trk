@@ -127,7 +127,8 @@ retention; dashboards apply them only to the matching lifecycle revision.
 If that session cannot be restored or delivery fails, the issue opens with a note
 that the condition passed and the wait reason remains pending work. Expiry of the
 restored claim's lease also opens it with that pending-work note. No replacement
-session is launched. Issues blocked by it remain blocked until the issue actually closes.
+session is launched. Until closed as done, this issue does not count as a done blocker.
+A dependent using `mode=any` may still be ready through another done blocker.
 
 Human-readable condition output, including `--watch`, uses cyan issue IDs and activity/waiting
 labels, green successes, yellow warnings/skips, and red failures. Status text and glyphs
@@ -436,11 +437,14 @@ trk list type=review --sort type
 trk ready type=research --sort type
 ```
 
-The condition runs with `sh -c` in the worktree the issue was claimed in, or the primary
-repository root when the claim has no worktree (the project root outside git), with
-`TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO` (the primary checkout, unset outside git),
-`TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`,
-default empty) set. Its exit code decides:
+The condition runs with `sh -c` in the worktree root recorded by the claim, not the
+session's possibly nested launch directory. With no recorded worktree, it falls
+back to the primary checkout root (the project root outside Git). A worktreeless
+session launched at `repo/services/api` therefore has conditions run at `repo`.
+`TRK_WORKTREE` is this condition cwd, even when it is not a Git worktree.
+The environment also includes `TRK_ISSUE`, `TRK_BRANCH`, `TRK_BASE` (the resolved
+base branch) and `TRK_VERIFY` (`[run] verify`, default empty).
+`TRK_REPO` is the primary checkout root and is unset outside Git. Its exit code decides:
 
 | Exit | Meaning | Result |
 | --- | --- | --- |
@@ -516,8 +520,9 @@ an exec failure reports an error without undoing recorded outcomes.
 
 Three properties follow from that:
 
-- **A waiting issue remains a blocker.** Issues blocked by it becomes ready when the work has landed, not
-  when the session stopped.
+- **A waiting issue does not count as a done blocker.** Only closing as done satisfies
+  that blocker. A dependent using `mode=all` needs every blocker done; with `mode=any`,
+  another done blocker suffices even while this issue waits.
 - **Conditions are a merge queue.** Only one `trk queue run` runs at a time and it runs conditions one after
   another, so two sessions never merge into the base branch at once.
 - **Failures come back as work.** A failed condition wakes its live session to fix it; otherwise

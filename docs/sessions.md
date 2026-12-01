@@ -2,7 +2,7 @@
 
 ```sh
 trk run                          # start the highest-priority ready issue
-trk run orch-4kq                 # claim as agent:<harness>:<uuid>, create the worktree, start in hc
+trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
 trk sessions                         # active and waiting sessions: terminal/session and separate MCP liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
@@ -10,8 +10,11 @@ trk send orch-4kq "Wrap up and finish"                # typed into the session
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
-trk agent preview implementer --issue orch-4kq        # instructions, briefing, tool schemas
+trk agent preview implementer --issue orch-4kq --json # instructions, briefing, full tools[].input_schema
 ```
+
+Without `--json`, agent preview shows tool names, required arguments and descriptions,
+not the full input schemas.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
 A session adds one with its `link` tool (the seed PR landing recipe asks for `PR #<number>`), and
@@ -63,17 +66,27 @@ The seed types are `change` (default) and `bug` â†’ `implementer`, `research` â†
 Use `trk create ... --type ops`, `trk edit <ID> --type research`, and `trk list 'type=ops'`.
 Each `.trk/types/<name>.toml` may set `worktree = true` (the default when omitted)
 or `worktree = false`. This is a type-only setting, not an agent or harness setting;
-`--agent` does not override it. `change` and `bug` use worktrees, while the research
-and ops seeds set it to `false`. With `true`, the worktree is
+`--agent` does not override it. The `change` and `bug` seeds set it to `true`,
+while research and ops set it to `false`. Inside Git, `true` creates or reuses
 `.trk/worktrees/<ID>` on a branch named after the issue. New issue branches start at
 the resolved `[run] base`; existing issue branches are reused, so a later session
 on the same issue finds the earlier work. The worktree contains the whole repository;
 the session starts at the project's relative path inside it (for example,
 `<worktree>/services/api` for a project at `repo/services/api`). Claims record the
-worktree root, and conditions use that root as `TRK_WORKTREE`, with the primary checkout
-root as `TRK_REPO`. With `false`, the session runs in the primary project root,
-creates neither branch nor worktree, and records no worktree path in its claim.
-`trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree` boolean.
+worktree root, not that nested launch directory.
+
+Outside Git, `worktree = true` instead starts in `.trk/sessions/<uuid>` and creates
+neither a branch nor a Git worktree; the claim has no worktree path.
+With `false`, the session runs in the primary project root, creates neither branch
+nor worktree, and records no worktree path in its claim.
+`trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree`
+boolean; `true` expresses the type's setting, not a guarantee of a Git worktree.
+
+Condition cwd is separate from launch cwd: it uses the recorded worktree root,
+falling back to the primary checkout root when no worktree is recorded, or the
+project root outside Git. Thus a worktreeless session in `repo/services/api` launches
+there, but its condition runs at `repo`. `TRK_WORKTREE` is the condition cwd;
+`TRK_REPO` is the primary checkout root and is unset outside Git.
 
 Preview and launch validate the same configured worktree target before writing
 session files or claiming the issue. A dirty target is reused only when Git

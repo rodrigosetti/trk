@@ -59,7 +59,7 @@ a seed file is picked up by the next build without maintaining a file list. Comm
 Both presets install the same implementer, researcher, operator and trk_config agents
 and the `change`, `bug`, `research`, `ops` and `trk_config` types, plus their shared
 instruction prompts and both landing recipes. `change` is the default and uses an
-implementer worktree; `bug` uses the same agent/worktree with guidance to reproduce first,
+implementer worktree inside Git (a session directory outside Git); `bug` uses the same agent/worktree with guidance to reproduce first,
 record the root cause in a note, and add a regression test. `research` uses the
 researcher without a worktree. `ops` uses the operator without a worktree for
 running-service operations; it has no type guidance or landing recipe. Its

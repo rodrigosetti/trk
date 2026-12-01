@@ -40,7 +40,9 @@ An omitted optional argument uses the default described below.
 The server populates `report_followup.type`'s schema enum and description from the
 project's installed type definitions. Discover the current schemas with MCP
 `tools/list`; do not assume every project uses the seed types.
-`trk agent preview <agent> --issue <ID>` also shows the session's tools.
+`trk agent preview <agent> --issue <ID> --json` also exposes full schemas in
+`tools[].input_schema`; without `--json`, it summarizes names, required arguments
+and descriptions.
 
 `report_followup.epic` is optional. Its schema lists only active, non-archived
 epic names and includes their descriptions. Choose an existing epic only when
@@ -60,9 +62,13 @@ after success. When chat resume is disabled, the session must end its question
 with the real CLI command and state that a chat reply alone will not continue the
 work; on a chat-only answer, repeat the command rather than only adding a note.
 
-A condition runs unattended with `sh -c` in the recorded worktree/project directory.
-It receives `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO`, `TRK_BRANCH`, `TRK_BASE` and
-`TRK_VERIFY`. Exit 0 closes as done by default (`on_pass: "close"`); exit 75
+A condition runs unattended with `sh -c` in the recorded worktree root, not the
+session's possibly nested launch directory. With no recorded worktree, it runs
+at the primary checkout root, or the project root outside Git. Thus a worktreeless
+session launched at `repo/services/api` has conditions run at `repo`.
+It receives `TRK_ISSUE`, `TRK_WORKTREE` (the condition cwd), `TRK_BRANCH`, `TRK_BASE`
+and `TRK_VERIFY`. `TRK_REPO` is the primary checkout root and is unset outside Git.
+Exit 0 closes as done by default (`on_pass: "close"`); exit 75
 schedules another attempt; other exits or timeouts record a failure note and
 either wake the eligible live session with its claim restored, or reopen for a
 replacement. Failure wakes are bounded by `[queue] max_wakes`; setting it to 0
@@ -73,7 +79,8 @@ claim and tools for a final turn, without consuming the failure-wake budget.
 Finish the pending work, then close the issue or wait with `on_pass: "close"`;
 a second pass wake is refused. If restoration or delivery is unavailable, or
 the restored lease expires, the issue reopens with a note recording the passed
-condition and pending reason. Issues blocked by it remain blocked until it closes.
+condition and pending reason. Until closed as done, it does not count as a done
+blocker; a dependent using `mode=any` may be ready through another done blocker.
 Wake-on-pass requires a statically routable session; rejection leaves its claim intact.
 See [waiting and queue](waiting-and-queue.md) for admission rules, the environment,
 scheduling, wake conditions and landing recipes.

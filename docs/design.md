@@ -42,7 +42,7 @@ agent context; preview and run dry-run expose the rendered result and sources.
 See [type guidance](configuration.md#type-guidance) for configuration examples.
 
 Both install presets (`local` and `github`) seed `change` and `bug` through
-`implementer` in issue worktrees, `research` through `researcher` without a
+`implementer` in issue worktrees inside Git (session directories outside Git), `research` through `researcher` without a
 worktree, and `ops` through `operator` without a worktree or type guidance.
 Operations cover deploys, rollbacks, migrations, credential rotation and incident
 investigation on running services. The operator has default built-in tools

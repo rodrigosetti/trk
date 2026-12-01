@@ -104,7 +104,7 @@ trk create "Investigate lease behavior" --json --type research --blocks orch-9xa
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
 
 Built-in types route:
-- `change` (default) and `bug` → `implementer` in issue worktrees. Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
+- `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
 - `research` → `researcher` without a worktree.
 - `ops` → `operator` without a worktree: deploys, rollbacks, migrations, credential rotation and incident investigation on running services. No type guidance or landing recipe; the operator instructions require initial-state notes, notes before every state-changing command, and verification evidence afterwards. Destructive or irreversible actions require asking the user in the session and proceeding only on their authorizing answer, not trk `wait`. Repository fixes become follow-up `change` issues, not edits. The deliverable is the operation plus its record; close with the outcome.
 
@@ -241,7 +241,7 @@ expiry of the restored claim's lease opens the issue with a note that the condit
 passed but the wait reason remains pending. This blocker does not count until closed as done.
 Default direct-close passes retain best-effort informational notification.
 
-The condition is a shell command that `trk queue run` runs later, unattended, with `sh -c` in the directory the issue was claimed in:
+The condition is a shell command that `trk queue run` runs later, unattended, with `sh -c` in the recorded worktree root. Without a recorded worktree it falls back to the primary checkout root, or the project root outside Git. This is not necessarily the launch cwd: a worktreeless session at `repo/services/api` has conditions run at `repo`.
 
 | Exit | Meaning | Result |
 | --- | --- | --- |
@@ -257,7 +257,7 @@ transport retries fail with `could not read PR status` and the actual error;
 authentication, permission, and other query errors fail immediately. Retries are
 bounded within a condition run; they do not turn an indefinite outage into exit 75.
 
-It may do the remaining work or only look. It may run more than once, so it must be safe to repeat, non-interactive and non-blocking (no `--watch`). Let real failures exit non-zero on their own; do not turn them into 75. It sees `TRK_ISSUE`, `TRK_WORKTREE`, `TRK_REPO` (the primary checkout), `TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`, default empty). Use quoted `"$TRK_BASE"` in landing conditions rather than assuming a branch name.
+It may do the remaining work or only look. It may run more than once, so it must be safe to repeat, non-interactive and non-blocking (no `--watch`). Let real failures exit non-zero on their own; do not turn them into 75. It sees `TRK_ISSUE`, `TRK_WORKTREE` (the condition cwd, even without a Git worktree), `TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`, default empty). `TRK_REPO` is the primary checkout root and is unset outside Git. Use quoted `"$TRK_BASE"` in landing conditions rather than assuming a branch name.
 
 `[run] verify` is an opaque shell command in `.trk/config.toml`, also exposed to prompt templates as `{{ verify }}`. The local recipe merges the current base into the issue worktree, aborts conflicts, runs the command there if nonempty, then fast-forwards the guarded primary checkout. Verification failure, including exit 75, fails the condition rather than retrying. Empty verification skips only the command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test. Include dependency setup in the command if needed, for example `verify = "npm ci && npm test"`. The whole condition shares `[queue] timeout` (default 10m) and holds the serialized queue: use a fast subset or raise the timeout for slow suites. The PR recipe is unchanged.
 
@@ -378,7 +378,7 @@ reasons are shown once per issue per run, not on every watch pass.
 ## Blockers
 
 ```bash
-trk dep add <BLOCKER> --blocks <BLOCKED> --json    # BLOCKED is not ready until BLOCKER is closed
+trk dep add <BLOCKER> --blocks <BLOCKED> --json    # add an incoming blocker; readiness follows BLOCKED's all/any mode
 trk dep remove <BLOCKER> --blocks <BLOCKED> --json
 ```
 
@@ -397,6 +397,7 @@ A link points at what the work produced. trk only stores and shows it.
 trk run --json                            # start the first ready issue
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
+trk agent preview implementer --issue <ID> --json # instructions, briefing, full tools[].input_schema
 trk sessions --json                           # active/waiting sessions: terminal/session and separate MCP liveness
 trk send <ID> "Wrap up and finish" --json                # typed into its terminal
 trk reap --json                           # release active claims whose local terminal is confirmed gone
@@ -412,6 +413,16 @@ CLI session liveness requires a known claim host matching this machine and a non
 
 Without an ID, `trk run` selects by priority, then oldest creation time, then ID, matching
 `trk ready`. No ready issues is an error. `trk run --dry-run --json` previews the selection.
+
+`trk run` selects the first available launcher in configured `[launcher] use` order;
+`--foreground` instead uses the current terminal. The issue type's `worktree` setting
+defaults to `true`; `--agent` does not change it. Inside Git, `true` creates or reuses
+the issue branch/worktree and launches at the project's relative path within it.
+Outside Git, `true` launches in `.trk/sessions/<uuid>` without a branch or Git worktree.
+With `false`, launch cwd is the primary project root. Only actual Git worktrees are
+recorded in claims; launch cwd and condition cwd can differ as described under Waiting.
+Agent preview without `--json` summarizes tool names, required arguments and descriptions,
+not their full input schemas.
 
 `trk run --agent NAME` overrides the agent for that run only, retaining the issue type's
 optional guidance. Types can define inline TOML `guidance` as a MiniJinja string,

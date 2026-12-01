@@ -2,8 +2,9 @@
 
 A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
 in `.trk/`; humans use the CLI, and agents use a per-issue MCP server. `trk run` claims
-an issue, prepares its Git worktree, and starts an agent session. Waiting conditions form
-a serialized queue that can verify and land the work.
+an issue and starts an agent session through a configured available launcher, preparing
+a Git worktree when the issue type requests one and Git is available. Waiting conditions
+form a serialized queue that can verify and land the work.
 
 **Beta software.** Keep backups of project state. The versioned JSON envelope
 (`schema_version` and error codes) and MCP tool names are intended to be stable.
@@ -53,8 +54,9 @@ The `local` preset merges into the base branch without review or approval;
 `[run] verify` is its sole verification command, and empty skips verification.
 Use `trk install --preset github` for PR landing; it requires installed,
 authenticated `gh` (installation warns if missing). Both presets provide `change`
-(default) and `bug` through the implementer in worktrees, `research` through
-the researcher, and `ops` through the operator, both without worktrees. Bug guidance
+(default) and `bug` through the implementer in worktrees inside Git (session directories
+outside Git), `research` through the researcher, and `ops` through the operator,
+both without worktrees. Bug guidance
 requires reproducing first, recording the root cause, and a regression test.
 Ops covers running-service operations with a before/after record, notes before
 state-changing commands, and direct user approval for destructive or irreversible

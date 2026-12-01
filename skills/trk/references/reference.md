@@ -108,7 +108,7 @@ Pretty `trk show` explains whether one or every blocker must finish as done, eve
 | `trk run [ID] [--agent A] [--harness H] [--dry-run or --print]` | Start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
-| `trk agent list`, `trk agent preview <agent> [--issue ID]`, `trk agent check` | Inspect agents |
+| `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes full `tools[].input_schema`, pretty output summarizes names, required arguments and descriptions |
 | `trk install [--preset local or github] [--from DIR or --minimal] [--force] [--prefix P]`, `trk install --list-presets` | Install project state and skill (implicit preset `local`), or list presets without writes; source options are mutually exclusive |
 | `trk whoami`, `trk backup <PATH>` | Environment and backup |
 
@@ -159,7 +159,8 @@ epic menu; template context exposes `issue.epic` and the active `epics` array.
 
 Both built-in presets install implementer/researcher/operator agents and `change`
 (default), `bug`, `research`, and `ops` types. Change and bug use implementer
-worktrees; research uses the researcher and ops uses the operator, without worktrees.
+worktrees inside Git (session directories outside Git); research uses the researcher
+and ops uses the operator, without worktrees.
 Bug guidance requires reproducing first, a root-cause note, and a regression test.
 Ops performs running-service work with full shell access, shared tracker rules,
 no type guidance and no landing recipe. It records initial state, notes every
@@ -203,6 +204,21 @@ to `claude-code`), report detection and warn for empty lists. All profile defini
 remain. Existing configs are not rewritten unless `--force` is given; `--from` and
 `--minimal` do not filter preferences. A launcher selection error lists profiles
 tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
+
+`trk run` selects the first available launcher in configured `[launcher] use` order;
+`--foreground` uses the current terminal. The type-only `worktree` setting defaults
+to `true` and is unaffected by `--agent`. Inside Git, `true` creates or reuses the
+issue branch and worktree, launching at the project's relative path within it.
+Outside Git, `true` launches in `.trk/sessions/<uuid>` with no branch or Git worktree.
+With `false`, launch cwd is the primary project root. Claims record only actual
+Git worktree roots, not the nested launch directory or non-Git session directory.
+
+Conditions run with `sh -c` in the recorded worktree root; without one, they fall
+back to the primary checkout root, or the project root outside Git. A worktreeless
+session launched at `repo/services/api` therefore has conditions run at `repo`.
+`TRK_WORKTREE` is the condition cwd, even without a Git worktree; `TRK_REPO` is the
+primary checkout root and is unset outside Git. Conditions also receive `TRK_ISSUE`,
+`TRK_BRANCH`, `TRK_BASE` and `TRK_VERIFY`.
 
 `[run] verify` is an opaque shell string, default `""` even when omitted. Conditions receive it as `TRK_VERIFY`; prompt templates receive `{{ verify }}`. It is the sole local verification command; no review or approval is required. The local recipe merges the base into the issue worktree (aborting conflicts), runs nonempty verification there, then guards the primary checkout's branch and fast-forwards it with `git merge --ff-only "$TRK_BRANCH"`. Verification failures are normalized to exit 1, including exit 75, so they cannot retry or fall through to landing. Empty verification skips only verification, not merging, with no fallback test command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test.
 

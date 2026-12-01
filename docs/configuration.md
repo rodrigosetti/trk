@@ -91,7 +91,7 @@ report the project/user origins of agents, types and templates.
 ### Type guidance
 
 Both presets install `change` (the default) and `bug`, routed to `implementer` with
-issue worktrees, `research` routed to `researcher`, and `ops` routed to `operator`,
+issue worktrees inside Git (session directories outside Git), `research` routed to `researcher`, and `ops` routed to `operator`,
 both without worktrees. `ops` has no guidance snippet: service-operation rules
 live in the operator instructions. The operator has full shell access through
 `builtin_tools = "default"` and a commented cloud/observability `[[mcp]]` example
