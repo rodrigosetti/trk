@@ -108,10 +108,11 @@ are excluded from the hash:
 - `data.generated_at`
 - `data.queue_runner.heartbeat_at`
 - `data.queue.runner.heartbeat_at` (the same runner, also exposed under `queue`)
+- `data.queue.supervisor.heartbeat_at`
 
-All other snapshot fields participate, including runner presence and liveness.
-Heartbeat-only updates do not change the token, but a stale runner disappearing
-from `queue_runner` does, even without a database write.
+All other snapshot fields participate, including runner and supervisor presence
+and liveness. Heartbeat-only updates do not change the token, but a stale runner
+or supervisor disappearing from the snapshot does, even without a database write.
 
 Use `trk dashboard --json --wait-change <ETAG> [--timeout <DURATION>]` to wait
 for a different snapshot. An empty token (`--wait-change ""`) or a stale token
@@ -192,7 +193,7 @@ The snapshot remains ordered by group, priority, then age; core does not bucket 
 
 ### Waiting schedule and queue runner
 
-`show`, `list`, `ready`, session `runs`, and `dashboard` share the waiting schedule.
+`show`, `list`, `ready`, `sessions`, and `dashboard` share the waiting schedule.
 `due` retains its existing meaning: a condition exists and its next-run time has
 arrived (or is unset). It can remain false while a condition is already running.
 
@@ -237,6 +238,8 @@ running condition; reads do not remove their stored rows.
   "set_by": null,
   "set_at": null,
   "runner": null,
+  "supervisor": null,
+  "last_failure": null,
   "status": "stopped"
 }
 ```
@@ -252,17 +255,27 @@ cannot change it.
 above. `whoami.queue_running` remains the raw queue lock record, not a live-runner
 probe. `queue list.lock` likewise reports the raw lock independently of `queue`.
 
+`supervisor` is null unless live; otherwise it contains `pid`, `host`, `started_at`
+and `heartbeat_at`. Durable nullable `last_failure` records `at`, `message`,
+nullable `exit` and `signal`, `consecutive_failures` and nullable `next_retry_at`.
+See [detached queue lifecycle](waiting-and-queue.md#detached-queue-lifecycle)
+for startup, retry and failure-history semantics.
+
 | `queue.status` | Meaning |
 | --- | --- |
 | `working` | The selected live runner owns the queue lock, whether enabled or disabled. Takes precedence over other statuses. |
 | `running` | Enabled, with a live runner that does not own the lock. |
 | `unmanaged` | Disabled, with a live runner that does not own the lock (for example a manual watcher). |
-| `down` | Enabled, without a live runner. |
+| `restarting` | Enabled, with a live supervisor but no live runner, during startup or retry. |
+| `down` | Enabled, without a live runner or supervisor. |
 | `stopped` | Disabled, without a live runner. |
 
-A stale lock alone does not imply `working`. Setting enablement does not launch
-or stop anything yet. Manual `queue run` and `queue run --watch` retain their
-existing behavior regardless of the setting.
+A stale lock alone does not imply `working`. Human-only `queue start` enables
+intent and launches or adopts a runner/supervisor; `queue stop` disables intent
+and stops verified local watchers and their supervisor. Manual one-shot
+`queue run` remains available regardless of enablement. A manual watcher started
+while disabled remains unmanaged until it observes enabled intent; after that,
+it exits when it observes disabled intent at a safe boundary, including idle polling.
 
 Every actual change appends a project-wide `set` event with null `issue_id`,
 the human `actor`, timestamp `at`, and payload
@@ -441,5 +454,6 @@ Schema 6 renames `waiting.check` to `waiting.condition`, `next_check_at` to
 `next_run_at`, `last_check_at` to `last_run_at`, and `last_check_exit` to
 `last_exit`. `whoami.check_running` becomes `queue_running`; dashboard
 `check_runner` and `check_runs` become `queue_runner` and `condition_runs`.
-Sort/query projection uses `condition` and `next-run`, not `check` and
-`next-check`. Queue execution result names are unchanged.
+Field projection (`--fields`) uses `condition` and `next-run`, not `check` and
+`next-check`. `next-run` is also a sort/filter key; `condition` is projection-only,
+not a sort or filter key. Queue execution result names are unchanged.

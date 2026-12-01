@@ -179,11 +179,13 @@ skips and their reasons are shown once per issue per run, rather than on every w
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
 project queue and launch a detached supervisor with a `queue run --watch` child.
 Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Start
-returns after watcher registration, not after conditions finish. It adopts an existing live
-local watcher instead of launching a duplicate. Concurrent start/stop operations
-serialize through `.trk/queue-control.lock`, held through child registration.
-The runner starts a new session with null stdin and appends stdout/stderr to
-`.trk/queue.log`; no spare terminal is required.
+normally returns after watcher registration, but can succeed with only a live
+supervisor during startup or retry; success does not guarantee a ready runner
+or completed conditions. It adopts an existing live local supervisor or watcher
+instead of launching a duplicate. Concurrent start/stop operations serialize
+through `.trk/queue-control.lock`, held until the operation returns, including
+supervisor-only startup. The runner starts a new session with null stdin and
+appends stdout/stderr to `.trk/queue.log`; no spare terminal is required.
 Adoption keeps that watcher's existing pause, cleanup options and output destination;
 it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
@@ -232,8 +234,14 @@ The durable `last_failure` contains `at`, `message`, nullable `exit` and `signal
 stop and disable; cancelling or completing a retry clears only its retry timestamp.
 Runner identity and timing use the same nested runner snapshot as the dashboards;
 intent alone does not prove liveness.
-Start JSON also reports `pid` (the child runner), nullable `supervisor_pid`, `host`,
-`log_path`, `adopted` and `enabled`; adoption of a manual watcher has no supervisor.
+Start JSON also reports nullable `pid` (the child runner), nullable `supervisor_pid`,
+`host`, `log_path`, `adopted` and `enabled`; adoption of a manual watcher has no
+supervisor. `pid: null` with a non-null `supervisor_pid` means a live supervisor
+without a ready runner, during startup or retry, not a failed start. A non-null
+`pid` reports an observed live runner, not completed conditions. Re-read
+`queue status --json`: a non-null `runner` distinguishes runner readiness from
+supervisor-only `restarting`; `last_failure.next_retry_at` identifies a pending
+retry. Until a runner is live, due conditions remain stalled with no ETA.
 Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
 `trk queue log [-n N|--lines N] [-f|--follow]` shows the last 20 lines by default,
@@ -543,7 +551,7 @@ command trusts the human's inspection. It refuses a possibly live local runner o
 and refuses agent actors with `not_permitted`; agents must ask the human, not impersonate one.
 Unlock cannot be combined with an issue ID, `--all`, `--watch`, `--dry-run` or `--no-gc`.
 It runs no conditions and performs no GC. It displays the cleared holder and records a global
-`note` in `trk log`, attributed to the human, with `payload.check_unlock` containing the
+`note` in `trk log`, attributed to the human, with `payload.queue_unlock` containing the
 holder's PID, host, timestamp and process group. JSON returns `unlocked` and `holder`.
 A changed holder is refused rather than clearing a new lock; an already unlocked queue
 returns `unlocked: false` without an audit event. Retry the original condition, resume or GC

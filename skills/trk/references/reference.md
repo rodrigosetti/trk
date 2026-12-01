@@ -209,11 +209,14 @@ tried; install a launcher, edit `[launcher] use`, or run `trk run --foreground`.
 Include dependency setup in the command when needed, for example `verify = "npm ci && npm test"`. Verification shares the whole condition's `[queue] timeout` (default 10m) and holds the serialized queue. Use a fast subset or increase the timeout for slow suites.
 
 `trk queue start` executes conditions by launching a detached supervisor with a
-`queue run --watch` child, not merely setting a flag. It returns after watcher registration, adopts an existing
-live local watcher, and serializes concurrent start/stop operations with
-`.trk/queue-control.lock` held through registration. The child starts a new session
-with null stdin and append-mode stdout/stderr in `.trk/queue.log`; no terminal
-must remain open. Start and stop reject agent actors.
+`queue run --watch` child, not merely setting a flag. It normally returns after
+watcher registration, but can succeed with only a live supervisor during startup
+or retry; success does not guarantee a ready runner or completed conditions.
+It adopts an existing live local supervisor or watcher, and serializes concurrent
+start/stop operations with `.trk/queue-control.lock` held until the operation
+returns, including supervisor-only startup. The child starts a new session with
+null stdin and append-mode stdout/stderr in `.trk/queue.log`; no terminal must
+remain open. Start and stop reject agent actors.
 Adoption retains the watcher's existing pause, cleanup options and output destination;
 foreground output is not retroactively redirected and manual adoption adds no supervisor.
 
@@ -229,9 +232,14 @@ contains `pid`, `host`, `started_at`, `heartbeat_at`. `last_failure` contains
 `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`, and nullable
 `next_retry_at`; it survives replacement, stop and disable, with the retry
 timestamp cleared when cancelled or launched.
-Start JSON also reports top-level child `pid`, nullable `supervisor_pid`, `host`,
-`log_path`, `adopted` and `enabled`; stop reports `enabled: false`, `stopped`,
-remote runners and the outcome.
+Start JSON also reports nullable top-level child `pid`, nullable `supervisor_pid`,
+`host`, `log_path`, `adopted` and `enabled`. `pid: null` with a non-null
+`supervisor_pid` means supervisor-only startup or retry, not a failed start.
+A non-null `pid` reports an observed live runner, not completed conditions.
+Re-read `queue status --json` for a non-null `runner` to distinguish runner
+readiness from supervisor-only `restarting`; `last_failure.next_retry_at`
+identifies a pending retry. Due conditions remain stalled with no ETA until a
+runner is live. Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
 Stop signals only verified local watchers and their supervisor, never remote PIDs,
 and cancels pending retries. Managed remote watchers observe disabled intent at a
