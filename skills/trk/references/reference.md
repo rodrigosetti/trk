@@ -293,9 +293,11 @@ closed-as-done issues, including manual closes; abandoned issues are excluded. `
 defaults to `true` and `[queue] gc_grace` to `"1h"`, also when omitted. The grace is a minimum
 duration since closure, not a cleanup deadline; unsafe resources may remain for later passes.
 `--no-gc` disables cleanup for the entire invocation, including watch; explicit-ID conditions
-never clean up resources. Automatic cleanup uses the same queue lock, lifecycle transaction and safety
-rules as manual GC, after conditions and before releasing the lock. `--dry-run` previews conditions
-and cleanup without executing conditions, removing resources or writing cleanup notes.
+never clean up resources. Automatic cleanup uses the same queue lock, short database
+transactions, per-issue reservations and safety rules as manual GC, after conditions and
+before releasing the lock. Git and launcher commands run outside database transactions.
+`--dry-run` previews conditions and cleanup without executing conditions, removing resources,
+reserving targets, recording completion or writing cleanup notes.
 
 Cleanup errors are advisory: they do not undo condition outcomes or alter the command's exit
 status. Optional condition `data.gc` is `{dry_run: bool, issues: [...]}` with the same
@@ -330,11 +332,94 @@ resume hint. Notes, tool results, condition output, agent-generated text and mar
 
 ### Garbage collection
 
-`trk gc [ID...] --json` considers all historical claims of closed-as-done issues in this project. Optional IDs limit the selection; `--abandoned` also includes abandoned issues, and `--older-than 7d` limits it to issues closed over a week ago. Open, claimed and waiting issues are never collected. GC serializes with the waiting queue and uses an immediate transaction for lifecycle safety.
+`trk gc [ID...] [--legacy-hc] --json` considers all historical claims of closed-as-done issues
+in this project. Optional IDs limit the selection; `--abandoned` also includes abandoned
+issues, and `--older-than 7d` limits it to issues closed over a week ago. Open, claimed and
+waiting issues are never collected. Only local-host resources are eligible.
 
-Only local-host resources are eligible. Herdr discovery matches the exact recorded terminal and closes its containing space, never a title match. The caller's current terminal's space and spaces used by other issues' active or waiting sessions are protected. Worktrees must be descendants of the configured worktree directory and cannot be the current worktree. `git worktree remove` is never forced. Only the issue-ID branch is deleted, with `git branch -d` in the primary checkout after every recorded worktree is removed or absent. Unsafe targets, unavailable session discovery and Git refusals are skipped rather than forced.
+GC serializes with the waiting queue. It snapshots candidates in a short DB transaction,
+then revalidates each issue before reserving it for removal. Reopened or reclaimed issues
+invalidate the snapshot, even if closed again before removal. Reopening a reserved target
+is refused with a retry hint. Git and launcher commands run outside DB transactions, so
+other issues' writes and claim renewals remain available. Results and notes are recorded
+in a second short transaction; reservations are released with queue ownership, including
+dead-holder recovery.
 
-Preview with `trk gc [ID...] --dry-run --json`; it removes nothing and writes no notes. The standard envelope contains `data: {dry_run: bool, issues: [{id, session: {status, reason, items: [...]}, worktree: {status, reason, items: [...]}, branch: {status, reason}}]}`. Status is `removed`, `absent` or `skipped`. Session items identify `terminal` and `space`; worktree items identify `path`; each item also has `status` and `reason`. A dry-run planned removal uses `removed` and a `would remove ...` reason, distinguished by `dry_run: true`. Real removals append caller-attributed notes; already-absent resources and skipped outcomes do not, so an unchanged second run adds no cleanup note.
+Once all recorded resources are removed or proven absent, GC records completion.
+Automatic cleanup skips completed issues without probing again; explicit `trk gc ID`
+re-inspects them. Skipped resources or failed operations keep the issue retryable.
+Reopening clears completion. Previously completed issues with agent claims get one more
+automatic pass after upgrading from GC that did not collect session directories.
+
+Sessions use the historical claim's pinned launcher and its optional `close` operation,
+never today's selection order. Missing launcher profiles are normally skipped without
+blocking independently owned Git cleanup. Herdr matches exact recorded terminals, never
+titles. Dedicated worktree spaces can be closed, protecting the caller's current space
+and other issues' active or waiting sessions. Shared project-space sessions use recorded
+ownership: closing marks only the issue tab, and GC closes only the recorded issue
+terminal's pane. The dashboard, project space, other issue tabs and user-created splits
+are preserved. Uncertain ownership is skipped, as is the last pane of the last native
+tab, whose removal would close the shared space.
+
+GC also collects `.trk/sessions/<uuid>/` for each historical local agent claim, even
+without a terminal or worktree, under the same eligibility, age, reservation and dry-run
+gates. Only UUID session IDs establish ownership. Symlinked session directories, paths
+resolving outside `.trk/sessions/` (including through a symlinked sessions root), and
+directories containing the current working directory are skipped. Internal symlinks are
+removed without following their targets. Herdr ownership files are retained while terminal
+cleanup is skipped. Profile-specific files outside the session directory are not collected.
+
+Existing worktrees must be below the configured worktree directory, never the primary
+checkout or current worktree. Already-missing paths are absent even outside that directory.
+`git worktree remove` is never forced. Only the issue-ID branch is deleted, with
+`git branch -d` in the primary checkout after every recorded issue worktree is removed or
+absent. A claim's cwd resolving to the primary checkout, including a symlink alias, does not
+establish disposable worktree or branch ownership or block actual issue-worktree cleanup.
+Without a recorded issue worktree there is no worktree or branch resource, but sessions and
+session directories remain eligible. Dirty or locked worktrees, unmerged branches, unsafe
+targets and unavailable discovery are skipped, not forced; missing paths can still have Git
+registrations blocking branch deletion, which GC does not force or prune.
+
+#### Historical hc recovery
+
+`--legacy-hc` requires explicit issue IDs and independently verified hc provenance for
+claims with a NULL or empty launcher profile. Terminal spelling, aliases and today's
+default launcher are not evidence. It neither selects a launcher nor overrides named
+profiles. Preview with `trk gc ID --legacy-hc --dry-run --json`. All ordinary eligibility,
+host and safety gates apply; the current `HC_TERMINAL_ID` and other issues' active/waiting
+terminal identities are protected.
+
+Recovery inventories with `hc ls --all --json`, matching only the exact recorded address.
+A valid inventory without that address proves absence; failed, unavailable or malformed
+inventory does not. For a present address, `hc get ADDRESS --json` must confirm the exact
+address, finished state and recorded cwd (or project root if none), plus the exact
+`TRK_ACTOR=<actor>` argv word; shell strings are split on ASCII whitespace. Only a finished,
+identity-matched session is removed with `hc rm ADDRESS --json`. Live, ambiguous,
+mismatched or unavailable sessions are skipped; recovery never kills a live session.
+
+Real removal or proven absence appends a structured, caller-attributed GC-only note receipt:
+`gc_session: {claim: ID, terminal: ADDRESS, host: HOST, backend: "hc"}`.
+It is bound to that historical claim and leaves its original launcher and other data
+unchanged. Later ordinary GC and pending-condition cleanup consult the receipt and recheck
+hc, avoiding repeated missing-profile warnings for an absent session. A receipt is not
+proof of continued absence or a launcher override. Failed or skipped recovery writes no
+receipt; dry runs write no notes.
+
+#### Output and dry runs
+
+The standard envelope contains `data: {dry_run: bool, issues: [{id, session, session_dir,
+worktree, branch}]}`; optional `errors: [string, ...]` reports collection errors.
+Each of the four resource outcomes has `status` (`removed`, `absent`, `skipped`) and
+`reason`. Session, session-directory and worktree outcomes include `items` only when
+nonempty; there is no guaranteed `items` key. Each item has its own `status` and `reason`.
+Session items identify `terminal`, with `space` only when known; session-directory and
+worktree items identify `path`.
+
+`trk gc [ID...] --dry-run --json` removes nothing, writes no notes, reserves no targets
+and records no completion. Planned removals use `removed` with a `would remove ...`
+reason and `dry_run: true`. Real removals append caller-attributed notes; already-absent
+resources and skipped outcomes add none, except for the first successful legacy-hc
+recovery receipt above. An unchanged second run adds no cleanup note.
 
 ## Errors
 
