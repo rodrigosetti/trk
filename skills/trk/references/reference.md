@@ -76,6 +76,9 @@ Pretty `trk show` explains whether one or every blocker must finish as done, eve
 
 ## Commands
 
+Selected commands are listed below. Use `trk --help` for the complete command
+inventory and `trk <command> --help` for its options and subcommands.
+
 | Command | Purpose |
 | --- | --- |
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
@@ -105,7 +108,9 @@ Pretty `trk show` explains whether one or every blocker must finish as done, eve
 | `trk dep add <ID> --blocks <ID>`, `trk dep remove <ID> --blocks <ID>` | Add/remove blocker edges; use `--blocked-by` for the mirrored direction |
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
 | `trk log [ID]` | Issue timeline, or all project events including epic changes without an ID |
-| `trk run [ID] [--agent A] [--harness H] [--dry-run or --print]` | Start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
+| `trk run [ID] [--agent A] [--harness H]` | Claim and start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
+| `trk run [ID] --dry-run` | Read-only launch-spec preview; does not retain a claim, write files, or start the agent |
+| `trk run [ID] --print` | Claim, write launch files, and print the launch spec without starting the agent; not read-only |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes full `tools[].input_schema`, pretty output summarizes names, required arguments and descriptions |
