@@ -41,6 +41,14 @@ Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
 schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
 
+`whoami` and `install` also expose `install_source` within schema **6**.
+Its `status` is `unknown` without recorded provenance, `available` with a `source`,
+or `unavailable` with a nullable `source` and a diagnostic `reason`.
+Source objects have `kind: "preset"` with `name`, `kind: "custom"` with an absolute
+`path`, or `kind: "shared"` for `--minimal`. Availability describes access to the
+recorded source, not whether installed files match it; a missing custom source is
+not replaced by a built-in preset. Failed setup does not publish a new record.
+
 The type of `data` depends on the command:
 
 | Command/result | JSON `data` |

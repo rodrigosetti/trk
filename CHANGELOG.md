@@ -21,11 +21,13 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
 - Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
+- Opt-in `trk install --guided` terminal setup for tracking or agents, with detected tools, shared-resource choices, landing and verification settings, and a no-write preview/cancellation flow. Existing configuration and scripted/JSON installs are unchanged.
 - Explicit ID-scoped `trk gc --legacy-hc` recovery for independently verified historical hc sessions missing launcher profiles, with finished-session identity checks and append-only GC receipts.
 - Replaced `default`/`minimal` presets with `local` (implicit merge) and `github` (PR), sharing implementer/researcher agents and `change` (default), `bug`, and `research` types. Existing config and legacy resources are preserved; see the upgrade manual for migration.
 - Added the `ops` type and full-shell `operator` agent to both presets for recorded, verified running-service operations without worktrees or landing recipes. Destructive/irreversible work requires direct in-session approval; repository fixes become follow-up `change` issues.
 - Added the `trk_config` type and dedicated full-shell configuration agent to both presets. It verifies the primary checkout on `main`, changes only project-local trk configuration, validates before any tracked-only commit, and closes directly without a merge or PR; existing customizations are preserved by normal installation.
 - Configuration reference links and user-layer guidance in installed config and skill files, plus a manual link in CLI help.
+- Project install provenance stored separately from configuration and reported by `install` and `whoami`; legacy projects remain unknown and missing custom sources are unavailable, without guessing a built-in preset.
 - Native draggable list/details split in the Herdr dashboard, retaining pane sizes while browsing issues.
 - Theme-colored issue-type badges in Herdr dashboard rows and details, with readable labels and stable colors for custom types.
 - Aligned Herdr dashboard issue IDs, type badges, and text across sections, with wrapped titles and custom type names that stay within narrow list panes.
