@@ -35,7 +35,7 @@ One narrow exception: an explicit human request to create/file a new issue follo
 
 ```bash
 trk whoami --json                         # actor, project directory, database, id prefix
-trk list --json                             # open issues in this project
+trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # description, notes, blockers, claim, waiting, derived
 trk log <ID> --json                       # every change and note, attributed
@@ -489,4 +489,4 @@ See the reference for the output shape and recovery safeguards.
 
 ## More
 
-See [references/reference.md](references/reference.md) for the query language, every command, and the error codes.
+See [references/reference.md](references/reference.md) for the query language, selected commands, and the error codes. Use `trk --help` for the complete command inventory and `trk <command> --help` for its options and subcommands.
