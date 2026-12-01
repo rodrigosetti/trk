@@ -272,7 +272,19 @@ and eligible work ahead; they are approximate, not reservations or timeout
 predictions. Plain `trk queue run --dry-run` instead previews only due conditions
 and eligible cleanup, not the full future schedule.
 
-`trk queue run --json` results: `passed` closes, `retry` keeps waiting, `woken` restores the live waiting session's claim and sends a repair prompt, `failed` reopens (no live session, wake cap reached or failed delivery), and `skipped` means the issue changed during the condition or wake delivery. `woken` and `failed` include output, also saved in a note. Liveness requires the original MCP server on this host, a terminal (present in Herdr when enabled), and `[launcher] send`. trk only interprets exit codes; timeout is failure, exit 75 is retry.
+`trk queue run --json` normal results distinguish condition success from issue completion:
+
+| Result | Outcome |
+| --- | --- |
+| `passed` | Condition passed; issue closed as done. |
+| `pass_woken` | Condition passed; original session's claim and fresh lease restored and wake delivered. Issue remains claimed for pending work, not closed. |
+| `pass_reopened` | Condition passed, but wake restoration or delivery was unavailable; issue reopened with the passed result and pending wait reason in a note. Work remains. |
+| `retry` | Issue remains waiting. |
+| `woken` | Condition failed; original session's claim restored and repair prompt delivered. |
+| `failed` | Condition failed; issue reopened (no eligible live session, wake cap reached or failed delivery). |
+| `skipped` | Issue changed during the condition or wake delivery. |
+
+`woken` and `failed` include output, also saved in a note. Wake eligibility requires a nonblank recorded terminal confirmed live on its known local claim host and the claim's named launcher profile with `send` configured. Herdr discovers the exact terminal; other profiles need an `exists` operation to confirm liveness. Gone, remote or unknown sessions cannot be automatically woken. MCP liveness is independent: a dormant MCP with a live terminal remains eligible for delivery; restart its MCP connection with the same identity to use lifecycle tools again. trk only interprets exit codes; timeout is failure, exit 75 is retry.
 
 `[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
 
@@ -296,7 +308,7 @@ per issue per run, avoiding repeated watch noise.
 
 Only a human may authorize CLI `trk resume <ID> "Continue with this decision" --json`. It works for waits with or without a condition. The positional message is required; an empty or whitespace-only message returns `bad_args`. An agent actor receives `not_permitted` and must ask a human to authorize that CLI path, never impersonate a human. The separate MCP chat-report path below does not record human authorization.
 
-The original MCP server must be alive on this host, its terminal recorded (and present with Herdr), and `[launcher] send` configured. Resume restores the latest waiting claim's actor, worktree, host, agent and terminal in a new claim with a fresh lease before sending the message. It never launches a replacement. The timeline records human authorization, the message and delivery outcome. Human resume preserves `wake_count` unchanged: it neither consumes nor resets the automatic wake budget and does not require remaining `[queue] max_wakes`.
+Resume requires the original session's nonblank recorded terminal to be confirmed live on its known local claim host and the claim's named launcher profile with `send` configured, not a live MCP process. Herdr discovers the exact terminal; other profiles need an `exists` operation to confirm liveness. A dormant MCP with a live terminal remains eligible for delivery; restart its MCP connection with the same identity to use lifecycle tools again. Resume restores the latest waiting claim's actor, worktree, host, agent and terminal in a new claim with a fresh lease before sending the message. It never launches a replacement. The timeline records human authorization, the message and delivery outcome. Human resume preserves `wake_count` unchanged: it neither consumes nor resets the automatic wake budget and does not require remaining `[queue] max_wakes`.
 
 Success `data` is `{issue, actor, terminal, claim, resumed_from, message, delivered: true}`. Delivery confirms only that the launcher accepted the send, not that the agent read, acted on or finished it. `trk send` never restores a waiting claim.
 

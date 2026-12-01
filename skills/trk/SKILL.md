@@ -308,7 +308,19 @@ trk queue run --dry-run --json    # preview conditions and eligible cleanup with
 trk queue run --no-gc --json      # run conditions without automatic cleanup
 ```
 
-Each result is `passed`, `retry`, `woken` (failed condition, original session woken), `failed` (reopened, including failed wake delivery), or `skipped` (changed meanwhile). Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race.
+Each normal result distinguishes condition success from issue completion:
+
+| Result | Outcome |
+| --- | --- |
+| `passed` | Condition passed; issue closed as done. |
+| `pass_woken` | Condition passed; original session's claim restored and wake delivered. Issue remains claimed for pending work, not closed. |
+| `pass_reopened` | Condition passed, but wake restoration or delivery was unavailable; issue reopened with the pending wait reason in a note. Work remains. |
+| `retry` | Issue remains waiting. |
+| `woken` | Condition failed; original session's claim restored and repair prompt delivered. |
+| `failed` | Condition failed; issue reopened, including when wake delivery failed. |
+| `skipped` | Issue changed during the condition or wake delivery. |
+
+Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing
