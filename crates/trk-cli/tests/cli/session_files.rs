@@ -96,10 +96,32 @@ fn run_print_creates_private_session_and_harness_files() {
     );
 }
 
+fn apply_documented_omp_override(e: &Env) -> String {
+    let docs = include_str!("../../../../docs/configuration.md");
+    let section = docs
+        .split_once("### Models and launch arguments")
+        .unwrap()
+        .1;
+    let example = section.split_once("```toml\n").unwrap().1;
+    let example = example.split_once("```").unwrap().0;
+    let overlay: toml::Value = toml::from_str(example).unwrap();
+    let profile = overlay["harness"]["omp"].as_table().unwrap();
+    let model = profile["model"].as_str().unwrap().to_owned();
+    let path = e.trk_dir().join("config.toml");
+    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["harness"]["omp"]
+        .as_table_mut()
+        .unwrap()
+        .extend(profile.clone());
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    model
+}
+
 #[test]
 fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
     for existing in [false, true] {
         let e = Env::new();
+        let model = apply_documented_omp_override(&e);
         let workspace_mcp = e.repo().join(".omp/mcp.json");
         let original = "{\"mcpServers\":{\"personal\":{\"command\":\"personal-mcp\"}}}\n";
         if existing {
@@ -144,6 +166,11 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
             let plugin = session.join("trk");
             let argv = spec["argv"].as_array().unwrap();
+            assert_eq!(spec["model"], model);
+            assert!(
+                argv.windows(2)
+                    .any(|args| args[0] == "--model" && args[1] == model)
+            );
             assert!(
                 argv.windows(2)
                     .any(|args| args[0] == "--plugin-dir" && args[1] == json!(plugin))
@@ -190,6 +217,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
 #[ignore = "requires omp 19.4.0 on PATH; inspects real discovery without model calls"]
 fn omp_live_session_plugin_discovery() {
     let e = Env::new();
+    apply_documented_omp_override(&e);
     let extension = e.dir.path().join("probe.mjs");
     std::fs::write(
         &extension,
@@ -239,16 +267,7 @@ export default function (pi) {
             .std_cmd()
             .env("PI_CODING_AGENT_DIR", e.dir.path().join("omp-state"))
             .env("TRK_OMP_PROBE", &probe)
-            .args([
-                "--json",
-                "run",
-                &id,
-                "--harness",
-                "omp",
-                "--model",
-                "openai/gpt-4.1",
-                "--foreground",
-            ])
+            .args(["--json", "run", &id, "--harness", "omp", "--foreground"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
