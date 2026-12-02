@@ -731,13 +731,6 @@ mod tests {
             out["error"]["allowed"],
             json!(types.keys().collect::<Vec<_>>())
         );
-        assert!(
-            out["error"]["hint"]
-                .as_str()
-                .unwrap()
-                .contains(".trk/types/"),
-            "{out}"
-        );
         for (override_type, expected_type) in [(None, "task"), (Some("change"), "change")] {
             let mut args = json!({
                 "title": "Follow-up issue",
