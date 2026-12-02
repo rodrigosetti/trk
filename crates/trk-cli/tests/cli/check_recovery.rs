@@ -122,6 +122,39 @@ fn recovery_watcher(e: &Env) -> CheckRunner {
     CheckRunner::spawn_command(e, command)
 }
 
+fn stop_recovery_watcher(e: &Env, watcher: &CheckRunner) {
+    let store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    // An idle snapshot does not exclude heartbeat writes. Own the writer lock
+    // before stopping all watcher threads so none can be frozen holding it.
+    store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    watcher.signal("-STOP");
+    check_wait_until("the recovery watcher to stop", || {
+        let mut status = 0;
+        // SAFETY: this is our unreaped child and status points to writable memory.
+        let pid = unsafe {
+            libc::waitpid(
+                watcher.child.id() as libc::pid_t,
+                &mut status,
+                libc::WNOHANG | libc::WUNTRACED,
+            )
+        };
+        assert!(
+            pid >= 0,
+            "waitpid failed: {}",
+            std::io::Error::last_os_error()
+        );
+        if pid == 0 {
+            return false;
+        }
+        assert!(libc::WIFSTOPPED(status), "watcher exited before stopping");
+        assert_eq!(libc::WSTOPSIG(status), libc::SIGSTOP);
+        true
+    });
+    // Signal delivery alone is not a barrier: release only after the stop.
+    store.conn().execute_batch("ROLLBACK").unwrap();
+}
+
 fn recovery_wait_until(description: &str, mut ready: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     while !ready() {
@@ -139,7 +172,7 @@ fn watcher_recovers_its_own_abandoned_lock_after_the_group_is_gone() {
         let e = Env::new();
         let mut watcher = recovery_watcher(&e);
         super::check_watch::snapshot(&e, watcher.child.id(), false);
-        watcher.signal("-STOP");
+        stop_recovery_watcher(&e, &watcher);
         let id = e.waiting("self recovery", "touch \"$TRK_REPO/recovered\"");
         seed_check_holder(
             &e,
@@ -164,7 +197,7 @@ fn watcher_exits_instead_of_bypassing_its_own_live_check_group() {
     let e = Env::new();
     let mut watcher = recovery_watcher(&e);
     super::check_watch::snapshot(&e, watcher.child.id(), false);
-    watcher.signal("-STOP");
+    stop_recovery_watcher(&e, &watcher);
     e.waiting("protected self lock", "touch \"$TRK_REPO/unsafe\"");
     // The watcher has its own process group, which remains live while it runs.
     let pid = i64::from(watcher.child.id());
