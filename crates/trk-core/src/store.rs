@@ -244,12 +244,10 @@ fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<(
             .with_detail("database_version", database_version)
             .with_detail("supported_version", migrations.len())
             .with_hint(
-                "upgrade trk, then restart the harness's trk MCP server using the upgraded \
-                 executable and the same project directory, issue and actor; reconnect and call \
-                 get_task before resuming. Replacing the executable does not upgrade a running \
-                 server. If the claim is gone or the issue is blocked, preserve the handoff for \
-                 the human; do not bypass claim or blocker rules. Do not downgrade or reset \
-                 the database.",
+                "upgrade trk, then run `trk show` with the same project directory, issue and \
+                 actor before resuming. If the claim is gone or the issue is blocked, preserve \
+                 the handoff for the human; do not bypass claim or blocker rules. Do not \
+                 downgrade or reset the database.",
             ))
         }
         result => {
@@ -1222,7 +1220,7 @@ mod tests {
         drop(conn);
         let store = Store::open(&path, StoreOpts::default()).unwrap();
         let dashboard = store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
         assert_eq!(dashboard.issues[0].id, "trk-old");
         assert!(dashboard.check_runs.is_empty());
@@ -1247,7 +1245,7 @@ mod tests {
         drop(conn);
         let store = Store::open(&path, StoreOpts::default()).unwrap();
         let dashboard = store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
         assert_eq!(dashboard.check_runs.len(), 1);
         assert_eq!(dashboard.check_runs[0].result, "failed");

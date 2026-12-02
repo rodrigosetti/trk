@@ -120,16 +120,9 @@ fn errors_and_exit_codes() {
         .unwrap();
     assert_eq!(release["payload"]["forced"], true);
     e.ok(&["claim", &id, "--as", "agent:omp:s1"]);
-    e.err(
-        &["note", &id, "x", "--as", "agent:omp:s2"],
-        5,
-        "not_permitted",
-    );
-    e.err(
-        &["create", "Stray", "--as", "agent:omp:s1"],
-        5,
-        "not_permitted",
-    );
+    e.ok(&["note", &id, "x", "--as", "agent:omp:s2"]);
+    let created = e.ok(&["create", "Independent", "--as", "agent:omp:s1"]);
+    assert_eq!(created["created_by"], "agent:omp:s1");
     // --force is recorded.
     e.ok(&["close", &id, "--force"]);
     let log = e.ok(&["log", &id]);
@@ -153,4 +146,73 @@ fn errors_and_exit_codes() {
     let out = e.cmd().args(["show", "nope-zzz"]).output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], false);
+}
+
+#[test]
+fn unmanaged_agents_collaborate_across_issues_without_actor_substitution() {
+    let e = Env::new();
+    let actor = "agent:omp:unmanaged";
+    let assigned = e.create(&["Assigned responsibility"]);
+    e.ok(&["claim", &assigned, "--as", actor]);
+    let created = e.ok(&["create", "Independent issue", "--as", actor]);
+    let independent = created["id"].as_str().unwrap();
+    assert_eq!(created["created_by"], actor);
+    let target = e.create(&["Collaborator's issue"]);
+    e.ok(&["claim", &target, "--as", "agent:omp:collaborator"]);
+    e.ok(&[
+        "edit",
+        &target,
+        "--title",
+        "Updated together",
+        "--as",
+        actor,
+    ]);
+    e.ok(&["note", &target, "Cross-issue finding", "--as", actor]);
+    let url = "https://example.com/pull/7";
+    e.ok(&["link", &target, url, "--as", actor]);
+    e.ok(&[
+        "dep",
+        "add",
+        independent,
+        "--blocks",
+        &target,
+        "--as",
+        actor,
+    ]);
+    e.ok(&[
+        "dep",
+        "remove",
+        independent,
+        "--blocks",
+        &target,
+        "--as",
+        actor,
+    ]);
+    e.ok(&["unlink", &target, url, "--as", actor]);
+    let log = e.ok(&["log", &target]);
+    for op in ["set", "note", "dep_add", "dep_rm"] {
+        let event = log
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["op"] == op)
+            .unwrap();
+        assert_eq!(event["actor"], actor, "{event:#}");
+    }
+    assert_eq!(
+        e.ok(&["show", &target])["claim"]["actor"],
+        "agent:omp:collaborator"
+    );
+    e.err(&["close", &target, "--as", actor], 5, "not_permitted");
+    // Another owned claim supports ordinary lifecycle operations without launch
+    // infrastructure; the assigned issue is not a permission boundary.
+    e.ok(&["claim", independent, "--as", actor]);
+    e.ok(&["renew", independent, "--as", actor]);
+    e.ok(&["release", independent, "--as", actor]);
+    e.ok(&["claim", independent, "--as", actor]);
+    e.ok(&["close", independent, "--as", actor]);
+    e.ok(&["reopen", independent, "--as", actor]);
+    e.ok(&["claim", independent, "--as", actor]);
+    e.ok(&["close", independent, "--as", actor]);
+    assert_eq!(e.ok(&["show", &assigned])["claim"]["actor"], actor);
 }

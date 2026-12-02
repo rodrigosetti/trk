@@ -96,7 +96,7 @@ mergeability remain waiting unless a conflict, failed head CI, or closed-unmerge
 PR is present. Review threads and merging remain manual unless a person asks.
 
 To continue work after a successful condition instead of closing immediately, set
-`--on-pass wake` on that wait (MCP: `on_pass: "wake"`):
+`--on-pass wake` on that wait:
 
 ```sh
 trk wait orch-4kq -r "PR merged; publish the release afterward" -c "$pr_condition" --on-pass wake
@@ -147,10 +147,9 @@ Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
 instead of continuously replaying unchanged work.
 
 Without a condition, the human can close the issue if nothing remains, reopen it for a new
-session, run `trk resume <ID> "<your decision>"` to continue the live waiting
-session, or reply in that same session's chat for the agent to report through MCP
-`resume` when chat resume is enabled (the default; see below).
-The conditionless MCP `wait` result includes the CLI command with the real issue id.
+session, run `trk resume <ID> --message "<your decision>"` to continue the live waiting
+session, or reply in that same session's chat for the agent to report through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default; see below).
+The conditionless `trk wait` result includes the CLI command with the real issue id.
 When `[wait] chat_resume = false`, the session must say plainly that a chat reply alone
 will not continue the work and end its chat question with that exact command.
 If the human replies only in chat while chat resume is disabled, the session repeats
@@ -369,13 +368,12 @@ when execution starts or the condition is rescheduled.
 A human can continue the original live waiting session, with or without a condition:
 
 ```sh
-trk resume orch-4kq "Use SQLite; continue the implementation" --json
+trk resume orch-4kq --message "Use SQLite; continue the implementation" --json
 ```
 
-The positional message is required and must contain non-whitespace text. Resume restores the latest waiting
+The `--message` value is required and must contain non-whitespace text. Resume restores the latest waiting
 session's actor, worktree, host, agent and terminal in a fresh claim with a new lease **before**
-sending the message, so its MCP lifecycle tools work again once its MCP connection is
-running (restart it if dormant). It never launches a replacement.
+sending the message. It never launches a replacement.
 Human resume neither consumes nor resets the automatic `wake_count` or `[queue] max_wakes`
 budget. The timeline records the human's authorization, message and delivery outcome.
 
@@ -396,8 +394,7 @@ note without overriding subsequent session actions. Inspect `trk show` before re
 
 ### Same-session chat resume
 
-For a wait **without a condition**, the same waiting session can call its MCP `resume`
-tool after an actual unmarked human replies in that session's chat. It supplies the reply
+For a wait **without a condition**, the same waiting session can run `trk resume <ID> --chat-reply --message "verbatim human reply" --json` after an actual unmarked human replies in that session's chat. It supplies the reply
 verbatim as `message`, then continues only after success. `[wait] chat_resume = true`
 is the default, including in existing configs; set it to `false` in `.trk/config.toml`
 to require human CLI resume instead.
@@ -424,7 +421,7 @@ Sources include `trk-send`, `condition-wake`, `condition-pass-wake`, `human-resu
 `condition-notification` and briefing when relevant. Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
 
-A condition wait always refuses MCP resume with `not_permitted` and a hint to ask
+A condition wait always refuses CLI chat resume with `not_permitted` and a hint to ask
 for human `trk resume`, protecting `[queue] max_wakes` from a chat-resume bypass.
 Human CLI resume remains available with or without a condition; it is the distinct
 human-authorized path described above.
@@ -474,15 +471,13 @@ subset or increase the timeout for slow suites.
 
 A failed condition restores the original session's claim with a fresh lease when its terminal
 is confirmed live on the claim's known local host, its pinned launcher provides `send`,
-and its wake count is below `[queue] max_wakes`. MCP liveness is not a prerequisite.
+and its wake count is below `[queue] max_wakes`. 
 The cap defaults to `5`; `0` disables waking.
 Each restored claim increments the session's persistent count, even if sending fails.
 Entering or updating `wait` preserves it. A fresh explicit claim (including `--force`)
 resets it to zero; repeating a claim as its current claimant does not.
 The session receives `wake N of M`, the output and a prompt to fix only what the
-condition reported, then end the new turn, normally with the same `wait`. Its
-MCP tools work again once its MCP connection is running; restart a dormant connection
-first. If the same failure keeps returning, it should `release` with the evidence
+condition reported, then end the new turn, normally with the same `trk wait ID`. If the same failure keeps returning, it should `release` with the evidence
 instead of repeating indefinitely. While waiting, it can still add notes and
 receive requests from the human.
 If the cap is reached, the issue reopens with a note saying `wake cap of M reached`
@@ -571,7 +566,6 @@ full, and `trk queue run --dry-run` shows the queue before anything runs.
 ### Migration: waiting commands
 
 Use `trk queue run` to run conditions and `trk queue unlock` for audited stale-lock
-recovery. `trk wait --condition` (`-c`) and the MCP `condition` argument name the
-waiting command. Retired spellings are no longer accepted; there are no aliases.
+recovery. `trk wait --condition` (`-c`) names the waiting command. Retired spellings are no longer accepted; there are no aliases.
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
 for migration history. `--reason` and `--on-pass` are unchanged.

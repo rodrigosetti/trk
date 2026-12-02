@@ -8,7 +8,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
 
-- Local, per-project SQLite issue tracking with a CLI and per-issue MCP server.
+- Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
 - Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
@@ -18,7 +18,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Human-only `trk dashboard --revive-queue` opt-in recovery of enabled queues after reboot or supervisor loss, sharing start/stop serialization without enabling stopped queues or duplicating live local/remote runners and supervisors.
 - Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
 - Overdue waiting conditions now raise shared dashboard attention with elapsed due time when no live runner exists for over 60 seconds or an idle watcher ignores them for over twice its pause; serialized busy work remains exempt.
-- Per-wait `--on-pass wake` (MCP `on_pass: "wake"`) continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
+- Per-wait `--on-pass wake` continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
 - Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
 - Opt-in `trk install --guided` terminal setup for tracking or agents, with detected tools, shared-resource choices, landing and verification settings, and a no-write preview/cancellation flow. Existing configuration and scripted/JSON installs are unchanged.
@@ -39,7 +39,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Independently collapsible Herdr epic subgroups, including No epic, with per-state fold memory across refresh/sort/group toggles, disclosure arrows separate from epic names, and keyboard navigation that skips hidden rows.
 - Semantic terminal colors for `trk queue run` and `--watch`: highlighted issue IDs, condition activity, successes, waiting/retries, warnings, and failures, respecting existing color-disable and JSON behavior.
 - Explicitly curated epics with create/list/rename/archive commands, cascading names, optional issue assignment and clearing in CLI/editor, archived-assignment validation, complete timeline events, and forward database migration.
-- Agent epic context: briefings and templates expose membership and active epic descriptions; MCP follow-ups can select existing active epics, with no epic-management tools. Interactive skill guidance covers explicit epic curation and omitting assignments when none fits.
+- Agent epic context: briefings and templates expose membership and active epic descriptions; CLI follow-ups can select existing active epics. Shared skill guidance covers explicit epic curation and omitting assignments when none fits.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 - Persisted per-project queue enablement, defaulting off, with human-only changes and attributed timeline events. `whoami`, `queue list` and `dashboard` expose additive schema-6 `queue` intent, live runner and running/working/stopped/down/unmanaged status; manual one-shot runs remain independent, while watchers that observe enablement exit when disabled.
@@ -47,6 +47,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Changed
 
+- Managed and unmanaged agents now share the skill and CLI. Assigned issues are responsibilities, not permissions boundaries; cross-issue work retains agent attribution and ordinary claim ownership checks. Live harness processes renew leases without tracker traffic, and dead sessions release or expire normally. Original agents can report eligible conditionless-wait chat replies with `trk resume ID --chat-reply --message "reply"`; human resume also accepts `--message`.
 - Standardized documentation, seed prompts, skill guidance, CLI messages and dashboard labels around the glossary's claim, waiting, session, blocker, cleanup, landing and turn terminology; no behavior changes.
 - **Breaking (CLI and MCP ergonomics; no aliases):**
   - `trk unclaim` becomes `trk release`; MCP `hand_back` becomes `release`, and its result key `handed_back` becomes `released`.
@@ -98,6 +99,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Removed
 
+- Removed the trk MCP server, `trk mcp`, tool schemas and harness injection/status reporting. Unrelated user MCP servers remain supported. See the upgrade manual for surgical harness and prompt-override migration without overwriting unrelated settings.
 - Removed the agent inbox: `trk note --to-agent`, MCP `messages_for_you`, the agent `inbox` setting, and both dashboards' note-to-agent actions. Use `trk send` for live steering or Resume to authorize continuation.
 - Output schema version 5 removes `to_agent` from note JSON and history markers; old note events remain ordinary notes. The database migration drops the inbox table. Remove `inbox` from existing `.trk/agents/*.toml` before starting sessions.
 

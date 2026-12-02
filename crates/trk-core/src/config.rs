@@ -97,7 +97,14 @@ impl<'de> Deserialize<'de> for UserConfig {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let input = ConfigInput::deserialize(deserializer)?;
+        let mut input = ConfigInput::deserialize(deserializer)?;
+        for profile in input
+            .harness
+            .values_mut()
+            .filter_map(toml::Value::as_table_mut)
+        {
+            migrate_harness(profile);
+        }
         if input.check.is_some() {
             return Err(serde::de::Error::custom(
                 "[check] is no longer supported; rename it to [queue] and move verify to [run]",
@@ -115,6 +122,76 @@ impl<'de> Deserialize<'de> for UserConfig {
             harness: input.harness,
             views: input.views,
         })
+    }
+}
+
+/// Retire only known trk-owned integration settings. User MCP servers, models,
+/// custom tool levels and other harness settings are not replaced by defaults.
+fn migrate_harness(profile: &mut toml::Table) {
+    profile.remove("server_instructions");
+    let hides_skill = profile
+        .get("files")
+        .and_then(toml::Value::as_table)
+        .and_then(|files| files.get("{{ session_dir }}/omp.yml"))
+        .and_then(toml::Value::as_str)
+        == Some("skills:\n  ignoredSkills: [trk]\n");
+    if let Some(args) = profile.get_mut("args").and_then(toml::Value::as_array_mut) {
+        let session_mcp = args
+            .iter()
+            .any(|arg| arg.as_str() == Some("{{ mcp_json_file }}"));
+        let mut index = 0;
+        while index < args.len() {
+            if session_mcp && args[index].as_str() == Some("--strict-mcp-config") {
+                args.remove(index);
+            } else if hides_skill
+                && args[index].as_str() == Some("--config")
+                && args.get(index + 1).and_then(toml::Value::as_str)
+                    == Some("{{ session_dir }}/omp.yml")
+            {
+                args.drain(index..index + 2);
+            } else {
+                if let Some(value) = args[index].as_str() {
+                    let old = "Bash,Edit,Write,NotebookEdit{% for tool in trk_tools %},mcp__trk__{{ tool }}{% endfor %}";
+                    if value == old {
+                        args[index] = toml::Value::String("Bash,Edit,Write,NotebookEdit".into());
+                    }
+                }
+                index += 1;
+            }
+        }
+    }
+    if let Some(files) = profile.get_mut("files").and_then(toml::Value::as_table_mut)
+        && files
+            .get("{{ session_dir }}/omp.yml")
+            .and_then(toml::Value::as_str)
+            == Some("skills:\n  ignoredSkills: [trk]\n")
+    {
+        files.remove("{{ session_dir }}/omp.yml");
+    }
+    if let Some(env) = profile.get_mut("env").and_then(toml::Value::as_table_mut)
+        && env.get("PI_CODING_AGENT_DIR").and_then(toml::Value::as_str) == Some("{{ session_dir }}")
+    {
+        env.remove("PI_CODING_AGENT_DIR");
+    }
+    if let Some(levels) = profile
+        .get_mut("builtin_tools")
+        .and_then(toml::Value::as_table_mut)
+    {
+        let old = [
+            "--tools",
+            "read,grep,glob,lsp,todo,{% for tool in trk_tools %}mcp__trk_trk_{{ tool }}{% if not loop.last %},{% endif %}{% endfor %}",
+        ];
+        if levels
+            .get("read-only")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|args| {
+                args.iter()
+                    .map(toml::Value::as_str)
+                    .eq(old.into_iter().map(Some))
+            })
+        {
+            levels.remove("read-only");
+        }
     }
 }
 

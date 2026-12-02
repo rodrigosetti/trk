@@ -13,27 +13,16 @@ pub struct AgentDef {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
-    /// Template path (relative to the config dir) → MCP server instructions.
+    /// Template path (relative to the config dir) → session instructions.
     #[serde(default)]
     pub instructions: Option<String>,
     /// Template path → initial prompt.
     #[serde(default)]
     pub briefing: Option<String>,
     #[serde(default)]
-    pub trk_tools: TrkTools,
-    #[serde(default)]
     pub mcp: Vec<McpServer>,
     #[serde(default)]
     pub harness: AgentHarness,
-}
-
-/// Which of the fixed trk tools the agent gets. Empty means all of them.
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct TrkTools {
-    /// Tool names, with `*` globs, or `@all`.
-    #[serde(default)]
-    pub include: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -102,7 +91,12 @@ pub fn load_agent_file(path: &Path) -> Result<AgentDef> {
             format!("cannot read {}: {e}", path.display()),
         )
     })?;
-    let agent: AgentDef = toml::from_str(&text)
+    let mut value: toml::Table = toml::from_str(&text)
+        .map_err(|e| Error::new(Code::ConfigInvalid, format!("{}: {e}", path.display())))?;
+    // Tool allowlists belonged to the removed trk MCP server, not CLI permissions.
+    value.remove("trk_tools");
+    let agent: AgentDef = toml::Value::Table(value)
+        .try_into()
         .map_err(|e| Error::new(Code::ConfigInvalid, format!("{}: {e}", path.display())))?;
     if path.file_stem().and_then(|stem| stem.to_str()) != Some(agent.name.as_str()) {
         return Err(Error::new(

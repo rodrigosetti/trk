@@ -56,21 +56,17 @@ fn open_url(url: &str) -> std::io::Result<()> {
 pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
     store.read(None, |c| {
         let config_error = std::cell::RefCell::new(None);
-        let dashboard = c.dashboard(
-            ACTIVITY,
-            &|profile, host, terminal| {
-                terminal.filter(|terminal| !terminal.trim().is_empty())?;
-                match crate::launcher::for_claim(env, profile) {
-                    Ok(Some(launcher)) => run::session_alive(&launcher, host, terminal),
-                    Ok(None) => None,
-                    Err(error) => {
-                        *config_error.borrow_mut() = Some(error);
-                        None
-                    }
+        let dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
+            terminal.filter(|terminal| !terminal.trim().is_empty())?;
+            match crate::launcher::for_claim(env, profile) {
+                Ok(Some(launcher)) => run::session_alive(&launcher, host, terminal),
+                Ok(None) => None,
+                Err(error) => {
+                    *config_error.borrow_mut() = Some(error);
+                    None
                 }
-            },
-            &run::mcp_alive,
-        )?;
+            }
+        })?;
         match config_error.into_inner() {
             Some(error) => Err(error),
             None => Ok(dashboard),
@@ -844,9 +840,7 @@ mod tests {
 
     fn ui_of(s: &Store) -> Ui {
         let snap = s
-            .read(None, |c| {
-                c.dashboard(super::ACTIVITY, &|_, _, _| None, &crate::run::mcp_alive)
-            })
+            .read(None, |c| c.dashboard(super::ACTIVITY, &|_, _, _| None))
             .unwrap();
         let mut ui = Ui::new("house".into(), snap, s.now());
         let id = ui.issue().unwrap().id.clone();
@@ -1408,20 +1402,30 @@ mod tests {
     }
 
     #[test]
-    fn stopped_mcp_with_a_live_terminal_renders_as_dormant() {
+    fn session_liveness_renders_from_the_terminal() {
         let (_d, s) = sample();
-        let snap = s
-            .read(None, |c| {
-                c.dashboard(0, &|_, _, _| Some(true), &|_| Some(false))
-            })
-            .unwrap();
-        let mut ui = Ui::new("house".into(), snap, s.now());
-        let text = screen(&mut ui, 140, 40);
-        assert!(text.contains("IN FLIGHT 1"), "{text}");
-        assert!(text.contains("WAITING 1"), "{text}");
-        assert_eq!(text.matches("dormant").count(), 2, "{text}");
-        assert!(!text.contains("session ended"), "{text}");
-        assert!(!text.contains("reap to release"), "{text}");
+        for (alive, status) in [
+            (Some(true), "session alive"),
+            (Some(false), "session ended"),
+            (None, "session unknown"),
+        ] {
+            let snap = s.read(None, |c| c.dashboard(0, &|_, _, _| alive)).unwrap();
+            let mut ui = Ui::new("house".into(), snap, s.now());
+            let text = screen(&mut ui, 140, 40);
+            assert!(text.contains("WAITING 1"), "{text}");
+            assert_eq!(
+                text.matches(&format!("in t7 · {status}")).count(),
+                2,
+                "{text}"
+            );
+            if alive == Some(false) {
+                assert!(text.contains("NEEDS YOU 1"), "{text}");
+                assert!(text.contains("reap to release"), "{text}");
+            } else {
+                assert!(text.contains("IN FLIGHT 1"), "{text}");
+                assert!(!text.contains("reap to release"), "{text}");
+            }
+        }
     }
 
     #[test]

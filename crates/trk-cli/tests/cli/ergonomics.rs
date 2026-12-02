@@ -49,7 +49,7 @@ fn obsolete_commands_and_flags_are_not_aliases() {
         vec!["close", &id, "--reason", "abandoned"],
         vec!["close", &id, "-r", "abandoned"],
         vec!["resume", &id, "-m", "Continue"],
-        vec!["resume", &id, "--message", "Continue"],
+        vec!["mcp", "--issue", &id],
         vec!["resume", &id],
         vec!["run", &id, "--fg"],
     ] {

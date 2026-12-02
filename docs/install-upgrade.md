@@ -3,7 +3,7 @@
 ### Beta compatibility
 
 trk is beta. The JSON envelope, identified by `schema_version`, and its error codes
-are intended to be stable, as are the MCP tool names. Treat `schema_version` as
+are intended to be stable, as is the CLI command interface. Treat `schema_version` as
 the JSON API version, not the application version or the SQLite schema version.
 Config keys, seed prompts, the database schema across trk versions, and the Herdr
 mod may change without notice. Keep backups of `.trk/` before upgrading; do not
@@ -94,7 +94,7 @@ and directories are accepted; symlinks and special entries are rejected. Supply 
 `.gitignore` if wanted. A `presets/` directory inside a custom source is ordinary content.
 `--from`, `--preset`, and `--minimal` cannot be combined.
 `--minimal` writes no project agents, types, or prompts and relies on the user layer;
-user-only types are valid for create/edit and MCP follow-ups without local copies.
+user-only types are valid for create/edit and follow-ups without local copies.
 Same-filename project definitions shadow user files completely.
 `--list-presets` cannot be combined with install modifiers. Listing works outside a project;
 its JSON data is `{"presets":["github","local"]}`.
@@ -249,59 +249,79 @@ procedure locally rather than editing it as part of a source upgrade.
 `trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
 Running agent sessions keep the binary they started with.
 
-### Migrating omp session MCP registration
+### Migrating agent sessions to the shared CLI skill
 
-Older omp profiles wrote issue/actor-bound servers to workspace `.omp/mcp.json`.
-A bare omp in that checkout could inherit the issue's tracker identity; concurrent
-launches could overwrite each other's registrations or project MCP servers.
-The seeded profile now passes `--plugin-dir {{ session_dir }}/trk` and writes
-`{{ session_dir }}/trk/.mcp.json`, loaded only by that launched process.
+trk no longer ships an MCP server, tool executor or issue-scoped tool allowlist.
+Managed and unmanaged agents use the same installed skill and CLI. The assigned
+issue is a responsibility, not a permissions boundary; use ordinary commands for
+other issues, follow-ups and blockers while keeping agent attribution.
 
-`trk install` reports profile drift but preserves existing config. Do not use
-`--force` to migrate a customized profile. Finish active sessions, back up the
-config and workspace MCP files, then make these targeted edits to `[harness.omp]`
-in `.trk/config.toml` and any shared user config that supplies this profile:
+Finish active sessions, preserve uncommitted work and handoff notes, and back up
+project and shared configuration before updating. `trk install` refreshes the skill
+and adds missing files, but preserves existing config and prompt overrides. Do not
+use `--force` on customized configuration just to adopt this change.
 
-1. Add `"--plugin-dir", "{{ session_dir }}/trk"` to `args`, before the briefing.
-   Keep existing model, config overlay, and custom arguments.
-2. In `files`, rename only the `.omp/mcp.json` key to
-   `"{{ session_dir }}/trk/.mcp.json"`. Keep its `mcp_servers` rendering template
-   and unrelated generated files. This moves **all** configured session servers,
-   not just trk. Compare with the current
-   [seed profile](https://github.com/rodrigosetti/trk/blob/main/seed/config.toml).
-3. In the read-only `--tools` argument, change `mcp__trk_{{ tool }}` to
-   `mcp__trk_trk_{{ tool }}`. Keep the plugin directory named `trk`; omp 19.4.0
-   incorporates both the plugin directory and server names in tool names.
-4. Inspect `.omp/mcp.json` in the primary checkout and existing issue worktrees
-   (`git worktree list --porcelain` lists them). For each suspected generated
-   entry, compare its complete command, args and env with a retained
-   `.trk/sessions/<session>/mcp.json` or that session's launch record. A trk entry
-   runs `trk mcp --issue … --actor … --agent …` with that project's `TRK_DIR`;
-   a server named `trk` alone is **not** proof of ownership. Remove only entries
-   confirmed to be stale session registrations, including any extra servers
-   confirmed by the same record. Preserve all unrelated servers and other JSON
-   fields; remove the file only if nothing remains. If ownership cannot be
-   established, review it manually rather than deleting it. Previously overwritten
-   user registrations must be restored from backups; trk cannot reconstruct them.
-5. Run `trk agent check --json`, then preview with
-   `trk run ID --harness omp --dry-run --json`: `argv` must select the session
-   plugin, and `files` must not target workspace MCP config. Restart omp processes
-   after cleanup; already-running processes may retain the old registration.
+Loading configuration automatically ignores retired agent `[trk_tools]` and profile
+`server_instructions` fields and normalizes recognized old shipped integrations:
+omp's skill-hiding overlay and trk-tool-based read-only level, Claude's old strict
+MCP isolation and exact trk-tool approval suffix, and Pi's session-directory
+override. Models, custom settings and unrelated MCP servers remain intact. Exact,
+byte-for-byte old shipped prompts upgrade on load in either configuration layer
+and refresh during installation. Customized legacy prompts are preserved and
+receive actionable migration errors, not silently rewritten.
 
-These are local configuration/cleanup steps, not automatic deletions during
-installation. Fresh manual omp processes do not load the session plugin.
+Custom read-only/sandbox policies are preserved, not relaxed automatically.
+Selecting an incompatible profile fails with guidance to allow shell execution
+and writes to the selected `TRK_DIR`. Review customized profiles and prompts using
+the steps below; automatic normalization is not permission to delete unrelated MCP.
+Managed agents keep inherited identity. Unmanaged agents must establish a stable
+`agent:<harness>:<session-id>` using `TRK_ACTOR` or `--as`, rather than accepting the
+configured human default; verify it with `trk whoami --json`.
+
+1. Compare project and user harness profiles with the current
+   [seed config](https://github.com/rodrigosetti/trk/blob/main/seed/config.toml).
+   Remove trk-only `trk mcp` registrations, tool-name allowlists, `trk_args` and
+   `trk_tools` template references, `server_instructions`, and any overlay hiding
+   the trk skill (`skills.ignoredSkills: [trk]`). Remove legacy agent `[trk_tools]`
+   tables. Shipped read-only/none levels are removed: unset old selections or define
+   custom levels permitting shell execution and writes to the selected `TRK_DIR`,
+   even outside the worktree. Keep actor/project environment and instruction delivery.
+2. Update project and user prompt overrides (including included `_rules` templates).
+   Replace `get_task`, `add_note`, `report_followup` and issue-less lifecycle calls
+   with `trk show ID`, `trk note ID`, `trk create`, `trk close ID`, `trk wait ID`
+   and `trk release ID`, using `--json`. Remove `tools` template references and
+   instructions forbidding managed sessions from using the skill or CLI. Instructions
+   must reach the model through launch instructions/briefing, not server instructions.
+3. Human resume is `trk resume ID --message "decision"`; the same waiting agent
+   reports an actual unmarked human chat reply with
+   `trk resume ID --chat-reply --message "verbatim human reply"`. Honor
+   `[wait] chat_resume`, conditionless/same-session checks and wake limits. Do not
+   change actor identity to imitate the human or bypass a condition.
+4. Inspect old workspace/session MCP files against retained launch records. Remove
+   only confirmed generated trk server entries (`trk mcp --issue … --actor …`);
+   a server name alone is not proof. Preserve unrelated servers, other JSON fields,
+   custom agent `[[mcp]]` entries and registration/plugin arguments needed by them.
+   Remove a whole file/plugin only when nothing unrelated depends on it. If ownership
+   is uncertain, inspect manually. Restore overwritten user settings from backups.
+5. Run `trk install`, `trk agent check --json`, `trk agent preview AGENT --issue ID
+   --json`, and `trk run ID --dry-run --json`. Check instruction/briefing delivery,
+   launch-cwd skill discovery (including nested projects and issue worktrees), CLI
+   environment and preserved unrelated servers. No launch should start `trk mcp`.
+   Restart old harness sessions after preserving their work; restart alone does not
+   restore an expired claim. Use human resume or a tracked replacement as appropriate.
+
+These are targeted configuration and cleanup steps, not automatic deletion of user
+MCP settings. Consult [agent sessions](sessions.md#agent-skill) for skill locations.
 
 ### Active sessions during upgrades
 
-Finish active sessions before a schema-changing upgrade. Running MCP servers keep the
-binary they started with; replacing the executable does not upgrade them.
+Finish active sessions before schema-changing upgrades and preserve their work and
+handoff notes. Use a compatible trk CLI after upgrading; replacing an executable
+does not update a running harness's cached instructions or configuration.
 
-If an older server encounters a newer schema, it returns `newer_database` with the database
-path, `database_version` (SQLite `user_version`) and `supported_version`. These are not the
-JSON envelope's `schema_version`. The database is not downgraded or reset.
-
-Preserve uncommitted work and handoff text, install a compatible trk, and restart the
-harness's MCP connection with that executable and the original project directory, issue
-and actor. Call `get_task` after reconnecting. Restarting does not claim an issue or bypass
-blocker/claimant checks; if the claim has expired, preserve the handoff for the human.
+A newer database returns `newer_database` with its path, `database_version` and
+`supported_version`. These are not the JSON envelope's `schema_version`; trk never
+downgrades or resets the database. Install a compatible CLI, inspect `trk show ID
+--json`, and use the normal resume or tracked replacement path. Do not reclaim a
+launched identity or impersonate a human to recover an expired claim.
 

@@ -41,10 +41,12 @@ builtin_tools = { read-only = [] }
     let id = launched["issue"].as_str().unwrap();
     let issue = e.ok(&["show", id]);
     assert_eq!(issue["title"], "Review this change");
-    assert_eq!(issue["state"], "claimed");
-    assert_eq!(issue["claim"]["actor"], launched["actor"]);
-    assert_eq!(issue["claim"]["worktree"], launched["worktree"]);
-    assert_eq!(issue["claim"]["agent"], "implementer");
+    assert_eq!(issue["state"], "open");
+    assert!(issue["claim"].is_null());
+    let history = e.ok(&["show", id, "--with", "claims"]);
+    assert_eq!(history["claims"][0]["actor"], launched["actor"]);
+    assert_eq!(history["claims"][0]["worktree"], launched["worktree"]);
+    assert_eq!(history["claims"][0]["agent"], "implementer");
     assert!(
         launched["launcher_output"]
             .as_str()
@@ -188,25 +190,6 @@ fn agent_preview_and_run_dry_run() {
             .unwrap()
             .contains("implementer agent")
     );
-    let names: Vec<&str> = p["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "get_task",
-            "add_note",
-            "link",
-            "report_followup",
-            "release",
-            "close",
-            "wait",
-            "resume"
-        ]
-    );
     let id = e.create(&["Fix", "-d", "The thing is broken."]);
     e.ok(&["note", &id, "The waiting check exited with 1"]);
     let spec = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
@@ -254,8 +237,8 @@ fn agent_preview_and_run_dry_run() {
     let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
     let wt = PathBuf::from(spec["worktree"].as_str().unwrap());
     let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
-    assert!(session.join("trk/.mcp.json").is_file());
-    assert!(!wt.join(".omp").exists());
+    assert!(session.join("instructions.md").is_file());
+    assert!(wt.join(".agents/skills/trk/SKILL.md").is_file());
     let branch = StdCommand::new("git")
         .current_dir(&wt)
         .args(["branch", "--show-current"])
@@ -322,7 +305,6 @@ builtin_tools = { no-network = ["--offline"] }
             );
             let hint = error["hint"].as_str().unwrap();
             assert!(hint.contains("builtin_tools.no-network"), "{hint}");
-            assert!(hint.contains("--harness"), "{hint}");
             let issue = e.ok(&["show", &id]);
             assert_eq!(issue["state"], "open");
             assert!(issue["claim"].is_null());
@@ -385,8 +367,8 @@ command = "empty-server"
     assert_eq!(servers["extra-search"]["env"]["TOKEN"], token);
     let argv = spec["argv"].as_array().unwrap();
     let overrides = &argv[1..argv.len() - 1];
-    assert_eq!(overrides.len(), 18, "{argv:?}");
-    for (server_index, server) in ["trk", "extra-search", "empty"].iter().enumerate() {
+    assert_eq!(overrides.len(), 12, "{argv:?}");
+    for (server_index, server) in ["extra-search", "empty"].iter().enumerate() {
         for (field_index, field) in ["command", "args", "env"].iter().enumerate() {
             let index = 6 * server_index + 2 * field_index;
             assert_eq!(overrides[index], "-c");

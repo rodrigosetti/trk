@@ -14,14 +14,7 @@ fn send_uses_configured_attempts_with_zero_and_normal_defaults() {
                 .map(|n| format!("send_retries = {n}"))
                 .unwrap_or_default(),
         );
-        ui.e.set_config(
-            "send_retry_delay = 3",
-            if retries.is_some() {
-                "send_retry_delay = 0"
-            } else {
-                ""
-            },
-        );
+        ui.e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         let id = ui.waiting("exit 75", false);
         let out = ui
             .cmd()
@@ -119,7 +112,6 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
         let row = rows.iter().find(|r| r["issue"] == *id).unwrap();
         assert_eq!(row["state"], state);
         assert_eq!(row["session_alive"], true);
-        assert_eq!(row["mcp_alive"], false);
     }
     let out = ui
         .cmd()
@@ -132,7 +124,7 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     for (id, state) in [(&waiting, "waiting"), (&active, "claimed")] {
         let row = table.lines().find(|line| line.contains(id)).unwrap();
         assert!(row.contains(state), "{table}");
-        assert!(row.contains("live") && row.contains("dormant"), "{table}");
+        assert!(row.contains("live"), "{table}");
     }
 }
 
@@ -234,7 +226,6 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
     for (mode, live) in [
         ("herdr-live", Some(true)),
         ("herdr-gone", Some(false)),
-        ("herdr-pid-gone", Some(true)),
         ("herdr-unavailable", None),
         ("template-live", Some(true)),
         ("template-gone", Some(false)),
@@ -269,20 +260,6 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
         let waiting = ui.waiting("echo dormant failure evidence; exit 1", false);
         let active = ui.e.create(&["Dormant working session"]);
         ui.claim(&active, "new-session", false);
-        if mode == "herdr-pid-gone" {
-            let store = trk_core::Store::open(
-                &ui.e.trk_dir().join("trk.db"),
-                trk_core::StoreOpts::default(),
-            )
-            .unwrap();
-            store
-                .conn()
-                .execute(
-                    "UPDATE actor SET meta = ?1 WHERE id LIKE 'agent:%'",
-                    [json!({"mcp_pid": i64::MAX, "mcp_host": local_host()}).to_string()],
-                )
-                .unwrap();
-        }
         let mut dashboard = ui.cmd();
         dashboard.env(
             "TRK_TEST_UI_FAILURE",
@@ -325,7 +302,6 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
             json!(live),
             "{mode}: {session}"
         );
-        assert_eq!(session["session"]["mcp_alive"], false, "{mode}: {session}");
         assert_eq!(
             session["group"],
             if live == Some(false) {

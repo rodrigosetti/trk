@@ -158,8 +158,6 @@ fn install_presets_share_files_and_route_types_with_distinct_landings() {
                         "never force-add ignored configuration",
                         "If all changes are ignored local settings, make no commit",
                         "Record successful validation",
-                        "call `close` directly with reason `done`",
-                        "Do not use `wait`, a merge, a pull request, or the landing queue",
                     ] {
                         assert!(instructions.contains(expected), "{instructions}");
                     }
@@ -220,14 +218,17 @@ fn install_adds_configuration_agent_and_preserves_project_and_user_customization
             .map(|path| (path, std::fs::read(e.trk_dir().join(path)).unwrap()))
             .collect();
         let user_files = [
-            ("config.toml", "[user]\nemail = 'shared@example.com'\n"),
+            (
+                "config.toml",
+                "[user]\nemail = 'shared@example.com'\n[harness.omp.builtin_tools]\nteam = ['--team-policy']\n",
+            ),
             (
                 "types/trk_config.toml",
                 "agent = 'researcher'\nworktree = true\n",
             ),
             (
                 "agents/trk_config.toml",
-                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'read-only'\n",
+                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'team'\n",
             ),
             (
                 "prompts/trk_config.instructions.md.j2",
@@ -250,7 +251,7 @@ fn install_adds_configuration_agent_and_preserves_project_and_user_customization
         let customized = [
             (
                 "agents/trk_config.toml",
-                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'read-only'\n",
+                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'team'\n",
             ),
             (
                 "prompts/trk_config.instructions.md.j2",

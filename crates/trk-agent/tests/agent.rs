@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use trk_agent::harness::{self, LaunchInput};
-use trk_agent::{agent_tools, load_agent};
+use trk_agent::load_agent;
 use trk_core::config::{ConfigDir, Level, UserConfig};
 
 fn seed() -> (tempfile::TempDir, ConfigDir) {
@@ -54,57 +54,6 @@ fn user_config() -> UserConfig {
     .unwrap()
 }
 
-fn names(tools: &[trk_agent::ToolDef]) -> Vec<&str> {
-    tools.iter().map(|t| t.name.as_str()).collect()
-}
-
-#[test]
-fn every_agent_gets_the_eight_tools_unless_it_narrows_them() {
-    let (_dir, seed) = seed();
-    let a = load_agent(&seed, "implementer").unwrap();
-    let tools = agent_tools(&a, &user_config());
-    assert_eq!(
-        names(&tools),
-        [
-            "get_task",
-            "add_note",
-            "link",
-            "report_followup",
-            "release",
-            "close",
-            "wait",
-            "resume"
-        ]
-    );
-    let wait = tools.iter().find(|t| t.name == "wait").unwrap();
-    assert_eq!(wait.input_schema["required"], serde_json::json!(["reason"]));
-    assert!(wait.description.contains("exit 75"), "{}", wait.description);
-    let resume = tools.iter().find(|t| t.name == "resume").unwrap();
-    assert_eq!(
-        resume.input_schema["required"],
-        serde_json::json!(["message"])
-    );
-    assert_eq!(
-        resume.input_schema["properties"]["message"]["type"],
-        "string"
-    );
-    let close = tools.iter().find(|t| t.name == "close").unwrap();
-    assert_eq!(
-        close.input_schema["properties"]["reason"]["enum"],
-        serde_json::json!(["done", "abandoned"])
-    );
-    let mut narrow = a.clone();
-    narrow.trk_tools.include = vec!["get_*".into(), "close".into(), "nope".into()];
-    assert_eq!(
-        names(&agent_tools(&narrow, &user_config())),
-        ["get_task", "close"]
-    );
-    assert_eq!(
-        trk_agent::tools::unmatched_includes(&narrow, &user_config()),
-        ["nope"]
-    );
-}
-
 #[test]
 fn a_broken_agent_file_does_not_stop_the_others() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,7 +62,7 @@ fn a_broken_agent_file_does_not_stop_the_others() {
     std::fs::write(agents.join("good.toml"), "name = \"good\"\n").unwrap();
     std::fs::write(
         agents.join("old.toml"),
-        "name = \"old\"\n[trk_tools.composed.x]\ndescription = \"gone\"\n",
+        "name = \"old\"\n[unknown]\ndescription = \"gone\"\n",
     )
     .unwrap();
     let cfg = ConfigDir::with_user_dir(dir.path(), None);
@@ -189,7 +138,6 @@ fn landing_selection_only_changes_implementer_instructions() {
             let agents: &[&str] = &["implementer", "operator", "researcher", "trk_config"];
             for &name in agents {
                 let agent = load_agent(&seed, name).unwrap();
-                let tools = agent_tools(&agent, &config);
                 let input = trk_agent::prompt::PromptInput {
                     issue: &issue,
                     epics: &[],
@@ -199,7 +147,6 @@ fn landing_selection_only_changes_implementer_instructions() {
                     type_description: "code change",
                     type_guidance: None,
                     agent: &agent,
-                    tools: &tools,
                     worktree: Some("/wt/proj-abc"),
                     base: "develop",
                     verify: "",
@@ -257,7 +204,6 @@ fn missing_landing_template_is_reported_even_without_an_implementer() {
 fn the_briefing_carries_description_notes_and_blockers() {
     let (_dir, seed) = seed();
     let a = load_agent(&seed, "implementer").unwrap();
-    let tools = agent_tools(&a, &user_config());
     let issue = serde_json::json!({
         "id": "orch-abc", "project": "orch", "title": "Add leases", "priority": "P1",
         "description": "Claims need leases.", "state": "claimed",
@@ -273,7 +219,6 @@ fn the_briefing_carries_description_notes_and_blockers() {
         type_description: "code change",
         type_guidance: None,
         agent: &a,
-        tools: &tools,
         worktree: Some("/wt/orch-abc"),
         base: "develop",
         verify: "cargo test --workspace",
@@ -281,10 +226,8 @@ fn the_briefing_carries_description_notes_and_blockers() {
         harness: Some("omp"),
     };
     let rules = trk_agent::prompt::instructions(&seed, &input).unwrap();
-    assert!(rules.contains("Exit 75: retry"), "{rules}");
     assert!(rules.contains("/wt/orch-abc"));
     assert!(rules.contains("landing branch is `develop`"), "{rules}");
-    assert!(rules.contains("TRK_BASE (the landing branch)"), "{rules}");
     assert!(
         rules.contains(r#"[ "$(git branch --show-current)" = "$TRK_BASE" ]"#),
         "{rules}"
@@ -304,8 +247,7 @@ fn launch_spec_for_omp() {
     let user = user_config();
     let profiles = harness::profiles(&user).unwrap();
     let (_dir, seed) = seed();
-    let mut a = load_agent(&seed, "researcher").unwrap();
-    a.harness.builtin_tools = "read-only".into();
+    let a = load_agent(&seed, "researcher").unwrap();
     let mut env = BTreeMap::new();
     env.insert("TRK_DIR".to_string(), "/proj/.trk".to_string());
     let spec = harness::build(LaunchInput {
@@ -324,17 +266,11 @@ fn launch_spec_for_omp() {
         trk_env: env,
         briefing: "Do it's thing".into(),
         instructions: "rules".into(),
-        tools: vec!["get_task".into(), "add_note".into()],
     })
     .unwrap();
-    // read-only builtin tools are inserted before the briefing argument.
     assert_eq!(spec.argv[0], "omp");
     assert_eq!(spec.argv[spec.argv.len() - 1], "Do it's thing");
-    let i = spec.argv.iter().position(|a| a == "--tools").unwrap();
-    assert_eq!(
-        spec.argv[i + 1],
-        "read,grep,glob,lsp,todo,mcp__trk_trk_get_task,mcp__trk_trk_add_note"
-    );
+    assert!(!spec.argv.iter().any(|arg| arg == "--tools"));
     assert_eq!(spec.model.as_deref(), Some("openai-codex/gpt-6-luna"));
     assert!(
         spec.argv
@@ -343,19 +279,15 @@ fn launch_spec_for_omp() {
     );
     let mcp = &spec.files["/state/u1/trk/.mcp.json"];
     let v: serde_json::Value = serde_json::from_str(mcp).unwrap();
+    assert_eq!(v["mcpServers"], serde_json::json!({}));
+    assert_eq!(spec.env["TRK_DIR"], "/proj/.trk");
+    assert_eq!(spec.env["TRK_ACTOR"], "agent:omp:u1");
+    assert_eq!(spec.env["TRK_ISSUE"], "orch-abc");
+    assert_eq!(spec.env["TRK_AGENT"], "researcher");
     assert_eq!(
-        v["mcpServers"]["trk"]["args"],
-        serde_json::json!([
-            "mcp",
-            "--issue",
-            "orch-abc",
-            "--actor",
-            "agent:omp:u1",
-            "--agent",
-            "researcher"
-        ])
+        std::env::split_paths(&spec.env["PATH"]).next().unwrap(),
+        std::path::Path::new("/bin")
     );
-    assert_eq!(v["mcpServers"]["trk"]["env"]["TRK_DIR"], "/proj/.trk");
     assert!(
         spec.argv
             .windows(2)
@@ -364,16 +296,15 @@ fn launch_spec_for_omp() {
     assert!(spec.files.keys().all(|path| path.starts_with("/state/u1/")));
     assert!(
         spec.shell_command
-            .starts_with("cd /wt/orch-abc && exec env TRK_ACTOR=agent:omp:u1 omp")
+            .starts_with("cd /wt/orch-abc && exec env ")
+    );
+    assert!(
+        spec.shell_command
+            .contains("/bin/trk session supervise --issue orch-abc --actor agent:omp:u1 -- omp")
     );
     assert!(spec.shell_command.ends_with("'Do it'\\''s thing'"));
-    // trk run sessions do not see the trk skill.
-    assert!(spec.files["/state/u1/omp.yml"].contains("ignoredSkills: [trk]"));
-    assert!(
-        spec.argv
-            .windows(2)
-            .any(|w| w[0] == "--config" && w[1] == "/state/u1/omp.yml")
-    );
+    assert!(!spec.files.contains_key("/state/u1/omp.yml"));
+    assert!(!spec.argv.iter().any(|arg| arg == "--config"));
     assert!(!spec.send_briefing);
     assert!(profiles["opencode"].sends_briefing());
 }
@@ -395,6 +326,9 @@ fn claude_launch_passes_mcp_file_and_multiline_briefing_as_separate_arguments() 
     )
     .unwrap();
     std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let trk = temp.path().join("trk");
+    std::fs::write(&trk, "#!/bin/sh\nshift 7\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&trk, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let user = user_config();
     let profiles = harness::profiles(&user).unwrap();
@@ -427,11 +361,10 @@ fn claude_launch_passes_mcp_file_and_multiline_briefing_as_separate_arguments() 
         cwd: cwd.to_str().unwrap(),
         worktree: Some(cwd.to_str().unwrap()),
         session_dir: session.to_str().unwrap(),
-        trk_bin: "/bin/trk",
+        trk_bin: trk.to_str().unwrap(),
         trk_env: BTreeMap::from([("TRK_DIR".to_string(), "/tmp/proj/.trk".to_string())]),
         briefing: briefing.to_string(),
         instructions: "rules".into(),
-        tools: vec!["get_task".into(), "add_note".into()],
     })
     .unwrap();
     for (path, contents) in &spec.files {
@@ -470,20 +403,8 @@ fn claude_launch_passes_mcp_file_and_multiline_briefing_as_separate_arguments() 
     );
     let mcp: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&args[mcp_index]).unwrap()).unwrap();
-    assert_eq!(mcp["mcpServers"]["trk"]["command"], "/bin/trk");
-    assert_eq!(
-        mcp["mcpServers"]["trk"]["args"],
-        serde_json::json!([
-            "mcp",
-            "--issue",
-            "test-abc",
-            "--actor",
-            "agent:claude-code:test-session",
-            "--agent",
-            "implementer"
-        ])
-    );
-    assert_eq!(mcp["mcpServers"]["trk"]["env"]["TRK_DIR"], "/tmp/proj/.trk");
+    assert_eq!(mcp["mcpServers"], serde_json::json!({}));
+    assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"));
 }
 
 #[test]

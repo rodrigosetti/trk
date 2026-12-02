@@ -1,6 +1,6 @@
 //! End-to-end tests that run the `trk` binary.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -96,9 +96,8 @@ mod run_launch;
 
 #[path = "cli/run_worktree.rs"]
 mod run_worktree;
-
-#[path = "cli/mcp.rs"]
-mod mcp;
+#[path = "cli/session_supervisor.rs"]
+mod session_supervisor;
 
 #[path = "cli/session_delivery.rs"]
 mod session_delivery;
@@ -675,7 +674,7 @@ esac
         Self { e, bin }
     }
 
-    fn claim(&self, id: &str, terminal: &str, alive: bool) {
+    fn claim(&self, id: &str, terminal: &str, _alive: bool) {
         let mut store = trk_core::Store::open(
             &self.e.trk_dir().join("trk.db"),
             trk_core::StoreOpts {
@@ -696,12 +695,7 @@ esac
                         ..Default::default()
                     },
                 )?;
-                let meta = if alive {
-                    json!({"mcp_pid": std::process::id()})
-                } else {
-                    json!({"mcp_exited_at": "2026-11-20T10:00:00Z"})
-                };
-                c.patch_actor_meta(&actor, meta)
+                Ok(())
             })
             .unwrap();
     }

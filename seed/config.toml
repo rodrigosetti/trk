@@ -112,8 +112,8 @@ rename = ["tmux", "rename-session", "-t", "{name}", "{title}"]
 # Harness profiles use MiniJinja in command, args, env values, file paths/content
 # and optional args. Scalars: name issue actor agent harness model cwd worktree
 # (falls back to cwd), session_dir briefing briefing_file instructions
-# instructions_file mcp_json_file trk_command. Lists/maps: trk_args trk_env
-# trk_tools mcp_servers (name/command/args/env, trk first).
+# instructions_file mcp_json_file trk_command. Lists/maps: trk_env
+# mcp_servers (user-configured name/command/args/env only).
 # Filters: tojson (compact JSON), toml (inline TOML); map/join are available.
 # Values are rendered once, never recursively.
 # Standalone args elements {builtin_tools_args}, {model_args}, {agent_args}
@@ -125,13 +125,10 @@ rename = ["tmux", "rename-session", "-t", "{name}", "{title}"]
 #   model                = default model (agent or --model may override)
 #   model_args           = extra args added only when a model is set
 #   builtin_tools.<lvl>   = extra args enforcing any project-defined level
-#   server_instructions  = false folds the MCP server instructions into the briefing
 #   briefing             = "arg" | "send"
-# Agent builtin_tools = "default" is reserved: no extra restriction args.
-# Other levels (e.g. read-only, no-network, plan-only) must be defined by a profile.
-# An empty list declares support without extra args. trk agent check lists unknown
-# levels and warns for unsupported preferences; trk run refuses an unsupported
-# selected profile, including explicit --harness selections.
+# Agent builtin_tools = "default" adds no restrictions. Custom levels must allow
+# shell access and writes to TRK_DIR so the trk CLI remains usable.
+# trk agent check lists unknown levels and warns for unsupported preferences.
 
 [harness]
 # Install keeps only harnesses whose commands are on PATH, in this order.
@@ -139,30 +136,22 @@ prefer = ["omp", "claude-code", "codex", "opencode", "pi"]
 
 [harness.omp]
 command = "omp"
-args    = ["--config", "{{ session_dir }}/omp.yml", "--plugin-dir", "{{ session_dir }}/trk", "{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
+args    = ["--plugin-dir", "{{ session_dir }}/trk", "{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
 model   = "openai-codex/gpt-6-luna"
 model_args = ["--model", "{{ model }}"]
-# Only this process loads the session plugin; never write workspace MCP config.
-# Keep the plugin directory named trk: omp includes it in MCP tool names.
-# The overlay hides the `trk` skill: sessions reach trk through MCP only.
-files   = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''', "{{ session_dir }}/omp.yml" = "skills:\n  ignoredSkills: [trk]\n" }
-# omp hides MCP tools not named in --tools, so the trk tools are listed. omp
-# keeps `write` available even then: read-only is not fully enforced.
-builtin_tools = { read-only = ["--tools", "read,grep,glob,lsp,todo,{% for tool in trk_tools %}mcp__trk_trk_{{ tool }}{% if not loop.last %},{% endif %}{% endfor %}"] }
+# Only this process loads agent-configured MCP servers; user configuration and
+# the shared trk CLI skill remain available.
+files   = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
 
 [harness.claude-code]
 command = "claude"
 # Explicit approvals work independently of Claude's user/default permission mode.
 # dontAsk denies anything else instead of stalling. Bash is arbitrary execution:
-# this is not a sandbox. Only this session's trk tools are pre-approved; extra
-# agent MCP servers are not. Tool restrictions below still remove built-ins.
+# this is not a sandbox. Agent-configured MCP servers are not pre-approved.
 # In the verified Claude version, dontAsk also skips workspace trust: launch only
 # in repositories you trust. End options before the positional briefing.
-args    = ["--strict-mcp-config", "--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit{% for tool in trk_tools %},mcp__trk__{{ tool }}{% endfor %}", "{builtin_tools_args}", "{model_args}", "{agent_args}", "--", "{{ briefing }}"]
+args    = ["--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{builtin_tools_args}", "{model_args}", "{agent_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
-# ToolSearch is discovery only: retain it so restricted sessions can find/wait
-# for MCP tools on their first turn. No file, shell or delegation tools in none.
-builtin_tools = { read-only = ["--tools", "Read,Grep,Glob,ToolSearch"], none = ["--tools", "ToolSearch"] }
 
 [harness.codex]
 command = "codex"
@@ -177,7 +166,6 @@ args_json = '''[
 ]'''
 args    = ["{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
-builtin_tools = { read-only = ["--sandbox", "read-only"] }
 
 [harness.opencode]
 command  = "opencode"
@@ -190,7 +178,6 @@ briefing = "send"
 command = "pi"
 model_args = ["--model", "{{ model }}"]
 args    = ["{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
-env     = { PI_CODING_AGENT_DIR = "{{ session_dir }}" }
 files   = { "{{ session_dir }}/mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
 
 # Named views: `trk list @mine`.

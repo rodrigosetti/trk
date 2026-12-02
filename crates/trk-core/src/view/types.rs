@@ -162,22 +162,3 @@ pub struct RunView {
     pub harness: Option<String>,
     pub meta: Value,
 }
-
-/// Actor metadata is extensible JSON. Decode only the MCP liveness fields,
-/// preserving the existing treatment of missing or wrongly typed values.
-#[derive(Debug, Default)]
-pub struct McpStatus<'a> {
-    pub exited_at: Option<&'a str>,
-    pub pid: Option<i64>,
-    pub host: Option<&'a str>,
-}
-
-impl<'a> From<&'a Value> for McpStatus<'a> {
-    fn from(meta: &'a Value) -> Self {
-        Self {
-            exited_at: meta.get("mcp_exited_at").and_then(Value::as_str),
-            pid: meta.get("mcp_pid").and_then(Value::as_i64),
-            host: meta.get("mcp_host").and_then(Value::as_str),
-        }
-    }
-}

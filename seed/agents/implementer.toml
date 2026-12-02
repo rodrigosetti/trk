@@ -1,14 +1,10 @@
 name        = "implementer"
 description = "Implements an issue in its worktree and gets the change landed"
 
-instructions = "prompts/implementer.instructions.md.j2"   # → MCP server instructions
+instructions = "prompts/implementer.instructions.md.j2"   # → session instructions
 briefing     = "prompts/briefing.md.j2"                   # → initial prompt
 
-# The trk tools are fixed: get_task, add_note, link, report_followup,
-# release, close, wait. An agent gets all of them unless it narrows the list:
-# [trk_tools]
-# include = ["get_task", "add_note", "close", "release"]
-
+# Use the shared trk CLI skill for tracker operations.
 # Other MCP servers the session gets, e.g.:
 # [[mcp]]
 # name    = "github"

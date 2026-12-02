@@ -161,7 +161,6 @@ fn templates_cross_layers_for_includes_imports_and_inheritance_and_report_source
         type_description: "Change code",
         type_guidance: None,
         agent: &agent,
-        tools: &[],
         worktree: None,
         base: "main",
         verify: "",
@@ -410,7 +409,6 @@ fn provenance_matches_the_harness_instruction_folding_context() {
         type_description: "Change code",
         type_guidance: None,
         agent: &agent,
-        tools: &[],
         worktree: None,
         base: "main",
         verify: "",
@@ -422,7 +420,7 @@ fn provenance_matches_the_harness_instruction_folding_context() {
     assert_eq!(separate.briefing, "separate");
     assert!(!separate.sources.contains_key("prompts/folded.j2"));
     let folded = prompt::render_prompts(&cfg, &input, true).unwrap();
-    assert_eq!(folded.briefing, "folded");
+    assert_eq!(folded.briefing, "folded\n\n## Instructions\n\nrules");
     assert_eq!(
         folded.sources["prompts/folded.j2"].source,
         dir.path().join("prompts/folded.j2")
@@ -463,4 +461,62 @@ fn template_inspection_uses_the_inherited_default_issue_type() {
     let source = &sources["prompts/personal-personal.j2"];
     assert_eq!(source.layer, "user");
     assert_eq!(source.source, user.join("prompts/personal-personal.j2"));
+}
+
+#[test]
+fn legacy_prompt_overrides_upgrade_without_overwriting_custom_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let user = dir.path().join("user");
+    put(&project, "config.toml", "");
+    put(
+        &user,
+        "agents/researcher.toml",
+        "name = 'researcher'\ninstructions = 'prompts/researcher.instructions.md.j2'\nbriefing = 'prompts/custom.j2'\n[trk_tools]\ninclude = ['get_task']\n",
+    );
+    let legacy = include_str!("fixtures/researcher.instructions.legacy.j2");
+    put(&user, "prompts/researcher.instructions.md.j2", legacy);
+    put(&user, "prompts/_rules.md.j2", "shared CLI rules");
+    put(&project, "prompts/custom.j2", "My custom task");
+    let cfg = ConfigDir::with_user_dir(&project, Some(user.clone()));
+    let agent = load_agent(&cfg, "researcher").unwrap();
+    let config = UserConfig::default();
+    let issue = trk_agent::check::sample_issue(&config);
+    let input = PromptInput {
+        issue: &issue,
+        epics: &[],
+        project_root: dir.path(),
+        config: &config,
+        issue_type: "change",
+        type_description: "Change code",
+        type_guidance: None,
+        agent: &agent,
+        worktree: None,
+        base: "main",
+        verify: "",
+        actor: "agent:researcher:1",
+        harness: None,
+    };
+    let rendered = prompt::render_prompts(&cfg, &input, true).unwrap();
+    assert!(rendered.instructions.contains("trk close proj-abc --json"));
+    assert!(rendered.instructions.contains("shared CLI rules"));
+    assert!(
+        rendered
+            .briefing
+            .starts_with("My custom task\n\n## Instructions\n\n")
+    );
+    assert!(rendered.briefing.contains(&rendered.instructions));
+    assert_eq!(
+        std::fs::read_to_string(user.join("prompts/researcher.instructions.md.j2")).unwrap(),
+        legacy
+    );
+    let custom = "Custom workflow: call get_task, then add_note. {{ tools[0].name }}";
+    put(&project, "prompts/researcher.instructions.md.j2", custom);
+    let error = prompt::render_prompts(&cfg, &input, true).err().unwrap();
+    assert_eq!(error.code(), Code::ConfigInvalid);
+    assert!(error.message().contains("migrate custom prompts"));
+    assert_eq!(
+        std::fs::read_to_string(project.join("prompts/researcher.instructions.md.j2")).unwrap(),
+        custom
+    );
 }

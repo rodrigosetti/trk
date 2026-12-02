@@ -140,6 +140,11 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
         .unwrap();
         let first = e.create(&["First research", "--type", "research"]);
         let second = e.create(&["Concurrent research", "--type", "research"]);
+        std::fs::write(
+            e.repo().join(".agents/skills/trk/SKILL.md"),
+            "outdated skill",
+        )
+        .unwrap();
         let specs = std::thread::scope(|scope| {
             let a = scope.spawn(|| e.ok(&["run", &first, "--harness", "omp", "--print"]));
             let b = scope.spawn(|| e.ok(&["run", &second, "--harness", "omp", "--print"]));
@@ -183,12 +188,13 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             let generic: Value =
                 serde_json::from_slice(&std::fs::read(session.join("mcp.json")).unwrap()).unwrap();
             assert_eq!(mcp, generic);
-            assert_eq!(mcp["mcpServers"]["trk"]["args"][2], id.as_str());
-            assert_eq!(mcp["mcpServers"]["trk"]["args"][4], spec["actor"]);
+            assert!(mcp["mcpServers"].get("trk").is_none());
             assert_eq!(
-                mcp["mcpServers"]["trk"]["env"]["TRK_DIR"],
+                spec["env"]["TRK_DIR"],
                 json!(std::fs::canonicalize(e.trk_dir()).unwrap())
             );
+            assert_eq!(spec["env"]["TRK_ISSUE"], id.as_str());
+            assert_eq!(spec["env"]["TRK_ACTOR"], spec["actor"]);
             if extra {
                 assert_eq!(
                     mcp["mcpServers"]["extra"],
@@ -200,7 +206,11 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
                 );
             }
             if let Some(worktree) = spec["worktree"].as_str() {
-                assert!(!Path::new(worktree).join(".omp").exists());
+                assert!(
+                    Path::new(worktree)
+                        .join(".agents/skills/trk/SKILL.md")
+                        .is_file()
+                );
             } else {
                 assert_eq!(spec["cwd"], json!(std::fs::canonicalize(e.repo()).unwrap()));
             }
@@ -248,7 +258,8 @@ export default function (pi) {
     ];
     let agent_path = e.trk_dir().join("agents/researcher.toml");
     let agent = std::fs::read_to_string(&agent_path).unwrap();
-    for level in ["default", "read-only"] {
+    {
+        let level = "default";
         std::fs::write(
             &agent_path,
             format!(
@@ -274,15 +285,12 @@ export default function (pi) {
         let record: Value =
             serde_json::from_slice(&std::fs::read(&probe).expect("omp startup probe")).unwrap();
         let tools = record["tools"].as_array().unwrap();
-        let expected = e.ok(&["agent", "preview", "researcher"]);
-        for tool in expected["tools"].as_array().unwrap() {
-            let name = format!("mcp__trk_trk_{}", tool["name"].as_str().unwrap());
-            assert!(tools.iter().any(|tool| tool["name"] == name), "{record:#}");
-            assert!(
-                record["active"].as_array().unwrap().contains(&json!(name)),
-                "{record:#}"
-            );
-        }
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool["name"].as_str().unwrap().starts_with("mcp__trk")),
+            "{record:#}"
+        );
         assert!(
             record["prompt"]
                 .as_array()
@@ -293,8 +301,7 @@ export default function (pi) {
         );
         assert!(!e.repo().join(".omp/mcp.json").exists());
     }
-    // A fresh manual process in the same checkout must not discover either
-    // retained session's tools or issue-bound server instructions.
+    // A fresh manual process must not discover session-bound tracker tools.
     let probe = e.dir.path().join("bare.json");
     let out = StdCommand::new("omp")
         .current_dir(e.repo())

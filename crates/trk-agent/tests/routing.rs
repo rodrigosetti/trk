@@ -53,7 +53,6 @@ fn a_type_selects_its_agent_and_prompts_from_the_project_config() {
         type_description: &route.description,
         type_guidance: route.guidance.as_deref(),
         agent: &resolved.agent,
-        tools: &[],
         worktree: None,
         base: "release/stable",
         verify: "",

@@ -49,7 +49,6 @@ fn launch(
         trk_env: BTreeMap::from([("TRK_DIR".into(), "/project/.trk".into())]),
         briefing: BRIEFING.into(),
         instructions: "rules <&> \"quoted\"".into(),
-        tools: vec!["get_task".into(), "add_note".into()],
     })
 }
 
@@ -101,19 +100,13 @@ fn seed_profiles_build_complete_launch_specs() {
                         .any(|args| args == ["--extra", "proj-abc"])
                 );
             }
-            let mcp = r#"{"mcpServers":{"trk":{"command":"/bin/trk","args":["mcp","--issue","proj-abc","--actor","agent:reviewer:session","--agent","reviewer"],"env":{"TRK_DIR":"/project/.trk"}}}}"#;
-            if name == "omp" {
-                assert_eq!(actual.files["/state/session/trk/.mcp.json"], mcp);
-            }
-            if name == "pi" {
-                assert_eq!(actual.files["/state/session/mcp.json"], mcp);
-            }
-            if name == "opencode" {
-                assert_eq!(
-                    actual.env["OPENCODE_CONFIG_CONTENT"],
-                    r#"{"$schema":"https://opencode.ai/config.json","mcp":{"trk":{"type":"local","command":["/bin/trk","mcp","--issue","proj-abc","--actor","agent:reviewer:session","--agent","reviewer"],"environment":{"TRK_DIR":"/project/.trk"},"enabled":true}}}"#
-                );
-            }
+            assert_eq!(actual.mcp_servers["mcpServers"], serde_json::json!({}));
+            assert_eq!(actual.env["TRK_ISSUE"], "proj-abc");
+            assert_eq!(actual.env["TRK_AGENT"], "reviewer");
+            assert_eq!(actual.env["TRK_ACTOR"], "agent:reviewer:session");
+            assert_eq!(actual.env["TRK_DIR"], "/project/.trk");
+            assert!(!actual.env.contains_key("PI_CODING_AGENT_DIR"));
+            assert!(!actual.files.contains_key("/state/session/omp.yml"));
             assert_eq!(actual.briefing, BRIEFING);
             assert_eq!(actual.files["/state/session/briefing.md"], BRIEFING);
             if name != "opencode" {
@@ -282,12 +275,12 @@ fn structured_context_and_filters_render_every_launch_field() {
     profile.args = vec![
         "{{ name }}|{{ issue }}|{{ actor }}|{{ agent }}|{{ cwd }}|{{ worktree }}".into(),
         "{{ session_dir }}|{{ briefing_file }}|{{ instructions_file }}|{{ mcp_json_file }}".into(),
-        "{{ trk_command }}|{{ trk_args | tojson }}|{{ trk_env | toml }}".into(),
+        "{{ trk_command }}|{{ trk_env | toml }}".into(),
         "{{ briefing }}".into(),
     ];
     profile
         .env
-        .insert("TOOLS".into(), "{{ trk_tools | join(',') }}".into());
+        .insert("PROJECT_DIR".into(), "{{ trk_env.TRK_DIR }}".into());
     profile.files.insert(
         "{{ worktree }}/{{ issue }}.json".into(),
         "{{ mcp_servers | tojson }}".into(),
@@ -300,7 +293,7 @@ fn structured_context_and_filters_render_every_launch_field() {
         "read-only".into(),
         vec![
             "{{ mcp_servers | map(attribute='name') | join(',') }}".into(),
-            "{{ trk_args | toml }}".into(),
+            "{{ trk_env | toml }}".into(),
         ],
     );
     let spec = launch(&profile, "custom", &agent).unwrap();
@@ -313,27 +306,18 @@ fn structured_context_and_filters_render_every_launch_field() {
         spec.argv[2],
         "/state/session|/state/session/briefing.md|/state/session/instructions.md|/state/session/mcp.json"
     );
-    assert_eq!(
-        spec.argv[3],
-        "/bin/trk|[\"mcp\",\"--issue\",\"proj-abc\",\"--actor\",\"agent:reviewer:session\",\"--agent\",\"reviewer\"]|{TRK_DIR = \"/project/.trk\"}"
-    );
-    assert_eq!(spec.argv[4], "trk,aaa-extra");
-    assert_eq!(
-        spec.argv[5],
-        "[\"mcp\", \"--issue\", \"proj-abc\", \"--actor\", \"agent:reviewer:session\", \"--agent\", \"reviewer\"]"
-    );
+    assert_eq!(spec.argv[3], "/bin/trk|{TRK_DIR = \"/project/.trk\"}");
+    assert_eq!(spec.argv[4], "aaa-extra");
+    assert_eq!(spec.argv[5], "{TRK_DIR = \"/project/.trk\"}");
     assert_eq!(spec.argv[6], BRIEFING);
-    assert_eq!(spec.env["TOOLS"], "get_task,add_note");
+    assert_eq!(spec.env["PROJECT_DIR"], "/project/.trk");
     let servers: serde_json::Value =
         serde_json::from_str(&spec.files["/work/proj-abc/proj-abc.json"]).unwrap();
-    assert_eq!(servers[0]["name"], "trk");
-    assert_eq!(servers[0]["command"], "/bin/trk");
-    assert_eq!(servers[0]["env"]["TRK_DIR"], "/project/.trk");
-    assert_eq!(servers[1]["name"], "aaa-extra");
-    assert_eq!(servers[1]["command"], "extra");
-    assert_eq!(servers[1]["args"], serde_json::json!(["--flag"]));
+    assert_eq!(servers[0]["name"], "aaa-extra");
+    assert_eq!(servers[0]["command"], "extra");
+    assert_eq!(servers[0]["args"], serde_json::json!(["--flag"]));
     assert_eq!(
-        servers[1]["env"]["FROM_PATH"],
+        servers[0]["env"]["FROM_PATH"],
         std::env::var("PATH").unwrap()
     );
     assert_eq!(
@@ -506,7 +490,7 @@ fn model_and_agent_arguments_share_single_pass_template_rendering() {
     profile.args_json = Some(r#"{{ ["first", model, ""] | tojson }}"#.into());
     profile
         .builtin_tools
-        .insert("read-only".into(), vec!["{{ trk_tools|join(',') }}".into()]);
+        .insert("read-only".into(), vec!["{{ agent }}".into()]);
     let mut agent = agent("read-only");
     agent
         .harness
@@ -522,7 +506,7 @@ fn model_and_agent_arguments_share_single_pass_template_rendering() {
             model,
             "",
             "base",
-            "get_task,add_note",
+            "reviewer",
             "--model",
             model,
             "label=literal {issue} {{ {%",
@@ -546,4 +530,93 @@ fn args_json_rejects_invalid_json_and_non_string_arguments() {
         assert_eq!(error.code(), Code::ConfigInvalid, "{source}");
         assert!(error.message().contains("args_json"), "{error}");
     }
+}
+
+#[test]
+fn legacy_profiles_remove_only_retired_tracker_integration() {
+    let user: UserConfig = toml::from_str(r#"
+[harness.omp]
+command = "omp"
+model = "my-model"
+server_instructions = false
+args = ["--custom", "--config", "{{ session_dir }}/omp.yml", "--plugin-dir", "{{ session_dir }}/trk", "{{ briefing }}"]
+files = { "{{ session_dir }}/omp.yml" = "skills:\n  ignoredSkills: [trk]\n", "custom-file" = "keep" }
+env = { CUSTOM = "keep" }
+builtin_tools = { custom = ["--custom-level"] }
+[harness.claude]
+command = "claude"
+args = ["--strict-mcp-config", "--mcp-config", "{{ mcp_json_file }}", "--allowedTools", "Bash,Edit,Write,NotebookEdit{% for tool in trk_tools %},mcp__trk__{{ tool }}{% endfor %}"]
+[harness.pi]
+command = "pi"
+env = { PI_CODING_AGENT_DIR = "{{ session_dir }}", CUSTOM = "keep" }
+[harness.codex]
+command = "codex"
+builtin_tools = { read-only = ["--sandbox", "read-only"] }
+"#).unwrap();
+    let profiles = harness::profiles(&user).unwrap();
+    let profile = &profiles["omp"];
+    assert_eq!(profile.model.as_deref(), Some("my-model"));
+    assert_eq!(
+        profile.args,
+        [
+            "--custom",
+            "--plugin-dir",
+            "{{ session_dir }}/trk",
+            "{{ briefing }}"
+        ]
+    );
+    assert_eq!(
+        profile.files,
+        BTreeMap::from([("custom-file".into(), "keep".into())])
+    );
+    assert_eq!(profile.env["CUSTOM"], "keep");
+    assert_eq!(profile.builtin_tools["custom"], ["--custom-level"]);
+    let mut agent = agent("default");
+    agent.mcp.push(McpServer {
+        name: "personal".into(),
+        command: "personal-server".into(),
+        args: vec!["stdio".into()],
+        env: BTreeMap::new(),
+    });
+    let spec = launch(profile, "omp", &agent).unwrap();
+    assert_eq!(
+        spec.mcp_servers["mcpServers"]["personal"]["command"],
+        "personal-server"
+    );
+    assert!(spec.mcp_servers["mcpServers"].get("trk").is_none());
+    assert_eq!(
+        profiles["claude"].args,
+        [
+            "--mcp-config",
+            "{{ mcp_json_file }}",
+            "--allowedTools",
+            "Bash,Edit,Write,NotebookEdit"
+        ]
+    );
+    assert_eq!(
+        profiles["pi"].env,
+        BTreeMap::from([("CUSTOM".into(), "keep".into())])
+    );
+    assert_eq!(
+        profiles["codex"].builtin_tools["read-only"],
+        ["--sandbox", "read-only"]
+    );
+    agent.harness.builtin_tools = "read-only".into();
+    let error = launch(&profiles["codex"], "codex", &agent).unwrap_err();
+    assert_eq!(error.code(), Code::ConfigInvalid);
+    assert!(error.hint().unwrap().contains("write access to TRK_DIR"));
+}
+
+#[test]
+fn custom_legacy_templates_require_explicit_cli_migration() {
+    let profile: HarnessProfile = toml::from_str(
+        r#"
+command = "test"
+args = ["{{ trk_args | tojson }}", "{{ trk_tools | join(',') }}"]
+"#,
+    )
+    .unwrap();
+    let error = launch(&profile, "test", &agent("default")).unwrap_err();
+    assert_eq!(error.code(), Code::ConfigInvalid);
+    assert!(error.hint().unwrap().contains("trk_command"));
 }

@@ -1,10 +1,9 @@
-//! The agent skill that teaches interactive agent sessions to use the trk
-//! CLI, installed by `trk install`. Its files are embedded in the binary, so
-//! an installed skill always matches the installed `trk`.
+//! The shared agent skill that teaches managed and unmanaged sessions to use the
+//! trk CLI, installed by `trk install` and at managed launch working directories.
+//! Embedded files keep the skill matched to the installed binary.
 //!
 //! Its directory and symlinks come from `[skill]`. In a git repository these
-//! paths are added to `.git/info/exclude`, so sessions in `trk run` worktrees
-//! reach trk through MCP only.
+//! paths are added to `.git/info/exclude` to keep generated copies out of commits.
 
 use std::path::Path;
 
@@ -12,7 +11,7 @@ use serde_json::{Value, json};
 use trk_core::config::SkillSection;
 use trk_core::error::Result;
 
-use crate::env::{git, git_exclude};
+use crate::env::git_exclude;
 
 /// The skill's files, relative to its directory.
 pub const FILES: &[(&str, &str)] = &[
@@ -88,6 +87,14 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
         });
     }
     let dir = root.join(&config.path);
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    let lock_path = dir.with_file_name(".trk-skill-install.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)?;
+    lock.lock()?;
     if dir.is_symlink() {
         lines.push(format!(
             "{} is a symlink (a development copy?); left alone",
@@ -95,8 +102,9 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
         ));
     } else {
         let before = state(&dir);
-        std::fs::create_dir_all(dir.parent().unwrap())?;
-        write_files(&dir)?;
+        if before != "current" {
+            write_files(&dir)?;
+        }
         lines.push(match before {
             "current" => format!("already current at {}", dir.display()),
             "missing" => format!("installed at {}", dir.display()),
@@ -122,6 +130,9 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
         links.push(json!({"path": link, "linked": link.is_symlink()}));
     }
     if is_git {
+        if let Ok(relative) = lock_path.strip_prefix(root) {
+            git_exclude(root, &format!("/{}", relative.display()));
+        }
         for rel in paths(config) {
             // Paths outside the project cannot be tracked or excluded here.
             let full = root.join(rel);
@@ -129,11 +140,6 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
                 continue;
             };
             git_exclude(root, &format!("/{}", relative.display()));
-            if git(root, &["ls-files", "--", rel]).is_some_and(|s| !s.is_empty()) {
-                warnings.push(format!(
-                    "{rel} is tracked in git: worktrees created by `trk run` will contain it, so agent sessions will see the skill"
-                ));
-            }
         }
     }
     let data = json!({

@@ -43,7 +43,7 @@ fn original_claim(ui: &WaitingUi, id: &str, terminal: Option<&str>) -> trk_core:
     let actor = format!("agent:omp:{id}-original");
     store(ui)
         .write(&actor, false, |c| {
-            let claim = c.claim(
+            c.claim(
                 id,
                 trk_core::ops::ClaimOpts {
                     lease: Some(jiff::SignedDuration::from_mins(1)),
@@ -54,12 +54,7 @@ fn original_claim(ui: &WaitingUi, id: &str, terminal: Option<&str>) -> trk_core:
                     launcher: Some("herdr".into()),
                     ..Default::default()
                 },
-            )?;
-            c.patch_actor_meta(
-                &actor,
-                json!({"mcp_pid": std::process::id(), "mcp_host": host}),
-            )?;
-            Ok(claim)
+            )
         })
         .unwrap()
 }
@@ -201,14 +196,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
         ui.e.set_config("max_wakes = 5", "max_wakes = 0");
         let id = ui.e.create(&["Human-authorized resume"]);
         let original = original_claim(&ui, &id, Some("exact-origin"));
-        store(&ui)
-            .write(&original.actor, false, |c| {
-                c.patch_actor_meta(
-                    &original.actor,
-                    json!({"mcp_exited_at": "2026-11-20T10:00:00Z"}),
-                )
-            })
-            .unwrap();
+        // Chat reporting and human authorization do not depend on a server.
         ui.e.set_config(
             "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
             r#"send = ["sh", "-c", "\"$TRK_TEST_BINARY\" --json show \"$TRK_TEST_ISSUE\" > \"$TRK_TEST_UI/at-send.json\" || exit; printf '%s\\n%s\\n' \"$0\" \"$1\" >> \"$TRK_TEST_UI/messages\"", "{name}", "{text}"]"#,
@@ -505,6 +493,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
         "send       = [\"sh\", \"-c\", \"echo resume-send-refused >&2; exit 9\"]",
     ] {
         let ui = WaitingUi::new();
+        ui.e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         let id = ui.waiting("exit 75", true);
         let before = ui.e.ok(&["show", &id, "--with", "claims"]);
         ui.e.set_config(
@@ -554,4 +543,189 @@ fn plain_send_delivers_without_restoring_waiting_authority() {
         "exact-origin\n[trk-delivery source=trk-send actor=\"human:alice@example.com\"]\nThis is only a message\n[/trk-delivery]\n"
     );
     assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+}
+
+#[test]
+fn original_agent_can_wait_resume_from_chat_and_close_without_human_impersonation() {
+    let ui = WaitingUi::new();
+    let id = ui.e.create(&["Choose the implementation"]);
+    let original = original_claim(&ui, &id, Some("exact-origin"));
+    let mut command = ui.cmd();
+    command.env("TRK_ACTOR", &original.actor);
+    success(command, &["wait", &id, "--reason", "Which option?"]);
+    let before = ui.e.ok(&["show", &id, "--with", "all"]);
+    let reply = "  Use option B.\nKeep the existing interface.  ";
+    // The reply already reached this session; a send operation is not required.
+    ui.e.set_config(
+        "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
+        "",
+    );
+    let mut command = ui.cmd();
+    command
+        .env("TRK_ACTOR", &original.actor)
+        .env("TRK_NOW", "2026-11-20T10:05:00Z");
+    let resumed = success(
+        command,
+        &["resume", &id, "--chat-reply", "--message", reply],
+    );
+    assert_eq!(resumed["actor"], original.actor);
+    assert_eq!(resumed["resumed_from"], original.id);
+    assert_eq!(resumed["message"], reply);
+    assert_eq!(resumed["chat_reply"], true);
+    assert_eq!(resumed["delivered"], false);
+    let after =
+        ui.e.at("2026-11-20T10:05:00Z", &["show", &id, "--with", "all"]);
+    assert_eq!(after["state"], "claimed");
+    assert_eq!(after["claim"]["actor"], original.actor);
+    assert_eq!(after["claim"]["terminal"], "exact-origin");
+    assert_eq!(after["claim"]["lease_until"], "2026-11-20T10:35:00Z");
+    assert_eq!(after["wake_count"], before["wake_count"]);
+    let report = after["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["op"] == "resume_chat")
+        .unwrap();
+    assert_eq!(report["actor"], original.actor);
+    assert_eq!(report["payload"]["message"], reply);
+    assert!(after["notes"].as_array().unwrap().iter().any(|note| {
+        note["actor"] == original.actor
+            && note["body"] == format!("Session reported a human reply in chat:\n\n{reply}")
+    }));
+    assert_eq!(ui.text("messages"), "");
+    let mut command = ui.cmd();
+    command
+        .env("TRK_ACTOR", &original.actor)
+        .env("TRK_NOW", "2026-11-20T10:05:00Z");
+    assert_eq!(success(command, &["close", &id])["state"], "closed");
+}
+
+#[test]
+fn chat_reply_resume_refuses_ineligible_reports_without_changing_the_wait() {
+    for scenario in [
+        "checked", "disabled", "foreign", "human", "empty", "delivery",
+    ] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Human decision"]);
+        let original = original_claim(&ui, &id, Some("exact-origin"));
+        leave_waiting(&ui, &id, (scenario == "checked").then_some("exit 75"));
+        if scenario == "disabled" {
+            let path = ui.e.trk_dir().join("config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            config.as_table_mut().unwrap().insert(
+                "wait".into(),
+                toml::Value::Table(toml::map::Map::from_iter([(
+                    "chat_resume".into(),
+                    toml::Value::Boolean(false),
+                )])),
+            );
+            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        }
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        let actor = match scenario {
+            "foreign" => "agent:omp:someone-else",
+            "human" => "human:alice@example.com",
+            _ => &original.actor,
+        };
+        let message = match scenario {
+            "empty" => " \n\t ",
+            "delivery" => {
+                "[trk-delivery source=trk-send actor=\"human:alice@example.com\"]\nContinue\n[/trk-delivery]"
+            }
+            _ => "Continue",
+        };
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", actor);
+        failure(
+            command,
+            &["resume", &id, "--chat-reply", "--message", message],
+            if scenario == "empty" { 2 } else { 5 },
+            if scenario == "empty" {
+                "bad_args"
+            } else {
+                "not_permitted"
+            },
+        );
+        assert_eq!(
+            ui.e.ok(&["show", &id, "--with", "all"]),
+            before,
+            "{scenario}"
+        );
+        assert_eq!(ui.text("messages"), "", "{scenario}");
+    }
+}
+
+#[test]
+fn original_agent_chat_report_does_not_require_a_terminal_delivery_route() {
+    for scenario in [
+        "missing",
+        "unavailable",
+        "remote",
+        "unknown-host",
+        "no-terminal",
+        "no-launcher",
+    ] {
+        let ui = WaitingUi::new();
+        let id = ui.e.create(&["Unavailable chat session"]);
+        let original = original_claim(
+            &ui,
+            &id,
+            (scenario != "no-terminal").then_some("exact-origin"),
+        );
+        if matches!(scenario, "remote" | "unknown-host") {
+            store(&ui)
+                .conn()
+                .execute(
+                    "UPDATE claim SET host = ?1 WHERE id = ?2",
+                    (
+                        (scenario == "remote").then_some("remote.invalid"),
+                        original.id,
+                    ),
+                )
+                .unwrap();
+        }
+        if scenario == "no-launcher" {
+            store(&ui)
+                .conn()
+                .execute(
+                    "UPDATE claim SET launcher = NULL WHERE id = ?1",
+                    [original.id],
+                )
+                .unwrap();
+        }
+        leave_waiting(&ui, &id, None);
+        let mut command = ui.cmd();
+        command
+            .env("TRK_ACTOR", &original.actor)
+            .env("TRK_TEST_UI_FAILURE", scenario);
+        let resumed = success(command, &["resume", &id, "--chat-reply", "Continue"]);
+        assert_eq!(resumed["actor"], original.actor);
+        let issue = ui.e.ok(&["show", &id]);
+        assert_eq!(issue["state"], "claimed", "{scenario}");
+        assert_eq!(issue["claim"]["actor"], original.actor, "{scenario}");
+        assert_eq!(ui.text("messages"), "", "{scenario}");
+    }
+}
+
+#[test]
+fn unmanaged_original_agent_can_report_a_chat_reply_and_finish() {
+    let e = Env::new();
+    let id = e.create(&["Unmanaged chat decision"]);
+    let actor = "agent:omp:unmanaged-chat";
+    e.ok(&["claim", &id, "--as", actor]);
+    e.ok(&["wait", &id, "--as", actor, "--reason", "Which option?"]);
+    let resumed = e.ok(&[
+        "resume",
+        &id,
+        "--as",
+        actor,
+        "--chat-reply",
+        "--message",
+        "Use option A.",
+    ]);
+    assert_eq!(resumed["actor"], actor);
+    assert_eq!(resumed["delivered"], false);
+    let closed = e.ok(&["close", &id, "--as", actor]);
+    assert_eq!(closed["state"], "closed");
 }

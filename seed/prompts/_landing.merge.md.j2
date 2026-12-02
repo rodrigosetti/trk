@@ -1,4 +1,4 @@
-Merge your branch into `{{ base }}` in the main checkout only after verifying the merged result in your issue worktree (conditions run one at a time, so merges never race). Call `wait` with this condition:
+Merge your branch into `{{ base }}` in the main checkout only after verifying the merged result in your issue worktree (conditions run one at a time, so merges never race). Call `trk wait {{ issue.id }} --json` with this condition:
 
 ```sh
 cd "$TRK_WORKTREE" || exit 1

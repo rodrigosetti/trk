@@ -28,10 +28,10 @@ Earlier sessions and people left these. Read them before you start: they may say
 - blocked by {{ e.id }} ({{ e.state }}): {{ e.title }}{% endfor %}{% for e in issue.deps.blocks %}
 - blocks {{ e.id }} ({{ e.state }}): {{ e.title }}{% endfor %}
 {% endif %}
-Your tracker tools: {{ tools|map(attribute="name")|join(", ") }}.
+Use the shared trk skill and CLI. Your assigned issue is your responsibility, not a permissions boundary.
 {% if fold_instructions %}
 ## Instructions
 
 {{ instructions }}
 {% endif %}
-Start by reading the description and notes above, then do the work. End the session with `close`, `wait` or `release`.
+Start by reading the description and notes above, then do the work. End with `trk close {{ issue.id }}`, `trk wait {{ issue.id }}` or `trk release {{ issue.id }}`, using `--json` and an outcome or reason.

@@ -1,13 +1,13 @@
 # trk
 
 A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
-in `.trk/`; humans use the CLI, and agents use a per-issue MCP server. `trk run` claims
+in `.trk/`; humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
 an issue and starts an agent session through a configured available launcher, preparing
 a Git worktree when the issue type requests one and Git is available. Waiting conditions
 form a serialized queue that can verify and land the work.
 
 **Beta software.** Keep backups of project state. The versioned JSON envelope
-(`schema_version` and error codes) and MCP tool names are intended to be stable.
+(`schema_version` and error codes) is intended to be stable.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
 may change without notice.
 
@@ -77,7 +77,7 @@ actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-ch
 is enabled by default and can be disabled with `[wait] chat_resume = false`.
 
 Without a condition, a human can also close the issue, reopen it for a new session,
-or run `trk resume <ID> "<your decision>"` to continue the live waiting session.
+or run `trk resume <ID> --message "<your decision>"` to continue the live waiting session.
 When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.
@@ -106,7 +106,6 @@ or browse the chapter sources below.
 - [Cleanup](docs/cleanup.md)
 - [Development and implementation notes](docs/development.md)
 - [Design and state machine](docs/design.md)
-- [MCP tool contract](docs/mcp.md)
 - [JSON API and errors](docs/json.md)
 
 Licensed under the [MIT License](LICENSE).

@@ -55,18 +55,13 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     .map(|(name, model)| format!("{name}={}", model.unwrap_or("(harness default)")))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let tools: Vec<String> = trk_agent::agent_tools(a, &env.user)
-                    .into_iter()
-                    .map(|t| t.name)
-                    .collect();
                 text.push_str(&format!(
-                    "{:<12} {}\n             harness: {}  builtin_tools: {}\n             model: {}\n             tools: {}\n             source: {} ({})\n",
+                    "{:<12} {}\n             harness: {}  builtin_tools: {}\n             model: {}\n             source: {} ({})\n",
                     a.name,
                     a.description.clone().unwrap_or_default(),
                     a.harness.prefer.as_deref().unwrap_or_default().join(" > "),
                     a.harness.builtin_tools,
                     model_text,
-                    tools.join(", "),
                     source.display(),
                     source_layer,
                 ));
@@ -86,7 +81,6 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     ));
                 }
                 items.push(json!({"name": a.name, "description": a.description,
-                                  "tools": tools,
                                   "model": a.harness.model, "models": models, "args": a.harness.args,
                                   "source": source, "source_layer": source_layer,
                                   "prompt_directory": resolved.config.path, "templates": templates,
@@ -209,7 +203,6 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             )?;
             let resolved = cfg.load(&routing)?;
             let a = resolved.agent;
-            let tools = trk_agent::agent_tools(&a, &env.user);
             let input = trk_agent::prompt::PromptInput {
                 issue: &issue_json,
                 epics: &epics,
@@ -219,27 +212,22 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                 type_description: &routing.description,
                 type_guidance: routing.guidance.as_deref(),
                 agent: &a,
-                tools: &tools,
                 worktree: issue_json["claim"]["worktree"].as_str(),
                 actor: "agent:<harness>:<session>",
                 harness: None,
                 base: &env.base(),
                 verify: &env.user.run.verify,
             };
-            let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, false)?;
+            let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, true)?;
             let instructions = prompts.instructions;
             let briefing = prompts.briefing;
-            let tool_json: Vec<Value> = tools
-                .iter()
-                .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
-                .collect();
             let others: Vec<Value> = a
                 .mcp
                 .iter()
                 .map(|m| json!({"name": m.name, "command": m.command, "args": m.args}))
                 .collect();
             let mut text = format!(
-                "== routing ==\ntype: {} · agent: {}\ntype source: {} ({})\nagent source: {} ({})\nprompts: {}\n\n== instructions (MCP server) ==\n{instructions}\n\n== briefing (initial prompt) ==\n{briefing}\n",
+                "== routing ==\ntype: {} · agent: {}\ntype source: {} ({})\nagent source: {} ({})\nprompts: {}\n\n== instructions ==\n{instructions}\n\n== briefing (initial prompt) ==\n{briefing}\n",
                 routing.issue_type,
                 routing.agent,
                 routing.type_source.display(),
@@ -255,23 +243,8 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     template.layer,
                 ));
             }
-            text.push_str("\n== trk tools ==\n");
-            for tl in &tools {
-                let req: Vec<String> = tl.input_schema["required"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect();
-                text.push_str(&format!(
-                    "  {}({})\n      {}\n",
-                    tl.name,
-                    req.join(", "),
-                    tl.description
-                ));
-            }
             if !others.is_empty() {
-                text.push_str("\n== other MCP servers ==\n");
+                text.push_str("\n== configured MCP servers ==\n");
                 for m in &a.mcp {
                     text.push_str(&format!(
                         "  {}: {} {}\n",
@@ -283,7 +256,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             }
             Ok(Out::Text(
                 text,
-                json!({"agent": a.name, "type": routing.issue_type, "routing": routing, "instructions": instructions, "briefing": briefing, "guidance": prompts.guidance, "templates": prompts.sources, "tools": tool_json, "mcp": others}),
+                json!({"agent": a.name, "type": routing.issue_type, "routing": routing, "instructions": instructions, "briefing": briefing, "guidance": prompts.guidance, "templates": prompts.sources, "mcp": others}),
             ))
         }
     }
