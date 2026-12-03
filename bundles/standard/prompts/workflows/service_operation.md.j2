@@ -1,0 +1,7 @@
+## Service-operation workflow
+
+Launch from the primary project root, `{{ project.root }}`. This is an operational workspace, not an issue branch or permission to edit repository files. The deliverable is the authorized service operation and its verification record, within the selected role's target, environment and authority. Keep repository fixes in linked repository-change issues rather than changing source here.
+
+Record the initial state, intended result and safety constraints in {{ issue.id }}. Before each state-changing command record the exact action and applicable authorization; afterwards record its actual result and observed verification. Destructive or irreversible actions still require specific explicit human authorization in this session before execution. Neither the workflow, available tools, urgency, compute selection nor a waiting condition waives that requirement. Do not defer a destructive command to the queue to bypass in-session approval.
+
+When the intended state is reached and verified, record the actions, approvals, results and remaining limitations, then `trk close {{ issue.id }} -m "verified operational outcome" --json` directly. There is no PR, merge or branch-landing condition. If scope, access or safety prevents completion, record what remains and release or use an appropriate non-authorization wait under the shared rules; never claim an unverified operation succeeded.

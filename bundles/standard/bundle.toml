@@ -1,0 +1,94 @@
+# Public standard@1 API. Importing exposes resources; only use activates a composition.
+schema = 2
+
+[imports]
+catalog = "catalog.toml"
+compute = "compute.toml"
+local = "local.toml"
+github = "github.toml"
+workflows = "workflows.toml"
+landings = "landings.toml"
+
+[exports.compositions]
+local = "local.compositions.local"
+github = "github.compositions.github"
+
+[exports.types]
+change = "catalog.types.change"
+feature = "catalog.types.feature"
+bug = "catalog.types.bug"
+refactor = "catalog.types.refactor"
+optimization = "catalog.types.optimization"
+performance = "catalog.types.performance"
+cleanup = "catalog.types.cleanup"
+research = "catalog.types.research"
+plan = "catalog.types.plan"
+ops = "catalog.types.ops"
+trk_config = "catalog.types.trk_config"
+review = "catalog.types.review"
+
+[exports.agents]
+implementer = "catalog.agents.implementer"
+researcher = "catalog.agents.researcher"
+planner = "catalog.agents.planner"
+operator = "catalog.agents.operator"
+trk_config = "catalog.agents.trk_config"
+reviewer = "catalog.agents.reviewer"
+
+[exports.compute]
+light = "compute.compute.light"
+normal = "compute.compute.normal"
+deep = "compute.compute.deep"
+light_codex = "compute.compute.light_codex"
+normal_codex = "compute.compute.normal_codex"
+deep_codex = "compute.compute.deep_codex"
+light_claude = "compute.compute.light_claude"
+normal_claude = "compute.compute.normal_claude"
+deep_claude = "compute.compute.deep_claude"
+light_pi = "compute.compute.light_pi"
+normal_pi = "compute.compute.normal_pi"
+deep_pi = "compute.compute.deep_pi"
+
+[exports.harnesses]
+omp = "compute.harnesses.omp"
+claude-code = "compute.harnesses.claude-code"
+codex = "compute.harnesses.codex"
+opencode = "compute.harnesses.opencode"
+pi = "compute.harnesses.pi"
+
+[exports.workflows]
+repository_change = "workflows.workflows.repository_change"
+notes = "workflows.workflows.notes"
+service_operation = "workflows.workflows.service_operation"
+project_configuration = "workflows.workflows.project_configuration"
+
+[exports.landings]
+local_merge = "landings.landings.local_merge"
+github_pr = "landings.landings.github_pr"
+
+[exports.prompts]
+change_contract = "catalog.prompts.change_contract"
+feature_contract = "catalog.prompts.feature_contract"
+bug_contract = "catalog.prompts.bug_contract"
+refactor_contract = "catalog.prompts.refactor_contract"
+optimization_contract = "catalog.prompts.optimization_contract"
+performance_contract = "catalog.prompts.performance_contract"
+cleanup_contract = "catalog.prompts.cleanup_contract"
+research_contract = "catalog.prompts.research_contract"
+plan_contract = "catalog.prompts.plan_contract"
+ops_contract = "catalog.prompts.ops_contract"
+trk_config_contract = "catalog.prompts.trk_config_contract"
+review_contract = "catalog.prompts.review_contract"
+tracker_rules = "catalog.prompts.tracker_rules"
+implementer_role = "catalog.prompts.implementer_role"
+researcher_role = "catalog.prompts.researcher_role"
+planner_role = "catalog.prompts.planner_role"
+operator_role = "catalog.prompts.operator_role"
+trk_config_role = "catalog.prompts.trk_config_role"
+reviewer_role = "catalog.prompts.reviewer_role"
+repository_change_workflow = "workflows.prompts.repository_change_workflow"
+notes_workflow = "workflows.prompts.notes_workflow"
+service_operation_workflow = "workflows.prompts.service_operation_workflow"
+project_configuration_workflow = "workflows.prompts.project_configuration_workflow"
+local_merge_landing = "landings.prompts.local_merge_landing"
+github_pr_landing = "landings.prompts.github_pr_landing"

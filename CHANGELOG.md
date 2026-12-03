@@ -10,6 +10,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
 - Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides. Final bundle activation is separate; legacy seeds are unchanged.
 - Schema-2 library import graphs resolve explicit local/embedded manifests, typed public re-exports and bundle-local assets with source origins and canonical cycle diagnostics; legacy CLI behavior remains unchanged.
+- Packaged `builtin:standard@1` with embedded contracts, roles, adapters, workflows and local/GitHub compositions: eleven shared active types, opt-in review, normal default compute, and branch-only verified merge or PR tracking. Legacy installation and final difficulty activation remain separate.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.
