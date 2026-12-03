@@ -123,6 +123,7 @@ pub struct IssueView {
     pub description: String,
     pub state: State,
     pub priority: String,
+    pub difficulty: Option<String>,
     #[serde(rename = "type")]
     pub issue_type: String,
     #[serde(default)]

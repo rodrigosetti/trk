@@ -5,7 +5,7 @@ description: Use when the user tracks work with trk, the local issue tracker and
 
 # trk
 
-trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
+trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
 
 ```
 open → claimed → closed
@@ -47,7 +47,7 @@ agent-attributed, including work requested by a human.
 - Invalid CLI syntax fails before JSON rendering: unknown options (such as removed `resume -m`), missing required arguments, or invalid option values produce stderr usage text and exit 2, with empty stdout even with `--json`. Read stderr and fix the invocation; do not parse the empty response or confuse it with a domain-error envelope.
 - Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
 - Keep agent attribution for agent-issued commands; never substitute a human actor. Human-authorized resume must be run by the human, separately from the eligible same-session chat-report path.
-- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, type, epic membership and blocker mode.
+- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, difficulty, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
 - Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
 
@@ -121,6 +121,13 @@ trk create "Investigate lease behavior" --json --type research --blocks orch-9xa
 ```
 
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
+
+Difficulty is an optional authored estimate, independent of urgency: use
+`--difficulty small|standard|hard` on create or edit, and `trk edit <ID>
+--clear-difficulty --json` to remove it. Omission leaves it unset on create and
+unchanged on edit. Set it only when justified; never infer or default to
+`standard`. JSON uses null for absence; create and set events retain actor
+attribution. Difficulty does not change ready ordering or launch behavior.
 
 Built-in types route:
 - `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.

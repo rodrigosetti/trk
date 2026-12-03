@@ -142,6 +142,9 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal (default), P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Optional authored difficulty: small, standard or hard (not priority)
+        #[arg(long)]
+        difficulty: Option<String>,
         /// Issue type (default: [issues] default_type in config.toml)
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -180,6 +183,12 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Replacement difficulty: small, standard or hard (not priority)
+        #[arg(long, conflicts_with = "clear_difficulty")]
+        difficulty: Option<String>,
+        /// Remove the issue's difficulty estimate
+        #[arg(long)]
+        clear_difficulty: bool,
         /// Issue type
         #[arg(long = "type")]
         issue_type: Option<String>,

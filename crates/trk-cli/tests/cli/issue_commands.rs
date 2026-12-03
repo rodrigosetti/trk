@@ -216,3 +216,123 @@ fn unmanaged_agents_collaborate_across_issues_without_actor_substitution() {
     e.ok(&["close", independent, "--as", actor]);
     assert_eq!(e.ok(&["show", &assigned])["claim"]["actor"], actor);
 }
+
+#[test]
+fn difficulty_create_edit_clear_and_history_are_independent_of_priority() {
+    let e = Env::new();
+    let actor = "agent:omp:triager";
+    let unset = e.ok(&["create", "Unset difficulty", "--as", actor]);
+    assert_eq!(unset.get("difficulty"), Some(&Value::Null));
+    let id = unset["id"].as_str().unwrap();
+    let created = e.ok(&["log", id]);
+    assert_eq!(created[0]["actor"], actor);
+    assert_eq!(created[0]["payload"].get("difficulty"), Some(&Value::Null));
+
+    for difficulty in ["small", "standard", "hard"] {
+        let issue = e.ok(&[
+            "create",
+            difficulty,
+            "--difficulty",
+            difficulty,
+            "-p",
+            "P3",
+            "--as",
+            actor,
+        ]);
+        assert_eq!(issue["difficulty"], difficulty);
+        assert_eq!(issue["priority"], "P3");
+        let log = e.ok(&["log", issue["id"].as_str().unwrap()]);
+        assert_eq!(log[0]["actor"], actor);
+        assert_eq!(log[0]["payload"]["difficulty"], difficulty);
+    }
+    let ready_before = e.ok(&["ready", "--fields", "id,priority"]);
+    for (from, to) in [
+        (Value::Null, json!("small")),
+        (json!("small"), json!("hard")),
+    ] {
+        let issue = e.ok(&[
+            "edit",
+            id,
+            "--difficulty",
+            to.as_str().unwrap(),
+            "--as",
+            actor,
+        ]);
+        assert_eq!(issue["difficulty"], to);
+        assert_eq!(issue["priority"], "P2");
+        let log = e.ok(&["log", id]);
+        let event = log.as_array().unwrap().last().unwrap();
+        assert_eq!(event["actor"], actor);
+        assert_eq!(event["op"], "set");
+        assert_eq!(
+            event["payload"]["changes"],
+            json!({"difficulty": {"from": from, "to": to}})
+        );
+    }
+    let shown = e
+        .cmd()
+        .args(["--format", "pretty", "show", id])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("difficulty hard"));
+    let log = e.ok(&["log", id]);
+    e.ok(&["edit", id, "--difficulty", "hard"]);
+    assert_eq!(e.ok(&["log", id]), log);
+    assert_eq!(
+        e.ok(&["edit", id, "--clear-difficulty", "--dry-run"])["difficulty"],
+        Value::Null
+    );
+    assert_eq!(e.ok(&["show", id])["difficulty"], "hard");
+    e.ok(&["edit", id, "--clear-difficulty", "--as", actor]);
+    assert_eq!(e.ok(&["show", id]).get("difficulty"), Some(&Value::Null));
+    let log = e.ok(&["log", id]);
+    let event = log.as_array().unwrap().last().unwrap();
+    assert_eq!(event["actor"], actor);
+    assert_eq!(
+        event["payload"]["changes"],
+        json!({"difficulty": {"from": "hard", "to": null}})
+    );
+    e.ok(&["edit", id, "--clear-difficulty"]);
+    assert_eq!(e.ok(&["log", id]), log);
+    assert_eq!(e.ok(&["ready", "--fields", "id,priority"]), ready_before);
+    let shown = e
+        .cmd()
+        .args(["--format", "pretty", "show", id])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("difficulty unset"));
+}
+
+#[test]
+fn invalid_difficulty_and_conflicting_clear_do_not_mutate_issues() {
+    let e = Env::new();
+    let id = e.create(&["Original", "--difficulty", "standard"]);
+    let before = e.ok(&["show", &id, "--with", "all"]);
+    for invalid in ["", "easy", "HARD", " hard ", "P1"] {
+        for args in [
+            vec!["create", "Invalid", "--difficulty", invalid],
+            vec![
+                "edit",
+                &id,
+                "--title",
+                "Must not save",
+                "--difficulty",
+                invalid,
+            ],
+        ] {
+            let error = e.err(&args, 4, "invalid_field");
+            assert_eq!(error["allowed"], json!(["small", "standard", "hard"]));
+        }
+    }
+    let out = e
+        .cmd()
+        .args(["edit", &id, "--difficulty", "hard", "--clear-difficulty"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--clear-difficulty"));
+    assert_eq!(e.ok(&["show", &id, "--with", "all"]), before);
+    assert_eq!(e.ok(&["list"]).as_array().unwrap().len(), 1);
+}

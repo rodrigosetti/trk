@@ -16,7 +16,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
      i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -342,7 +342,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 14] {
+fn migrations() -> [M<'static>; 15] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -362,6 +362,9 @@ fn migrations() -> [M<'static>; 14] {
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
         M::up(include_str!("queue_supervisor.sql")),
         M::up(include_str!("blocker_mode.sql")),
+        M::up(
+            "ALTER TABLE issue ADD COLUMN difficulty TEXT CHECK (difficulty IN ('small', 'standard', 'hard'));",
+        ),
     ]
 }
 
@@ -704,6 +707,7 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
         title: r.get(2)?,
         description: r.get(3)?,
         priority: r.get(4)?,
+        difficulty: r.get(22)?,
         issue_type: r.get(5)?,
         close_reason: r.get(6)?,
         waiting_reason: r.get(7)?,
@@ -787,6 +791,49 @@ mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue};
     use crate::view::With;
+
+    #[test]
+    fn difficulty_migration_preserves_unset_legacy_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..14])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
+        assert_eq!(issue.title, "Existing issue");
+        assert_eq!(issue.difficulty, None);
+        let view = store
+            .read(None, |c| c.show("trk-old", With::default()))
+            .unwrap();
+        assert_eq!(view.get("difficulty"), Some(&Value::Null));
+        for value in ["small", "standard", "hard"] {
+            store
+                .conn
+                .execute("UPDATE issue SET difficulty = ?1", [value])
+                .unwrap();
+        }
+        for value in ["", "Small", " standard", "hard ", "unknown"] {
+            assert!(
+                store
+                    .conn
+                    .execute("UPDATE issue SET difficulty = ?1", [value])
+                    .is_err()
+            );
+        }
+        store
+            .conn
+            .execute("UPDATE issue SET difficulty = NULL", [])
+            .unwrap();
+        assert_eq!(
+            store.read(None, |c| c.issue("trk-old")).unwrap().difficulty,
+            None
+        );
+    }
 
     #[test]
     fn blocker_mode_migration_preserves_data_and_requires_completed_blockers() {
