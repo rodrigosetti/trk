@@ -1,4 +1,4 @@
-//! One managed watcher child, with durable diagnostics and bounded restart delay.
+//! One project supervisor; dispatch never shares the serialized condition lock.
 
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -7,7 +7,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use trk_core::config::parse_duration;
 use trk_core::error::Result;
 use trk_core::ops::CHECK_WATCH_HEARTBEAT_SECS;
 use trk_core::queue::{QueueFailure, QueueSupervisor};
@@ -36,12 +35,19 @@ impl Backoff {
     }
 }
 
+struct Admission {
+    name: String,
+    child: Child,
+    started_at: jiff::Timestamp,
+}
+
 /// Drop also handles errors in the supervisor: never abandon a live child.
 struct Supervisor<'a> {
     env: &'a Env,
     store: trk_core::Store,
     identity: QueueSupervisor,
     child: Option<Child>,
+    admission: Option<Admission>,
     _lock: File,
 }
 
@@ -132,17 +138,34 @@ fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
     Ok(command)
 }
 
-pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
+fn admission(env: &Env, name: &str) -> Result<Child> {
+    // A short-lived child reloads current worker/launcher configuration. It has
+    // no condition lock, so slow verification cannot delay dispatch.
+    Ok(Command::new(std::env::current_exe()?)
+        .current_dir(&env.root)
+        .args([
+            "--as",
+            env.actor()?,
+            "--format",
+            "pretty",
+            "worker",
+            "admit",
+            name,
+        ])
+        .env("TRK_DIR", env.dir_env())
+        .stdin(Stdio::null())
+        .spawn()?)
+}
+
+pub(crate) fn run(env: &Env) -> Result<Out> {
     super::lifecycle::human(env)?;
-    parse_duration(pause)?;
     let interrupt = super::Interrupt::new()?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(env.dir.join("queue-supervisor.lock"))?;
-    // A second supervisor must never contend for the same project's children.
-    // SAFETY: flock borrows the owned descriptor retained until supervisor exit.
+    // SAFETY: the owned descriptor retains sole project supervision.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
         return Err(std::io::Error::last_os_error().into());
     }
@@ -157,24 +180,33 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
             heartbeat_at: now,
         },
         child: None,
+        admission: None,
         _lock: lock,
     };
-    supervisor
-        .store
-        .write(env.actor()?, false, |c| c.clear_queue_retry())?;
     supervisor.heartbeat()?;
-    let mut backoff = Backoff::default();
-    let mut retry_at = Instant::now();
+    let mut backoff = Backoff {
+        failures: supervisor
+            .store
+            .read(None, |c| c.queue_failure())?
+            .map_or(0, |failure| failure.consecutive_failures),
+    };
     let mut started = Instant::now();
     let mut started_at = jiff::Timestamp::now();
     let heartbeat_interval = Duration::from_secs(CHECK_WATCH_HEARTBEAT_SECS);
     let mut heartbeat_at = Instant::now() + heartbeat_interval;
     let mut poll_at = Instant::now();
+    let mut last_worker = String::new();
+    let mut stopping = false;
     loop {
-        if interrupt.check().is_err() {
-            break;
+        stopping |= interrupt.check().is_err();
+        if stopping {
+            supervisor.stop_child();
+            // Stop promptly even when idle polling is deferred. Already admitted
+            // sessions finish their launch instead of being cancelled.
+            if supervisor.admission.is_none() {
+                break;
+            }
         }
-        // Signals stay responsive without probing the child, paths, or SQLite.
         if Instant::now() < poll_at {
             std::thread::sleep(SHUTDOWN_POLL);
             continue;
@@ -188,33 +220,102 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
             heartbeat_at = Instant::now() + heartbeat_interval;
         }
         super::lifecycle::bound_log(&env.dir)?;
+
+        if let Some(current) = supervisor.admission.as_mut()
+            && let Some(exit) = current.child.try_wait()?
+        {
+            let current = supervisor.admission.take().unwrap();
+            let setting = supervisor
+                .store
+                .read(None, |c| c.worker_setting(&current.name))?;
+            // The child records launch errors with their useful diagnostic.
+            // Crashes/spawn failures are recorded here instead.
+            let recorded = setting.last_failure.as_ref().is_some_and(|failure| {
+                failure
+                    .at
+                    .parse::<jiff::Timestamp>()
+                    .is_ok_and(|at| at >= current.started_at)
+            });
+            if !exit.success() && !recorded {
+                crate::worker::record_failure(
+                    env,
+                    &current.name,
+                    format!("worker admission exited unexpectedly: {exit}"),
+                    exit.code(),
+                    exit.signal(),
+                )?;
+            }
+        }
+        let (enabled, workers) = supervisor.store.read(None, |c| {
+            Ok((c.queue_setting()?.enabled, c.worker_settings()?))
+        })?;
+        if stopping {
+            continue;
+        }
+        if !enabled
+            && !workers.iter().any(|worker| worker.enabled)
+            && supervisor.admission.is_none()
+        {
+            // Serialize idle exit with start: it must either adopt a supervisor
+            // that will observe its intent, or create one after identity clears.
+            let Some(_control) = super::lifecycle::try_control(env)? else {
+                // A stop holds this lock while waiting for us; never wait on it.
+                continue;
+            };
+            let desired = supervisor.store.read(None, |c| {
+                Ok(c.queue_setting()?.enabled || c.worker_settings()?.iter().any(|w| w.enabled))
+            })?;
+            if !desired {
+                drop(supervisor);
+                return Ok(Out::Silent(json!({"supervisor_stopped": true})));
+            }
+            continue;
+        }
+
         let failure = if let Some(child) = supervisor.child.as_mut() {
             if let Some(exit) = child.try_wait()? {
                 supervisor.child.take();
-                // Disable is a graceful boundary, including an exit racing it.
-                if !supervisor.store.read(None, |c| c.queue_setting())?.enabled {
-                    break;
+                if !enabled {
+                    None
+                } else {
+                    let previous = supervisor.store.read(None, |c| c.queue_failure())?;
+                    let message = previous
+                        .filter(|f| {
+                            f.at.parse::<jiff::Timestamp>()
+                                .is_ok_and(|at| at >= started_at)
+                        })
+                        .map_or_else(
+                            || format!("queue runner exited unexpectedly: {exit}"),
+                            |f| f.message,
+                        );
+                    Some((message, exit.code(), exit.signal()))
                 }
-                let previous = supervisor.store.read(None, |c| c.queue_failure())?;
-                let message = previous
-                    .filter(|f| {
-                        f.at.parse::<jiff::Timestamp>()
-                            .is_ok_and(|at| at >= started_at)
-                    })
-                    .map_or_else(
-                        || format!("queue runner exited unexpectedly: {exit}"),
-                        |f| f.message,
-                    );
-                Some((message, exit.code(), exit.signal()))
             } else {
                 None
             }
-        } else if !supervisor.store.read(None, |c| c.queue_setting())?.enabled {
-            break;
-        } else if Instant::now() >= retry_at {
+        } else if enabled
+            && !supervisor
+                .store
+                .read(None, |c| c.queue_failure())?
+                .and_then(|failure| failure.next_retry_at)
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .is_some_and(|at| at > jiff::Timestamp::now())
+            && supervisor
+                .store
+                .read(None, |c| c.queue_watchers())?
+                .is_empty()
+        {
+            if supervisor
+                .store
+                .read(None, |c| c.queue_failure())?
+                .is_none_or(|failure| failure.next_retry_at.is_none())
+            {
+                backoff.failures = 0;
+            }
             started = Instant::now();
             started_at = jiff::Timestamp::now();
-            match worker(env, pause, no_gc)?.spawn() {
+            let (pause, no_gc) = supervisor.store.read(None, |c| c.queue_watch_options())?;
+            match worker(env, &pause, no_gc)?.spawn() {
                 Ok(child) => {
                     supervisor.child = Some(child);
                     supervisor
@@ -229,7 +330,6 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
         };
         if let Some((message, exit, signal)) = failure {
             let delay = backoff.failed(started.elapsed());
-            retry_at = Instant::now() + delay;
             let now = jiff::Timestamp::now();
             let failure = QueueFailure {
                 at: now.to_string(),
@@ -251,7 +351,36 @@ pub(crate) fn run(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
                 .store
                 .write(env.actor()?, false, |c| c.record_queue_failure(&failure))?;
         }
-        std::thread::sleep(SHUTDOWN_POLL);
+        if supervisor.admission.is_none() {
+            let eligible = || {
+                workers
+                    .iter()
+                    .filter(|worker| worker.enabled && !crate::worker::retry_pending(worker))
+            };
+            if let Some(next) = eligible()
+                .find(|worker| worker.name > last_worker)
+                .or_else(|| eligible().next())
+            {
+                last_worker.clone_from(&next.name);
+                let admission_started = jiff::Timestamp::now();
+                match admission(env, &next.name) {
+                    Ok(child) => {
+                        supervisor.admission = Some(Admission {
+                            name: next.name.clone(),
+                            child,
+                            started_at: admission_started,
+                        })
+                    }
+                    Err(error) => crate::worker::record_failure(
+                        env,
+                        &next.name,
+                        format!("could not start worker admission: {error}"),
+                        None,
+                        None,
+                    )?,
+                }
+            }
+        }
     }
     Ok(Out::Silent(json!({"supervisor_stopped": true})))
 }

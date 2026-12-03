@@ -238,12 +238,37 @@ required positive integer.
 ```sh
 trk worker tick backend --dry-run --json # inspect capacity and selected issue IDs
 trk worker tick backend --json           # fill available slots once
+trk worker start backend frontend --json # human-only: enable supervised admission
+trk worker stop backend --json           # human-only: stop new admissions only
+trk worker status backend --json         # inspect intent, occupancy and retry timing
 ```
 
-Configuration alone never starts sessions. Each tick is explicit: there is no
-worker daemon, and neither worker configuration nor a tick enables, disables, or
-starts the waiting queue. Run another tick after work completes to fill newly
-available slots. No matches or full capacity succeeds with empty `results`.
+Configuration alone never starts sessions. A tick fills slots once without
+changing worker or waiting-queue intent; no matches or full capacity succeeds
+with empty `results`. Humans can opt workers into continuous admission with
+`worker start NAME...`; repeating start or stop is idempotent. Intent is stored
+separately from definitions, with the human's attribution and timestamp.
+
+One project supervisor serves enabled workers and the independently enabled
+waiting queue. Workers are visited round-robin, admitting at most one issue each
+before any gets another admission. Overlapping selectors still claim each issue
+only once. Dispatch runs separately from serialized waiting conditions: slow
+verification does not block admission, and full worker slots do not block checks
+or eligible same-session wakes.
+
+Starting the queue never enables workers. Starting workers never enables waiting
+checks. Stopping a worker disables new admissions, not existing sessions, waiting
+checks or other workers. Stopping the queue leaves workers enabled and dispatching,
+but stops automatic conditions. The supervisor exits when neither service is enabled.
+
+`worker status NAME` exposes durable `enabled`, `set_by`, `set_at`, outstanding
+`attempts`, live `supervisor`, and nullable `last_failure`. Launch/preparation
+failures back off independently per worker: 10 seconds, doubling to a five-minute
+cap; a five-minute gap between failures resets the streak. Failure diagnostics
+and `next_retry_at` survive supervisor restart; stop clears pending retry timing
+without erasing the last failure. Other workers continue during backoff.
+After supervisor loss or reboot, a human must start an enabled worker or queue
+again; retained attempts prevent duplicate launches during reconciliation.
 
 Unlike `trk run --limit`, capacity persists across commands. Only this worker's
 outstanding attempts count; manual sessions and other workers' attempts do not.
@@ -252,8 +277,9 @@ condition. Waking the same session retains its slot despite a new claim.
 Closing or releasing the issue frees it. A supervised harness exit also ends its
 attempt, even if the issue is still waiting; waiting alone does not end ownership.
 Started claims retain normal lease expiry, which also frees their attempts;
-the running supervisor renews the lease. The waiting queue evaluates conditions
-as usual; a passing close frees capacity, but does not itself dispatch more work.
+the session supervisor renews the lease. The independently enabled waiting queue
+evaluates conditions as usual; a passing close frees capacity for a later explicit
+tick or the enabled worker's next admission.
 Concurrent ticks cannot exceed a worker's slots or launch the same issue twice,
 including when different workers' queries overlap.
 

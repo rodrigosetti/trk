@@ -70,6 +70,9 @@ The type of `data` depends on the command:
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | `worker tick NAME` | Object with `worker`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts` with `phase` and diagnostic, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Status is `preview`, `started`, `failed`, or `skipped`; previews contain IDs, not launch specs. Full capacity and no matches succeed with empty results. See [named workers](sessions.md#named-workers). |
+| `worker start NAME...` | Object with enabled `workers` settings and nullable `supervisor_pid`. Human-only, idempotent; queue intent is unchanged. |
+| `worker stop NAME...` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. |
+| `worker status NAME` | Worker `name`/`worker`, `enabled`, `set_by`, `set_at`, nullable `last_failure` and `supervisor`, nullable configured `slots`, `occupied`, outstanding `attempts`, and `log_path`. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 
@@ -302,7 +305,7 @@ for startup, retry and failure-history semantics.
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
 intent and launches or adopts a runner/supervisor; `queue stop` disables intent
-and stops verified local watchers and their supervisor. Manual one-shot
+and stops verified local watchers, retaining the project supervisor while any worker is enabled. Manual one-shot
 `queue run` remains available regardless of enablement. A manual watcher started
 while disabled remains unmanaged until it observes enabled intent; after that,
 it exits when it observes disabled intent at a safe boundary, including idle polling.

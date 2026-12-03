@@ -5,9 +5,41 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
-use crate::model::{State, fmt_ts};
+use crate::model::{ActorId, State, fmt_ts};
 use crate::ops::ClaimOpts;
+use crate::queue::QueueFailure;
 use crate::store::Ctx;
+
+/// Persisted worker intent and diagnostics, independent of waiting-queue intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkerSetting {
+    pub name: String,
+    pub enabled: bool,
+    pub set_by: Option<String>,
+    pub set_at: Option<String>,
+    pub last_failure: Option<QueueFailure>,
+}
+
+fn row_to_setting(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerSetting> {
+    let failure: Option<String> = row.get(4)?;
+    Ok(WorkerSetting {
+        name: row.get(0)?,
+        enabled: row.get(1)?,
+        set_by: row.get(2)?,
+        set_at: row.get(3)?,
+        last_failure: failure
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    4,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerAttempt {
@@ -39,6 +71,108 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
 }
 
 impl Ctx<'_> {
+    /// List persisted rows, including disabled workers, in name order.
+    pub fn worker_settings(&self) -> Result<Vec<WorkerSetting>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, enabled, set_by, set_at, last_failure FROM worker_setting ORDER BY name",
+        )?;
+        Ok(stmt
+            .query_map([], row_to_setting)?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// An unrecorded worker is disabled without attribution or diagnostics.
+    pub fn worker_setting(&self, name: &str) -> Result<WorkerSetting> {
+        Ok(self.conn.query_row(
+            "SELECT name, enabled, set_by, set_at, last_failure FROM worker_setting WHERE name = ?1",
+            [name],
+            row_to_setting,
+        ).optional()?.unwrap_or_else(|| WorkerSetting {
+            name: name.into(),
+            enabled: false,
+            set_by: None,
+            set_at: None,
+            last_failure: None,
+        }))
+    }
+
+    /// Only humans may control intent, even when the requested state is unchanged.
+    pub fn set_worker_enabled(&self, name: &str, enabled: bool) -> Result<WorkerSetting> {
+        let actor = match self.actor.as_ref() {
+            Some(actor @ ActorId::Human { .. }) => actor,
+            _ => {
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    "only a human may change worker enablement",
+                )
+                .with_hint("ask the human to enable or disable the project's worker"));
+            }
+        };
+        let setting = self.worker_setting(name)?;
+        if setting.enabled != enabled {
+            self.conn.execute(
+                "INSERT INTO worker_setting (name, enabled, set_by, set_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(name) DO UPDATE SET enabled = excluded.enabled,
+                     set_by = excluded.set_by, set_at = excluded.set_at",
+                params![name, enabled, actor.to_string(), self.ts()],
+            )?;
+            self.event(
+                None,
+                "set",
+                json!({
+                    "worker": {"name": name, "from": setting.enabled, "to": enabled}
+                }),
+            )?;
+        }
+        if !enabled {
+            self.clear_worker_retry(name)?;
+        }
+        self.worker_setting(name)
+    }
+
+    /// Keep the most recent worker failure without changing enablement or attribution.
+    pub fn record_worker_failure(&self, name: &str, failure: &QueueFailure) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO worker_setting (name, last_failure) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET last_failure = excluded.last_failure",
+            params![name, serde_json::to_string(failure)?],
+        )?;
+        Ok(())
+    }
+
+    /// Cancel a scheduled retry without discarding the failure.
+    pub fn clear_worker_retry(&self, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE worker_setting SET last_failure = json_set(last_failure, '$.next_retry_at', NULL)
+             WHERE name = ?1 AND last_failure IS NOT NULL",
+            [name],
+        )?;
+        Ok(())
+    }
+
+    /// Check intent and reserve in the caller's same write transaction.
+    pub fn reserve_enabled_worker(
+        &self,
+        name: &str,
+        slots: usize,
+        issue: &str,
+        opts: ClaimOpts,
+    ) -> Result<Option<WorkerAttempt>> {
+        let enabled = self
+            .conn
+            .query_row(
+                "SELECT enabled FROM worker_setting WHERE name = ?1",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !enabled {
+            return Ok(None);
+        }
+        self.reserve_worker(name, slots, issue, opts)
+    }
+
     /// Outstanding reservations and sessions, including waits and uncertain launches.
     pub fn worker_attempts(&self, name: &str) -> Result<Vec<WorkerAttempt>> {
         let mut stmt = self.conn.prepare(&format!(

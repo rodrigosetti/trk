@@ -23,14 +23,14 @@ const LOG_CAP: u64 = 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
-pub(super) fn human(env: &Env) -> Result<&str> {
+pub(crate) fn human(env: &Env) -> Result<&str> {
     let actor = env.actor()?;
     if !matches!(ActorId::parse(actor)?, ActorId::Human { .. }) {
         return Err(Error::new(
             Code::NotPermitted,
-            "only a human may control the queue lifecycle",
+            "only a human may control the project supervisor lifecycle",
         )
-        .with_hint("ask the human to run `trk queue start`, `trk queue stop`, or `trk dashboard --revive-queue`"));
+        .with_hint("ask the human to run `trk queue start/stop` or `trk worker start/stop`"));
     }
     Ok(actor)
 }
@@ -55,7 +55,12 @@ pub(crate) fn run(
 }
 
 fn exclude_runtime(env: &Env) {
-    for name in ["queue.log", "queue-control.lock", "queue-supervisor.lock"] {
+    for name in [
+        "queue.log",
+        "queue-control.lock",
+        "queue-supervisor.lock",
+        "worker-dispatch.lock",
+    ] {
         if let Ok(path) = env.dir.join(name).strip_prefix(&env.root) {
             git_exclude(&env.root, &format!("/{}", path.display()));
         }
@@ -64,7 +69,15 @@ fn exclude_runtime(env: &Env) {
 
 // Never unlink this file: concurrent callers must lock the same inode. Rust's
 // File is close-on-exec, so a spawned runner cannot retain the control lock.
-fn control(env: &Env) -> Result<File> {
+pub(crate) fn control(env: &Env) -> Result<File> {
+    Ok(control_lock(env, false)?.expect("blocking lifecycle lock"))
+}
+
+pub(crate) fn try_control(env: &Env) -> Result<Option<File>> {
+    control_lock(env, true)
+}
+
+fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
     exclude_runtime(env);
     let file = OpenOptions::new()
         .create(true)
@@ -73,10 +86,14 @@ fn control(env: &Env) -> Result<File> {
         .open(env.dir.join("queue-control.lock"))?;
     loop {
         // SAFETY: flock borrows this owned descriptor for the duration of the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(file);
+        let flags = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
+        if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+            return Ok(Some(file));
         }
         let error = std::io::Error::last_os_error();
+        if nonblocking && error.kind() == std::io::ErrorKind::WouldBlock {
+            return Ok(None);
+        }
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
         }
@@ -162,8 +179,11 @@ pub(crate) fn start(env: &Env, pause: &str, no_gc: bool) -> Result<Out> {
     parse_duration(pause)?;
     let _control = control(env)?;
     let mut store = env.store()?;
-    store.write(actor, false, |c| c.set_queue_enabled(true))?;
-    start_runner(env, &mut store, actor, pause, no_gc)
+    store.write(actor, false, |c| {
+        c.set_queue_watch_options(pause, no_gc)?;
+        c.set_queue_enabled(true)
+    })?;
+    start_runner(env, &mut store, actor, true)
 }
 
 /// Explicit dashboard opt-in: never enable intent or replace a live remote runner.
@@ -173,17 +193,16 @@ pub(crate) fn revive(env: &Env) -> Result<()> {
     let mut store = env.store()?;
     let state = store.read(None, |c| c.queue())?;
     if state.setting.enabled && state.runner.is_none() && state.supervisor.is_none() {
-        start_runner(env, &mut store, actor, "30s", false)?;
+        start_runner(env, &mut store, actor, true)?;
     }
     Ok(())
 }
 
-fn start_runner(
+pub(crate) fn start_runner(
     env: &Env,
     store: &mut trk_core::Store,
     actor: &str,
-    pause: &str,
-    no_gc: bool,
+    adopt_watcher: bool,
 ) -> Result<Out> {
     let state = store.read(None, |c| c.queue())?;
     if let Some(supervisor) = state.supervisor
@@ -197,10 +216,11 @@ fn start_runner(
             Some(supervisor.pid),
         );
     }
-    if let Some(watch) = store
-        .read(None, |c| c.queue_watchers())?
-        .into_iter()
-        .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
+    if adopt_watcher
+        && let Some(watch) = store
+            .read(None, |c| c.queue_watchers())?
+            .into_iter()
+            .find(|watch| !watch.host.is_empty() && hostname() == Some(watch.host.as_str()))
     {
         return started(env, Some(watch.pid), &watch.host, true, None);
     }
@@ -212,23 +232,11 @@ fn start_runner(
     let mut command = Command::new(std::env::current_exe()?);
     command
         .current_dir(&env.root)
-        .args([
-            "--as",
-            actor,
-            "--format",
-            "pretty",
-            "queue",
-            "supervise",
-            "--pause",
-            pause,
-        ])
+        .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
         .env("TRK_DIR", env.dir_env())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    if no_gc {
-        command.arg("--no-gc");
-    }
     // SAFETY: setsid is async-signal-safe; no allocation or locks in the child.
     unsafe {
         command.pre_exec(|| {
@@ -253,7 +261,8 @@ fn start_runner(
         let state = store.read(None, |c| c.queue())?;
         if let Some(supervisor) = state.supervisor
             && supervisor.pid == pid
-            && (state.runner.is_some()
+            && (!adopt_watcher
+                || state.runner.is_some()
                 || state
                     .last_failure
                     .as_ref()
@@ -316,7 +325,12 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
     let supervisor = store
         .read(None, |c| c.queue_supervisor())?
         .filter(|s| !s.host.is_empty() && hostname() == Some(s.host.as_str()));
-    if let Some(supervisor) = &supervisor {
+    let workers_enabled = store.read(None, |c| {
+        Ok(c.worker_settings()?.iter().any(|worker| worker.enabled))
+    })?;
+    if let Some(supervisor) = &supervisor
+        && !workers_enabled
+    {
         signal(supervisor.pid, &supervisor.started_at)?;
     }
     for watch in &local {
@@ -332,7 +346,7 @@ pub(crate) fn stop(env: &Env) -> Result<Out> {
                     .as_ref()
                     .is_some_and(|old| old.pid == s.pid && old.started_at == s.started_at)
             });
-        if !supervisor_alive
+        if (!supervisor_alive || workers_enabled)
             && !remaining.iter().any(|watch| {
                 local.iter().any(|old| {
                     old.pid == watch.pid

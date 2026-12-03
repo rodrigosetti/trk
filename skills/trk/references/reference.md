@@ -113,6 +113,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk run [ID] --dry-run` | Read-only launch-spec preview; does not retain a claim, write files, or start the agent |
 | `trk run [ID] --print` | Claim, write launch files, and print the launch spec without starting the agent; not read-only |
 | `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a project `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
+| `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
+| `trk worker status NAME` | Read-only intent, capacity, supervisor and durable failure/retry diagnostics |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
