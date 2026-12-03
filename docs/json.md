@@ -69,6 +69,7 @@ The type of `data` depends on the command:
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
+| `worker tick NAME` | Object with `worker`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts` with `phase` and diagnostic, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Status is `preview`, `started`, `failed`, or `skipped`; previews contain IDs, not launch specs. Full capacity and no matches succeed with empty results. See [named workers](sessions.md#named-workers). |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 
@@ -80,6 +81,26 @@ include `status` → `state`, `reason` → `close_reason`, `created`/`updated`/`
 `claim.lease_until`, `ready`/`due`/`blocked-by` → the corresponding `derived`
 fields, and `condition`/`next-run` → the corresponding waiting fields. See
 [queries](queries.md) for filtering and [configuration](configuration.md) for views.
+
+### Worker tick results
+
+`worker tick NAME` reports capacity before selection in `occupied` and `available`,
+and outstanding capacity after dispatch in `occupied_after`. `attempts` contains
+only outstanding attempts, each with `id`, `worker`, `issue`, `actor`, `claim`,
+`phase`, `pid`, `host`, `created_at`, and a human-readable `diagnostic`. Phases are
+`reserved` (before external launch), `launching` (launch may have occurred), and
+`started` (launch confirmed). An interrupted `launching` attempt remains occupied
+even after claim lease expiry; `trk reap` skips pending attempts. Started claims
+retain normal lease expiry. Diagnostics are guidance, not a machine-readable status.
+
+Each ordered result has `issue` and `status`: `preview` contains only selection
+identity, `started` adds normal launch `data`, and `failed` or `skipped` adds `error`.
+`skipped` means capacity or readiness changed after selection; it does not fail
+the tick or select a replacement. A `failed` outcome makes the command exit nonzero
+using the first failure's code. The error envelope includes the complete result
+under `error.tick`, plus `error.worker`, `error.results`, and `error.attempts`.
+Successful launches are not undone. Dry-run, full capacity, and no matches use
+the ordinary success envelope.
 
 ## JSONL
 
@@ -163,6 +184,7 @@ The normal issue representation contains:
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
+| `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
 | `waiting` | Null unless waiting. Otherwise an object with `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd`, `due`, and the schedule fields below; individual nullable values can be null. A human wait has no condition; `"wake"` requires a condition. |

@@ -1,0 +1,81 @@
+# Filing data examples, not a configuration manifest or JSON submission format.
+# Every required answer is nonblank plain text; completion evidence comes later.
+
+[examples.change]
+title = "Make empty-state help actionable"
+[examples.change.answers]
+scope = "The issue-list empty state in the CLI; leave filtering semantics unchanged."
+acceptance_criteria = "When no issues match, explain how to create an issue and how to clear filters without implying that stored issues were deleted."
+
+[examples.feature]
+title = "Export filtered issues as CSV"
+[examples.feature.answers]
+scope = "Add CSV output to the issue-list command for the currently selected issues."
+acceptance_criteria = '''
+- Preserve the selected issue order.
+- Include ID, title, type, and state columns.
+- Quote commas, quotes, and multiline titles correctly.
+- Keep existing text and JSON output unchanged.
+'''
+
+[examples.bug]
+title = "Handle an empty tracker without panicking"
+[examples.bug.answers]
+how_to_reproduce = "Initialize a new tracker with no issues and run trk ready; the command panics instead of reporting an empty result."
+testing_criteria = "An empty tracker returns a successful empty result in text and JSON output; nonempty ready results retain their existing order."
+
+[examples.refactor]
+title = "Separate query parsing from evaluation"
+[examples.refactor.answers]
+scope = "Restructure the supported issue-query parser and evaluator without changing the query language."
+behavior_invariants = "Preserve accepted syntax, diagnostic messages and positions, result ordering, and state-filter semantics at the CLI boundary."
+
+[examples.optimization]
+title = "Reduce repeated schema fetch cost"
+[examples.optimization.answers]
+scope = "Schema requests within a single synchronization operation; do not cache across credential changes."
+efficiency_target = "Use at most one paid schema request per distinct schema version per synchronization while producing equivalent synchronized records."
+guardrails = "Preserve authorization boundaries and freshness guarantees, and do not increase synchronization p95 latency above the current service budget."
+
+[examples.performance]
+title = "Restore query latency budget"
+[examples.performance.answers]
+scope = "The issue-list query path on a representative local tracker with 10000 issues."
+performance_target = "Bring warm p95 filtered-list latency below 100 ms on the documented development-machine workload; document the environment and measurement method during work."
+guardrails = "Preserve query results and ordering, avoid persistent-format changes, and keep peak memory within the existing 256 MiB budget."
+
+[examples.cleanup]
+title = "Remove the retired adapter fixtures"
+[examples.cleanup.answers]
+scope = "The old adapter and its dedicated fixtures, suspected unused since the supported adapter migration."
+preservation_criteria = "Keep supported adapter behavior and documented public interfaces intact; establish that no supported consumer, build path, or external contract needs the candidate artifacts before removing them."
+
+[examples.research]
+title = "Determine whether incremental indexing is worthwhile"
+[examples.research.answers]
+question = "Would incremental indexing materially reduce interactive query preparation cost for this project's typical tracker sizes?"
+scope = "Inspect the existing indexing path and representative local workloads; compare alternatives without implementing a replacement or changing production services."
+
+[examples.plan]
+title = "Plan issue-content migration"
+[examples.plan.answers]
+goal = "Produce an actionable issue plan for adding named creation answers while preserving access to historical descriptions."
+constraints = "Reuse relevant existing issues, preserve atomic creation and historical reads, and identify only genuine dependency blockers; do not start implementation sessions."
+
+[examples.ops]
+title = "Rotate the staging integration credential"
+[examples.ops.answers]
+intended_state = "The staging integration uses a newly issued credential and the old credential is revoked, with authenticated requests verified."
+scope = "Staging integration credentials only; exclude production and repository changes. Obtain explicit authorization before revocation or any other irreversible action."
+
+[examples.trk_config]
+title = "Adjust this project's queue interval"
+[examples.trk_config.answers]
+requested_local_change = "Set the current project's tracker queue interval to two minutes without changing user-wide settings, source code, or standard bundle resources."
+validation_criteria = "The project configuration parses and validates, the effective project interval is two minutes, and unrelated configuration values remain unchanged."
+
+[examples.review]
+title = "Independently review query parser changes"
+[examples.review.answers]
+revision = "The immutable revision tagged v0.1.0; resolve and record its commit identity before reviewing."
+scope = "Review query parser input validation and diagnostic correctness only; record evidence and limitations, with no implementation or approval implied."

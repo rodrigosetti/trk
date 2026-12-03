@@ -430,6 +430,11 @@ impl Renderer {
         if let Some(epic) = i["epic"].as_str() {
             s.push_str(&format!("{} {epic}\n", self.dim("epic")));
         }
+        s.push_str(&format!(
+            "{} {}\n",
+            self.dim("difficulty"),
+            i["difficulty"].as_str().unwrap_or("unset")
+        ));
         if let Some(count) = i["wake_count"].as_u64() {
             s.push_str(&format!("{} {count}\n", self.dim("wakes")));
         }

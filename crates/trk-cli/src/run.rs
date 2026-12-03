@@ -401,7 +401,12 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     drop(store);
 
     if limit == 1 {
-        return run_one(env, &a, issues.into_iter().next().expect("selected issue"));
+        return run_one(
+            env,
+            &a,
+            issues.into_iter().next().expect("selected issue"),
+            None,
+        );
     }
 
     // Fix the ordered selection once. Each attempt claims independently; a lost
@@ -417,7 +422,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let mut first_error = None;
     for issue in issues {
         let id = issue.id.clone();
-        match run_one(env, &a, issue) {
+        match run_one(env, &a, issue, None) {
             Ok(Out::Data(data) | Out::Text(_, data)) => {
                 results.push(json!({"issue": id, "status": status, "data": data}));
             }
@@ -442,7 +447,12 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     ))
 }
 
-fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
+pub(crate) fn run_one(
+    env: &Env,
+    a: &RunArgs,
+    issue: IssueView,
+    worker: Option<(&str, usize)>,
+) -> Result<Out> {
     let human = env.actor()?.to_string();
     let mut store = env.store()?;
     let IssueView {
@@ -557,8 +567,19 @@ fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
     };
     // In a dry run the claim is rolled back, but the issue is rendered as the
     // agent would see it after claiming.
+    let mut attempt = None;
     let issue_now = store.write(&actor, a.dry_run, |c| {
-        c.claim(&id, claim_opts)?;
+        if let Some((name, slots)) = worker {
+            attempt = Some(
+                c.reserve_worker(name, slots, &id, claim_opts)?
+                    .ok_or_else(|| {
+                        Error::new(Code::Busy, format!("worker {name} has no free slots"))
+                            .with_detail("worker_full", true)
+                    })?,
+            );
+        } else {
+            c.claim(&id, claim_opts)?;
+        }
         // Notes go in the briefing: they are how a returning issue explains itself.
         c.show(
             &id,
@@ -718,6 +739,15 @@ fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
     vars.insert("shell_command", spec.shell_command.clone());
     let title = title.as_str();
     vars.insert("title", title.to_owned());
+    // This committed boundary precedes every external start. A crash after it is
+    // ambiguous even when the launcher returned no address; never retry blindly.
+    if let Some(attempt) = &attempt
+        && !store.write(&actor, false, |c| c.worker_phase(&attempt.id, "launching"))?
+    {
+        return Err(
+            Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),
+        );
+    }
     let (output, placement) = if l.is_herdr() {
         let (address, placement) = crate::herdr::start(
             title, &cwd_s, &spec.shell_command, !routing.worktree, &session_dir,
@@ -747,10 +777,17 @@ fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
                     Ok(out) => out.text,
                     Err(error) => error.to_string(),
                 };
-                undo(&mut store, &format!("launch failed: {reason}"));
+                if attempt.is_none() {
+                    undo(&mut store, &format!("launch failed: {reason}"));
+                }
                 return Err(
                     Error::new(Code::Internal, format!("launcher start failed: {reason}"))
-                        .with_issue(&id),
+                        .with_issue(&id)
+                        .with_hint(if attempt.is_some() {
+                            "worker slot and claim retained: launch ownership is uncertain; inspect the launcher, then release the claim only after confirming no session started"
+                        } else {
+                            "inspect the launcher configuration before trying again"
+                        }),
                 );
             }
         };
@@ -773,6 +810,9 @@ fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
         }
         (out.text, None)
     };
+    if let Some(attempt) = &attempt {
+        store.write(&actor, false, |c| c.worker_phase(&attempt.id, "started"))?;
+    }
     if let Some(warning) = placement.as_ref().and_then(|p| p.warning()) {
         eprintln!("warning: {warning}");
         warnings.push(warning);
@@ -1283,8 +1323,9 @@ pub fn reap(env: &Env) -> Result<Out> {
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
-        store.write(&actor, false, |c| c.reap(&id, &why))?;
-        reaped.push((id, r.claim.actor, why));
+        if store.write(&actor, false, |c| c.reap(&id, &why))? {
+            reaped.push((id, r.claim.actor, why));
+        }
     }
     let text = if reaped.is_empty() {
         "nothing to reap".to_string()

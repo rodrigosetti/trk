@@ -299,6 +299,37 @@ Built-in references show the public authoring contract, not completed runtime
 bundle resolution. The custom example defines its full resource graph inline;
 its executable and model still need an appropriate deployment.
 
+### Standard task and role building blocks
+
+The version-controlled [standard catalog](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/catalog.toml)
+exports task contracts and roles without selecting a composition, routing work,
+choosing compute, or granting branch landing. It is authoring content, not a
+runtime/installer cutover to `builtin:standard@1`.
+
+Its eleven standard types are `change` (the generic default for standard
+compositions), `feature`, `bug`, `refactor`, `optimization`, `performance`,
+`cleanup`, `research`, `plan`, `ops`, and `trk_config`. `review` is separately
+exported for explicit opt-in routing. All types declare required plain-text field
+names in `contracts.toml`; every answer must be nonblank. The
+[filing examples](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-filings.toml)
+provide titles and meaningful text answers for each type. That file illustrates
+issue inputs, not a configuration manifest or a JSON submission format.
+
+The catalog exports six agents: `implementer`, `researcher`, `planner`, `operator`,
+`trk_config`, and `reviewer`. Public fragments are `<type>_contract`,
+`<role>_role`, and `tracker_rules`. Private template paths are not customization
+APIs. Contract fragments retain named answers and completion evidence when a
+project overrides a role; role fragments do not select workflows or landing.
+Read-only roles still need shell access for attributed tracker writes: their
+instructions restrict repository/service writes, but do not claim an OS sandbox.
+A selected adapter must support the explicit tool policy or fail.
+
+The [custom standard consumer](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-custom.toml)
+imports the checkout catalog, extends research, and explicitly supplies its own
+notes workflow, route, and compute. It has no `use` or landing binding. Import
+paths resolve from the declaring manifest; templates and their private includes
+remain local to the bundle that owns them.
+
 Regenerate the published schema from the Rust model:
 
 ```sh
