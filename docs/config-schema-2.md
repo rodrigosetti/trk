@@ -53,8 +53,8 @@ owning bundle. Parsing does not read any of these files.
 
 The library's `config_v2::graph::ImportGraph` loads an explicitly selected absolute
 entry path; this does not enable schema-2 CLI launch or installation. It validates
-the import graph and typed exports, leaving activation, inheritance and effective
-catalog validation to later resolution stages.
+the import graph and typed exports. `config_v2::catalog::Catalog::resolve` then
+resolves activation, inheritance, routes and ordinary settings without launching.
 
 Filesystem manifest identity is its **canonical absolute path**, resolving symlinks.
 Nested relative imports are anchored at that canonical file's directory, not the
@@ -239,6 +239,47 @@ The same `bindings = { landing = { ... } }` record can appear in a composition.
 Branch-delivery bindings must be compatible with the workflow. Notes and service
 operations must not accidentally receive PR/merge instructions.
 
+### Effective catalog and layered activation
+
+`Catalog::resolve(user, project)` accepts explicitly loaded schema-2 graphs.
+It selects project `use` when present, otherwise user `use`. Project selection
+replaces the user composition's catalog/defaults; two compositions are never
+implicitly merged. Imports, local definitions and exports alone activate nothing.
+An import-only configuration therefore has an empty catalog, not standard defaults.
+
+After selecting one composition, root user and then root project routes replace
+the named bindings completely. Each declaration resolves in its own manifest's
+namespace; project aliases cannot alter a user resource's private dependencies.
+An explicit route `type` activates or replaces that catalog name. Without `type`,
+the route preserves an already active type; only a new custom name may select its
+same-named local type. A local definition never silently shadows a composition
+type. Every active type needs a route; no similar-name or discovery-order fallback.
+
+Root landing bindings replace by defining workflow identity, preserving other
+bindings. Landing requires a branch deliverable with an `issue_worktree` workspace;
+every active branch route requires an explicit landing. Notes/service operations
+receive none. Git availability and adapter capability checks belong to run-plan
+compilation, not catalog activation.
+
+Composition compute selection supplies defaults. Explicit root user then project
+compute selections override only the supplied default/difficulty keys. They do
+not change type fields or agent authority. Resource inheritance still replaces
+whole maps/lists, including adapter model matrices, tool policies and integrations.
+
+`issues.default_type` resolves user then project over the selected composition's
+default. It must name an active type; no legacy `change` or first-type fallback
+is inserted. `Catalog::select_type(None)` uses that default and returns the same
+effective required fields as explicit selection. An absent default requires
+explicit selection. Effective types require a declared/inherited `fields` list;
+duplicates and malformed names are errors, and `[]` explicitly requires no answers.
+
+The catalog retains defining resource identities, public reference/re-export
+chains, ordered field origins, and type/route/compute/binding replacement origins.
+`resources` contains only definitions reachable from active selections; inactive
+public definitions remain available through the graph, not selectable types.
+The library API does not change legacy CLI creation or launch behavior.
+
+
 ## Compute definitions versus selection
 
 `[compute.profiles.<name>]` defines resources. `[compute]` selects a `default`
@@ -295,6 +336,14 @@ The optional settings fields are:
 All settings fields above preserve omission, except `launcher.profiles`, which
 defaults to an empty map. `launcher.use` is an ordered array of launcher profile
 names, unrelated to the top-level composition `use` reference.
+
+The effective ordinary settings resolver reads only the two graph roots, never
+settings inside imports. It retains built-in/user/project origins and authored
+false, zero and empty values. Named launcher profiles replace whole records,
+including command argv, so a project profile cannot inherit hidden user operations.
+Named views retain per-key ordinary-settings precedence; their field lists replace
+whole lists rather than concatenate.
+
 
 Each `[launcher.profiles.<name>]` is strict and has only optional fields:
 `name`, `name_chars` strings; `name_max` nonnegative platform-sized integer;

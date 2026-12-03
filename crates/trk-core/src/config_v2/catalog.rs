@@ -1,0 +1,577 @@
+//! Active schema-2 catalog. Definitions are not discovery or activation inputs.
+//!
+//! Select project `use`, otherwise user `use`. Apply root user then project
+//! overrides in their own namespaces; never combine composition catalogs by name.
+
+use std::collections::BTreeMap;
+
+use super::effective::{
+    self, EffectiveAgent, EffectiveComputeProfile, EffectiveComputeSelection, EffectiveHarness,
+    EffectiveIssueType, EffectiveLanding, EffectiveLandingBinding, EffectivePrompt, EffectiveRoute,
+    EffectiveWorkflow, Field, Resolver,
+};
+use super::effective_settings::{EffectiveSettings, resolve_settings};
+use super::graph::{
+    GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
+};
+use super::resources::BundleId;
+use super::{ComputeSelection, Deliverable, Workspace};
+
+/// A selectable name and its complete route. The type remains independent of
+/// subsequent launch-time agent/compute overrides.
+#[derive(Debug, Clone)]
+pub struct ActiveType {
+    pub selection: Field<ResolvedReference>,
+    pub route: Field<EffectiveRoute>,
+}
+
+/// Only resources reachable from active selections. Keys are defining identities,
+/// never flattened public aliases or resource filenames.
+#[derive(Debug, Default)]
+pub struct CatalogResources {
+    pub types: BTreeMap<ResourceId, EffectiveIssueType>,
+    pub agents: BTreeMap<ResourceId, EffectiveAgent>,
+    pub workflows: BTreeMap<ResourceId, EffectiveWorkflow>,
+    pub landings: BTreeMap<ResourceId, EffectiveLanding>,
+    pub compute: BTreeMap<ResourceId, EffectiveComputeProfile>,
+    pub harnesses: BTreeMap<ResourceId, EffectiveHarness>,
+    pub prompts: BTreeMap<ResourceId, EffectivePrompt>,
+}
+
+#[derive(Debug)]
+pub struct Catalog {
+    pub composition: Option<Field<ResolvedReference>>,
+    pub composition_lineage: Vec<ResolvedReference>,
+    /// Whole-field composition replacements, separate from named root overrides.
+    pub composition_fields: BTreeMap<&'static str, Vec<SourceLocation>>,
+    pub types: BTreeMap<String, ActiveType>,
+    pub default_type: Option<Field<String>>,
+    pub compute: EffectiveComputeSelection,
+    pub bindings: BTreeMap<ResourceId, Field<EffectiveLandingBinding>>,
+    pub settings: EffectiveSettings,
+    pub resources: CatalogResources,
+}
+
+impl Catalog {
+    /// No implicit imports, filesystem discovery, legacy fallback or launch.
+    pub fn resolve(
+        user: Option<&ImportGraph<'_>>,
+        project: &ImportGraph<'_>,
+    ) -> Result<Self, GraphError> {
+        let mut builder = Builder::new(user, project);
+        builder.activate(user, project)?;
+        Ok(builder.catalog)
+    }
+
+    /// Explicit and default selection share exactly the same required-field list.
+    /// There is no fallback to another type when a name/default disappears.
+    pub fn select_type(
+        &self,
+        name: Option<&str>,
+    ) -> Result<(&ActiveType, &EffectiveIssueType), GraphError> {
+        let default_origin = if name.is_none() {
+            self.default_type
+                .as_ref()
+                .and_then(|field| field.origins.last())
+                .cloned()
+        } else {
+            None
+        };
+        let name = name
+            .or_else(|| self.default_type.as_ref().map(|field| field.value.as_str()))
+            .ok_or_else(|| {
+                error(
+                    None,
+                    "no default type selected; specify an active catalog type",
+                )
+            })?;
+        let active = self.types.get(name).ok_or_else(|| {
+            error(
+                default_origin,
+                format!(
+                    "inactive or unknown type {name:?}; active types: {}",
+                    self.types.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            )
+        })?;
+        Ok((
+            active,
+            &self.resources.types[&active.selection.value.identity],
+        ))
+    }
+}
+
+fn error(origin: Option<SourceLocation>, message: impl Into<String>) -> GraphError {
+    GraphError {
+        origin: origin.map(Box::new),
+        import_chain: vec![],
+        message: message.into(),
+    }
+}
+
+fn replace<T>(slot: &mut Option<Field<T>>, value: T, origin: SourceLocation) {
+    let mut origins = slot.take().map_or_else(Vec::new, |old| old.origins);
+    origins.push(origin);
+    *slot = Some(Field { value, origins });
+}
+
+struct Builder<'g, 'p> {
+    graphs: BTreeMap<BundleId, &'g ImportGraph<'p>>,
+    catalog: Catalog,
+}
+
+impl<'g, 'p> Builder<'g, 'p> {
+    fn new(user: Option<&'g ImportGraph<'p>>, project: &'g ImportGraph<'p>) -> Self {
+        let mut graphs = BTreeMap::new();
+        for graph in user.into_iter().chain(std::iter::once(project)) {
+            for (id, _) in graph.bundles() {
+                graphs.insert(id.clone(), graph);
+            }
+        }
+        Self {
+            graphs,
+            catalog: Catalog {
+                composition: None,
+                types: BTreeMap::new(),
+                default_type: None,
+                composition_lineage: Vec::new(),
+                composition_fields: BTreeMap::new(),
+                compute: EffectiveComputeSelection::default(),
+                bindings: BTreeMap::new(),
+                settings: resolve_settings(user, project),
+                resources: CatalogResources::default(),
+            },
+        }
+    }
+
+    fn activate(
+        &mut self,
+        user: Option<&'g ImportGraph<'p>>,
+        project: &'g ImportGraph<'p>,
+    ) -> Result<(), GraphError> {
+        let mut types: BTreeMap<String, Field<ResolvedReference>> = BTreeMap::new();
+        let mut routes: BTreeMap<String, Field<EffectiveRoute>> = BTreeMap::new();
+        // Retain both use declarations when project explicitly replaces user use.
+        let mut selection = None;
+        for graph in user.into_iter().chain(std::iter::once(project)) {
+            if let Some(reference) = &graph.manifest(&graph.root).use_composition {
+                let resolved = graph.resolve(
+                    &graph.root,
+                    ResourceKind::Composition,
+                    reference.as_str(),
+                    &["use"],
+                )?;
+                let origin = resolved.origin.clone();
+                replace(&mut selection, resolved, origin);
+            }
+        }
+        if let Some(selected) = &selection {
+            let graph = self.graphs[&selected.value.identity.bundle];
+            let composition = Resolver::new(graph).composition(&selected.value)?;
+            self.catalog.composition_lineage = composition.lineage;
+            if let Some(field) = composition.description {
+                self.catalog
+                    .composition_fields
+                    .insert("description", field.origins);
+            }
+            if let Some(field) = composition.types {
+                self.catalog
+                    .composition_fields
+                    .insert("types", field.origins);
+                for (name, reference) in field.value {
+                    types.insert(
+                        name.as_str().into(),
+                        Field {
+                            origins: vec![reference.origin.clone()],
+                            value: reference,
+                        },
+                    );
+                }
+            }
+            if let Some(field) = composition.routes {
+                self.catalog
+                    .composition_fields
+                    .insert("routes", field.origins);
+                for (name, route) in field.value {
+                    self.apply_route(name.as_str(), route, &mut types, &mut routes)?;
+                }
+            }
+            if let Some(field) = composition.bindings {
+                self.catalog
+                    .composition_fields
+                    .insert("bindings", field.origins);
+                for (workflow, binding) in field.value {
+                    self.apply_binding(workflow, binding);
+                }
+            }
+            if let Some(field) = composition.compute {
+                self.catalog
+                    .composition_fields
+                    .insert("compute", field.origins);
+                self.catalog.compute = field.value;
+            }
+            if let Some(field) = composition.default_type {
+                self.catalog.default_type = Some(Field {
+                    value: field.value.as_str().into(),
+                    origins: field.origins,
+                });
+            }
+        }
+        self.catalog.composition = selection;
+
+        for graph in user.into_iter().chain(std::iter::once(project)) {
+            let root = &graph.root;
+            let manifest = graph.manifest(root);
+            for (name, route) in &manifest.routes {
+                let route =
+                    effective::resolve_route(graph, root, route, &["routes", name.as_str()])?;
+                self.apply_route(name.as_str(), route, &mut types, &mut routes)?;
+            }
+            for (workflow, binding) in
+                effective::resolve_bindings(graph, root, &manifest.bindings, &["bindings"])?
+            {
+                self.apply_binding(workflow, binding);
+            }
+            let compute = effective::resolve_compute_selection(
+                graph,
+                root,
+                &ComputeSelection {
+                    default: manifest.compute.default.clone(),
+                    by_difficulty: manifest.compute.by_difficulty.clone(),
+                },
+                &["compute"],
+            )?;
+            overlay_compute(&mut self.catalog.compute, compute);
+            if let Some(name) = &manifest.issues.default_type {
+                replace(
+                    &mut self.catalog.default_type,
+                    name.as_str().into(),
+                    graph.location(root, &["issues", "default_type"]),
+                );
+            }
+        }
+
+        for (name, selection) in types {
+            let route = routes.remove(&name).ok_or_else(|| {
+                error(
+                    selection.origins.last().cloned(),
+                    format!("active type {name:?} requires an explicit agent/workflow route"),
+                )
+            })?;
+            self.load_type(&selection.value)?;
+            self.load_agent(&route.value.agent)?;
+            self.load_workflow(&route.value.workflow)?;
+            self.catalog
+                .types
+                .insert(name, ActiveType { selection, route });
+        }
+        if let Some(default) = &self.catalog.default_type {
+            if !self.catalog.types.contains_key(&default.value) {
+                return Err(error(
+                    default.origins.last().cloned(),
+                    format!("default type {:?} is not active", default.value),
+                ));
+            }
+        }
+        let compute = &self.catalog.compute;
+        let selected: Vec<_> = [
+            &compute.default,
+            &compute.small,
+            &compute.standard,
+            &compute.hard,
+        ]
+        .into_iter()
+        .filter_map(|field| field.as_ref().map(|field| field.value.clone()))
+        .collect();
+        for reference in selected {
+            self.load_compute(&reference)?;
+        }
+        let bindings: Vec<_> = self
+            .catalog
+            .bindings
+            .values()
+            .map(|field| field.value.clone())
+            .collect();
+        for binding in bindings {
+            self.load_workflow(&binding.workflow)?;
+            self.load_landing(&binding.landing)?;
+            let workflow = &self.catalog.resources.workflows[&binding.workflow.identity];
+            if !matches!(
+                workflow.deliverable.as_ref().map(|field| &field.value),
+                Some(Deliverable::Branch)
+            ) || !matches!(
+                workflow.workspace.as_ref().map(|field| &field.value),
+                Some(Workspace::IssueWorktree)
+            ) {
+                return Err(error(
+                    Some(binding.landing.origin.clone()),
+                    "branch landing requires an issue_worktree workflow with a branch deliverable",
+                ));
+            }
+        }
+        for active in self.catalog.types.values() {
+            let reference = &active.route.value.workflow;
+            let workflow = &self.catalog.resources.workflows[&reference.identity];
+            if matches!(
+                workflow.deliverable.as_ref().map(|field| &field.value),
+                Some(Deliverable::Branch)
+            ) && !self.catalog.bindings.contains_key(&reference.identity)
+            {
+                return Err(error(
+                    Some(reference.origin.clone()),
+                    "branch workflow requires an explicit landing binding",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_route(
+        &self,
+        name: &str,
+        route: EffectiveRoute,
+        types: &mut BTreeMap<String, Field<ResolvedReference>>,
+        routes: &mut BTreeMap<String, Field<EffectiveRoute>>,
+    ) -> Result<(), GraphError> {
+        // An implicit route preserves the selected type and records no invented
+        // type replacement. Its complete binding has separate provenance.
+        if let Some(reference) = &route.issue_type {
+            let mut previous = types.remove(name);
+            replace(&mut previous, reference.clone(), reference.origin.clone());
+            types.insert(name.into(), previous.unwrap());
+        } else if !types.contains_key(name) {
+            let graph = self.graphs[&route.origin.bundle];
+            let reference = graph.resolve(
+                &route.origin.bundle,
+                ResourceKind::Type,
+                &format!("types.{name}"),
+                &["routes", name, "type"],
+            )?;
+            types.insert(
+                name.into(),
+                Field {
+                    origins: vec![reference.origin.clone()],
+                    value: reference,
+                },
+            );
+        }
+        let mut previous = routes.remove(name);
+        let origin = route.origin.clone();
+        replace(&mut previous, route, origin);
+        routes.insert(name.into(), previous.unwrap());
+        Ok(())
+    }
+
+    fn apply_binding(&mut self, workflow: ResourceId, binding: EffectiveLandingBinding) {
+        let mut previous = self.catalog.bindings.remove(&workflow);
+        let origin = binding.landing.origin.clone();
+        replace(&mut previous, binding, origin);
+        self.catalog.bindings.insert(workflow, previous.unwrap());
+    }
+
+    fn load_type(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .types
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).issue_type(reference)?;
+        self.load_guidance(definition.guidance.as_ref())?;
+        self.catalog
+            .resources
+            .types
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_agent(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .agents
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition = Resolver::new(self.graphs[&reference.identity.bundle]).agent(reference)?;
+        if definition.tools.is_none() {
+            return Err(error(
+                Some(reference.origin.clone()),
+                "active agent requires a declared/inherited tool policy; no unrestricted fallback",
+            ));
+        }
+        self.load_guidance(definition.instructions.as_ref())?;
+        self.load_guidance(definition.guidance.as_ref())?;
+        self.catalog
+            .resources
+            .agents
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_workflow(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .workflows
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).workflow(reference)?;
+        if definition.workspace.is_none() || definition.deliverable.is_none() {
+            return Err(error(
+                Some(reference.origin.clone()),
+                "active workflow requires declared/inherited workspace and deliverable",
+            ));
+        }
+        if matches!(
+            definition.deliverable.as_ref().map(|field| &field.value),
+            Some(Deliverable::Branch)
+        ) && !matches!(
+            definition.workspace.as_ref().map(|field| &field.value),
+            Some(Workspace::IssueWorktree)
+        ) {
+            return Err(error(
+                Some(reference.origin.clone()),
+                "branch deliverable requires an issue_worktree workspace",
+            ));
+        }
+        self.load_guidance(definition.guidance.as_ref())?;
+        self.catalog
+            .resources
+            .workflows
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_landing(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .landings
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).landing(reference)?;
+        if definition.kind.is_none() {
+            return Err(error(
+                Some(reference.origin.clone()),
+                "active landing requires a declared/inherited kind",
+            ));
+        }
+        self.load_guidance(definition.guidance.as_ref())?;
+        self.catalog
+            .resources
+            .landings
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_compute(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .compute
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).compute(reference)?;
+        let harness = definition.harness.as_ref().ok_or_else(|| {
+            error(
+                Some(reference.origin.clone()),
+                "active compute profile requires a declared/inherited harness",
+            )
+        })?;
+        self.load_harness(&harness.value)?;
+        self.catalog
+            .resources
+            .compute
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_harness(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .harnesses
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).harness(reference)?;
+        if definition.command.is_none() {
+            return Err(error(
+                Some(reference.origin.clone()),
+                "active harness requires a declared/inherited command",
+            ));
+        }
+        self.catalog
+            .resources
+            .harnesses
+            .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_guidance(
+        &mut self,
+        guidance: Option<&Field<Vec<ResolvedReference>>>,
+    ) -> Result<(), GraphError> {
+        if let Some(guidance) = guidance {
+            for reference in &guidance.value {
+                self.load_prompt(reference)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_prompt(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if self
+            .catalog
+            .resources
+            .prompts
+            .contains_key(&reference.identity)
+        {
+            return Ok(());
+        }
+        let definition =
+            Resolver::new(self.graphs[&reference.identity.bundle]).prompt(reference)?;
+        // Insert before walking append edges: references are finite identities;
+        // parent cycles are diagnosed separately by the inheritance resolver.
+        let guidance = definition.guidance.clone();
+        self.catalog
+            .resources
+            .prompts
+            .insert(reference.identity.clone(), definition);
+        self.load_guidance(guidance.as_ref())
+    }
+}
+
+fn overlay_compute(target: &mut EffectiveComputeSelection, source: EffectiveComputeSelection) {
+    for (target, source) in [
+        (&mut target.default, source.default),
+        (&mut target.small, source.small),
+        (&mut target.standard, source.standard),
+        (&mut target.hard, source.hard),
+    ] {
+        if let Some(source) = source {
+            let mut origins = target.take().map_or_else(Vec::new, |field| field.origins);
+            origins.extend(source.origins);
+            *target = Some(Field {
+                value: source.value,
+                origins,
+            });
+        }
+    }
+}
