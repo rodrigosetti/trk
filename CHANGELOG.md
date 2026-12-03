@@ -10,11 +10,15 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
 - Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides. Final bundle activation is separate; legacy seeds are unchanged.
 - Schema-2 library import graphs resolve explicit local/embedded manifests, typed public re-exports and bundle-local assets with source origins and canonical cycle diagnostics; legacy CLI behavior remains unchanged.
+- Packaged `builtin:standard@1` with embedded contracts, roles, adapters, workflows and local/GitHub compositions: eleven shared active types, opt-in review, normal default compute, and branch-only verified merge or PR tracking. Legacy installation and final difficulty activation remain separate.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
+- `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - `trk run --query QUERY` selects one matching ready issue, including saved views and their ordering, with a no-write dry-run preview and no fallback on invalid queries, empty matches, or competing claims.
 - `trk run --limit N` launches a one-shot ordered batch of ready issues, optionally filtered with `--query`, with side-effect-free previews, independent claims, and per-issue partial-failure outcomes.
+- Human-only, idempotent `trk worker start NAME...`/`stop NAME...` with independently persisted intent, round-robin admission, durable per-worker failure backoff and `worker status`. One project supervisor serves workers and waiting checks without sharing the serialized condition lock; queue and worker lifecycle controls do not enable or disable each other.
+- Read-only `trk worker list`, expanded worker status and matching dashboard JSON expose configured/paused/enabled intent separately from observed liveness, capacity, selection, dispatch history and recovery guidance, including removed definitions with retained ownership.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
 - Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.

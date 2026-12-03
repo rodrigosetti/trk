@@ -58,12 +58,23 @@ trk whoami --json                         # actor, project directory, database, 
 trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # description, notes, blockers, claim, waiting, derived
+trk show ../api:api-4kq --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
-`not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; there is no view across projects.
+`not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; commands do not search other repositories.
+
+`trk show path:issue-id` selects an explicit local tracker; bare IDs and unique
+suffixes stay local, and `.:ID` selects the same project. Relative paths start at
+the primary Git checkout root (the project root outside Git), not the invocation
+directory or issue worktree. Qualified reads snapshot the database and WAL under
+file locks without creating or changing target files or upgrading its schema.
+An active writer can return `busy`: retry after the transaction finishes.
+With no WAL-index file, snapshot locking needs read/write database permission,
+but never writes target bytes. Missing projects, installations and issues report
+errors; never install another project's tracker implicitly.
 
 New built-in configs detect launchers in order (Herdr, `hc`, tmux) and harness commands
 in order (`omp`, `claude`, `codex`, `opencode`, `pi`; `claude` selects `claude-code`).
@@ -353,8 +364,9 @@ local supervisor or watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers and their supervisor, reporting remote runners rather than signaling
-remote PIDs. Start/stop are human-only: agents must not call them or impersonate
+local watchers, retaining the shared project supervisor while workers are enabled.
+It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
+agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,
 including supervisor-only startup. Foreground `trk queue run --watch` remains
 available, but do not start it yourself since it never returns.
@@ -426,6 +438,8 @@ trk run --limit 3 --json                    # start up to three ready sessions o
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
 trk worker tick backend --json             # fill a named project's free worker slots once
 trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
+trk worker list --json                    # fleet capacity, selection and independent waiting-queue health
+trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -479,6 +493,23 @@ positive integer `slots`. Queries use the same ready filters and saved views as
 `trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
 fills free slots once and never enables the waiting queue or a daemon. Empty or
 full ticks succeed without starting work.
+
+Humans may opt workers into supervision with `trk worker start NAME...` and disable
+new admissions with `trk worker stop NAME...`; both are human-only and idempotent.
+Agents must not invoke them or change identity to bypass that boundary.
+`trk worker list --json` and `trk worker status NAME --json` share read-only worker
+rows with `trk dashboard --json`: configured/paused/enabled intent, observed health,
+query, occupied/total slots, owned issue states (including waiting), current selection,
+last real dispatch, failures and next action. Waiting-queue intent and health are
+reported separately; dry-run identifies selected IDs or full/no-match/zero-view-limit
+without overwriting dispatch history. Removed definitions retain visible ownership.
+One project supervisor visits enabled workers round-robin, admitting one each before second admissions.
+Queue start never enables workers; worker start never enables waiting checks.
+Worker stop preserves active sessions, checks and other workers. Queue stop
+preserves enabled workers but stops automatic conditions. Slow conditions do not
+block dispatch, and full worker slots do not block checks or eligible wakes.
+Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
+timing survive restart. After supervisor loss, ask a human to start again.
 
 Capacity follows durable worker attempts, including waiting sessions and their
 same-session wakes. Manual launches do not count; changing an owned issue so it

@@ -347,7 +347,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 17] {
+fn migrations() -> [M<'static>; 19] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -372,6 +372,10 @@ fn migrations() -> [M<'static>; 17] {
             "ALTER TABLE issue ADD COLUMN difficulty TEXT CHECK (difficulty IN ('small', 'standard', 'hard'));",
         ),
         M::up(include_str!("issue_content.sql")),
+        M::up(include_str!("worker_settings.sql")).foreign_key_check(),
+        M::up(
+            "ALTER TABLE worker_setting ADD COLUMN last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch));",
+        ),
     ]
 }
 
@@ -1234,6 +1238,134 @@ mod tests {
         assert_eq!(
             events[0].payload,
             json!({"queue": {"from": false, "to": true}})
+        );
+    }
+
+    #[test]
+    fn worker_settings_migrate_from_version_seventeen_without_changing_queue_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..17])
+            .to_latest(&mut conn)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');
+             UPDATE queue_setting SET enabled = 1, set_by = 'human:alice', set_at = '2026-01-01T00:00:00Z' WHERE id = 1;",
+        ).unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            migrations().len() as u32
+        );
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_settings())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+        let queue = store.read(None, |ctx| ctx.queue_setting()).unwrap();
+        assert!(queue.enabled);
+        assert_eq!(queue.set_by.as_deref(), Some("human:alice"));
+        assert_eq!(
+            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
+            ("30s".into(), false)
+        );
+        store
+            .write("human:alice", false, |ctx| {
+                ctx.set_worker_enabled("bugs", true)
+            })
+            .unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn worker_dispatch_migration_preserves_intent_and_failure_and_read_only_never_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..18])
+            .to_latest(&mut conn)
+            .unwrap();
+        let failure = json!({
+            "at": "2026-01-01T00:00:00Z", "message": "dispatch failed",
+            "exit": 1, "signal": null, "consecutive_failures": 1,
+            "next_retry_at": "2026-01-01T00:00:10Z"
+        });
+        conn.execute_batch(
+            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');",
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO worker_setting (name, enabled, set_by, set_at, last_failure)
+             VALUES ('bugs', 1, 'human:alice', '2026-01-01T00:00:00Z', ?1)",
+            [failure.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(Store::open_read_only(&path, StoreOpts::default()).is_err());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            18
+        );
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+        assert!(setting.enabled);
+        assert_eq!(setting.set_by.as_deref(), Some("human:alice"));
+        assert_eq!(setting.set_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(serde_json::to_value(setting.last_failure).unwrap(), failure);
+        assert!(setting.last_dispatch.is_none());
+    }
+
+    #[test]
+    fn latest_schema_supports_worker_intent_and_queue_watch_options_without_migrations() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut store = Store {
+            conn,
+            opts: StoreOpts::default(),
+        };
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_settings())
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .write("human:alice", false, |ctx| {
+                ctx.set_worker_enabled("bugs", true)?;
+                ctx.set_queue_watch_options("5s", true)
+            })
+            .unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
+            ("5s".into(), true)
         );
     }
 

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 fn configure(e: &Env, workers_and_views: &str) {
@@ -144,6 +146,8 @@ limit = 2
     let data = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&data, "bugs", 3, 0, true);
     assert_results(&data, &[(&newest, "preview"), (&newer, "preview")]);
+    assert_eq!(data["decision"], "preview");
+    assert_eq!(data["query"], "@newest priority<=P1");
     assert_eq!(data["attempts"], json!([]));
     for result in data["results"].as_array().unwrap() {
         for field in ["agent", "harness", "argv", "briefing", "worktree"] {
@@ -180,6 +184,7 @@ fn worker_configuration_is_inert_and_empty_ticks_succeed() {
         let data = e.ok(&args);
         assert_tick(&data, "bugs", 1, 0, dry);
         assert_results(&data, &[]);
+        assert_eq!(data["decision"], "no_match");
         assert_eq!(data["attempts"], json!([]));
     }
     assert_eq!(
@@ -321,6 +326,43 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     let waiting = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&waiting, "bugs", 1, 1, false);
     assert_results(&waiting, &[]);
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            let failure = trk_core::queue::QueueFailure {
+                at: "2026-11-20T10:00:00Z".into(),
+                message: "worker launcher failed earlier".into(),
+                exit: Some(1),
+                signal: None,
+                consecutive_failures: 1,
+                next_retry_at: None,
+            };
+            c.record_worker_failure("bugs", &failure)?;
+            c.record_queue_failure(&trk_core::queue::QueueFailure {
+                message: "waiting runner failed independently".into(),
+                ..failure
+            })
+        })
+        .unwrap();
+    drop(store);
+    let fleet = assert_worker_read_models(&e);
+    let status = &fleet["workers"][0];
+    assert_eq!(status["selection"]["decision"], "full");
+    assert_eq!(status["attempts"][0]["state"], "waiting");
+    assert_eq!(status["attempts"][0]["issue"], first);
+    assert_eq!(fleet["queue"]["enabled"], false);
+    assert_eq!(
+        fleet["queue"]["last_failure"]["message"],
+        "waiting runner failed independently"
+    );
+    assert_eq!(
+        status["last_failure"]["message"],
+        "worker launcher failed earlier"
+    );
+    let history = status["last_dispatch"].clone();
+    let preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_eq!(preview["decision"], "full");
+    assert_eq!(worker_status(&e, "bugs")["last_dispatch"], history);
     let queue = e.ok(&["queue", "run", &first, "--no-gc"]);
     assert_eq!(queue["results"][0]["result"], "woken", "{queue:#}");
     let restored = e.ok(&["show", &first, "--with", "claims"]);
@@ -731,6 +773,18 @@ fn worker_crash_after_launcher_stays_occupied_past_lease_until_explicit_recovery
         let diagnostic = attempt["diagnostic"].as_str().unwrap().to_lowercase();
         assert!(diagnostic.contains("inspect"), "{attempt:#}");
         assert!(diagnostic.contains("release"), "{attempt:#}");
+        let status = worker_status(&e, "bugs");
+        assert_eq!(status["occupied"], 1);
+        assert_eq!(status["available"], 0);
+        assert_eq!(status["selection"]["decision"], "full");
+        assert_eq!(status["attempts"][0]["phase"], "launching");
+        assert!(status["attempts"][0]["state"].is_string());
+        assert!(
+            status["attempts"][0]["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("inspect")
+        );
     }
     let pretty = e
         .std_cmd()
@@ -740,7 +794,7 @@ fn worker_crash_after_launcher_stays_occupied_past_lease_until_explicit_recovery
     assert!(pretty.status.success());
     let pretty = String::from_utf8(pretty.stdout).unwrap();
     assert!(pretty.contains(&first), "{pretty}");
-    assert!(pretty.contains("[launching]"), "{pretty}");
+    assert!(pretty.contains("launching"), "{pretty}");
     assert!(pretty.to_lowercase().contains("inspect"), "{pretty}");
     assert!(pretty.contains("trk release"), "{pretty}");
     assert_eq!(launches(&e), [format!("trk-{first}")]);
@@ -867,6 +921,22 @@ fn worker_preparation_failure_reports_issue_and_continues_later_selected_work() 
     assert_eq!(e.ok(&["show", &broken])["state"], "open");
     assert!(e.ok(&["show", &broken])["claim"].is_null());
     assert_eq!(launches(&e), [format!("trk-{good}")]);
+    let status = worker_status(&e, "all");
+    assert_eq!(status["occupied"], 1);
+    let expected: Vec<Value> = data["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| {
+            json!({
+                "issue": result["issue"],
+                "status": result["status"],
+                "error": result["error"],
+            })
+        })
+        .collect();
+    assert_eq!(status["last_dispatch"]["results"], json!(expected));
+    assert!(status["last_dispatch"]["at"].is_string());
 }
 
 #[test]
@@ -895,4 +965,722 @@ fn worker_queries_never_override_readiness() {
         assert_eq!(e.ok(&["show", id])["state"], state);
     }
     assert_eq!(launches(&e), [format!("trk-{ready}")]);
+}
+
+// Keep detached project processes inside the lifetime of their isolated Env,
+// including when an assertion unwinds before the explicit stop assertions.
+struct SupervisedWorkers<'a> {
+    env: &'a Env,
+    names: &'a [&'a str],
+}
+
+impl Drop for SupervisedWorkers<'_> {
+    fn drop(&mut self) {
+        let status = self.env.run(&["queue", "status"]).1;
+        let supervisor = &status["data"]["supervisor"];
+        let identity = supervisor["pid"]
+            .as_i64()
+            .zip(supervisor["started_at"].as_str());
+        let mut args = vec!["worker", "stop"];
+        args.extend_from_slice(self.names);
+        let _ = self.env.run(&args);
+        let _ = self.env.run(&["queue", "stop"]);
+        if let Some((pid, started_at)) = identity
+            && trk_core::system::process_started_before(pid, started_at)
+        {
+            // Identity comes from this project's local registration; never
+            // signal a PID that has since been reused.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+fn worker_status(e: &Env, name: &str) -> Value {
+    e.ok(&["worker", "status", name])
+}
+
+fn await_launches(e: &Env, count: usize) {
+    check_wait_until("supervised worker admissions", || {
+        launches(e).len() >= count
+    });
+    assert_eq!(launches(e).len(), count);
+}
+
+#[test]
+fn worker_supervision_lifecycle_is_human_only_idempotent_and_independent() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=change'\nslots = 1\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["a", "b"],
+    };
+    for operation in ["start", "stop"] {
+        let mut command = e.cmd();
+        let output = command
+            .env("TRK_ACTOR", "agent:omp:supervision-test")
+            .args(["--json", "worker", operation, "a", "b"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "not_permitted", "{envelope:#}");
+    }
+    assert_eq!(worker_status(&e, "a")["enabled"], false);
+    let first = e.ok(&["worker", "start", "a", "b"]);
+    assert_eq!(first["workers"].as_array().unwrap().len(), 2);
+    let pid = first["supervisor_pid"].as_i64().unwrap();
+    let original = worker_status(&e, "a");
+    assert_eq!(original["worker"], "a");
+    assert_eq!(original["enabled"], true);
+    assert_eq!(original["set_by"], "human:alice@example.com");
+    assert!(original["set_at"].is_string());
+    let second = e.ok(&["worker", "start", "a", "b"]);
+    assert_eq!(second["supervisor_pid"], pid);
+    assert_eq!(worker_status(&e, "a")["set_at"], original["set_at"]);
+    let queue = e.ok(&["queue", "status"]);
+    assert_eq!(queue["enabled"], false);
+    assert_eq!(queue["supervisor"]["pid"], pid);
+    e.ok(&["worker", "stop", "a"]);
+    e.ok(&["worker", "stop", "a"]);
+    assert_eq!(worker_status(&e, "a")["enabled"], false);
+    assert_eq!(worker_status(&e, "b")["enabled"], true);
+    assert_eq!(e.ok(&["queue", "status"])["supervisor"]["pid"], pid);
+    e.ok(&["worker", "stop", "b"]);
+    check_wait_until("last worker supervisor stopping", || {
+        e.ok(&["queue", "status"])["supervisor"].is_null()
+    });
+}
+
+#[test]
+fn queue_only_never_admits_workers_and_worker_only_never_checks_conditions() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    let bug = e.create(&["Ready bug", "--type", "bug"]);
+    let marker = e.repo().join("condition-ran");
+    let condition = format!("printf checked > '{}'; exit 75", marker.display());
+    let waiting = e.waiting("Pending condition", &condition);
+    e.ok(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    check_wait_until("queue-only condition execution", || marker.exists());
+    assert!(launches(&e).is_empty());
+    assert_eq!(e.ok(&["show", &bug])["state"], "open");
+    e.ok(&["queue", "stop"]);
+    std::fs::remove_file(&marker).unwrap();
+    e.ok(&["worker", "start", "bugs"]);
+    await_launches(&e, 1);
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(!marker.exists());
+    assert_eq!(e.ok(&["show", &waiting])["state"], "waiting");
+}
+
+#[test]
+fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_full() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    let entered = e.repo().join("condition-entered");
+    let release = e.repo().join("condition-release");
+    let condition = format!(
+        "touch '{}'; n=0; while [ ! -f '{}' ]; do n=$((n+1)); [ \"$n\" -lt 500 ] || exit 1; sleep 0.01; done",
+        entered.display(),
+        release.display()
+    );
+    let waiting = e.waiting("Slow condition", &condition);
+    e.ok(&["queue", "start", "--pause", "1s", "--no-gc"]);
+    check_wait_until("slow queue condition entering", || entered.exists());
+    let first = e.create(&["Dispatch during check", "--type", "bug"]);
+    e.ok(&["worker", "start", "bugs"]);
+    await_launches(&e, 1);
+    assert_eq!(e.ok(&["show", &first])["state"], "claimed");
+    assert_eq!(e.ok(&["show", &waiting])["state"], "waiting");
+    let first_actor = actor(&e, &first);
+    as_actor(
+        &e,
+        &first_actor,
+        &[
+            "wait",
+            &first,
+            "--reason",
+            "repair after check",
+            "--condition",
+            "exit 1",
+        ],
+    );
+    assert_eq!(worker_status(&e, "bugs")["occupied"], 1);
+    std::fs::write(&release, "").unwrap();
+    check_wait_until("queue progress with full worker slots", || {
+        e.ok(&["show", &waiting])["state"] == "closed"
+    });
+    check_wait_until("eligible wake with full worker slots", || {
+        let issue = e.ok(&["show", &first]);
+        issue["state"] == "claimed"
+            && issue["wake_count"] == 1
+            && issue["claim"]["actor"] == first_actor
+    });
+    e.ok(&["worker", "stop", "bugs"]);
+    assert_eq!(e.ok(&["show", &first])["state"], "claimed");
+    assert_eq!(
+        worker_status(&e, "bugs")["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
+    e.ok(&["worker", "start", "bugs"]);
+    e.ok(&["queue", "stop"]);
+    assert_eq!(worker_status(&e, "bugs")["enabled"], true);
+    let disabled = e.repo().join("disabled-check");
+    e.waiting("Do not check", &format!("touch '{}'", disabled.display()));
+    let next = e.create(&["Dispatch after queue stop", "--type", "bug"]);
+    as_actor(&e, &actor(&e, &first), &["close", &first]);
+    await_launches(&e, 2);
+    assert_eq!(e.ok(&["show", &next])["state"], "claimed");
+    assert!(!disabled.exists());
+}
+
+#[test]
+fn supervised_workers_round_robin_overlapping_queries_and_stop_preserves_other_workers() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.a]\nquery = 'type=bug'\nslots = 2\n[workers.b]\nquery = 'type=bug'\nslots = 2\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["a", "b"],
+    };
+    for n in 0..5 {
+        e.create(&[&format!("Bug {n}"), "--type", "bug"]);
+    }
+    let ids: Vec<String> = e
+        .ok(&["ready", "type=bug"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["id"].as_str().unwrap().to_owned())
+        .collect();
+    e.ok(&["worker", "start", "a", "b"]);
+    await_launches(&e, 4);
+    let a = worker_status(&e, "a");
+    let b = worker_status(&e, "b");
+    let owners: Vec<_> = ids[..4]
+        .iter()
+        .map(|id| {
+            let owns_a = a["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attempt| attempt["issue"] == *id);
+            let owns_b = b["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attempt| attempt["issue"] == *id);
+            assert_ne!(owns_a, owns_b, "{id}: {a:#} {b:#}");
+            owns_a
+        })
+        .collect();
+    assert_ne!(
+        owners[0], owners[1],
+        "first two admissions must rotate workers"
+    );
+    assert_eq!(owners[0], owners[2]);
+    assert_eq!(owners[1], owners[3]);
+    e.ok(&["worker", "stop", "a"]);
+    assert_eq!(worker_status(&e, "a")["attempts"], a["attempts"]);
+    let released = b["attempts"][0]["issue"].as_str().unwrap();
+    as_actor(&e, &actor(&e, released), &["close", released]);
+    await_launches(&e, 5);
+    assert_eq!(worker_status(&e, "b")["enabled"], true);
+    assert_eq!(e.ok(&["show", &ids[4]])["state"], "claimed");
+    let disabled_condition = e.repo().join("disabled-condition");
+    e.waiting(
+        "Disabled queue",
+        &format!("touch '{}'", disabled_condition.display()),
+    );
+    e.ok(&["queue", "stop"]);
+    assert_eq!(worker_status(&e, "b")["enabled"], true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!disabled_condition.exists());
+}
+
+#[test]
+fn supervised_worker_failure_backs_off_without_starving_healthy_worker() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.broken]\nquery = 'type=bug'\nslots = 1\n[workers.healthy]\nquery = 'type=change'\nslots = 1\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["broken", "healthy"],
+    };
+    std::fs::write(e.trk_dir().join("types/bug.toml"),
+        "name = 'bug'\ndescription = 'Broken routing'\nagent = 'missing-worker-agent'\nworktree = false\n").unwrap();
+    e.create(&["Broken task", "--type", "bug", "-p", "P0"]);
+    let healthy = e.create(&["Healthy task"]);
+    e.ok(&["worker", "start", "broken", "healthy"]);
+    await_launches(&e, 1);
+    assert_eq!(e.ok(&["show", &healthy])["state"], "claimed");
+    check_wait_until("worker failure backoff registration", || {
+        worker_status(&e, "broken")["last_failure"]["next_retry_at"].is_string()
+    });
+    let failure = worker_status(&e, "broken")["last_failure"].clone();
+    assert!(failure["consecutive_failures"].as_u64().unwrap() >= 1);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(worker_status(&e, "broken")["last_failure"], failure);
+    e.ok(&["worker", "stop", "broken"]);
+    assert!(worker_status(&e, "broken")["last_failure"]["next_retry_at"].is_null());
+}
+
+#[test]
+fn concurrent_worker_lifecycle_and_supervisor_restart_reconcile_without_duplicates() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=change'\nslots = 1\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["a", "b"],
+    };
+    e.ok(&["worker", "start", "a", "b"]);
+    let start = e
+        .std_cmd()
+        .args(["--json", "worker", "start", "a"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = e
+        .std_cmd()
+        .args(["--json", "worker", "stop", "b"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for child in [start, stop] {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["ok"], true, "{envelope:#}");
+    }
+    assert_eq!(worker_status(&e, "a")["enabled"], true);
+    assert_eq!(worker_status(&e, "b")["enabled"], false);
+    e.ok(&["worker", "start", "b"]);
+    let bug = e.create(&["Active bug", "--type", "bug"]);
+    let change = e.create(&["Active change"]);
+    await_launches(&e, 2);
+    let original_a = worker_status(&e, "a");
+    let original_b = worker_status(&e, "b");
+    let pid = kill_worker_supervisor(&e);
+    check_wait_until("killed supervisor observed down", || {
+        e.ok(&["queue", "status"])["supervisor"].is_null()
+    });
+    assert_eq!(worker_status(&e, "a")["enabled"], true);
+    assert_eq!(worker_status(&e, "b")["enabled"], true);
+    let restarted = e.ok(&["worker", "start", "a"]);
+    assert_ne!(restarted["supervisor_pid"], pid);
+    assert_eq!(worker_status(&e, "a")["set_at"], original_a["set_at"]);
+    assert_eq!(worker_status(&e, "b")["set_at"], original_b["set_at"]);
+    assert_eq!(worker_status(&e, "a")["attempts"], original_a["attempts"]);
+    assert_eq!(worker_status(&e, "b")["attempts"], original_b["attempts"]);
+    let next = e.create(&["Next change"]);
+    as_actor(&e, &actor(&e, &change), &["close", &change]);
+    await_launches(&e, 3);
+    assert_eq!(e.ok(&["show", &next])["state"], "claimed");
+    assert_eq!(e.ok(&["show", &bug])["state"], "claimed");
+    let recorded = launches(&e);
+    let unique: std::collections::HashSet<_> = recorded.iter().collect();
+    assert_eq!(unique.len(), recorded.len(), "{recorded:?}");
+}
+
+fn kill_worker_supervisor(e: &Env) -> i64 {
+    let status = e.ok(&["queue", "status"]);
+    let supervisor = &status["supervisor"];
+    let pid = supervisor["pid"].as_i64().unwrap();
+    let started_at = supervisor["started_at"].as_str().unwrap();
+    assert!(trk_core::system::process_started_before(pid, started_at));
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    pid
+}
+
+#[test]
+fn stopped_worker_rejects_hidden_admission_without_launching() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    e.ok(&["worker", "start", "bugs"]);
+    e.ok(&["worker", "stop", "bugs"]);
+    let bug = e.create(&["Do not admit", "--type", "bug"]);
+    let result = e.ok(&["worker", "admit", "bugs"]);
+    assert_eq!(result["skipped"], true, "{result:#}");
+    assert!(launches(&e).is_empty());
+    assert_eq!(e.ok(&["show", &bug])["state"], "open");
+    assert_eq!(worker_status(&e, "bugs")["attempts"], json!([]));
+}
+
+#[test]
+fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_restart() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.broken]\nquery = 'type=bug'\nslots = 1\n[workers.healthy]\nquery = 'type=change'\nslots = 1\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["broken", "healthy"],
+    };
+    let broken = e.create(&["Unconfirmed external launch", "--type", "bug", "-p", "P0"]);
+    let healthy = e.create(&["Healthy external launch"]);
+    let launches_path = e.repo().join("launches");
+    let broken_terminal = format!("trk-{broken}");
+    launcher_argv(
+        &e,
+        "start",
+        &[
+            "sh",
+            "-c",
+            "printf '%s\\n' \"$1\" >> \"$2\"; if [ \"$1\" = \"$3\" ]; then exit 23; fi",
+            "worker-launch",
+            "{name}",
+            launches_path.to_str().unwrap(),
+            &broken_terminal,
+        ],
+    );
+    e.ok(&["worker", "start", "broken", "healthy"]);
+    await_launches(&e, 2);
+    check_wait_until("external launch failure persisted", || {
+        worker_status(&e, "broken")["last_failure"]["next_retry_at"].is_string()
+    });
+    assert_eq!(e.ok(&["show", &healthy])["state"], "claimed");
+    let before = worker_status(&e, "broken");
+    assert!(
+        before["last_failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("launcher start failed")
+    );
+    assert_eq!(before["occupied"], 1);
+    assert_eq!(before["attempts"][0]["issue"], broken);
+    assert_eq!(before["attempts"][0]["phase"], "launching");
+    kill_worker_supervisor(&e);
+    check_wait_until("failed-launch supervisor down", || {
+        e.ok(&["queue", "status"])["supervisor"].is_null()
+    });
+    e.ok(&["worker", "start", "healthy"]);
+    let after = worker_status(&e, "broken");
+    assert_eq!(after["enabled"], true);
+    assert_eq!(after["last_failure"], before["last_failure"]);
+    assert_eq!(after["attempts"], before["attempts"]);
+    let admitted = e.ok(&["worker", "admit", "broken"]);
+    assert_eq!(admitted["skipped"], true, "{admitted:#}");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        worker_status(&e, "broken")["last_failure"],
+        before["last_failure"]
+    );
+    assert_eq!(
+        launches(&e)
+            .iter()
+            .filter(|name| **name == broken_terminal)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn worker_first_queue_start_preserves_queue_options_and_shared_supervisor() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    let worker = e.ok(&["worker", "start", "bugs"]);
+    let queue = e.ok(&["queue", "start", "--pause", "2s", "--no-gc"]);
+    assert_eq!(queue["supervisor_pid"], worker["supervisor_pid"]);
+    let store = trk_core::Store::open_read_only(
+        &e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    let options = store.read(None, |c| c.queue_watch_options()).unwrap();
+    assert_eq!(options, ("2s".to_owned(), true));
+    drop(store);
+    let marker = e.repo().join("worker-first-check");
+    let waiting = e.waiting(
+        "Worker-first queue check",
+        &format!("touch '{}'", marker.display()),
+    );
+    check_wait_until("worker-first queue condition", || {
+        e.ok(&["show", &waiting])["state"] == "closed"
+    });
+    assert!(marker.exists());
+    assert_eq!(worker_status(&e, "bugs")["enabled"], true);
+    let bug = e.create(&["Worker remains live", "--type", "bug"]);
+    await_launches(&e, 1);
+    assert_eq!(e.ok(&["show", &bug])["state"], "claimed");
+}
+
+#[test]
+fn concurrent_start_stop_of_same_worker_and_queue_share_one_supervisor() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["bugs"],
+    };
+    e.ok(&["queue", "start", "--no-gc"]);
+    let start = e
+        .std_cmd()
+        .args(["--json", "worker", "start", "bugs"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = e
+        .std_cmd()
+        .args(["--json", "worker", "stop", "bugs"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let queue = e
+        .std_cmd()
+        .args(["--json", "queue", "start", "--no-gc"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let results: Vec<Value> = [start, stop, queue]
+        .into_iter()
+        .map(|child| {
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["ok"], true, "{envelope:#}");
+            envelope["data"].clone()
+        })
+        .collect();
+    assert_eq!(results[0]["supervisor_pid"], results[2]["supervisor_pid"]);
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
+    e.ok(&["worker", "stop", "bugs"]);
+    let bug = e.create(&["Stopped after race", "--type", "bug"]);
+    assert_eq!(e.ok(&["worker", "admit", "bugs"])["skipped"], true);
+    assert!(launches(&e).is_empty());
+    assert_eq!(e.ok(&["show", &bug])["state"], "open");
+}
+
+fn assert_worker_read_models(e: &Env) -> Value {
+    let list = e.ok(&["worker", "list"]);
+    let dashboard = e.ok(&["dashboard"]);
+    assert_eq!(list["workers"], dashboard["workers"]);
+    assert_eq!(list["queue"], dashboard["queue"]);
+    for worker in list["workers"].as_array().unwrap() {
+        let name = worker["worker"].as_str().unwrap();
+        let mut status = worker_status(e, name);
+        assert_eq!(status["queue"], list["queue"]);
+        status.as_object_mut().unwrap().remove("queue");
+        assert_eq!(&status, worker);
+        let output = e
+            .std_cmd()
+            .args(["--format", "pretty", "worker", "status", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let pretty = String::from_utf8(output.stdout).unwrap();
+        for field in ["worker", "intent", "status"] {
+            assert!(pretty.contains(worker[field].as_str().unwrap()), "{pretty}");
+        }
+        if let Some(query) = worker["query"].as_str() {
+            assert!(pretty.contains(query), "{pretty}");
+        }
+        assert!(
+            pretty.contains(worker["selection"]["decision"].as_str().unwrap()),
+            "{pretty}"
+        );
+        assert!(
+            pretty.contains(worker["next_action"].as_str().unwrap()),
+            "{pretty}"
+        );
+        let slots = worker["slots"]
+            .as_u64()
+            .map_or_else(|| "?".into(), |n| n.to_string());
+        assert!(
+            pretty.contains(&format!("{}/{slots} slots occupied", worker["occupied"])),
+            "{pretty}"
+        );
+        for attempt in worker["attempts"].as_array().unwrap() {
+            assert!(
+                pretty.contains(attempt["issue"].as_str().unwrap()),
+                "{pretty}"
+            );
+            assert!(
+                pretty.contains(attempt["state"].as_str().unwrap()),
+                "{pretty}"
+            );
+            assert!(
+                pretty.contains(attempt["diagnostic"].as_str().unwrap()),
+                "{pretty}"
+            );
+        }
+        if let Some(message) = worker["last_failure"]["message"].as_str() {
+            assert!(pretty.contains(message), "{pretty}");
+        }
+    }
+    let pretty = e
+        .std_cmd()
+        .args(["--format", "pretty", "worker", "list"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    let pretty = String::from_utf8(pretty.stdout).unwrap();
+    assert!(
+        pretty.contains(list["queue"]["status"].as_str().unwrap()),
+        "{pretty}"
+    );
+    if let Some(message) = list["queue"]["last_failure"]["message"].as_str() {
+        assert!(pretty.contains(message), "{pretty}");
+    }
+    if list["workers"].as_array().unwrap().is_empty() {
+        assert!(
+            pretty.contains("No workers configured or retained"),
+            "{pretty}"
+        );
+    }
+    list
+}
+
+#[test]
+fn worker_read_models_agree_and_leave_configured_selection_read_only() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.bugs]\nquery = 'type=bug'\nslots = 2\n[workers.empty]\nquery = 'priority=P0'\nslots = 1\n[workers.zero]\nquery = '@zero'\nslots = 1\n[views.zero]\nquery = 'state=open'\nlimit = 0\n",
+    );
+    let issue = e.create(&["Preview only", "--type", "bug"]);
+    let before = e.ok(&["log"]);
+    let database = std::fs::read(e.trk_dir().join("trk.db")).unwrap();
+    let list = assert_worker_read_models(&e);
+    let workers = list["workers"].as_array().unwrap();
+    let bugs = workers.iter().find(|w| w["worker"] == "bugs").unwrap();
+    assert_eq!(bugs["intent"], "configured");
+    assert_eq!(bugs["status"], "disabled");
+    assert_eq!(bugs["configured"], true);
+    assert_eq!(bugs["enabled"], false);
+    assert!(bugs["set_by"].is_null());
+    assert!(bugs["set_at"].is_null());
+    assert!(bugs["last_dispatch"].is_null());
+    assert_eq!(bugs["slots"], 2);
+    assert_eq!(bugs["occupied"], 0);
+    assert_eq!(bugs["available"], 2);
+    assert_eq!(
+        bugs["selection"],
+        json!({"decision":"ready","issues":[issue],"error":null})
+    );
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "empty").unwrap()["selection"]["decision"],
+        "no_match"
+    );
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "zero").unwrap()["selection"]["decision"],
+        "view_limit"
+    );
+    assert_eq!(std::fs::read(e.trk_dir().join("trk.db")).unwrap(), database);
+    assert_eq!(e.ok(&["log"]), before);
+    assert!(launches(&e).is_empty());
+    assert!(!e.trk_dir().join("sessions").exists());
+    assert_eq!(
+        e.ok(&["show", &issue, "--with", "claims"])["claims"],
+        json!([])
+    );
+}
+
+#[test]
+fn worker_read_models_keep_removed_configuration_ownership_and_report_unknown_names() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let issue = e.create(&["Owned after removal", "--type", "bug"]);
+    e.ok(&["worker", "tick", "bugs"]);
+    configure(&e, "");
+    let list = assert_worker_read_models(&e);
+    let worker = &list["workers"][0];
+    assert_eq!(worker["worker"], "bugs");
+    assert_eq!(worker["configured"], false);
+    assert_eq!(worker["intent"], "unconfigured");
+    assert_eq!(worker["status"], "unconfigured");
+    assert!(worker["query"].is_null());
+    assert!(worker["slots"].is_null());
+    assert_eq!(worker["occupied"], 1);
+    assert_eq!(worker["attempts"][0]["issue"], issue);
+    assert_eq!(worker["selection"]["decision"], "unconfigured");
+    assert!(worker["next_action"].is_string());
+    let (code, error) = e.run(&["worker", "status", "unknown"]);
+    assert_ne!(code, 0);
+    assert_eq!(error["error"]["code"], "not_found");
+}
+
+#[test]
+fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
+    let e = Env::new();
+    configure(&e, "");
+    assert_eq!(assert_worker_read_models(&e)["workers"], json!([]));
+    configure(
+        &e,
+        "[workers.invalid]\nquery = '@missing'\nslots = 1\n[workers.paused]\nquery = 'state=open'\nslots = 1\n[workers.down]\nquery = 'state=open'\nslots = 1\n",
+    );
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            for name in ["paused", "down", "removed"] {
+                c.set_worker_enabled(name, true)?;
+                if name != "down" {
+                    c.set_worker_enabled(name, false)?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let list = assert_worker_read_models(&e);
+    let workers = list["workers"].as_array().unwrap();
+    let invalid = workers.iter().find(|w| w["worker"] == "invalid").unwrap();
+    assert_eq!(invalid["selection"]["decision"], "invalid_query");
+    assert!(!invalid["selection"]["error"].is_null());
+    let paused = workers.iter().find(|w| w["worker"] == "paused").unwrap();
+    assert_eq!(paused["intent"], "paused");
+    assert_eq!(paused["status"], "disabled");
+    assert_eq!(paused["set_by"], "human:alice@example.com");
+    let down = workers.iter().find(|w| w["worker"] == "down").unwrap();
+    assert_eq!(down["intent"], "enabled");
+    assert_eq!(down["status"], "down");
+    assert!(down["supervisor"].is_null());
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "removed").unwrap()["configured"],
+        false
+    );
+    assert_eq!(list["queue"]["enabled"], false);
+    assert!(launches(&e).is_empty());
 }

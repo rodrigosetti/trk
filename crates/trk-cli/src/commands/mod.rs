@@ -10,6 +10,7 @@ mod list;
 mod project;
 mod relations;
 mod show;
+pub(crate) mod show_snapshot;
 mod state;
 
 use std::io::Read;
@@ -87,7 +88,7 @@ pub(super) fn dispatch(
         } => herdr::open(&env, split, space),
         Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
-        Cmd::Show { .. } => show::run(&env, cmd),
+        Cmd::Show { .. } => show::run(&env, g, cmd),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
@@ -118,8 +119,8 @@ pub(super) fn dispatch(
             cmd: Some(QueueCmd::Start { pause, no_gc }),
         } => check::lifecycle::start(&env, &pause, no_gc),
         Cmd::Queue {
-            cmd: Some(QueueCmd::Supervise { pause, no_gc }),
-        } => check::supervisor::run(&env, &pause, no_gc),
+            cmd: Some(QueueCmd::Supervise),
+        } => check::supervisor::run(&env),
         Cmd::Queue {
             cmd: Some(QueueCmd::Stop),
         } => check::lifecycle::stop(&env),
@@ -192,8 +193,23 @@ pub(super) fn dispatch(
             },
         ),
         Cmd::Worker {
+            cmd: crate::WorkerCmd::List,
+        } => crate::worker::list(&env),
+        Cmd::Worker {
             cmd: crate::WorkerCmd::Tick { name, dry_run },
         } => crate::worker::tick(&env, &name, dry_run),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Start { names },
+        } => crate::worker::start(&env, &names),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Stop { names },
+        } => crate::worker::stop(&env, &names),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Status { name },
+        } => crate::worker::status(&env, &name),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Admit { name },
+        } => crate::worker::admit(&env, &name),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Dashboard {
             wait_change,

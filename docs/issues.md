@@ -62,6 +62,42 @@ remain present without color. ANSI styling is enabled only for pretty output on 
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never
 contain ANSI styling.
 
+## Showing issues in another local project
+
+`trk show path:issue-id` reads an issue from the tracker installed at an explicit
+local project path, without switching directories:
+
+```sh
+trk show ../api:api-4kq
+trk show ../api:4kq                     # unique suffix in that tracker
+trk show .:orch-4kq                     # explicitly the current project
+trk show orch-4kq ../api:api-4kq         # local and qualified references together
+```
+
+Relative paths are based on the current project's **primary Git checkout root**,
+not the invocation directory or linked worktree. The same reference therefore
+works from the root, a nested directory, and an issue worktree. Outside Git, paths
+are relative to the current project root. Absolute paths are also accepted.
+`.` explicitly selects the current project, including a subdirectory project.
+Paths into linked worktrees use the corresponding project in their primary checkout.
+
+Bare IDs and unique suffixes still refer only to the current tracker. Qualified
+paths select exactly that project; trk does not search other repositories or fall
+back to an ancestor tracker, and there are no project aliases. Quote the whole
+reference when its path contains spaces.
+
+Qualified reads use a temporary database/WAL snapshot under SQLite-compatible
+file locks. No files are created or changed in the target, even SQLite's WAL/SHM
+coordination files, and its tracker is never installed or upgraded implicitly.
+Taking a snapshot briefly blocks writers; an active write or checkpoint can
+return `busy` with a retry hint. When no WAL-index exists, acquiring the exclusive
+snapshot lock requires opening the database with read/write permission, but
+does not write any target bytes.
+
+A missing checkout, missing installation, or unknown issue reports the target
+and how to fix the reference or installation. An older target database must be
+upgraded explicitly with `trk install` in that project before reading it.
+
 ## Difficulty
 
 Difficulty is an optional authored estimate: `small`, `standard`, or `hard`.

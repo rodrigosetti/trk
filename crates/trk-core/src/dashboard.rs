@@ -219,6 +219,7 @@ pub struct Dashboard {
     #[serde(rename = "queue_runner")]
     pub check_runner: Option<CheckRunner>,
     pub queue: QueueState,
+    pub workers: Vec<crate::worker::WorkerStatus>,
     /// The latest 100 executions, newest first, with at most 4096 output bytes each.
     #[serde(rename = "condition_runs")]
     pub check_runs: Vec<RecentCheckRun>,
@@ -227,7 +228,7 @@ pub struct Dashboard {
 }
 
 impl Dashboard {
-    fn content_etag(&self) -> Result<String> {
+    pub fn content_etag(&self) -> Result<String> {
         // Destructure exhaustively so new snapshot/runner fields cannot silently
         // disappear from the token. Stream borrowed data; no snapshot clone or JSON tree.
         let Self {
@@ -238,6 +239,7 @@ impl Dashboard {
             issues,
             check_runner,
             queue,
+            workers,
             check_runs,
             activity,
         } = self;
@@ -288,6 +290,50 @@ impl Dashboard {
             last_failure,
             status,
         );
+        struct WorkersContent<'a>(&'a [crate::worker::WorkerStatus]);
+        impl Serialize for WorkersContent<'_> {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.0.iter().map(|worker| {
+                    let crate::worker::WorkerStatus {
+                        setting,
+                        worker,
+                        configured,
+                        query,
+                        slots,
+                        occupied,
+                        available,
+                        intent,
+                        status,
+                        selection,
+                        attempts,
+                        supervisor,
+                        log_path,
+                        next_action,
+                    } = worker;
+                    (
+                        setting,
+                        worker,
+                        configured,
+                        query,
+                        slots,
+                        occupied,
+                        available,
+                        intent,
+                        status,
+                        selection,
+                        attempts,
+                        supervisor.as_ref().map(|supervisor| {
+                            (&supervisor.pid, &supervisor.host, &supervisor.started_at)
+                        }),
+                        log_path,
+                        next_action,
+                    )
+                }))
+            }
+        }
         struct HashWriter(Sha256);
         impl std::io::Write for HashWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -303,7 +349,14 @@ impl Dashboard {
         serde_json::to_writer(
             &mut writer,
             &(
-                max_wakes, counts, issues, runner, queue, check_runs, activity,
+                max_wakes,
+                counts,
+                issues,
+                runner,
+                queue,
+                WorkersContent(workers),
+                check_runs,
+                activity,
             ),
         )?;
         const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -947,6 +1000,7 @@ impl Ctx<'_> {
             counts,
             issues: out,
             queue: self.queue_with_runner(schedule.runner.clone())?,
+            workers: Vec::new(),
             check_runner: schedule.runner,
             check_runs,
             activity,

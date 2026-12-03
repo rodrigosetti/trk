@@ -55,7 +55,7 @@ macro_rules! with_exports {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum ResourceKind {
     Composition,
     Type,
@@ -82,7 +82,7 @@ impl ResourceKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SourceLocation {
     pub bundle: BundleId,
     pub field: Vec<String>,
@@ -91,7 +91,7 @@ pub struct SourceLocation {
     pub column: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ImportHop {
     pub origin: SourceLocation,
     pub alias: String,
@@ -132,14 +132,14 @@ impl fmt::Display for GraphError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct ResourceId {
     pub bundle: BundleId,
     pub kind: ResourceKind,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ResolvedReference {
     pub identity: ResourceId,
     /// The consuming field, before following any re-export.
@@ -299,6 +299,34 @@ impl<'a> ImportGraph<'a> {
                 message,
             }
         })
+    }
+
+    /// An owned, bundle-local reader for template engines requiring static loaders.
+    /// Filesystem readers retain only their context; embedded readers retain only
+    /// the selected registered bundle, never an ambient resource search path.
+    pub fn asset_loader(
+        &self,
+        declaring: &BundleId,
+        field: &[&str],
+    ) -> impl Fn(&str) -> Result<Asset, GraphError> + Send + Sync + 'static + use<> {
+        let node = &self.nodes[declaring];
+        let context = node.context.clone();
+        let mut provider = BTreeMap::new();
+        if let ResourceContext::Embedded { identifier, .. } = &context {
+            provider.insert(
+                identifier.clone(),
+                self.provider.bundle(identifier).expect("loaded embedded bundle").clone(),
+            );
+        }
+        let origin = self.location(declaring, field);
+        let import_chain = node.chain.clone();
+        move |spelling| {
+            read_asset(&context, &provider, spelling).map_err(|message| GraphError {
+                origin: Some(Box::new(origin.clone())),
+                import_chain: import_chain.clone(),
+                message,
+            })
+        }
     }
 
     fn resolve_name(

@@ -56,7 +56,7 @@ fn open_url(url: &str) -> std::io::Result<()> {
 pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
     store.read(None, |c| {
         let config_error = std::cell::RefCell::new(None);
-        let dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
+        let mut dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
             terminal.filter(|terminal| !terminal.trim().is_empty())?;
             match crate::launcher::for_claim(env, profile) {
                 Ok(Some(launcher)) => run::session_alive(&launcher, host, terminal),
@@ -67,6 +67,8 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
                 }
             }
         })?;
+        dashboard.workers = crate::worker::snapshot(env, c, &dashboard.queue)?;
+        dashboard.etag = dashboard.content_etag()?;
         match config_error.into_inner() {
             Some(error) => Err(error),
             None => Ok(dashboard),
@@ -108,9 +110,14 @@ pub fn dashboard(
         let snap = wait_snapshot(env, etag, timeout)?;
         return Ok(Out::Data(serde_json::to_value(snap)?));
     }
-    let store = env.store()?;
+    let interactive = !json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    let store = if interactive {
+        env.store()?
+    } else {
+        Store::open_read_only(&env.db, env.store_opts()?)?
+    };
     let snap = snapshot(&store, env)?;
-    if json || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+    if !interactive {
         return Ok(Out::Data(serde_json::to_value(&snap)?));
     }
     let project = env
@@ -847,6 +854,178 @@ mod tests {
         let detail = s.read(None, |c| c.dashboard_detail(&id)).unwrap();
         ui.detail = Some((id, detail));
         ui
+    }
+
+    fn filed(fields: &[&str], answers: Vec<(String, String)>) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StoreOpts {
+            default_type: "filed".into(),
+            type_fields: Some(std::collections::BTreeMap::from([(
+                "filed".into(),
+                trk_core::content::FieldList {
+                    fields: fields.iter().map(|s| (*s).into()).collect(),
+                    origin: serde_json::json!({"resource": "test.types.filed"}),
+                },
+            )])),
+            ..Default::default()
+        };
+        let mut store = Store::install(&dir.path().join("trk.db"), opts).unwrap();
+        store
+            .write(HUMAN, false, |c| {
+                let id = c.create(NewIssue {
+                    title: "Filed issue".into(),
+                    answers: Some(answers),
+                    ..Default::default()
+                })?;
+                c.note(&id, "Separate note evidence", None)?;
+                Ok(())
+            })
+            .unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn filed_detail_keeps_ordered_markdown_answers_after_type_changes() {
+        let (_dir, mut store) = filed(
+            &["Zulu context", "Alpha acceptance"],
+            vec![
+                (
+                    "Alpha acceptance".into(),
+                    "Second answer\nFinal line".into(),
+                ),
+                (
+                    "Zulu context".into(),
+                    "# Evidence\n\nFirst answer\n```sh\necho evidence\n```".into(),
+                ),
+            ],
+        );
+        for fields in [Some(vec!["Replacement label".into()]), None] {
+            if let Some(fields) = fields {
+                store
+                    .opts
+                    .type_fields
+                    .as_mut()
+                    .unwrap()
+                    .get_mut("filed")
+                    .unwrap()
+                    .fields = fields;
+            } else {
+                store.opts.type_fields.as_mut().unwrap().clear();
+                store.opts.known_types.clear();
+            }
+            let mut ui = ui_of(&store);
+            ui.zoom = true;
+            let text = screen(&mut ui, 100, 40);
+            assert!(
+                text.find("Zulu context").unwrap() < text.find("Alpha acceptance").unwrap(),
+                "{text}"
+            );
+            for answer in [
+                "# Evidence",
+                "First answer",
+                "echo evidence",
+                "Second answer",
+                "Final line",
+            ] {
+                assert!(text.contains(answer), "{text}");
+            }
+            assert!(
+                text.find("Final line").unwrap() < text.find("Notes · 1").unwrap(),
+                "{text}"
+            );
+            assert!(text.contains("Separate note evidence"), "{text}");
+            assert!(!text.contains("Description"), "{text}");
+            assert!(!text.contains("Replacement label"), "{text}");
+        }
+    }
+
+    #[test]
+    fn filed_detail_scrolls_through_wrapped_answers_to_history() {
+        let (_dir, store) = filed(
+            &["Context", "Acceptance"],
+            vec![
+                (
+                    "Context".into(),
+                    format!(
+                        "Answer starts\n{}ANSWER-TAIL",
+                        "wrapped evidence ".repeat(100)
+                    ),
+                ),
+                ("Acceptance".into(), "SECOND-ANSWER".into()),
+            ],
+        );
+        for width in [32, 80] {
+            let mut ui = ui_of(&store);
+            ui.zoom = true;
+            let mut seen = String::new();
+            for _ in 0..300 {
+                let before = ui.detail_scroll;
+                seen.push_str(&screen(&mut ui, width, 18));
+                if ui.detail_scroll < before {
+                    break;
+                }
+                ui.detail_scroll += 1;
+            }
+            for marker in [
+                "Answer starts",
+                "ANSWER-TAIL",
+                "Acceptance",
+                "SECOND-ANSWER",
+                "Separate note evidence",
+                "History",
+                "created",
+            ] {
+                assert!(seen.contains(marker), "missing {marker} at width {width}");
+            }
+            ui.detail_scroll = u16::MAX;
+            let bottom = screen(&mut ui, width, 18);
+            assert!(bottom.contains("created"), "{bottom}");
+            assert!(
+                ui.detail_scroll > 20,
+                "wrapped content must extend the scroll range"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_fields_do_not_become_legacy_descriptions() {
+        let (_dir, store) = filed(&[], vec![]);
+        let mut ui = ui_of(&store);
+        ui.zoom = true;
+        let text = screen(&mut ui, 100, 40);
+        assert!(!text.contains("Description"), "{text}");
+        assert!(!text.contains("(none)"), "{text}");
+        assert!(text.contains("Notes · 1"), "{text}");
+        assert!(text.contains("Separate note evidence"), "{text}");
+
+        let (_dir, mut store) = sample();
+        for description in ["# Legacy evidence\nOriginal prose", ""] {
+            let ui = ui_of(&store);
+            let id = ui.issue().unwrap().id.clone();
+            store
+                .write(HUMAN, false, |c| {
+                    c.edit(
+                        &id,
+                        trk_core::ops::Edit {
+                            description: Some(description.into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            let mut ui = ui_of(&store);
+            ui.zoom = true;
+            let text = screen(&mut ui, 100, 40);
+            assert!(text.contains("Description"), "{text}");
+            assert!(
+                text.contains(if description.is_empty() {
+                    "(none)"
+                } else {
+                    "Original prose"
+                }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

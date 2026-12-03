@@ -190,11 +190,13 @@ Adoption keeps that watcher's existing pause, cleanup options and output destina
 it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
 
-`trk queue stop` disables the shared queue intent and stops verified local
-watchers and their supervisor, cancelling pending retries. It reports remote runners rather than signaling remote PIDs; a remote
-watcher that has observed enablement exits when it next observes disabled intent
-at a safe boundary. Stop does not bypass the queue lock or stale-lock recovery.
-Both start and stop are human-only; agents must not impersonate a human to use them.
+`trk queue stop` disables waiting-queue intent and stops verified local watchers,
+cancelling queue retries. The project supervisor stays alive if workers are enabled;
+their admissions continue, but disabled waiting checks never run implicitly.
+It reports remote runners rather than signaling remote PIDs; a remote watcher that
+has observed enablement exits when it next observes disabled intent at a safe boundary.
+Stop does not bypass the queue lock or stale-lock recovery. Start never authorizes
+worker launches. Both lifecycle controls are human-only.
 
 Manual one-shot runs remain available regardless of intent. A manually launched
 watcher while the flag is off is **unmanaged** and continues running. Once it
@@ -202,8 +204,9 @@ observes enabled intent (including adoption by start), it becomes managed and
 exits at a disabled boundary; idle polling can observe this without another pass.
 The detached supervisor restarts unexpected child exits after 10 seconds, doubling
 the delay for consecutive failures up to five minutes. Five minutes of stable
-running resets the failure streak. Disabling intent exits the supervisor without
-restarting; an active condition can finish at the watcher's safe boundary.
+running resets the failure streak. Disabling queue intent stops queue restarts;
+the supervisor exits only when no workers remain enabled. An active condition can
+finish at the watcher's safe boundary.
 Stop interrupts local work instead. Neither stop nor disable counts as a failure.
 An enabled queue without a live runner or supervisor is **down**. By default,
 recovery after a reboot or supervisor loss requires a human to run start again.
@@ -213,8 +216,8 @@ For opt-in recovery when opening a dashboard, use `trk dashboard --revive-queue`
 it revives an enabled queue only if no live runner or supervisor exists, local or
 remote. It is human-only, never enables a disabled queue, and serializes with
 start/stop and other revivals to avoid duplicate supervisors. A newly revived
-runner uses the default `30s` pause and configured automatic cleanup; custom
-start options are not restored. Existing runners and pending supervisor retries
+runner uses the persisted pause and cleanup options from the last queue start.
+Existing runners and pending supervisor retries
 are left alone. Recovery runs once at dashboard startup, not on every refresh;
 stop remains effective while the dashboard stays open. Ordinary dashboard reads
 remain read-only. No launchd/systemd service is installed, so unattended boot-time

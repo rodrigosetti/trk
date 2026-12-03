@@ -25,6 +25,8 @@ use crate::render::Out;
 
 use crate::launcher::{self, Launcher, run_template};
 
+mod schema2;
+
 /// Terminal deliveries are machine-originated even when a human invokes the CLI.
 fn delivery(source: &str, actor: &str, text: &str) -> String {
     format!("[trk-delivery source={source} actor={actor:?}]\n{text}\n[/trk-delivery]")
@@ -362,7 +364,12 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         ));
     }
     let human = env.actor()?.to_string();
-    let store = env.store()?;
+    let (_snapshot, store) = if a.dry_run {
+        let (snapshot, store) = env.snapshot_store()?;
+        (Some(snapshot), store)
+    } else {
+        (None, env.store()?)
+    };
     let issues = if let Some(id) = a.id.as_deref() {
         vec![store.read(Some(&human), |c| {
             let id = c.resolve_id(id)?;
@@ -451,10 +458,9 @@ pub(crate) fn run_one(
     env: &Env,
     a: &RunArgs,
     issue: IssueView,
-    worker: Option<(&str, usize)>,
+    worker: Option<(&str, usize, bool)>,
 ) -> Result<Out> {
     let human = env.actor()?.to_string();
-    let mut store = env.store()?;
     let IssueView {
         id,
         title,
@@ -490,6 +496,10 @@ pub(crate) fn run_one(
         }
         return Err(e);
     }
+    if env.schema2.is_some() {
+        return schema2::run(env, a, &id, &title, worker);
+    }
+    let mut store = env.store()?;
     let routing_config = trk_agent::routing::RoutingConfig::new(&env.config);
     let routing = routing_config.resolve(&issue_type, a.agent.as_deref())?;
     let resolved = routing_config.load(&routing)?;
@@ -569,14 +579,19 @@ pub(crate) fn run_one(
     // agent would see it after claiming.
     let mut attempt = None;
     let issue_now = store.write(&actor, a.dry_run, |c| {
-        if let Some((name, slots)) = worker {
-            attempt = Some(
+        if let Some((name, slots, supervised)) = worker {
+            let reservation = if supervised {
+                c.reserve_enabled_worker(name, slots, &id, claim_opts)?
+            } else {
                 c.reserve_worker(name, slots, &id, claim_opts)?
-                    .ok_or_else(|| {
-                        Error::new(Code::Busy, format!("worker {name} has no free slots"))
-                            .with_detail("worker_full", true)
-                    })?,
-            );
+            };
+            attempt = Some(reservation.ok_or_else(|| {
+                Error::new(
+                    Code::Busy,
+                    format!("worker {name} is disabled or has no free slots"),
+                )
+                .with_detail("worker_full", true)
+            })?);
         } else {
             c.claim(&id, claim_opts)?;
         }
@@ -742,7 +757,15 @@ pub(crate) fn run_one(
     // This committed boundary precedes every external start. A crash after it is
     // ambiguous even when the launcher returned no address; never retry blindly.
     if let Some(attempt) = &attempt
-        && !store.write(&actor, false, |c| c.worker_phase(&attempt.id, "launching"))?
+        && !store.write(&actor, false, |c| {
+            if let Some((name, _, true)) = worker
+                && !c.worker_setting(name)?.enabled
+            {
+                c.release_claim(&id, false, Some("worker stopped before launch"))?;
+                return Ok(false);
+            }
+            c.worker_phase(&attempt.id, "launching")
+        })?
     {
         return Err(
             Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),

@@ -15,7 +15,7 @@ use crate::agent::AgentDef;
 use trk_core::config_v2::{Harness, IntegrationTransport, Reasoning, ToolMode};
 
 #[path = "harness_template.rs"]
-mod template;
+pub(crate) mod template;
 use template::{Renderer, uses_briefing};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

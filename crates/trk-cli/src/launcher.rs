@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 use trk_agent::harness::subst;
+use trk_core::config_v2::settings;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::Claim;
 
@@ -50,10 +51,38 @@ fn invalid(reason: impl std::fmt::Display) -> Error {
     )
 }
 
+/// Adapt a resolved typed profile without probing availability or invoking any
+/// operation. Lifecycle callers retain the claim's exact profile selection.
+pub(crate) fn from_schema2(
+    name: &str,
+    profile: &settings::LauncherProfile,
+    defaults: &settings::Launcher,
+) -> Result<Launcher> {
+    let mut launcher: Launcher =
+        serde_json::from_value(serde_json::to_value(profile).map_err(invalid)?).map_err(invalid)?;
+    launcher.name = Some(name.to_owned());
+    launcher.send_delay = launcher.send_delay.or(defaults.send_delay);
+    launcher.send_retries = launcher.send_retries.or(defaults.send_retries);
+    launcher.send_retry_delay = launcher.send_retry_delay.or(defaults.send_retry_delay);
+    Ok(launcher)
+}
+
 /// An unnamed claim has no known launcher ownership, not a default profile.
 pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
     name.filter(|name| !name.is_empty())
-        .map(|name| profile(env, name))
+        .map(|name| {
+            if let Some(schema2) = &env.schema2 {
+                let launcher = &schema2.catalog.settings.launcher;
+                let (_, profile) = launcher
+                    .profiles
+                    .iter()
+                    .find(|(key, _)| key.as_str() == name)
+                    .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
+                from_schema2(name, profile, launcher)
+            } else {
+                profile(env, name)
+            }
+        })
         .transpose()
 }
 

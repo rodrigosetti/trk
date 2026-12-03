@@ -14,6 +14,7 @@ mod launcher;
 mod query;
 mod render;
 mod run;
+mod schema2;
 mod session;
 mod skill;
 mod worker;
@@ -122,7 +123,7 @@ enum Cmd {
     },
     /// Full issue with derived state
     Show {
-        /// Issue IDs or unique ID prefixes to show
+        /// Local IDs or unique suffixes, or path:issue-id in another local project
         #[arg(required = true)]
         ids: Vec<String>,
         /// Extra sections: notes,events,deps,claims (or all)
@@ -506,14 +507,9 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Internal detached watcher supervisor
+    /// Internal project supervisor
     #[command(hide = true)]
-    Supervise {
-        #[arg(long, default_value = "30s")]
-        pause: String,
-        #[arg(long)]
-        no_gc: bool,
-    },
+    Supervise,
     /// Disable the queue and gracefully stop local watchers (human only)
     Stop,
     /// Inspect desired enablement, runner identity, timing, log and last failure
@@ -639,6 +635,23 @@ enum HerdrCmd {
 
 #[derive(Subcommand)]
 enum WorkerCmd {
+    /// Inspect all configured workers and retained ownership alongside waiting checks
+    List,
+    /// Enable named workers and start or adopt the project supervisor (human only)
+    Start {
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
+    /// Disable new admissions without stopping sessions or waiting checks (human only)
+    Stop {
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
+    /// Inspect worker intent, capacity, supervisor and retry diagnostics
+    Status { name: String },
+    /// Internal single supervised admission
+    #[command(hide = true)]
+    Admit { name: String },
     /// Start ready sessions up to this worker's free slots; never enables a daemon
     Tick {
         /// Name from [workers.NAME] in project config.toml

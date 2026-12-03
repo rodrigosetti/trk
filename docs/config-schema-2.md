@@ -1,8 +1,8 @@
 # Configuration schema 2
 
-This is the final **authoring and structural parsing contract**, not a claim that
-schema-2 imports, resolution, launch, migration, or installation are supported by
-the current runtime. Existing legacy runtime configuration remains separate.
+Explicit `schema = 2` project configuration activates the catalog and shared
+run-plan compiler. Unversioned projects retain legacy behavior; installation and
+migration remain separate, explicit operations.
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
@@ -52,9 +52,9 @@ owning bundle. Parsing does not read any of these files.
 ### Import graph and resource identity
 
 The library's `config_v2::graph::ImportGraph` loads an explicitly selected absolute
-entry path; this does not enable schema-2 CLI launch or installation. It validates
-the import graph and typed exports, leaving activation, inheritance and effective
-catalog validation to later resolution stages.
+entry path and validates its import graph and typed exports.
+`config_v2::catalog::Catalog::resolve` then resolves activation, inheritance,
+routes and ordinary settings without launching.
 
 Filesystem manifest identity is its **canonical absolute path**, resolving symlinks.
 Nested relative imports are anchored at that canonical file's directory, not the
@@ -65,11 +65,12 @@ Absolute imports and explicit `..` imports are allowed for filesystem manifests.
 
 Embedded bundle APIs are supplied explicitly through `ResourceProvider`, with an
 exact identifier, bundle version, installed-binary identity, manifest and named
-resource tree. Missing API lines fail without selecting another version. Nested
+resource tree. `config_v2::resources::BuiltinResources` provides the packaged
+`builtin:standard@1` tree, including all manifests and prompt/include resources.
+It reads no checkout files and requires no network access. Missing API lines,
+including `builtin:standard@2`, fail without selecting another version. Nested
 embedded imports remain inside that tree; they cannot import filesystem paths.
 Graph tests can supply a small resource tree without requiring the standard bundle.
-The provider can accept shipped resources through `include_str!` entries, without
-scanning directories or reading a checkout.
 
 Prompt files and template includes are anchored at the owning manifest's directory.
 They must be explicit relative paths, with no expansion syntax or escape outside
@@ -87,6 +88,47 @@ does not activate routes, install tools, apply settings, or select compute. Omit
 `use` for a bundle or a fully custom configuration; an import-only document can
 parse without being a complete launch configuration. Local `use` is also valid,
 for example `use = "compositions.review"`.
+
+### Packaged standard compositions
+
+`std.compositions.local` and `std.compositions.github` select `change` by default.
+Both activate `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`,
+`cleanup`, `research`, `plan`, `ops`, and `trk_config`. The first seven route to
+`implementer` with the `repository_change` issue-worktree/branch workflow.
+`research` and `plan` use their respective roles with the `notes` workflow;
+`ops` uses `operator` / `service_operation`; `trk_config` uses
+`trk_config` / `project_configuration`.
+
+Only branch landing differs: local integrates the current base and verifies the
+combined result in the issue worktree before a serialized, guarded fast-forward;
+GitHub creates/links a PR and waits for merge, surfacing conflicts, failed head
+checks and closure without merge. PR tracking grants no authority to merge.
+Non-branch workflows receive neither recipe. Project configuration explicitly
+permits scoped, already-tracked configuration commits in the primary checkout on
+the configured base after validation; operations retain prior human authorization
+for destructive or irreversible actions.
+
+Both compositions select `std.compute.normal` without requiring or inventing an
+issue difficulty. `light`, `normal`, `deep` and explicit Codex/Claude/Pi variants
+are public exports; final difficulty bindings are a separate activation step.
+The public API also exports all twelve types, six agents, five harnesses, four
+workflows, two landings (`local_merge`, `github_pr`), and reusable prompt fragments.
+Private manifest/template paths are not API names.
+
+`review` is exported but inactive. To opt in without adding a branch/approval gate:
+
+```toml
+[routes.review]
+type = "std.types.review"
+agent = "std.agents.reviewer"
+workflow = "std.workflows.notes"
+```
+
+An import-only custom configuration may use the same explicit route and select
+`[compute] default = "std.compute.normal"` without `use`; no other standard routes
+activate. This package does not change legacy installs or copy/select a composition
+for them. Compatible fixes follow the installed binary's `@1`; changing required
+fields, authority or completion meaning requires a new explicitly selected major.
 
 ## References and public exports
 
@@ -239,6 +281,83 @@ The same `bindings = { landing = { ... } }` record can appear in a composition.
 Branch-delivery bindings must be compatible with the workflow. Notes and service
 operations must not accidentally receive PR/merge instructions.
 
+### Effective catalog and layered activation
+
+`Catalog::resolve(user, project)` accepts explicitly loaded schema-2 graphs.
+It selects project `use` when present, otherwise user `use`. Project selection
+replaces the user composition's catalog/defaults; two compositions are never
+implicitly merged. Imports, local definitions and exports alone activate nothing.
+An import-only configuration therefore has an empty catalog, not standard defaults.
+
+After selecting one composition, root user and then root project routes replace
+the named bindings completely. Each declaration resolves in its own manifest's
+namespace; project aliases cannot alter a user resource's private dependencies.
+An explicit route `type` activates or replaces that catalog name. Without `type`,
+the route preserves an already active type; only a new custom name may select its
+same-named local type. A local definition never silently shadows a composition
+type. Every active type needs a route; no similar-name or discovery-order fallback.
+
+Root landing bindings replace by defining workflow identity, preserving other
+bindings. Landing requires a branch deliverable with an `issue_worktree` workspace;
+every active branch route requires an explicit landing. Notes/service operations
+receive none. Git availability and adapter capability checks belong to run-plan
+compilation, not catalog activation.
+
+Composition compute selection supplies defaults. Explicit root user then project
+compute selections override only the supplied default/difficulty keys. They do
+not change type fields or agent authority. Resource inheritance still replaces
+whole maps/lists, including adapter model matrices, tool policies and integrations.
+
+`issues.default_type` resolves user then project over the selected composition's
+default. It must name an active type; no legacy `change` or first-type fallback
+is inserted. `Catalog::select_type(None)` uses that default and returns the same
+effective required fields as explicit selection. An absent default requires
+explicit selection. Effective types require a declared/inherited `fields` list;
+duplicates and malformed names are errors, and `[]` explicitly requires no answers.
+
+The catalog retains defining resource identities, public reference/re-export
+chains, ordered field origins, and type/route/compute/binding replacement origins.
+`resources` contains only definitions reachable from active selections; inactive
+public definitions remain available through the graph, not selectable types.
+Unversioned project configuration continues using legacy discovery and routing.
+
+### CLI plans and retained launch choices
+
+`trk run ID --dry-run`, `trk agent check`, `trk agent list` and
+`trk agent preview agents.NAME --issue ID` use the same catalog and compiler as
+real launch. Imported agents use qualified names, for example
+`std.agents.implementer`; `--harness` likewise accepts a harness reference.
+`--model` changes only compute selection, never role authority or type guidance.
+Selectable issue types and the default come from the active catalog, not all
+definitions or exports. The store uses those types' effective required-field
+lists and origins for its atomic write gate. Old issues remain readable and
+unrelated edits preserve their original content when a type disappears.
+
+Diagnostics expose defining bundle identity, import/re-export and inheritance
+chains, replacement origins, ordered guidance, tools, workflow, landing, compute,
+final argv and template sources. Environment values, integration secrets and
+generated file contents are redacted from plan inspection.
+
+Dry-run/check/list/preview run no configured commands or availability probes and
+prepare no sessions or worktrees. `--print` claims and writes the prepared plan
+without probing or starting it. Only real launch checks the compiled harness
+executable and probes ordered launcher candidates. Results report attempted
+candidates as available/unavailable; unprobed candidates, integrations and landing
+authentication remain unresolved, not presumed usable.
+
+Each prepared or launched session records a redacted, claim-linked plan in the
+append-only timeline. `trk show ID` exposes `launches` and human launch history;
+`trk log ID --json` retains every snapshot. Later configuration or issue edits
+affect future runs, never reconstruct or rewrite these recorded choices.
+Difficulty routing activation is separate; launches currently use declared default
+compute unless explicit harness/model overrides are supplied.
+
+Schema-2 projects require schema-2 user roots too (an absent/empty user config
+is allowed). A nonempty legacy user config receives a migration diagnostic rather
+than silently losing settings or activating legacy resource privileges.
+
+
+
 ## Compute definitions versus selection
 
 `[compute.profiles.<name>]` defines resources. `[compute]` selects a `default`
@@ -296,6 +415,14 @@ All settings fields above preserve omission, except `launcher.profiles`, which
 defaults to an empty map. `launcher.use` is an ordered array of launcher profile
 names, unrelated to the top-level composition `use` reference.
 
+The effective ordinary settings resolver reads only the two graph roots, never
+settings inside imports. It retains built-in/user/project origins and authored
+false, zero and empty values. Named launcher profiles replace whole records,
+including command argv, so a project profile cannot inherit hidden user operations.
+Named views retain per-key ordinary-settings precedence; their field lists replace
+whole lists rather than concatenate.
+
+
 Each `[launcher.profiles.<name>]` is strict and has only optional fields:
 `name`, `name_chars` strings; `name_max` nonnegative platform-sized integer;
 `driver = "herdr"`; `start_output = "line"` or `"json"`; `available`, `start`,
@@ -328,9 +455,9 @@ an agent's tools or reinterpret a notes task as branch delivery.
 - [Bundle exports, explicit re-export and ordered inheritance](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/bundle.toml)
 
 Each is a separate TOML document; none relies on implicit legacy resources.
-Built-in references show the public authoring contract, not completed runtime
-bundle resolution. The custom example defines its full resource graph inline;
-its executable and model still need an appropriate deployment.
+Built-in references resolve through the packaged provider and explicit schema-2
+projects can launch them. Installation cutover remains separate. The custom example
+defines its full resource graph inline; its executable/model still need deployment.
 
 ### Standard task and role building blocks
 

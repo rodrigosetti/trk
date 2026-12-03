@@ -69,7 +69,11 @@ The type of `data` depends on the command:
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
-| `worker tick NAME` | Object with `worker`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts` with `phase` and diagnostic, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Status is `preview`, `started`, `failed`, or `skipped`; previews contain IDs, not launch specs. Full capacity and no matches succeed with empty results. See [named workers](sessions.md#named-workers). |
+| `worker tick NAME` | Object with `worker`, `query`, `decision`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts`, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Preview decisions are `preview`, `full`, `no_match`, or `view_limit`; preview results contain IDs, not launch specs. See [named workers](sessions.md#named-workers). |
+| `worker start NAME...` | Object with enabled `workers` settings and nullable `supervisor_pid`. Human-only, idempotent; queue intent is unchanged. |
+| `worker stop NAME...` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. |
+| `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
+| `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 
@@ -82,12 +86,34 @@ include `status` → `state`, `reason` → `close_reason`, `created`/`updated`/`
 fields, and `condition`/`next-run` → the corresponding waiting fields. See
 [queries](queries.md) for filtering and [configuration](configuration.md) for views.
 
-### Worker tick results
+### Worker read models and tick results
+
+`worker list.data.workers` and `dashboard.data.workers` contain identical
+WorkerStatus rows; `worker status NAME.data` is the same row plus `queue`.
+The union includes project definitions, persisted worker settings and outstanding
+ownership, so removing configuration does not hide a session's capacity.
+
+| WorkerStatus fields | Meaning |
+| --- | --- |
+| `name`, `worker` | Worker name; `name` retains the persisted setting's identity. |
+| `configured`, `query`, `slots` | Definition presence, query and capacity. Query and slots are null without a definition. |
+| `enabled`, `set_by`, `set_at` | Persisted opt-in and attribution; attribution is null before the first change. |
+| `intent` | `configured` before opt-in, `paused` when explicitly disabled, `enabled` when opted in, or `unconfigured` without a definition. |
+| `status` | Observed `disabled`, `down`, `running`, `backoff`, or `unconfigured`; intent and liveness are separate. |
+| `occupied`, `available`, `attempts` | Current durable capacity and outstanding attempts, including waiting and uncertain launches. Attempts retain their existing fields and add machine-readable `state` and operator `diagnostic`. |
+| `selection` | Read-only `{decision, issues, error}`. Decision is `full`, `no_match`, `view_limit`, `ready`, `invalid_query`, or `unconfigured`; issues are ordered IDs and error is null or the query diagnostic. |
+| `last_dispatch` | Null before a real dispatch; otherwise `{at, decision, results}` retaining compact ordered `{issue, status, error}` outcomes (error is null on success), without launch data or briefings. Reads and dry-run do not overwrite it. |
+| `last_failure`, `supervisor`, `log_path`, `next_action` | Durable failure/retry details, live shared supervisor or null, diagnostic log path, and operator recovery guidance. |
+
+List, status and dashboard worker reads do not migrate the database, expire claims,
+recover reservations or launch anything. Invalid selectors are reported in the row
+instead of hiding other workers. The accompanying `queue` object retains its
+independent intent and lifecycle.
 
 `worker tick NAME` reports capacity before selection in `occupied` and `available`,
 and outstanding capacity after dispatch in `occupied_after`. `attempts` contains
 only outstanding attempts, each with `id`, `worker`, `issue`, `actor`, `claim`,
-`phase`, `pid`, `host`, `created_at`, and a human-readable `diagnostic`. Phases are
+`phase`, `pid`, `host`, `created_at`, issue `state`, and a human-readable `diagnostic`. Phases are
 `reserved` (before external launch), `launching` (launch may have occurred), and
 `started` (launch confirmed). An interrupted `launching` attempt remains occupied
 even after claim lease expiry; `trk reap` skips pending attempts. Started claims
@@ -302,7 +328,7 @@ for startup, retry and failure-history semantics.
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
 intent and launches or adopts a runner/supervisor; `queue stop` disables intent
-and stops verified local watchers and their supervisor. Manual one-shot
+and stops verified local watchers, retaining the project supervisor while any worker is enabled. Manual one-shot
 `queue run` remains available regardless of enablement. A manual watcher started
 while disabled remains unmanaged until it observes enabled intent; after that,
 it exits when it observes disabled intent at a safe boundary, including idle polling.
