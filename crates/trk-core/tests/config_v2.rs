@@ -32,6 +32,10 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
         ("import-only", IMPORT_ONLY),
         ("custom", CUSTOM),
         ("bundle", BUNDLE),
+        (
+            "standard-compute",
+            include_str!("../../../bundles/standard/compute.toml"),
+        ),
         ("standard_catalog", STANDARD_CATALOG),
         ("standard_contracts", STANDARD_CONTRACTS),
         ("standard_roles", STANDARD_ROLES),
@@ -283,4 +287,34 @@ fn setting_omissions_do_not_materialize_legacy_defaults() {
     assert_eq!(doc.run.verify.as_deref(), Some(""));
     assert!(doc.run.base.is_none());
     assert!(doc.issues.default_type.is_none());
+}
+
+#[test]
+fn model_capabilities_preserve_exact_ids_empty_lists_and_reject_invalid_levels() {
+    let text = "schema = 2\n[harnesses.test.models]\n'provider/model' = ['low', 'high']\nmodel_only = []\n";
+    let doc = manifest(text);
+    let models = doc
+        .harnesses
+        .values()
+        .next()
+        .unwrap()
+        .models
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        models["provider/model"],
+        [
+            trk_core::config_v2::Reasoning::Low,
+            trk_core::config_v2::Reasoning::High,
+        ]
+    );
+    assert!(models["model_only"].is_empty());
+    let schema: serde_json::Value = serde_json::from_str(PUBLISHED_SCHEMA).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for value in ["['automatic']", "'high'", "[3]", "{high = []}"] {
+        let text = format!("schema = 2\n[harnesses.test.models]\nmodel = {value}\n");
+        assert!(Manifest::parse(Path::new(ORIGIN), &text).is_err());
+        let value: toml::Value = toml::from_str(&text).unwrap();
+        assert!(!validator.is_valid(&serde_json::to_value(value).unwrap()));
+    }
 }

@@ -124,7 +124,7 @@ kind shown by their name. All `extends` parents are single, same-kind references
 | `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
 | `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
 | `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
-| `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
+| `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
 
 `workspace` is `issue_worktree`, `project_root`, or `session_directory`.
 `deliverable` is `branch`, `notes`, `service_operation`, or
@@ -136,6 +136,14 @@ convention. Adapter definitions translate a selected plan, not grant authority o
 supply hidden agent/model defaults.
 `integrations` lists supported `stdio`/`http` transports. Presence of a reasoning
 or tool-mode key declares support; omission must not imply an unenforced fallback.
+`models` is a capability declaration, not a default model or alias lookup. When
+present, the final model must match an exact key. Explicit reasoning requires both
+a nonempty `reasoning_args` entry and membership in that model's declared levels;
+an absent matrix cannot certify a reasoning request. An empty model-level list
+supports selection without explicit reasoning, not silently ignoring a requested
+level. The entire matrix inherits or replaces, never unions through extension.
+See [standard compute adapters](standard-compute.md) for distributable mappings
+and limits; final bundle activation/installation is separate.
 
 An agent's tool policy is exactly one of:
 

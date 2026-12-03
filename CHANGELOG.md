@@ -8,7 +8,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
 - Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
-- Shared issue readers expose tagged content with original legacy descriptions or ordered named answers and filing-time provenance; named-answer writes validate atomically without converting old issues on read or unrelated edits.
+- Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides. Final bundle activation is separate; legacy seeds are unchanged.
 - Schema-2 library import graphs resolve explicit local/embedded manifests, typed public re-exports and bundle-local assets with source origins and canonical cycle diagnostics; legacy CLI behavior remains unchanged.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
@@ -46,6 +46,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Explicitly curated epics with create/list/rename/archive commands, cascading names, optional issue assignment and clearing in CLI/editor, archived-assignment validation, complete timeline events, and forward database migration.
 - Agent epic context: briefings and templates expose membership and active epic descriptions; CLI follow-ups can select existing active epics. Shared skill guidance covers explicit epic curation and omitting assignments when none fits.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
+- Shared issue readers expose tagged content with original legacy descriptions or ordered named answers and filing-time provenance; named-answer writes validate atomically without converting old issues on read or unrelated edits.
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 - Persisted per-project queue enablement, defaulting off, with human-only changes and attributed timeline events. `whoami`, `queue list` and `dashboard` expose additive schema-6 `queue` intent, live runner and running/working/stopped/down/unmanaged status; manual one-shot runs remain independent, while watchers that observe enablement exit when disabled.
 - Per-issue incoming blocker modes: `all` (default) requires every blocker to finish as done, while `any` requires one; no blockers satisfies either mode. CLI create/edit accept `--blocker-mode all|any`, and issue details explain the policy and distinguish abandoned blocker edges.
