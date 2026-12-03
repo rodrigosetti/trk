@@ -14,6 +14,7 @@ mod launcher;
 mod query;
 mod render;
 mod run;
+mod schema2;
 mod session;
 mod skill;
 mod worker;

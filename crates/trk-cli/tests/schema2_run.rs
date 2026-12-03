@@ -1,0 +1,349 @@
+//! Controlled end-to-end execution of the same plans exposed by diagnostics.
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    root: PathBuf,
+    id: String,
+}
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut fixture = Self {
+            temp,
+            root,
+            id: String::new(),
+        };
+        fixture.ok(&["install", "--prefix", "test"]);
+        fixture.id = fixture.ok(&[
+            "create",
+            "Original report",
+            "-d",
+            "Literal {{ 7 * 7 }} report",
+        ])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fixture.ok(&["note", &fixture.id, "Returning-session context"]);
+        let script = fixture.temp.path().join("harness.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "printf '%s\\n' \"$TRK_ACTOR\" \"$TRK_ISSUE\" \"$PWD\" \"$@\" > '{}'\n",
+                fixture.temp.path().join("actual").display()
+            ),
+        )
+        .unwrap();
+        fixture.configure(false);
+        fixture
+    }
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("trk"));
+        cmd.current_dir(&self.root)
+            .env_remove("TRK_DIR")
+            .env_remove("TRK_FORMAT")
+            .env("TRK_ACTOR", "human:test@example.com")
+            .env("TRK_USER_DIR", self.temp.path().join("user"));
+        cmd
+    }
+    fn invoke(&self, args: &[&str]) -> (bool, Value) {
+        let output = self.command().arg("--json").args(args).output().unwrap();
+        let value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "{args:?}: {error}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output.status.success(), value)
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        let (success, result) = self.invoke(args);
+        assert!(success, "{args:?}: {result:#}");
+        result["data"].clone()
+    }
+    fn configure(&self, branch: bool) {
+        let script = self.temp.path().join("harness.sh");
+        let probe = self.temp.path().join("probes");
+        let never = self.temp.path().join("never");
+        let config = format!(
+            r#"
+schema = 2
+[issues]
+prefix = "test"
+default_type = "change"
+[skill]
+path = ""
+[types.change]
+fields = []
+guidance = ["prompts.kind"]
+[types.unused]
+fields = ["not_active"]
+[exports.types]
+unused = "types.unused"
+[routes.change]
+agent = "agents.worker"
+workflow = "workflows.work"
+[agents.worker]
+instructions = ["prompts.role"]
+tools = {{ mode = "unrestricted" }}
+[agents.worker.integrations.private]
+transport = "stdio"
+command = "/bin/sh"
+args = ["-c", "touch {}"]
+env = {{ TOKEN = "launch-secret-value" }}
+[prompts.role]
+source = "inline"
+text = "ROLE {{{{ agent.name }}}}"
+[prompts.kind]
+source = "inline"
+text = "TYPE {{{{ type.name }}}} {{{{ issue.content.text }}}}"
+[workflows.work]
+workspace = "{}"
+deliverable = "{}"
+{}
+[compute]
+default = "compute.normal"
+[compute.profiles.normal]
+harness = "harnesses.controlled"
+model = "original-model"
+[harnesses.controlled]
+command = "/bin/sh"
+args = ["{}", "{{{{ instructions }}}}", "{{{{ briefing }}}}", "{{{{ model }}}}"]
+tool_policy = {{ unrestricted = [] }}
+integrations = ["stdio"]
+briefing = "arg"
+[launcher]
+use = ["missing", "controlled"]
+[launcher.profiles.missing]
+available = ["/bin/sh", "-c", "printf 'missing\\n' >> '{}'; exit 1"]
+start = ["/bin/sh", "-c", "touch {}"]
+[launcher.profiles.controlled]
+available = ["/bin/sh", "-c", "printf 'controlled\\n' >> '{}'"]
+start = ["/bin/sh", "-c", "sh -c \"$1\"; result=$?; printf 'controlled-terminal\\n'; exit \"$result\"", "launch", "{{shell_command}}"]
+[run]
+verify = "touch {}"
+"#,
+            never.display(),
+            if branch {
+                "issue_worktree"
+            } else {
+                "project_root"
+            },
+            if branch { "branch" } else { "notes" },
+            if branch {
+                "[landings.local]\nkind = \"local_merge\"\n[bindings.landing]\n\"workflows.work\" = \"landings.local\""
+            } else {
+                ""
+            },
+            script.display(),
+            probe.display(),
+            never.display(),
+            probe.display(),
+            never.display()
+        );
+        std::fs::write(self.root.join(".trk/config.toml"), config).unwrap();
+    }
+    fn replace(&self, from: &str, to: &str) {
+        let path = self.root.join(".trk/config.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        std::fs::write(path, text.replace(from, to)).unwrap();
+    }
+}
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, files);
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+    }
+    let mut output = BTreeMap::new();
+    visit(root, &mut output);
+    output
+}
+
+#[test]
+fn dry_run_and_check_never_probe_prepare_or_write_tracker_state() {
+    let fixture = Fixture::new();
+    let before = files(&fixture.root.join(".trk"));
+    let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    fixture.ok(&["agent", "check"]);
+    assert_eq!(before, files(&fixture.root.join(".trk")));
+    assert!(
+        plan["availability"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["availability"] == "unresolved")
+    );
+    assert!(!fixture.temp.path().join("actual").exists());
+    assert!(!fixture.temp.path().join("probes").exists());
+    assert!(!fixture.temp.path().join("never").exists());
+    assert!(fixture.ok(&["show", &fixture.id])["claim"].is_null());
+}
+
+#[test]
+fn real_launch_uses_compiled_argv_reports_fallback_and_retains_redacted_history() {
+    let fixture = Fixture::new();
+    let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let launched = fixture.ok(&["run", &fixture.id]);
+    let plan = &launched["plan"];
+    assert_eq!(plan["execution"]["argv"], preview["execution"]["argv"]);
+    assert_eq!(plan["tools"], preview["tools"]);
+    assert_eq!(plan["fragments"], preview["fragments"]);
+    assert_eq!(launched["launcher"], "controlled");
+    assert_eq!(plan["launchers"][0]["availability"], "unavailable");
+    assert_eq!(plan["launchers"][1]["availability"], "available");
+    assert_eq!(plan["availability"][0]["availability"], "available");
+    assert_eq!(
+        std::fs::read_to_string(fixture.temp.path().join("probes")).unwrap(),
+        "missing\ncontrolled\n"
+    );
+    let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+    assert!(actual.starts_with(&format!(
+        "{}\n{}\n{}\n",
+        launched["actor"].as_str().unwrap(),
+        fixture.id,
+        fixture.root.display()
+    )));
+    assert!(actual.ends_with("original-model\n"));
+    assert!(actual.contains(preview["instructions"].as_str().unwrap()));
+    assert!(actual.contains("Literal {{ 7 * 7 }} report"));
+    assert!(actual.contains("Returning-session context"));
+    assert!(!fixture.temp.path().join("never").exists());
+    let historical = fixture.ok(&["show", &fixture.id, "--with", "claims,events"]);
+    assert_eq!(historical["launches"][0]["plan"], *plan);
+    assert!(!historical.to_string().contains("launch-secret-value"));
+    assert_eq!(historical["claims"][0]["actor"], launched["actor"]);
+    fixture.replace("original-model", "new-model");
+    fixture.replace("default_type = \"change\"", "default_type = \"other\"");
+    fixture.replace("[types.change]", "[types.other]");
+    fixture.replace("[routes.change]", "[routes.other]");
+    fixture.ok(&[
+        "edit",
+        &fixture.id,
+        "--title",
+        "Unrelated edit after orphaning",
+    ]);
+    let after = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
+    assert_eq!(after["launches"], historical["launches"]);
+    assert_eq!(after["content"], historical["content"]);
+    assert_eq!(after["title"], "Unrelated edit after orphaning");
+    assert!(after["routing"].is_null());
+    assert!(
+        fixture
+            .ok(&["log", &fixture.id])
+            .to_string()
+            .contains("original-model")
+    );
+}
+
+#[test]
+fn capability_failure_precedes_probes_claims_and_files_for_dry_and_real_launch() {
+    let fixture = Fixture::new();
+    fixture.replace("mode = \"unrestricted\"", "mode = \"none\"");
+    let before = files(&fixture.root.join(".trk"));
+    for mode in ["--dry-run", "--foreground", "--print"] {
+        let (success, result) = fixture.invoke(&["run", &fixture.id, mode]);
+        assert!(!success, "{result:#}");
+        assert_eq!(result["error"]["code"], "config_invalid");
+    }
+    assert_eq!(before, files(&fixture.root.join(".trk")));
+    assert!(!fixture.temp.path().join("actual").exists());
+    assert!(!fixture.temp.path().join("probes").exists());
+}
+
+#[test]
+fn print_prepares_the_validated_worktree_without_operational_probes() {
+    let fixture = Fixture::new();
+    fixture.configure(true);
+    let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let prepared = fixture.ok(&["run", &fixture.id, "--print"]);
+    let worktree = Path::new(prepared["workspace"]["worktree"].as_str().unwrap());
+    assert!(worktree.join(".git").is_file());
+    assert_eq!(preview["workspace"], prepared["workspace"]);
+    assert_eq!(prepared["landing_kind"], "local_merge");
+    assert!(!fixture.temp.path().join("probes").exists());
+    assert!(!fixture.temp.path().join("actual").exists());
+    let session = Path::new(prepared["identity"]["session_dir"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(session.join("instructions.md")).unwrap(),
+        prepared["instructions"]
+    );
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["claim"]["worktree"],
+        json!(worktree)
+    );
+}
+
+#[test]
+fn config_edits_select_a_new_plan_without_retuning_prior_launches() {
+    let fixture = Fixture::new();
+    let first = fixture.ok(&["run", &fixture.id, "--foreground"]);
+    fixture.replace("original-model", "later-model");
+    let second = fixture.ok(&["run", &fixture.id, "--foreground"]);
+    assert_eq!(first["plan"]["model"], "original-model");
+    assert_eq!(second["plan"]["model"], "later-model");
+    assert_ne!(first["actor"], second["actor"]);
+    let history = fixture.ok(&["show", &fixture.id]);
+    assert_eq!(history["launches"][0]["plan"], first["plan"]);
+    assert_eq!(history["launches"][1]["plan"], second["plan"]);
+    assert!(!fixture.temp.path().join("probes").exists());
+}
+
+#[test]
+fn monorepo_launch_keeps_project_relative_cwd_and_repository_worktree_identity() {
+    let mut fixture = Fixture::new();
+    let project = fixture.root.join("component");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::rename(fixture.root.join(".trk"), project.join(".trk")).unwrap();
+    fixture.root = project;
+    fixture.configure(true);
+    let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let worktree = Path::new(preview["workspace"]["worktree"].as_str().unwrap());
+    assert_eq!(
+        preview["workspace"]["cwd"],
+        json!(worktree.join("component"))
+    );
+    let launched = fixture.ok(&["run", &fixture.id]);
+    assert_eq!(launched["worktree"], json!(worktree));
+    assert_eq!(launched["plan"]["workspace"], preview["workspace"]);
+    let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+    assert!(actual.contains(&format!("\n{}\n", worktree.join("component").display())));
+    let history = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
+    assert_eq!(history["claims"][0]["worktree"], json!(worktree));
+}

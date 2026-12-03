@@ -82,7 +82,17 @@ fn show_issue(
     with: With,
 ) -> Result<serde_json::Value> {
     let mut issue = store.read(env.actor.as_deref(), |c| c.show(id, with))?;
-    if store
+    if let Some(config) = &env.schema2 {
+        if let Some(name) = issue["type"].as_str()
+            && let Some(active) = config.catalog.types.get(name)
+        {
+            issue["routing"] = json!({
+                "type": name, "selection": active.selection,
+                "route": {"agent": active.route.value.agent, "workflow": active.route.value.workflow,
+                    "origins": active.route.origins},
+            });
+        }
+    } else if store
         .opts
         .known_types
         .iter()
@@ -90,6 +100,19 @@ fn show_issue(
     {
         let cfg = trk_agent::routing::RoutingConfig::new(&env.config);
         issue["routing"] = json!(cfg.resolve(issue["type"].as_str().unwrap_or_default(), None)?);
+    }
+    let launches = store.read(env.actor.as_deref(), |c| {
+        Ok(c.log(issue["id"].as_str().unwrap_or(id))?
+            .into_iter()
+            .filter(|event| event.payload.get("launch_plan").is_some())
+            .map(|event| {
+                json!({"claim": event.payload["claim"], "at": event.at,
+                "actor": event.actor, "plan": event.payload["launch_plan"]})
+            })
+            .collect::<Vec<_>>())
+    })?;
+    if !launches.is_empty() {
+        issue["launches"] = json!(launches);
     }
     Ok(issue)
 }

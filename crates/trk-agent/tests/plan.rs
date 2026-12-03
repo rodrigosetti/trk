@@ -133,6 +133,7 @@ fn compile(
         overrides,
         session: SessionContext {
             project_root: dir.path(),
+            checkout_root: Some(dir.path()),
             issue_worktree: Some(&worktree),
             session_dir: &session_dir,
             is_git,

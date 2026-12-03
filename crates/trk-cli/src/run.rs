@@ -25,6 +25,8 @@ use crate::render::Out;
 
 use crate::launcher::{self, Launcher, run_template};
 
+mod schema2;
+
 /// Terminal deliveries are machine-originated even when a human invokes the CLI.
 fn delivery(source: &str, actor: &str, text: &str) -> String {
     format!("[trk-delivery source={source} actor={actor:?}]\n{text}\n[/trk-delivery]")
@@ -362,7 +364,12 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         ));
     }
     let human = env.actor()?.to_string();
-    let store = env.store()?;
+    let (_snapshot, store) = if a.dry_run {
+        let (snapshot, store) = env.snapshot_store()?;
+        (Some(snapshot), store)
+    } else {
+        (None, env.store()?)
+    };
     let issues = if let Some(id) = a.id.as_deref() {
         vec![store.read(Some(&human), |c| {
             let id = c.resolve_id(id)?;
@@ -454,7 +461,6 @@ pub(crate) fn run_one(
     worker: Option<(&str, usize, bool)>,
 ) -> Result<Out> {
     let human = env.actor()?.to_string();
-    let mut store = env.store()?;
     let IssueView {
         id,
         title,
@@ -490,6 +496,10 @@ pub(crate) fn run_one(
         }
         return Err(e);
     }
+    if env.schema2.is_some() {
+        return schema2::run(env, a, &id, &title, worker);
+    }
+    let mut store = env.store()?;
     let routing_config = trk_agent::routing::RoutingConfig::new(&env.config);
     let routing = routing_config.resolve(&issue_type, a.agent.as_deref())?;
     let resolved = routing_config.load(&routing)?;

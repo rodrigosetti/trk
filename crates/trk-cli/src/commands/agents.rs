@@ -30,6 +30,9 @@ fn diag_text(d: &[trk_core::config::Diagnostic]) -> String {
 }
 
 pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
+    if let Some(schema2) = &env.schema2 {
+        return schema2_agent_cmd(env, schema2, cmd);
+    }
     let local_config = || trk_agent::routing::RoutingConfig::new(&env.config);
     match cmd {
         AgentCmd::List => {
@@ -181,7 +184,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             Ok(Out::Text(text, data))
         }
         AgentCmd::Preview { agent, issue } => {
-            let store = env.store()?;
+            let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
             let epics = store.read(env.actor.as_deref(), |c| c.epics(false))?;
             let issue_json = match &issue {
                 Some(id) => store.read(env.actor.as_deref(), |c| {
@@ -260,4 +263,220 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             ))
         }
     }
+}
+
+fn schema2_plan(
+    env: &Env,
+    schema2: &crate::schema2::Schema2,
+    issue: &Value,
+    epics: &[trk_core::model::Epic],
+    overrides: trk_agent::plan::Overrides,
+    difficulty: Option<trk_agent::plan::Difficulty>,
+) -> Result<Value> {
+    use trk_agent::plan::{CompileInput, SessionContext};
+
+    let id = issue["id"].as_str().unwrap_or("sample");
+    // Prospective paths and identities only: diagnostics never prepare a session.
+    let session_dir = env.sessions_dir().join("preview");
+    let worktree = env.worktrees_dir().join(id);
+    let base = env.base();
+    let terminal = format!("trk-{id}-preview");
+    let trk_bin = std::env::current_exe()?;
+    let mut trk_env = BTreeMap::from([("TRK_DIR".into(), env.dir_env())]);
+    if let Some(user_dir) = std::env::var_os("TRK_USER_DIR") {
+        trk_env.insert(
+            "TRK_USER_DIR".into(),
+            user_dir.to_string_lossy().into_owned(),
+        );
+    }
+    let plan = schema2.compiler().compile(CompileInput {
+        issue,
+        epics,
+        difficulty,
+        overrides,
+        session: SessionContext {
+            project_root: &env.root,
+            checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
+            issue_worktree: Some(&worktree),
+            session_dir: &session_dir,
+            is_git: env.checkout().is_some(),
+            base: &base,
+            actor: "agent:<harness>:<preview>",
+            terminal: &terminal,
+            trk_bin: &trk_bin,
+            trk_env: &trk_env,
+        },
+    })?;
+    Ok(plan.inspection())
+}
+
+fn schema2_sample(env: &Env, issue_type: &str) -> Value {
+    let mut issue = trk_agent::check::sample_issue(&env.user);
+    issue["type"] = json!(issue_type);
+    issue["content"] = json!({"kind": "legacy_description", "text": "Sample description"});
+    issue
+}
+
+fn schema2_exports(schema2: &crate::schema2::Schema2, diagnostics: &mut Vec<Value>) -> Vec<Value> {
+    use trk_core::config_v2::effective::Resolver;
+    use trk_core::config_v2::graph::ResourceKind;
+
+    let mut exports = Vec::new();
+    for graph in schema2.user.iter().chain(std::iter::once(&schema2.project)) {
+        let resolver = Resolver::new(graph);
+        for (bundle, manifest) in graph.bundles() {
+            // Resolve inheritance as well as public-name existence, including
+            // exports that are deliberately not activated in the catalog.
+            macro_rules! resolve_exports {
+                ($map:ident, $kind:ident, $method:ident) => {
+                    for (name, target) in &manifest.exports.$map {
+                        let result = graph
+                            .resolve(
+                                bundle,
+                                ResourceKind::$kind,
+                                target.as_str(),
+                                &["exports", stringify!($map), name.as_str()],
+                            )
+                            .and_then(|reference| {
+                                let resource = resolver.$method(&reference)?;
+                                Ok(json!({
+                                    "name": name.as_str(), "kind": stringify!($map),
+                                    "reference": reference, "lineage": resource.lineage,
+                                }))
+                            });
+                        match result {
+                            Ok(resource) => exports.push(resource),
+                            Err(error) => diagnostics.push(json!({
+                                "level": "error", "message": error.to_string(),
+                                "origin": error.origin, "import_chain": error.import_chain,
+                            })),
+                        }
+                    }
+                };
+            }
+            resolve_exports!(compositions, Composition, composition);
+            resolve_exports!(types, Type, issue_type);
+            resolve_exports!(agents, Agent, agent);
+            resolve_exports!(compute, Compute, compute);
+            resolve_exports!(harnesses, Harness, harness);
+            resolve_exports!(workflows, Workflow, workflow);
+            resolve_exports!(landings, Landing, landing);
+            resolve_exports!(prompts, Prompt, prompt);
+        }
+    }
+    exports
+}
+
+fn schema2_agent_cmd(env: &Env, schema2: &crate::schema2::Schema2, cmd: AgentCmd) -> Result<Out> {
+    use trk_agent::plan::{Difficulty, Overrides};
+
+    let data = match cmd {
+        AgentCmd::Preview { agent, issue } => {
+            let (issue, epics) = match issue {
+                Some(id) => {
+                    let (_snapshot, store) = env.snapshot_store()?;
+                    store.read(env.actor.as_deref(), |c| {
+                        Ok((
+                            c.show(
+                                &id,
+                                With {
+                                    deps: true,
+                                    notes: true,
+                                    ..Default::default()
+                                },
+                            )?,
+                            c.epics(false)?,
+                        ))
+                    })?
+                }
+                None => {
+                    schema2
+                        .catalog
+                        .select_type(None)
+                        .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
+                    let name = &schema2
+                        .catalog
+                        .default_type
+                        .as_ref()
+                        .expect("validated default type selection")
+                        .value;
+                    (schema2_sample(env, name), vec![])
+                }
+            };
+            schema2_plan(
+                env,
+                schema2,
+                &issue,
+                &epics,
+                Overrides {
+                    agent: Some(agent),
+                    ..Default::default()
+                },
+                None,
+            )?
+        }
+        AgentCmd::List => {
+            let plans = schema2
+                .catalog
+                .types
+                .keys()
+                .map(|name| {
+                    schema2_plan(
+                        env,
+                        schema2,
+                        &schema2_sample(env, name),
+                        &[],
+                        Overrides::default(),
+                        None,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            json!(plans)
+        }
+        AgentCmd::Check => {
+            let mut diagnostics = Vec::new();
+            let exports = schema2_exports(schema2, &mut diagnostics);
+            let mut plans = Vec::new();
+            for name in schema2.catalog.types.keys() {
+                let issue = schema2_sample(env, name);
+                for difficulty in [
+                    None,
+                    Some(Difficulty::Small),
+                    Some(Difficulty::Standard),
+                    Some(Difficulty::Hard),
+                ] {
+                    match schema2_plan(env, schema2, &issue, &[], Overrides::default(), difficulty)
+                    {
+                        Ok(plan) => plans.push(plan),
+                        Err(error) => {
+                            let mut diagnostic = error.to_json();
+                            diagnostic["level"] = json!("error");
+                            diagnostic["type"] = json!(name);
+                            diagnostic["difficulty"] = json!(difficulty);
+                            diagnostics.push(diagnostic);
+                        }
+                    }
+                }
+            }
+            if !diagnostics.is_empty() {
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    format!(
+                        "{} problem(s) in the agent configuration",
+                        diagnostics.len()
+                    ),
+                )
+                .with_detail("problems", json!(diagnostics))
+                .with_detail("resources", json!({"exports": exports}))
+                .with_detail("plans", json!(plans)));
+            }
+            json!({"ok": true, "diagnostics": diagnostics, "resources": {"exports": exports}, "plans": plans})
+        }
+    };
+    // Human and machine output share the exact same redacted inspection view.
+    let text = format!(
+        "Prospective schema-2 plans (availability unresolved; no probes run)\n{}",
+        serde_json::to_string_pretty(&data)?
+    );
+    Ok(Out::Text(text, data))
 }

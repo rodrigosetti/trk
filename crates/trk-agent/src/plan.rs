@@ -44,6 +44,8 @@ pub struct Overrides {
 
 pub struct SessionContext<'a> {
     pub project_root: &'a Path,
+    /// Primary repository root; retains a monorepo project's relative launch cwd.
+    pub checkout_root: Option<&'a Path>,
     pub issue_worktree: Option<&'a Path>,
     pub session_dir: &'a Path,
     pub is_git: bool,
@@ -108,6 +110,8 @@ pub enum AvailabilityKind {
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
     Unresolved,
+    Available,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -356,11 +360,23 @@ impl<'g, 'p> Compiler<'g, 'p> {
             None
         };
         let cwd = match workspace {
-            Workspace::ProjectRoot => input.session.project_root,
-            Workspace::SessionDirectory => input.session.session_dir,
-            Workspace::IssueWorktree => worktree.as_deref().unwrap_or(input.session.session_dir),
-        }
-        .to_path_buf();
+            Workspace::ProjectRoot => session.project_root.to_path_buf(),
+            Workspace::SessionDirectory => session.session_dir.to_path_buf(),
+            Workspace::IssueWorktree => {
+                let root = worktree.as_deref().unwrap_or(session.session_dir);
+                match session.checkout_root {
+                    Some(checkout) => {
+                        root.join(session.project_root.strip_prefix(checkout).map_err(|_| {
+                            invalid(
+                                workflow_ref,
+                                "project root must be within the supplied repository root",
+                            )
+                        })?)
+                    }
+                    None => root.to_path_buf(),
+                }
+            }
+        };
         let workspace_plan = WorkspacePlan {
             kind: workspace,
             deliverable,
@@ -508,6 +524,17 @@ impl<'g, 'p> Compiler<'g, 'p> {
             issue["title"].as_str().unwrap_or(""),
             prompt::issue_text(&issue)
         );
+        if let Some(notes) = issue["notes"].as_array().filter(|notes| !notes.is_empty()) {
+            briefing.push_str("\n## Notes\n");
+            for note in notes {
+                briefing.push_str(&format!(
+                    "\n{} ({}):\n{}\n",
+                    note["actor"].as_str().unwrap_or(""),
+                    note["at"].as_str().unwrap_or(""),
+                    note["body"].as_str().unwrap_or(""),
+                ));
+            }
+        }
         if !instructions.is_empty() {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);

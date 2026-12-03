@@ -1,8 +1,8 @@
 # Configuration schema 2
 
-This is the final **authoring and structural parsing contract**, not a claim that
-schema-2 imports, resolution, launch, migration, or installation are supported by
-the current runtime. Existing legacy runtime configuration remains separate.
+Explicit `schema = 2` project configuration activates the catalog and shared
+run-plan compiler. Unversioned projects retain legacy behavior; installation and
+migration remain separate, explicit operations.
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
@@ -52,9 +52,9 @@ owning bundle. Parsing does not read any of these files.
 ### Import graph and resource identity
 
 The library's `config_v2::graph::ImportGraph` loads an explicitly selected absolute
-entry path; this does not enable schema-2 CLI launch or installation. It validates
-the import graph and typed exports. `config_v2::catalog::Catalog::resolve` then
-resolves activation, inheritance, routes and ordinary settings without launching.
+entry path and validates its import graph and typed exports.
+`config_v2::catalog::Catalog::resolve` then resolves activation, inheritance,
+routes and ordinary settings without launching.
 
 Filesystem manifest identity is its **canonical absolute path**, resolving symlinks.
 Nested relative imports are anchored at that canonical file's directory, not the
@@ -319,7 +319,43 @@ The catalog retains defining resource identities, public reference/re-export
 chains, ordered field origins, and type/route/compute/binding replacement origins.
 `resources` contains only definitions reachable from active selections; inactive
 public definitions remain available through the graph, not selectable types.
-The library API does not change legacy CLI creation or launch behavior.
+Unversioned project configuration continues using legacy discovery and routing.
+
+### CLI plans and retained launch choices
+
+`trk run ID --dry-run`, `trk agent check`, `trk agent list` and
+`trk agent preview agents.NAME --issue ID` use the same catalog and compiler as
+real launch. Imported agents use qualified names, for example
+`std.agents.implementer`; `--harness` likewise accepts a harness reference.
+`--model` changes only compute selection, never role authority or type guidance.
+Selectable issue types and the default come from the active catalog, not all
+definitions or exports. The store uses those types' effective required-field
+lists and origins for its atomic write gate. Old issues remain readable and
+unrelated edits preserve their original content when a type disappears.
+
+Diagnostics expose defining bundle identity, import/re-export and inheritance
+chains, replacement origins, ordered guidance, tools, workflow, landing, compute,
+final argv and template sources. Environment values, integration secrets and
+generated file contents are redacted from plan inspection.
+
+Dry-run/check/list/preview run no configured commands or availability probes and
+prepare no sessions or worktrees. `--print` claims and writes the prepared plan
+without probing or starting it. Only real launch checks the compiled harness
+executable and probes ordered launcher candidates. Results report attempted
+candidates as available/unavailable; unprobed candidates, integrations and landing
+authentication remain unresolved, not presumed usable.
+
+Each prepared or launched session records a redacted, claim-linked plan in the
+append-only timeline. `trk show ID` exposes `launches` and human launch history;
+`trk log ID --json` retains every snapshot. Later configuration or issue edits
+affect future runs, never reconstruct or rewrite these recorded choices.
+Difficulty routing activation is separate; launches currently use declared default
+compute unless explicit harness/model overrides are supplied.
+
+Schema-2 projects require schema-2 user roots too (an absent/empty user config
+is allowed). A nonempty legacy user config receives a migration diagnostic rather
+than silently losing settings or activating legacy resource privileges.
+
 
 
 ## Compute definitions versus selection
@@ -419,9 +455,9 @@ an agent's tools or reinterpret a notes task as branch delivery.
 - [Bundle exports, explicit re-export and ordered inheritance](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/bundle.toml)
 
 Each is a separate TOML document; none relies on implicit legacy resources.
-Built-in references resolve through the packaged library provider; CLI activation
-and installation cutover remain separate. The custom example defines its full
-resource graph inline; its executable and model still need an appropriate deployment.
+Built-in references resolve through the packaged provider and explicit schema-2
+projects can launch them. Installation cutover remains separate. The custom example
+defines its full resource graph inline; its executable/model still need deployment.
 
 ### Standard task and role building blocks
 

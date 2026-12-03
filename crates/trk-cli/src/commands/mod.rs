@@ -10,7 +10,7 @@ mod list;
 mod project;
 mod relations;
 mod show;
-mod show_snapshot;
+pub(crate) mod show_snapshot;
 mod state;
 
 use std::io::Read;

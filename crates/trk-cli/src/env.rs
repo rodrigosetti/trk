@@ -19,6 +19,7 @@ use trk_core::error::{Code, Error, Result};
 use trk_core::{Store, StoreOpts};
 
 use crate::Global;
+use crate::schema2::Schema2;
 
 pub const DIR_NAME: &str = ".trk";
 pub const DB_NAME: &str = "trk.db";
@@ -31,6 +32,7 @@ pub struct Env {
     pub db: PathBuf,
     pub config: ConfigDir,
     pub user: UserConfig,
+    pub schema2: Option<Schema2>,
     pub actor: Option<String>,
     /// The git checkout of the working directory, if any.
     pub git: Option<GitInfo>,
@@ -221,7 +223,17 @@ impl Env {
 
     pub fn at(loc: Location, g: &Global) -> Result<Env> {
         let config = ConfigDir::new(&loc.dir);
-        let user = config.user_config()?;
+        Self::with_config(loc, g, config)
+    }
+
+    /// Resolve explicitly selected configuration layers, without changing the
+    /// process-wide user directory (also useful to isolated consumers).
+    pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
+        let schema2 = Schema2::load(&config)?;
+        let user = match &schema2 {
+            Some(schema2) => schema2.user_config()?,
+            None => config.user_config()?,
+        };
         let actor = match &g.actor {
             Some(a) => Some(a.clone()),
             None => user.user.email.as_ref().map(|e| format!("human:{e}")),
@@ -233,6 +245,7 @@ impl Env {
             dir: loc.dir,
             config,
             user,
+            schema2,
             actor,
             git: loc.git,
         })
@@ -257,8 +270,23 @@ impl Env {
             check_interval: parse_duration(&self.user.check.interval)?,
             max_wakes: self.user.check.max_wakes,
             chat_resume: self.user.wait.chat_resume,
-            routable_launchers: Some(
-                self.user
+            routable_launchers: Some(match &self.schema2 {
+                Some(schema2) => schema2
+                    .catalog
+                    .settings
+                    .launcher
+                    .profiles
+                    .iter()
+                    .filter(|(_, profile)| {
+                        profile.send.as_ref().is_some_and(|send| {
+                            send.first()
+                                .is_some_and(|command| !command.trim().is_empty())
+                        })
+                    })
+                    .map(|(name, _)| name.as_str().to_owned())
+                    .collect(),
+                None => self
+                    .user
                     .launcher
                     .as_ref()
                     .and_then(toml::Value::as_table)
@@ -274,22 +302,36 @@ impl Env {
                     })
                     .map(|(name, _)| name.clone())
                     .collect(),
-            ),
+            }),
             prefix: self.user.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
-            known_types: self
-                .config
-                .files_in("types", "toml")
-                .iter()
-                .filter(|path| path.is_file())
-                .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
-                .collect(),
-            type_fields: None,
+            known_types: match &self.schema2 {
+                Some(schema2) => schema2.catalog.types.keys().cloned().collect(),
+                None => self
+                    .config
+                    .files_in("types", "toml")
+                    .iter()
+                    .filter(|path| path.is_file())
+                    .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+                    .collect(),
+            },
+            type_fields: self.schema2.as_ref().map(Schema2::type_fields),
         })
     }
 
     pub fn store(&self) -> Result<Store> {
         Store::open(&self.db, self.store_opts()?)
+    }
+
+    /// Inspect a private copy without creating or modifying source sidecars.
+    /// The caller must hold no SQLite connections to the source database and
+    /// must retain the returned directory for the lifetime of the store.
+    pub fn snapshot_store(&self) -> Result<(tempfile::TempDir, Store)> {
+        let snapshot = tempfile::tempdir()?;
+        let database = snapshot.path().join(DB_NAME);
+        crate::commands::show_snapshot::copy(&self.db, &database)?;
+        let store = Store::open_read_only(&database, self.store_opts()?)?;
+        Ok((snapshot, store))
     }
 
     /// An explicit project path, relative to the primary checkout, never
@@ -388,5 +430,412 @@ impl Env {
     /// working directory.
     pub fn dir_env(&self) -> String {
         canonical(&self.dir).to_string_lossy().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trk_agent::routing::RoutingConfig;
+    use trk_core::content::IssueContent;
+    use trk_core::ops::{Edit, NewIssue};
+
+    const HUMAN: &str = "human:catalog@example.test";
+    const BUNDLE: &str = r#"
+schema = 2
+[issues]
+prefix = "imported-settings-must-not-apply"
+[exports.compositions]
+local = "compositions.local"
+[exports.types]
+dormant = "types.dormant"
+[types.base]
+fields = ["request", "testing"]
+[types.task]
+extends = "types.base"
+fields = ["request", "result"]
+[types.dormant]
+fields = []
+[agents.reader]
+tools = { mode = "none" }
+[workflows.notes]
+workspace = "session_directory"
+deliverable = "notes"
+[compositions.local]
+types = { filing = "types.task" }
+default_type = "filing"
+[compositions.local.routes.filing]
+agent = "agents.reader"
+workflow = "workflows.notes"
+"#;
+    const PROJECT: &str = r#"
+schema = 2
+use = "kit.compositions.local"
+[imports]
+kit = "bundle.toml"
+"#;
+
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        root: PathBuf,
+        project: PathBuf,
+        user: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("project");
+            let project = root.join(DIR_NAME);
+            let user = temp.path().join("user");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::write(project.join("bundle.toml"), BUNDLE).unwrap();
+            std::fs::write(user.join("bundle.toml"), BUNDLE).unwrap();
+            Self {
+                _temp: temp,
+                root,
+                project,
+                user,
+            }
+        }
+
+        fn project(&self, text: &str) {
+            std::fs::write(self.project.join("config.toml"), text).unwrap();
+        }
+
+        fn user(&self, text: &str) {
+            std::fs::write(self.user.join("config.toml"), text).unwrap();
+        }
+
+        fn env(&self) -> Result<Env> {
+            Env::with_config(
+                Location {
+                    root: self.root.clone(),
+                    dir: self.project.clone(),
+                    git: None,
+                },
+                &Global {
+                    actor: Some(HUMAN.into()),
+                    dir: None,
+                    format: None,
+                    json: true,
+                    no_color: true,
+                },
+                ConfigDir::with_user_dir(&self.project, Some(self.user.clone())),
+            )
+        }
+
+        fn store(&self, env: &Env) -> Store {
+            Store::install(&env.db, env.store_opts().unwrap()).unwrap()
+        }
+    }
+
+    fn filing() -> NewIssue {
+        NewIssue {
+            title: "Preserve the filing snapshot".into(),
+            answers: Some(vec![
+                ("result".into(), "Keep the author's result".into()),
+                ("request".into(), "Keep the author's request".into()),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn active_default_and_filing_snapshot_come_from_catalog_not_files() {
+        let f = Fixture::new();
+        f.project(PROJECT);
+        std::fs::create_dir(f.project.join("types")).unwrap();
+        std::fs::write(f.project.join("types/stray.toml"), "not valid TOML").unwrap();
+        let env = f.env().unwrap();
+        assert_eq!(env.user.issues.default_type, "filing");
+        assert_eq!(env.user.issues.prefix, "trk");
+        let opts = env.store_opts().unwrap();
+        assert_eq!(opts.known_types, ["filing"]);
+        let fields = &opts.type_fields.as_ref().unwrap()["filing"];
+        assert_eq!(fields.fields, ["request", "result"]);
+        assert_eq!(
+            fields.origin["origins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|origin| origin["field"].clone())
+                .collect::<Vec<_>>(),
+            [
+                serde_json::json!(["types", "base", "fields"]),
+                serde_json::json!(["types", "task", "fields"]),
+            ]
+        );
+        assert_eq!(
+            fields.origin["lineage"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|reference| reference["identity"]["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["base", "task"]
+        );
+        let mut store = f.store(&env);
+        let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
+        let issue = store.read(None, |c| c.issue(&id)).unwrap();
+        assert_eq!(issue.issue_type, "filing");
+        match issue.content {
+            IssueContent::Fields {
+                fields,
+                answers,
+                origin,
+            } => {
+                assert_eq!(fields, ["request", "result"]);
+                assert_eq!(answers["request"], "Keep the author's request");
+                assert_eq!(answers["result"], "Keep the author's result");
+                assert_eq!(origin["reference"]["identity"]["name"], "task");
+            }
+            other => panic!("expected named filing content, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inactive_exports_and_definition_names_are_rejected_at_store_admission() {
+        let f = Fixture::new();
+        f.project(PROJECT);
+        let env = f.env().unwrap();
+        let mut store = f.store(&env);
+        for name in ["dormant", "kit.types.dormant", "task"] {
+            let error = store
+                .write(HUMAN, false, |c| {
+                    c.create(NewIssue {
+                        title: "Not selectable".into(),
+                        issue_type: Some(name.into()),
+                        ..Default::default()
+                    })
+                })
+                .unwrap_err();
+            assert_eq!(error.code(), Code::InvalidField);
+            assert_eq!(error.to_json()["allowed"], serde_json::json!(["filing"]));
+        }
+    }
+
+    #[test]
+    fn orphan_reads_and_unrelated_edits_retain_historical_answers() {
+        let f = Fixture::new();
+        f.project(PROJECT);
+        let mut store = f.store(&f.env().unwrap());
+        let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
+        let before = store.read(None, |c| c.issue(&id)).unwrap().content;
+        drop(store);
+
+        f.project("schema = 2\n");
+        let env = f.env().unwrap();
+        assert!(env.user.issues.default_type.is_empty());
+        let mut store = env.store().unwrap();
+        assert_eq!(store.read(None, |c| c.issue(&id)).unwrap().content, before);
+        store
+            .write(HUMAN, false, |c| {
+                c.edit(
+                    &id,
+                    Edit {
+                        title: Some("Updated after the type was removed".into()),
+                        priority: Some("P1".into()),
+                        ..Default::default()
+                    },
+                )?;
+                c.note(&id, "An unrelated note remains allowed", None)?;
+                Ok(())
+            })
+            .unwrap();
+        let issue = store.read(None, |c| c.issue(&id)).unwrap();
+        assert_eq!(issue.title, "Updated after the type was removed");
+        assert_eq!(issue.priority, "P1");
+        assert_eq!(issue.issue_type, "filing");
+        assert_eq!(issue.content, before);
+        let error = store
+            .write(HUMAN, false, |c| c.create(filing()))
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField);
+    }
+
+    #[test]
+    fn user_catalog_and_typed_settings_project_without_launcher_deep_merge() {
+        let f = Fixture::new();
+        f.user(&format!(
+            "{PROJECT}\n[user]\nemail = 'user@example.test'\n\
+             [issues]\nprefix = 'shared'\n\
+             [queue]\nmax_wakes = 0\ngc = false\n\
+             [launcher]\nuse = ['terminal']\nsend_delay = 0\n\
+             [launcher.profiles.terminal]\n\
+             send = ['old-send', '{{name}}']\nattach = ['old-attach', '{{name}}']\n"
+        ));
+        f.project(
+            "schema = 2\n[issues]\nprefix = 'local'\n\
+             [queue]\ntimeout = '2m'\n\
+             [launcher.profiles.terminal]\nsend = ['new-send', '{name}']\n",
+        );
+        let env = f.env().unwrap();
+        assert_eq!(env.user.user.email.as_deref(), Some("user@example.test"));
+        assert_eq!(env.user.issues.prefix, "local");
+        assert_eq!(env.user.issues.default_type, "filing");
+        assert_eq!(env.store_opts().unwrap().known_types, ["filing"]);
+        assert_eq!(env.user.check.max_wakes, 0);
+        assert!(!env.user.check.gc);
+        assert_eq!(env.user.check.timeout, "2m");
+        let launcher = crate::launcher::for_claim(&env, Some("terminal"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(launcher.send.unwrap(), ["new-send", "{name}"]);
+        assert!(launcher.attach.is_none());
+        assert_eq!(launcher.send_delay, Some(0));
+        assert_eq!(
+            env.store_opts().unwrap().routable_launchers.unwrap(),
+            ["terminal"]
+        );
+        assert!(env.user.harness.is_empty());
+    }
+
+    #[test]
+    fn unversioned_project_keeps_settings_layers_and_whole_file_shadowing() {
+        let f = Fixture::new();
+        f.user(
+            "[user]\nemail = 'legacy@example.test'\n\
+             [run]\nverify = 'user-check'\n[issues]\ndefault_type = 'task'\n",
+        );
+        f.project("[issues]\nprefix = 'local'\n");
+        for root in [&f.user, &f.project] {
+            std::fs::create_dir(root.join("types")).unwrap();
+            std::fs::create_dir(root.join("agents")).unwrap();
+            std::fs::write(root.join("agents/reader.toml"), "").unwrap();
+        }
+        std::fs::write(
+            f.user.join("types/task.toml"),
+            "description = 'User type'\nagent = 'reader'\nworktree = false\nguidance = 'User-only guidance'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            f.project.join("types/task.toml"),
+            "description = 'Project type'\nagent = 'reader'\n",
+        )
+        .unwrap();
+        let env = f.env().unwrap();
+        assert!(env.schema2.is_none());
+        assert_eq!(env.user.user.email.as_deref(), Some("legacy@example.test"));
+        assert_eq!(env.user.run.verify, "user-check");
+        assert_eq!(env.user.issues.prefix, "local");
+        assert_eq!(env.user.issues.default_type, "task");
+        assert!(env.store_opts().unwrap().type_fields.is_none());
+        let route = RoutingConfig::new(&env.config)
+            .resolve("task", None)
+            .unwrap();
+        assert_eq!(route.description, "Project type");
+        assert!(route.worktree);
+        assert!(route.guidance.is_none());
+        assert_eq!(route.type_layer, "project");
+        let mut store = f.store(&env);
+        let id = store
+            .write(HUMAN, false, |c| {
+                c.create(NewIssue {
+                    title: "Legacy issue".into(),
+                    description: "Legacy description".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            store.read(None, |c| c.issue(&id)).unwrap().content,
+            IssueContent::LegacyDescription {
+                text: "Legacy description".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn schema2_requires_explicit_user_migration_but_allows_empty_user_root() {
+        let f = Fixture::new();
+        f.project(PROJECT);
+        f.user("[user]\nemail = 'legacy@example.test'\n");
+        let error = f.env().err().unwrap();
+        assert_eq!(error.code(), Code::ConfigInvalid);
+        assert!(error.message().contains("unversioned user configuration"));
+        assert!(error.message().contains(f.user.to_str().unwrap()));
+        assert!(error.hint().unwrap().contains("migrate"));
+        f.user("# An otherwise empty shared configuration\n");
+        assert_eq!(f.env().unwrap().user.issues.default_type, "filing");
+    }
+
+    #[test]
+    fn explicit_versions_never_fall_back_and_legacy_project_never_auto_cuts_over() {
+        let f = Fixture::new();
+        for text in ["schema = 99\n", "schema = 2\nunexpected = true\n"] {
+            f.project(text);
+            assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
+        }
+        f.project(PROJECT);
+        f.user("schema = 99\n");
+        assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
+
+        f.project("[issues]\ndefault_type = 'legacy'\n");
+        f.user("schema = 2\n[user]\nemail = 'explicit@example.test'\n");
+        let env = f.env().unwrap();
+        assert!(env.schema2.is_none());
+        assert_eq!(
+            env.user.user.email.as_deref(),
+            Some("explicit@example.test")
+        );
+        assert_eq!(env.user.issues.default_type, "legacy");
+        assert!(env.store_opts().unwrap().type_fields.is_none());
+    }
+
+    #[test]
+    fn snapshot_store_does_not_create_source_sidecars() {
+        let f = Fixture::new();
+        f.project(PROJECT);
+        let env = f.env().unwrap();
+        let mut store = f.store(&env);
+        let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
+        drop(store);
+        let database = std::fs::read(&env.db).unwrap();
+        let sidecars = [f.project.join("trk.db-wal"), f.project.join("trk.db-shm")];
+        for path in &sidecars {
+            assert!(!path.exists());
+        }
+        let (_directory, snapshot) = env.snapshot_store().unwrap();
+        let issue = snapshot.read(None, |c| c.issue(&id)).unwrap();
+        assert_eq!(issue.issue_type, "filing");
+        assert_eq!(
+            match issue.content {
+                IssueContent::Fields { answers, .. } => answers["request"].clone(),
+                other => panic!("expected named filing content, got {other:?}"),
+            },
+            "Keep the author's request"
+        );
+        assert_eq!(std::fs::read(&env.db).unwrap(), database);
+        for path in &sidecars {
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn typed_launcher_names_do_not_collide_with_legacy_reserved_settings() {
+        let f = Fixture::new();
+        for name in ["use", "send_delay", "send_retries", "send_retry_delay"] {
+            f.project(&format!(
+                "schema = 2\n[launcher]\nuse = ['{name}']\nsend_delay = 0\n\
+                 [launcher.profiles.{name}]\n\
+                 available = ['not-executed']\nsend = ['send-{name}', '{{name}}']\n",
+            ));
+            let env = f.env().unwrap();
+            let launcher = crate::launcher::for_claim(&env, Some(name))
+                .unwrap()
+                .unwrap();
+            assert_eq!(launcher.name.as_deref(), Some(name));
+            assert_eq!(
+                launcher.send.unwrap(),
+                [format!("send-{name}"), "{name}".into()]
+            );
+            assert_eq!(launcher.send_delay, Some(0));
+            assert_eq!(
+                env.store_opts().unwrap().routable_launchers.unwrap(),
+                [name]
+            );
+        }
     }
 }

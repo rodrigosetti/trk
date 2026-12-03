@@ -69,6 +69,7 @@ fn compile(
         overrides: Overrides::default(),
         session: SessionContext {
             project_root: root,
+            checkout_root: Some(root),
             issue_worktree: Some(&worktree),
             session_dir: &session_dir,
             is_git,

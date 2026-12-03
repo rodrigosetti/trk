@@ -649,6 +649,15 @@ impl Renderer {
                 ));
             }
         }
+        if let Some(launches) = i["launches"].as_array().filter(|items| !items.is_empty()) {
+            s.push_str(&format!(
+                "\n{}\n",
+                self.heading("Launch history (recorded at launch)")
+            ));
+            for launch in launches {
+                s.push_str(&kv(launch, 2));
+            }
+        }
         s
     }
 
@@ -691,6 +700,13 @@ impl Renderer {
                 } else {
                     "disabled queue merges".to_owned()
                 }
+            }
+            "set" if p.get("launch_plan").is_some() => {
+                format!(
+                    "recorded launch plan for claim {}\n{}",
+                    p["claim"],
+                    kv(&p["launch_plan"], 2)
+                )
             }
             "set" => {
                 let ch: Vec<String> = p["changes"]

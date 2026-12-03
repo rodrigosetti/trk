@@ -57,7 +57,7 @@ fn lock(
 /// are process-wide, and closing any descriptor for an inode releases its locks.
 /// Locks are nonblocking and released by closing these files after the copy.
 /// Only the private destination is ever written, including during WAL recovery.
-pub(super) fn copy(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
     let mut database = File::open(source)?;
     // Prevent last-connection cleanup, journal-mode changes and rollback writes.
     lock(&database, LOCK_START, LOCK_LEN, false, source)?;
