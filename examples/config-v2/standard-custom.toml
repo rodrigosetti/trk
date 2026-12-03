@@ -1,0 +1,44 @@
+# Fully custom notes route: reuse standard contracts and authority without `use`.
+# This checkout-relative authoring example does not require builtin embedding.
+schema = 2
+
+[imports]
+std = "../../bundles/standard/catalog.toml"
+
+[issues]
+default_type = "investigation"
+
+[types.investigation]
+extends = "std.types.research"
+append_guidance = ["prompts.local_evidence"]
+
+[prompts.local_evidence]
+source = "inline"
+text = "Link each external source and distinguish observations from inference."
+
+[routes.investigation]
+agent = "std.agents.researcher"
+workflow = "workflows.notes"
+
+[workflows.notes]
+workspace = "project_root"
+deliverable = "notes"
+
+# Executable and model are explicit deployment choices, not hidden bundle defaults.
+[compute]
+default = "compute.normal"
+
+[compute.profiles.normal]
+harness = "harnesses.codex"
+model = "gpt-5"
+reasoning = "medium"
+
+[harnesses.codex]
+command = "codex"
+args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { medium = ["-c", 'model_reasoning_effort="medium"'] }
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+# No branch, landing binding, implicit composition or automatically active review.

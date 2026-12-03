@@ -188,6 +188,7 @@ pub struct Issue {
     pub description: String,
     pub content: crate::content::IssueContent,
     pub priority: String,
+    pub difficulty: Option<String>,
     #[serde(rename = "type")]
     pub issue_type: String,
     #[serde(default)]

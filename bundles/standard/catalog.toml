@@ -1,0 +1,51 @@
+# standard@1 task and role building blocks. Importing does not activate a catalog.
+# Final compositions, workflows, compute and embedding are packaged separately.
+schema = 2
+
+[imports]
+contracts = "contracts.toml"
+roles = "roles.toml"
+
+[exports.types]
+change = "contracts.types.change"
+feature = "contracts.types.feature"
+bug = "contracts.types.bug"
+refactor = "contracts.types.refactor"
+optimization = "contracts.types.optimization"
+performance = "contracts.types.performance"
+cleanup = "contracts.types.cleanup"
+research = "contracts.types.research"
+plan = "contracts.types.plan"
+ops = "contracts.types.ops"
+trk_config = "contracts.types.trk_config"
+# Review is exported for explicit routing, never implicitly activated.
+review = "contracts.types.review"
+
+[exports.agents]
+implementer = "roles.agents.implementer"
+researcher = "roles.agents.researcher"
+planner = "roles.agents.planner"
+operator = "roles.agents.operator"
+trk_config = "roles.agents.trk_config"
+reviewer = "roles.agents.reviewer"
+
+[exports.prompts]
+change_contract = "contracts.prompts.change_contract"
+feature_contract = "contracts.prompts.feature_contract"
+bug_contract = "contracts.prompts.bug_contract"
+refactor_contract = "contracts.prompts.refactor_contract"
+optimization_contract = "contracts.prompts.optimization_contract"
+performance_contract = "contracts.prompts.performance_contract"
+cleanup_contract = "contracts.prompts.cleanup_contract"
+research_contract = "contracts.prompts.research_contract"
+plan_contract = "contracts.prompts.plan_contract"
+ops_contract = "contracts.prompts.ops_contract"
+trk_config_contract = "contracts.prompts.trk_config_contract"
+review_contract = "contracts.prompts.review_contract"
+tracker_rules = "roles.prompts.tracker_rules"
+implementer_role = "roles.prompts.implementer_role"
+researcher_role = "roles.prompts.researcher_role"
+planner_role = "roles.prompts.planner_role"
+operator_role = "roles.prompts.operator_role"
+trk_config_role = "roles.prompts.trk_config_role"
+reviewer_role = "roles.prompts.reviewer_role"

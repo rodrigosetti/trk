@@ -279,3 +279,92 @@ fn epic_editor_assigns_preserves_archived_membership_and_clears() {
     );
     assert_eq!(e.ok(&["show", id])["epic"], Value::Null);
 }
+
+#[test]
+fn difficulty_editor_creates_changes_preserves_and_clears() {
+    let e = Env::new();
+    let output = run_editor(
+        &e,
+        &["create", "--difficulty", "small"],
+        "sed 's/^title    = .*/title = \"Editor difficulty\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let issues = e.ok(&["list"]);
+    let id = issues[0]["id"].as_str().unwrap();
+    assert_eq!(e.ok(&["show", id])["difficulty"], "small");
+    for (script, expected) in [
+        ("exit 0\n", json!("small")),
+        (
+            "sed 's/^difficulty = .*/difficulty = \"hard\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            json!("hard"),
+        ),
+        (
+            "sed 's/^difficulty = .*/difficulty = \"\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            Value::Null,
+        ),
+        (
+            "sed 's/^difficulty = .*/difficulty = \"standard\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            json!("standard"),
+        ),
+        (
+            "sed '/^difficulty = /d' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            Value::Null,
+        ),
+    ] {
+        let output = run_editor(&e, &["edit", id], script);
+        assert!(output.status.success(), "{output:?}");
+        let issue = e.ok(&["show", id]);
+        assert_eq!(issue.get("difficulty"), Some(&expected));
+        assert_eq!(issue["priority"], "P2");
+    }
+    let log = e.ok(&["log", id]);
+    let events: Vec<_> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["op"] == "create" || event["op"] == "set")
+        .collect();
+    assert_eq!(events.len(), 5); // Unchanged editor saves do not add events.
+    assert!(
+        events
+            .iter()
+            .all(|event| event["actor"] == "human:alice@example.com")
+    );
+    assert_eq!(events[0]["payload"]["difficulty"], "small");
+    assert_eq!(
+        events[4]["payload"]["changes"]["difficulty"],
+        json!({"from": "standard", "to": null})
+    );
+}
+
+#[test]
+fn difficulty_editor_rejects_invalid_create_and_edit_atomically() {
+    for creating in [true, false] {
+        let e = Env::new();
+        let id = if creating {
+            None
+        } else {
+            Some(e.create(&["Original", "--difficulty", "hard"]))
+        };
+        let before = id.as_ref().map(|id| e.ok(&["show", id, "--with", "all"]));
+        let args = match id.as_deref() {
+            Some(id) => vec!["edit", id],
+            None => vec!["create"],
+        };
+        let output = run_editor(
+            &e,
+            &args,
+            "if [ -e \"$EDITED\" ]; then cp \"$1\" \"$CAPTURE\"; exit 1; fi\ntouch \"$EDITED\"\nsed -e 's/^title    = .*/title = \"Must not save\"/' -e 's/^difficulty = .*/difficulty = \"impossible\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+        );
+        assert!(!output.status.success());
+        let retry = std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+        assert!(
+            retry.contains("# error:") && retry.contains("impossible"),
+            "{retry}"
+        );
+        match id {
+            Some(id) => assert_eq!(e.ok(&["show", &id, "--with", "all"]), before.unwrap()),
+            None => assert_eq!(e.ok(&["list"]), json!([])),
+        }
+    }
+}

@@ -53,6 +53,7 @@ fn answers(pairs: &[(&str, &str)]) -> Option<Vec<(String, String)>> {
 fn bug() -> NewIssue {
     NewIssue {
         title: "Keep original author text".into(),
+        difficulty: Some("hard".into()),
         // Deliberately not in declaration order.
         answers: answers(&[("acceptance", "Must round trip"), ("reproduction", TEXT)]),
         ..Default::default()
@@ -93,6 +94,7 @@ fn ordered_original_content_round_trips_through_shared_readers_and_backup() {
         "answers": {"reproduction": TEXT, "acceptance": "Must round trip"},
     });
     assert_eq!(show(&store, &id)["content"], expected);
+    assert_eq!(show(&store, &id)["difficulty"], "hard");
     assert_eq!(show(&store, &id)["description"], "");
     store
         .read(None, |c| {

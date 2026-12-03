@@ -13,6 +13,7 @@ expression: snap
   },
   "state": "waiting",
   "priority": "P1",
+  "difficulty": null,
   "type": "change",
   "blocker_mode": "all",
   "epic": null,
@@ -77,6 +78,7 @@ expression: snap
         "title": "Add claim leases",
         "description": "Claims need leases.",
         "priority": "P1",
+        "difficulty": null,
         "type": "change",
         "blocker_mode": "all",
         "followup_of": null

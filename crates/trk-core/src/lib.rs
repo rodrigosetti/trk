@@ -16,6 +16,7 @@ pub mod store;
 pub mod system;
 pub mod view;
 pub mod wake;
+pub mod worker;
 
 pub use error::{Code, Error, Result};
 pub use model::State;

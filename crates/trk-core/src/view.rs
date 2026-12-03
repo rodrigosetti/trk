@@ -140,6 +140,7 @@ impl Ctx<'_> {
             content: issue.content.clone(),
             state: issue.state,
             priority: issue.priority.clone(),
+            difficulty: issue.difficulty.clone(),
             issue_type: issue.issue_type.clone(),
             blocker_mode: issue.blocker_mode,
             epic: issue.epic.clone(),

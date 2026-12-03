@@ -83,6 +83,7 @@ pub struct NewIssue {
     /// Named text inputs; a sequence retains duplicate names for validation.
     pub answers: Option<Vec<(String, String)>>,
     pub priority: Option<String>,
+    pub difficulty: Option<String>,
     pub issue_type: Option<String>,
     pub epic: Option<String>,
     pub blocker_mode: BlockerMode,
@@ -102,6 +103,7 @@ pub struct Edit {
     /// Replaces the complete answer set, or explicitly converts legacy content.
     pub answers: Option<Vec<(String, String)>>,
     pub priority: Option<String>,
+    pub difficulty: Option<Option<String>>,
     pub issue_type: Option<String>,
     pub epic: Option<Option<String>>,
     pub blocker_mode: Option<BlockerMode>,
@@ -185,6 +187,19 @@ fn check_priority(p: &str) -> Result<String> {
             Error::new(Code::InvalidField, format!("invalid priority '{p}'"))
                 .with_detail("allowed", json!(PRIORITIES)),
         )
+    }
+}
+
+fn check_difficulty(difficulty: &str) -> Result<()> {
+    const ALLOWED: [&str; 3] = ["small", "standard", "hard"];
+    if ALLOWED.contains(&difficulty) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Code::InvalidField,
+            format!("invalid difficulty '{difficulty}'"),
+        )
+        .with_detail("allowed", json!(ALLOWED)))
     }
 }
 
@@ -281,7 +296,7 @@ impl Ctx<'_> {
                     close_reason = ?7, waiting_reason = ?8, waiting_check = ?9, check_interval = ?10,
                     next_check_at = ?11, last_check_at = ?12, last_check_exit = ?13, wait_cwd = ?14,
                     closed_at = ?15, updated_at = ?16, wake_count = ?17, epic = ?18,
-                    waiting_on_pass = ?19, blocker_mode = ?20
+                    waiting_on_pass = ?19, blocker_mode = ?20, difficulty = ?21
              WHERE id = ?1",
             params![
                 i.id,
@@ -304,6 +319,7 @@ impl Ctx<'_> {
                 i.epic,
                 i.waiting_on_pass.as_str(),
                 i.blocker_mode.as_str(),
+                i.difficulty,
             ],
         )?;
         Ok(())
@@ -479,6 +495,9 @@ impl Ctx<'_> {
                 .with_hint("trk create -t TITLE [-d DESCRIPTION]"));
         }
         let priority = check_priority(new.priority.as_deref().unwrap_or(DEFAULT_PRIORITY))?;
+        if let Some(difficulty) = &new.difficulty {
+            check_difficulty(difficulty)?;
+        }
         let issue_type =
             self.selected_type(new.issue_type.as_deref().unwrap_or(&self.opts.default_type))?;
         let content = if self.opts.type_fields.is_some() {
@@ -541,8 +560,8 @@ impl Ctx<'_> {
         };
         self.conn.execute(
             "INSERT INTO issue (id, state, title, description, priority, type,
-                                created_by, created_at, updated_at, epic, blocker_mode, content)
-             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
+                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content)
+             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 title,
@@ -553,12 +572,14 @@ impl Ctx<'_> {
                 self.ts(),
                 new.epic,
                 new.blocker_mode.as_str(),
+                new.difficulty,
                 content.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         let mut payload = json!({
             "title": title,
-            "description": new.description, "priority": priority, "type": issue_type,
+            "description": new.description, "priority": priority,
+            "difficulty": new.difficulty, "type": issue_type,
             "blocker_mode": new.blocker_mode,
             "followup_of": followup_of,
         });
@@ -651,6 +672,18 @@ impl Ctx<'_> {
             if p != issue.priority {
                 changes.insert("priority".into(), json!({"from": issue.priority, "to": p}));
                 issue.priority = p;
+            }
+        }
+        if let Some(difficulty) = e.difficulty {
+            if let Some(value) = &difficulty {
+                check_difficulty(value)?;
+            }
+            if difficulty != issue.difficulty {
+                changes.insert(
+                    "difficulty".into(),
+                    json!({"from": issue.difficulty, "to": difficulty}),
+                );
+                issue.difficulty = difficulty;
             }
         }
         if type_changed {
@@ -881,14 +914,25 @@ impl Ctx<'_> {
         self.to_open(&mut issue, &c, json!({"forced": forced}))
     }
 
-    /// Reap an ended session's claim on behalf of `trk reap`.
-    pub fn reap(&self, id: &str, why: &str) -> Result<()> {
+    /// Reap an ended session's claim, excluding launches not yet confirmed started.
+    /// A missing terminal is not proof of an ended session while launch is pending.
+    pub fn reap(&self, id: &str, why: &str) -> Result<bool> {
         let claim = self
             .active_claim(id)?
             .ok_or_else(|| not_found("active claim on", id))?;
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_attempt
+             WHERE claim = ?1 AND phase IN ('reserved', 'launching'))",
+            [claim.id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Ok(false);
+        }
         let mut issue = self.issue(id)?;
         self.note(id, why, None)?;
-        self.to_open(&mut issue, &claim, json!({"reaped": true}))
+        self.to_open(&mut issue, &claim, json!({"reaped": true}))?;
+        Ok(true)
     }
 
     pub fn renew(&self, id: &str, lease: Option<jiff::SignedDuration>) -> Result<Claim> {
