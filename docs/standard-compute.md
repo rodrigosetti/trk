@@ -2,9 +2,11 @@
 
 [`bundles/standard/compute.toml`](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/compute.toml)
 is the distributable schema-2 submanifest. It exports resources; importing it does
-not activate a composition. Final `builtin:standard@1` packaging and CLI activation
-are separate. Legacy seeds, harness detection order (`omp`, `claude-code`, `codex`,
-`opencode`, `pi`), launcher preferences/integrations and landing recipes are unchanged.
+not activate a composition. The packaged `builtin:standard@1` API re-exports these
+resources; its local/GitHub compositions select `normal` without final difficulty
+bindings. CLI installation cutover is separate. Legacy seeds, harness detection
+order (`omp`, `claude-code`, `codex`, `opencode`, `pi`), launcher preferences,
+integrations and landing recipes are unchanged.
 
 ## Sizing and concrete bindings
 

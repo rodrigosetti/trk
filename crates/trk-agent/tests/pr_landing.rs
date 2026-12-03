@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-fn recipes() -> [(&'static str, &'static str); 3] {
+fn recipes() -> [(&'static str, &'static str); 4] {
     [
         (
             "shared prompt",
@@ -23,6 +23,12 @@ fn recipes() -> [(&'static str, &'static str); 3] {
         (
             "skill",
             example(include_str!("../../../skills/trk/SKILL.md")),
+        ),
+        (
+            "packaged standard@1",
+            example(include_str!(
+                "../../../bundles/standard/prompts/landings/github_pr.md.j2"
+            )),
         ),
     ]
 }

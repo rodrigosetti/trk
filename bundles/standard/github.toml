@@ -1,0 +1,16 @@
+# GitHub PR branch delivery; catalog/routes/compute remain shared.
+schema = 2
+
+[imports]
+common = "compositions.toml"
+workflows = "workflows.toml"
+landings = "landings.toml"
+
+[exports.compositions]
+github = "compositions.github"
+
+[compositions.github]
+extends = "common.compositions.shared"
+
+[compositions.github.bindings.landing]
+"workflows.workflows.repository_change" = "landings.landings.github_pr"

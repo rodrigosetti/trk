@@ -3,6 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+
+use sha2::{Digest, Sha256};
+
+include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 /// Canonical filesystem identity or a versioned embedded manifest origin.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -29,7 +34,8 @@ pub enum ResourceContext {
 
 /// An explicitly registered tree, suitable for files supplied by `include_str!`.
 /// `identifier` is the exact bundle API identifier, such as `builtin:standard@1`;
-/// `version` and `binary` identify the release and executable that supplied it.
+/// `version` identifies bundle content or release; `binary` identifies the
+/// installed binary release that supplied it.
 #[derive(Clone, Debug)]
 pub struct EmbeddedBundle {
     pub identifier: String,
@@ -76,6 +82,49 @@ impl EmbeddedBundle {
 
 pub trait ResourceProvider {
     fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle>;
+}
+
+/// The standard bundle shipped with this binary, independent of the filesystem.
+/// Only the exact supported API identifier `builtin:standard@1` is available.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BuiltinResources;
+
+static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> = LazyLock::new(|| {
+    let mut digest = Sha256::new();
+    digest.update(b"trk builtin:standard@1\0");
+    for &(path, text) in STANDARD_TREE {
+        // Length-prefix both fields so file boundaries cannot alias the digest.
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path.as_bytes());
+        digest.update((text.len() as u64).to_le_bytes());
+        digest.update(text.as_bytes());
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut version = String::with_capacity("sha256:".len() + 64);
+    version.push_str("sha256:");
+    for byte in digest.finalize().iter() {
+        version.push(char::from(HEX[(byte >> 4) as usize]));
+        version.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    EmbeddedBundle {
+        identifier: "builtin:standard@1".to_owned(),
+        version,
+        binary: concat!("trk/", env!("CARGO_PKG_VERSION")).to_owned(),
+        manifest: PathBuf::from("bundle.toml"),
+        files: STANDARD_TREE
+            .iter()
+            .map(|&(path, text)| (PathBuf::from(path), text.to_owned()))
+            .collect(),
+    }
+});
+
+impl ResourceProvider for BuiltinResources {
+    fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle> {
+        match identifier {
+            "builtin:standard@1" => Some(&STANDARD_BUNDLE),
+            _ => None,
+        }
+    }
 }
 
 impl ResourceProvider for BTreeMap<String, EmbeddedBundle> {
