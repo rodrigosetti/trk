@@ -33,10 +33,81 @@ pub struct PromptInput<'a> {
     pub harness: Option<&'a str>,
 }
 
+/// Shared issue context for legacy templates and schema-2 launch plans.
+pub fn issue_context(issue: &Value) -> Value {
+    let mut issue = issue.clone();
+    let Some(object) = issue.as_object_mut() else {
+        return issue;
+    };
+    match object.get("content").and_then(|content| content["kind"].as_str()) {
+        Some("fields") => {
+            object.remove("description");
+        }
+        Some("legacy_description") => {
+            if let Some(text) = object["content"]["text"].as_str() {
+                object.insert("description".into(), Value::String(text.to_owned()));
+            }
+        }
+        None => {
+            let text = object.get("description").and_then(Value::as_str).unwrap_or("");
+            object.insert("content".into(), json!({"kind": "legacy_description", "text": text}));
+        }
+        _ => {}
+    }
+    issue
+}
+
+/// Insert the same normalized issue into every rendering surface's variables.
+pub fn rendering_context(issue: &Value, mut variables: Value) -> Value {
+    variables
+        .as_object_mut()
+        .expect("prompt variables must be an object")
+        .insert("issue".into(), issue_context(issue));
+    variables
+}
+
+/// Render original filing text as data, never as MiniJinja source.
+pub fn issue_text(issue: &Value) -> String {
+    let content = &issue["content"];
+    match content["kind"].as_str() {
+        Some("legacy_description") => content["text"].as_str().unwrap_or("").to_owned(),
+        Some("fields") => {
+            let Some(answers) = content["answers"].as_object() else {
+                return String::new();
+            };
+            let fields = content["fields"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let mut text = String::new();
+            let mut append = |name: &str, answer: &str| {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str("## ");
+                text.push_str(name);
+                text.push_str("\n\n");
+                text.push_str(answer);
+            };
+            for name in fields.iter().filter_map(Value::as_str) {
+                if let Some(answer) = answers.get(name).and_then(Value::as_str) {
+                    append(name, answer);
+                }
+            }
+            // Preserve historical answers even if their snapshot omitted the name.
+            for (name, answer) in answers {
+                if !fields.iter().any(|field| field.as_str() == Some(name.as_str()))
+                    && let Some(answer) = answer.as_str()
+                {
+                    append(name, answer);
+                }
+            }
+            text
+        }
+        _ => issue["description"].as_str().unwrap_or("").to_owned(),
+    }
+}
+
 impl PromptInput<'_> {
     fn context(&self, instructions: Option<&str>) -> Value {
-        json!({
-            "issue": self.issue,
+        rendering_context(self.issue, json!({
             "epics": self.epics,
             "project": {
                 "name": self.project_root.file_name().unwrap_or_default().to_string_lossy(),
@@ -66,7 +137,7 @@ impl PromptInput<'_> {
             "harness": self.harness,
             "fold_instructions": instructions.is_some(),
             "instructions": instructions,
-        })
+        }))
     }
 }
 
@@ -336,7 +407,7 @@ fn render_briefing(
                 "Work on {} \"{}\".\n\n{}\n",
                 issue["id"].as_str().unwrap_or(""),
                 issue["title"].as_str().unwrap_or(""),
-                issue["description"].as_str().unwrap_or("")
+                issue_text(issue)
             );
             if let Some(i) = fold {
                 s.push_str("\n## Instructions\n\n");
