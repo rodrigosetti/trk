@@ -635,6 +635,8 @@ enum HerdrCmd {
 
 #[derive(Subcommand)]
 enum WorkerCmd {
+    /// Inspect all configured workers and retained ownership alongside waiting checks
+    List,
     /// Enable named workers and start or adopt the project supervisor (human only)
     Start {
         #[arg(required = true, num_args = 1..)]

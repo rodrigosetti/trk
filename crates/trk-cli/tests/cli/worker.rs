@@ -146,6 +146,8 @@ limit = 2
     let data = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&data, "bugs", 3, 0, true);
     assert_results(&data, &[(&newest, "preview"), (&newer, "preview")]);
+    assert_eq!(data["decision"], "preview");
+    assert_eq!(data["query"], "@newest priority<=P1");
     assert_eq!(data["attempts"], json!([]));
     for result in data["results"].as_array().unwrap() {
         for field in ["agent", "harness", "argv", "briefing", "worktree"] {
@@ -182,6 +184,7 @@ fn worker_configuration_is_inert_and_empty_ticks_succeed() {
         let data = e.ok(&args);
         assert_tick(&data, "bugs", 1, 0, dry);
         assert_results(&data, &[]);
+        assert_eq!(data["decision"], "no_match");
         assert_eq!(data["attempts"], json!([]));
     }
     assert_eq!(
@@ -323,6 +326,43 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     let waiting = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&waiting, "bugs", 1, 1, false);
     assert_results(&waiting, &[]);
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            let failure = trk_core::queue::QueueFailure {
+                at: "2026-11-20T10:00:00Z".into(),
+                message: "worker launcher failed earlier".into(),
+                exit: Some(1),
+                signal: None,
+                consecutive_failures: 1,
+                next_retry_at: None,
+            };
+            c.record_worker_failure("bugs", &failure)?;
+            c.record_queue_failure(&trk_core::queue::QueueFailure {
+                message: "waiting runner failed independently".into(),
+                ..failure
+            })
+        })
+        .unwrap();
+    drop(store);
+    let fleet = assert_worker_read_models(&e);
+    let status = &fleet["workers"][0];
+    assert_eq!(status["selection"]["decision"], "full");
+    assert_eq!(status["attempts"][0]["state"], "waiting");
+    assert_eq!(status["attempts"][0]["issue"], first);
+    assert_eq!(fleet["queue"]["enabled"], false);
+    assert_eq!(
+        fleet["queue"]["last_failure"]["message"],
+        "waiting runner failed independently"
+    );
+    assert_eq!(
+        status["last_failure"]["message"],
+        "worker launcher failed earlier"
+    );
+    let history = status["last_dispatch"].clone();
+    let preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_eq!(preview["decision"], "full");
+    assert_eq!(worker_status(&e, "bugs")["last_dispatch"], history);
     let queue = e.ok(&["queue", "run", &first, "--no-gc"]);
     assert_eq!(queue["results"][0]["result"], "woken", "{queue:#}");
     let restored = e.ok(&["show", &first, "--with", "claims"]);
@@ -733,6 +773,18 @@ fn worker_crash_after_launcher_stays_occupied_past_lease_until_explicit_recovery
         let diagnostic = attempt["diagnostic"].as_str().unwrap().to_lowercase();
         assert!(diagnostic.contains("inspect"), "{attempt:#}");
         assert!(diagnostic.contains("release"), "{attempt:#}");
+        let status = worker_status(&e, "bugs");
+        assert_eq!(status["occupied"], 1);
+        assert_eq!(status["available"], 0);
+        assert_eq!(status["selection"]["decision"], "full");
+        assert_eq!(status["attempts"][0]["phase"], "launching");
+        assert!(status["attempts"][0]["state"].is_string());
+        assert!(
+            status["attempts"][0]["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("inspect")
+        );
     }
     let pretty = e
         .std_cmd()
@@ -742,7 +794,7 @@ fn worker_crash_after_launcher_stays_occupied_past_lease_until_explicit_recovery
     assert!(pretty.status.success());
     let pretty = String::from_utf8(pretty.stdout).unwrap();
     assert!(pretty.contains(&first), "{pretty}");
-    assert!(pretty.contains("[launching]"), "{pretty}");
+    assert!(pretty.contains("launching"), "{pretty}");
     assert!(pretty.to_lowercase().contains("inspect"), "{pretty}");
     assert!(pretty.contains("trk release"), "{pretty}");
     assert_eq!(launches(&e), [format!("trk-{first}")]);
@@ -869,6 +921,22 @@ fn worker_preparation_failure_reports_issue_and_continues_later_selected_work() 
     assert_eq!(e.ok(&["show", &broken])["state"], "open");
     assert!(e.ok(&["show", &broken])["claim"].is_null());
     assert_eq!(launches(&e), [format!("trk-{good}")]);
+    let status = worker_status(&e, "all");
+    assert_eq!(status["occupied"], 1);
+    let expected: Vec<Value> = data["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| {
+            json!({
+                "issue": result["issue"],
+                "status": result["status"],
+                "error": result["error"],
+            })
+        })
+        .collect();
+    assert_eq!(status["last_dispatch"]["results"], json!(expected));
+    assert!(status["last_dispatch"]["at"].is_string());
 }
 
 #[test]
@@ -1423,4 +1491,196 @@ fn concurrent_start_stop_of_same_worker_and_queue_share_one_supervisor() {
     assert_eq!(e.ok(&["worker", "admit", "bugs"])["skipped"], true);
     assert!(launches(&e).is_empty());
     assert_eq!(e.ok(&["show", &bug])["state"], "open");
+}
+
+fn assert_worker_read_models(e: &Env) -> Value {
+    let list = e.ok(&["worker", "list"]);
+    let dashboard = e.ok(&["dashboard"]);
+    assert_eq!(list["workers"], dashboard["workers"]);
+    assert_eq!(list["queue"], dashboard["queue"]);
+    for worker in list["workers"].as_array().unwrap() {
+        let name = worker["worker"].as_str().unwrap();
+        let mut status = worker_status(e, name);
+        assert_eq!(status["queue"], list["queue"]);
+        status.as_object_mut().unwrap().remove("queue");
+        assert_eq!(&status, worker);
+        let output = e
+            .std_cmd()
+            .args(["--format", "pretty", "worker", "status", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let pretty = String::from_utf8(output.stdout).unwrap();
+        for field in ["worker", "intent", "status"] {
+            assert!(pretty.contains(worker[field].as_str().unwrap()), "{pretty}");
+        }
+        if let Some(query) = worker["query"].as_str() {
+            assert!(pretty.contains(query), "{pretty}");
+        }
+        assert!(
+            pretty.contains(worker["selection"]["decision"].as_str().unwrap()),
+            "{pretty}"
+        );
+        assert!(
+            pretty.contains(worker["next_action"].as_str().unwrap()),
+            "{pretty}"
+        );
+        let slots = worker["slots"]
+            .as_u64()
+            .map_or_else(|| "?".into(), |n| n.to_string());
+        assert!(
+            pretty.contains(&format!("{}/{slots} slots occupied", worker["occupied"])),
+            "{pretty}"
+        );
+        for attempt in worker["attempts"].as_array().unwrap() {
+            assert!(
+                pretty.contains(attempt["issue"].as_str().unwrap()),
+                "{pretty}"
+            );
+            assert!(
+                pretty.contains(attempt["state"].as_str().unwrap()),
+                "{pretty}"
+            );
+            assert!(
+                pretty.contains(attempt["diagnostic"].as_str().unwrap()),
+                "{pretty}"
+            );
+        }
+        if let Some(message) = worker["last_failure"]["message"].as_str() {
+            assert!(pretty.contains(message), "{pretty}");
+        }
+    }
+    let pretty = e
+        .std_cmd()
+        .args(["--format", "pretty", "worker", "list"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    let pretty = String::from_utf8(pretty.stdout).unwrap();
+    assert!(
+        pretty.contains(list["queue"]["status"].as_str().unwrap()),
+        "{pretty}"
+    );
+    if let Some(message) = list["queue"]["last_failure"]["message"].as_str() {
+        assert!(pretty.contains(message), "{pretty}");
+    }
+    if list["workers"].as_array().unwrap().is_empty() {
+        assert!(
+            pretty.contains("No workers configured or retained"),
+            "{pretty}"
+        );
+    }
+    list
+}
+
+#[test]
+fn worker_read_models_agree_and_leave_configured_selection_read_only() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.bugs]\nquery = 'type=bug'\nslots = 2\n[workers.empty]\nquery = 'priority=P0'\nslots = 1\n[workers.zero]\nquery = '@zero'\nslots = 1\n[views.zero]\nquery = 'state=open'\nlimit = 0\n",
+    );
+    let issue = e.create(&["Preview only", "--type", "bug"]);
+    let before = e.ok(&["log"]);
+    let database = std::fs::read(e.trk_dir().join("trk.db")).unwrap();
+    let list = assert_worker_read_models(&e);
+    let workers = list["workers"].as_array().unwrap();
+    let bugs = workers.iter().find(|w| w["worker"] == "bugs").unwrap();
+    assert_eq!(bugs["intent"], "configured");
+    assert_eq!(bugs["status"], "disabled");
+    assert_eq!(bugs["configured"], true);
+    assert_eq!(bugs["enabled"], false);
+    assert!(bugs["set_by"].is_null());
+    assert!(bugs["set_at"].is_null());
+    assert!(bugs["last_dispatch"].is_null());
+    assert_eq!(bugs["slots"], 2);
+    assert_eq!(bugs["occupied"], 0);
+    assert_eq!(bugs["available"], 2);
+    assert_eq!(
+        bugs["selection"],
+        json!({"decision":"ready","issues":[issue],"error":null})
+    );
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "empty").unwrap()["selection"]["decision"],
+        "no_match"
+    );
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "zero").unwrap()["selection"]["decision"],
+        "view_limit"
+    );
+    assert_eq!(std::fs::read(e.trk_dir().join("trk.db")).unwrap(), database);
+    assert_eq!(e.ok(&["log"]), before);
+    assert!(launches(&e).is_empty());
+    assert!(!e.trk_dir().join("sessions").exists());
+    assert_eq!(
+        e.ok(&["show", &issue, "--with", "claims"])["claims"],
+        json!([])
+    );
+}
+
+#[test]
+fn worker_read_models_keep_removed_configuration_ownership_and_report_unknown_names() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let issue = e.create(&["Owned after removal", "--type", "bug"]);
+    e.ok(&["worker", "tick", "bugs"]);
+    configure(&e, "");
+    let list = assert_worker_read_models(&e);
+    let worker = &list["workers"][0];
+    assert_eq!(worker["worker"], "bugs");
+    assert_eq!(worker["configured"], false);
+    assert_eq!(worker["intent"], "unconfigured");
+    assert_eq!(worker["status"], "unconfigured");
+    assert!(worker["query"].is_null());
+    assert!(worker["slots"].is_null());
+    assert_eq!(worker["occupied"], 1);
+    assert_eq!(worker["attempts"][0]["issue"], issue);
+    assert_eq!(worker["selection"]["decision"], "unconfigured");
+    assert!(worker["next_action"].is_string());
+    let (code, error) = e.run(&["worker", "status", "unknown"]);
+    assert_ne!(code, 0);
+    assert_eq!(error["error"]["code"], "not_found");
+}
+
+#[test]
+fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
+    let e = Env::new();
+    configure(&e, "");
+    assert_eq!(assert_worker_read_models(&e)["workers"], json!([]));
+    configure(
+        &e,
+        "[workers.invalid]\nquery = '@missing'\nslots = 1\n[workers.paused]\nquery = 'state=open'\nslots = 1\n[workers.down]\nquery = 'state=open'\nslots = 1\n",
+    );
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            for name in ["paused", "down", "removed"] {
+                c.set_worker_enabled(name, true)?;
+                if name != "down" {
+                    c.set_worker_enabled(name, false)?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let list = assert_worker_read_models(&e);
+    let workers = list["workers"].as_array().unwrap();
+    let invalid = workers.iter().find(|w| w["worker"] == "invalid").unwrap();
+    assert_eq!(invalid["selection"]["decision"], "invalid_query");
+    assert!(!invalid["selection"]["error"].is_null());
+    let paused = workers.iter().find(|w| w["worker"] == "paused").unwrap();
+    assert_eq!(paused["intent"], "paused");
+    assert_eq!(paused["status"], "disabled");
+    assert_eq!(paused["set_by"], "human:alice@example.com");
+    let down = workers.iter().find(|w| w["worker"] == "down").unwrap();
+    assert_eq!(down["intent"], "enabled");
+    assert_eq!(down["status"], "down");
+    assert!(down["supervisor"].is_null());
+    assert_eq!(
+        workers.iter().find(|w| w["worker"] == "removed").unwrap()["configured"],
+        false
+    );
+    assert_eq!(list["queue"]["enabled"], false);
+    assert!(launches(&e).is_empty());
 }

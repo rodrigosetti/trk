@@ -438,6 +438,8 @@ trk run --limit 3 --json                    # start up to three ready sessions o
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
 trk worker tick backend --json             # fill a named project's free worker slots once
 trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
+trk worker list --json                    # fleet capacity, selection and independent waiting-queue health
+trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -495,9 +497,13 @@ full ticks succeed without starting work.
 Humans may opt workers into supervision with `trk worker start NAME...` and disable
 new admissions with `trk worker stop NAME...`; both are human-only and idempotent.
 Agents must not invoke them or change identity to bypass that boundary.
-`trk worker status NAME --json` is read-only: intent/attribution, occupied attempts,
-live shared supervisor, last failure and next retry timing. One project supervisor
-visits enabled workers round-robin, admitting one each before second admissions.
+`trk worker list --json` and `trk worker status NAME --json` share read-only worker
+rows with `trk dashboard --json`: configured/paused/enabled intent, observed health,
+query, occupied/total slots, owned issue states (including waiting), current selection,
+last real dispatch, failures and next action. Waiting-queue intent and health are
+reported separately; dry-run identifies selected IDs or full/no-match/zero-view-limit
+without overwriting dispatch history. Removed definitions retain visible ownership.
+One project supervisor visits enabled workers round-robin, admitting one each before second admissions.
 Queue start never enables workers; worker start never enables waiting checks.
 Worker stop preserves active sessions, checks and other workers. Queue stop
 preserves enabled workers but stops automatic conditions. Slow conditions do not

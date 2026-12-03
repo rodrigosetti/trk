@@ -1267,3 +1267,68 @@ fn supervisor_restart_state_and_diagnostics_change_etag_but_heartbeats_do_not() 
         down["queue"]["last_failure"]
     );
 }
+
+#[test]
+fn worker_content_changes_etag_except_supervisor_heartbeat() {
+    use trk_core::queue::QueueSupervisor;
+    use trk_core::worker::{WorkerSelection, WorkerStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let mut dashboard = store
+        .read(None, |ctx| ctx.dashboard(0, &|_, _, _| None))
+        .unwrap();
+    let empty = dashboard.content_etag().unwrap();
+    dashboard.workers.push(WorkerStatus {
+        setting: store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        worker: "bugs".into(),
+        configured: true,
+        query: Some("type=bug".into()),
+        slots: Some(1),
+        occupied: 0,
+        available: 1,
+        intent: "disabled".into(),
+        status: "stopped".into(),
+        selection: WorkerSelection {
+            decision: "empty".into(),
+            issues: Vec::new(),
+            error: None,
+        },
+        attempts: Vec::new(),
+        supervisor: Some(QueueSupervisor {
+            pid: 41,
+            host: "remote.invalid".into(),
+            started_at: "2026-01-01T00:00:00Z".into(),
+            heartbeat_at: "2026-01-01T00:00:00Z".into(),
+        }),
+        log_path: dir.path().join("workers.log"),
+        next_action: "start worker".into(),
+    });
+    let populated = dashboard.content_etag().unwrap();
+    assert_ne!(populated, empty);
+    dashboard.workers[0]
+        .supervisor
+        .as_mut()
+        .unwrap()
+        .heartbeat_at = "2026-01-01T00:00:10Z".into();
+    assert_eq!(dashboard.content_etag().unwrap(), populated);
+    dashboard.workers[0].supervisor.as_mut().unwrap().pid = 42;
+    let replaced = dashboard.content_etag().unwrap();
+    assert_ne!(replaced, populated);
+    dashboard.workers[0].setting.last_dispatch = Some(json!({"decision": "full", "results": []}));
+    let dispatched = dashboard.content_etag().unwrap();
+    assert_ne!(dispatched, replaced);
+    dashboard.workers[0].selection.error = Some(json!({"code": "invalid_query"}));
+    let invalid = dashboard.content_etag().unwrap();
+    assert_ne!(invalid, dispatched);
+    dashboard.workers[0]
+        .attempts
+        .push(json!({"issue": "trk-example", "phase": "waiting"}));
+    assert_ne!(dashboard.content_etag().unwrap(), invalid);
+    let serialized = serde_json::to_value(&dashboard).unwrap();
+    assert_eq!(serialized["workers"][0]["name"], "bugs");
+    assert_eq!(serialized["workers"][0]["worker"], "bugs");
+    assert_eq!(
+        serialized["workers"][0]["last_dispatch"]["decision"],
+        "full"
+    );
+}

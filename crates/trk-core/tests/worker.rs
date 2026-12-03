@@ -1003,3 +1003,114 @@ fn queue_watcher_options_are_human_controlled_and_survive_reopen() {
     );
     assert!(!store.read(None, |ctx| ctx.queue_setting()).unwrap().enabled);
 }
+
+#[test]
+fn dispatch_upserts_preserve_intent_and_failure_and_are_readable_without_writes() {
+    let (dir, mut store) = setup();
+    let failure = trk_core::queue::QueueFailure {
+        at: "2026-01-01T00:00:00Z".into(),
+        message: "launch failed".into(),
+        exit: Some(1),
+        signal: None,
+        consecutive_failures: 1,
+        next_retry_at: Some("2026-01-01T00:00:10Z".into()),
+    };
+    store
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_enabled("bugs", true)?;
+            ctx.record_worker_failure("bugs", &failure)
+        })
+        .unwrap();
+    let before = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+    let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    let dispatch = serde_json::json!({
+        "at": "2026-01-01T00:00:01Z",
+        "decision": "selected",
+        "results": [{"issue": "trk-example", "status": "failed"}]
+    });
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("bugs", &dispatch)?;
+            ctx.record_worker_dispatch("manual", &dispatch)
+        })
+        .unwrap();
+    let mut expected = before;
+    expected.last_dispatch = Some(dispatch.clone());
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        expected
+    );
+    assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    let manual = store
+        .read(None, |ctx| ctx.worker_setting("manual"))
+        .unwrap();
+    assert!(!manual.enabled);
+    assert!(manual.set_by.is_none());
+    assert!(manual.set_at.is_none());
+    assert!(manual.last_failure.is_none());
+    assert_eq!(manual.last_dispatch, Some(dispatch.clone()));
+    let replacement = serde_json::json!({"decision": "empty", "results": []});
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("manual", &replacement)
+        })
+        .unwrap();
+    let opts = store.opts.clone();
+    drop(store);
+    let store = Store::open_read_only(&dir.path().join("trk.db"), opts).unwrap();
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.worker_setting("manual"))
+            .unwrap()
+            .last_dispatch,
+        Some(replacement)
+    );
+    assert!(
+        store
+            .read(None, |ctx| ctx.record_worker_dispatch("bugs", &dispatch))
+            .is_err()
+    );
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn worker_names_include_outstanding_manual_attempts_but_not_ended_history() {
+    let (_dir, mut store) = setup();
+    let issue = create(&mut store);
+    reserve(&mut store, &issue);
+    store
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_enabled("api", true)?;
+            ctx.set_worker_enabled("bugs", true)
+        })
+        .unwrap();
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_names()).unwrap(),
+        ["api", "bugs"]
+    );
+    let other_issue = create(&mut store);
+    store
+        .write(OTHER, false, |ctx| {
+            ctx.reserve_worker("manual", 1, &other_issue, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_names()).unwrap(),
+        ["api", "bugs", "manual"]
+    );
+    store
+        .write(OTHER, false, |ctx| ctx.worker_session_ended())
+        .unwrap();
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_names()).unwrap(),
+        ["api", "bugs"]
+    );
+}
