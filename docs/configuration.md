@@ -1,5 +1,9 @@
 ## Configuration
 
+This chapter describes the installed **legacy** configuration. The separate
+[schema-2 authoring contract](config-schema-2.md) publishes the strict new manifest
+grammar; it does not change installer defaults or activate the new resolver.
+
 Project state stays in `.trk/` at its root, written by `trk install`:
 
 ```
