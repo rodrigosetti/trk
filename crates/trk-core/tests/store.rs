@@ -104,6 +104,143 @@ fn ops_of(s: &Store, id: &str) -> Vec<String> {
 }
 
 #[test]
+fn difficulty_create_values_and_attributed_history() {
+    let (_d, mut s) = setup();
+    for difficulty in [None, Some("small"), Some("standard"), Some("hard")] {
+        let id = s
+            .write(AGENT, false, |c| {
+                c.create(NewIssue {
+                    difficulty: difficulty.map(String::from),
+                    ..new("Authored estimate")
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            s.read(None, |c| c.issue(&id))
+                .unwrap()
+                .difficulty
+                .as_deref(),
+            difficulty
+        );
+        let expected = serde_json::json!(difficulty);
+        let view = s.read(None, |c| c.show(&id, With::default())).unwrap();
+        assert_eq!(view.get("difficulty"), Some(&expected));
+        let events = s.read(None, |c| c.events(&id)).unwrap();
+        assert_eq!(events[0].op, "create");
+        assert_eq!(events[0].actor, AGENT);
+        assert_eq!(events[0].payload.get("difficulty"), Some(&expected));
+    }
+}
+
+#[test]
+fn difficulty_edit_clear_and_noop_preserve_priority_and_order() {
+    let (_d, mut s) = setup();
+    let urgent = s
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                priority: Some("P0".into()),
+                difficulty: Some("small".into()),
+                ..new("Urgent small")
+            })
+        })
+        .unwrap();
+    let old = create(&mut s, "Old");
+    s.opts.now = Some(ts("2026-11-20T11:00:00Z"));
+    let recent = s
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                priority: Some("P3".into()),
+                difficulty: Some("hard".into()),
+                ..new("Recent hard")
+            })
+        })
+        .unwrap();
+    let expected_order = vec![urgent, old.clone(), recent];
+    let mut previous: Option<&str> = None;
+    for difficulty in [Some("hard"), Some("small"), Some("standard"), None] {
+        let changes = s
+            .write(AGENT, false, |c| {
+                c.edit(
+                    &old,
+                    Edit {
+                        difficulty: Some(difficulty.map(String::from)),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            changes["difficulty"],
+            serde_json::json!({"from": previous, "to": difficulty})
+        );
+        let issue = s.read(None, |c| c.issue(&old)).unwrap();
+        assert_eq!(issue.difficulty.as_deref(), difficulty);
+        assert_eq!(issue.priority, "P2");
+        assert_eq!(ids(&s, "ready"), expected_order);
+        let events = s.read(None, |c| c.events(&old)).unwrap();
+        let event = events.last().unwrap();
+        assert_eq!(event.actor, AGENT);
+        assert_eq!(event.op, "set");
+        assert_eq!(event.payload["changes"], serde_json::json!(changes));
+        s.opts.now = Some(s.now() + jiff::SignedDuration::from_secs(1));
+        for edit in [
+            Edit::default(),
+            Edit {
+                difficulty: Some(difficulty.map(String::from)),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                s.write(AGENT, false, |c| c.edit(&old, edit))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(s.read(None, |c| c.issue(&old)).unwrap(), issue);
+        assert_eq!(s.read(None, |c| c.events(&old)).unwrap(), events);
+        previous = difficulty;
+    }
+}
+
+#[test]
+fn invalid_difficulty_rolls_back_create_edit_and_transaction() {
+    let (_d, mut s) = setup();
+    let id = create(&mut s, "Unchanged");
+    let before = s.read(None, |c| c.issue(&id)).unwrap();
+    let history = s.read(None, |c| c.events(&id)).unwrap();
+    for invalid in ["", "Small", "STANDARD", " hard", "hard ", "unknown"] {
+        let error = s
+            .write(AGENT, false, |c| {
+                c.note(&id, "Must roll back", None)?;
+                c.create(NewIssue {
+                    difficulty: Some(invalid.into()),
+                    ..new("Rejected")
+                })
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField);
+        let error = s
+            .write(AGENT, false, |c| {
+                c.note(&id, "Must also roll back", None)?;
+                c.edit(
+                    &id,
+                    Edit {
+                        title: Some("Rejected title".into()),
+                        priority: Some("P0".into()),
+                        difficulty: Some(Some(invalid.into())),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField);
+        assert_eq!(s.read(None, |c| c.issue(&id)).unwrap(), before);
+        assert_eq!(s.read(None, |c| c.events(&id)).unwrap(), history);
+        assert_eq!(ids(&s, ""), vec![id.clone()]);
+    }
+}
+
+#[test]
 fn create_defaults_and_validation() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "First");

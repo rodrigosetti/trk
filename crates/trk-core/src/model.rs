@@ -187,6 +187,7 @@ pub struct Issue {
     pub title: String,
     pub description: String,
     pub priority: String,
+    pub difficulty: Option<String>,
     #[serde(rename = "type")]
     pub issue_type: String,
     #[serde(default)]

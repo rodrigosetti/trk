@@ -4,7 +4,7 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, a description, notes, a priority, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
+An issue has a title, a description, notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
 
 ```
 open → claimed → closed
@@ -61,6 +61,26 @@ are dimmed; description and note bodies retain their existing rendering. Labels 
 remain present without color. ANSI styling is enabled only for pretty output on a terminal;
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never
 contain ANSI styling.
+
+## Difficulty
+
+Difficulty is an optional authored estimate: `small`, `standard`, or `hard`.
+It is independent of priority: a P0 can be small and a P3 can be hard. Omitting
+it leaves it unset, including for existing issues upgraded from an older database;
+trk never infers an estimate or fills in `standard`.
+
+```sh
+trk create "Fix a typo" -p P0 --difficulty small
+trk edit orch-4kq --difficulty hard
+trk edit orch-4kq --clear-difficulty
+```
+
+`--difficulty` and `--clear-difficulty` cannot be combined on an edit.
+Invalid values return `invalid_field` with the allowed values. The interactive
+editor includes `difficulty = ""`; an empty value or removing the key clears it.
+`trk show` labels absent difficulty as `unset`; issue JSON uses a string or null.
+Creation and changes (including clearing) are attributed in `trk log`.
+Difficulty does not change priority, ready ordering, launch behavior or a live session.
 
 ## Blockers
 
