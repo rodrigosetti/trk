@@ -44,6 +44,31 @@ pub struct QueueFailure {
 }
 
 impl Ctx<'_> {
+    /// Queue watcher launch options, shared with an already-running project supervisor.
+    pub fn queue_watch_options(&self) -> Result<(String, bool)> {
+        Ok(self.conn.query_row(
+            "SELECT watch_pause, watch_no_gc FROM queue_supervisor WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// Only human lifecycle commands may replace persisted watcher options.
+    pub fn set_queue_watch_options(&self, pause: &str, no_gc: bool) -> Result<()> {
+        if !matches!(self.actor.as_ref(), Some(ActorId::Human { .. })) {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "only a human may change queue watcher options",
+            )
+            .with_hint("ask the human to start the project's queue with the desired options"));
+        }
+        self.conn.execute(
+            "UPDATE queue_supervisor SET watch_pause = ?1, watch_no_gc = ?2 WHERE id = 1",
+            params![pause, no_gc],
+        )?;
+        Ok(())
+    }
+
     /// Read only a live supervisor, using physical time rather than the issue clock.
     pub fn queue_supervisor(&self) -> Result<Option<QueueSupervisor>> {
         let value: Option<String> = self.conn.query_row(
@@ -153,6 +178,9 @@ impl Ctx<'_> {
             }
         };
         let mut setting = self.queue_setting()?;
+        if !enabled {
+            self.clear_queue_retry()?;
+        }
         if setting.enabled == enabled {
             return Ok(setting);
         }

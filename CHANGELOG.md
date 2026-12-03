@@ -15,6 +15,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - `trk run --query QUERY` selects one matching ready issue, including saved views and their ordering, with a no-write dry-run preview and no fallback on invalid queries, empty matches, or competing claims.
 - `trk run --limit N` launches a one-shot ordered batch of ready issues, optionally filtered with `--query`, with side-effect-free previews, independent claims, and per-issue partial-failure outcomes.
+- Human-only, idempotent `trk worker start NAME...`/`stop NAME...` with independently persisted intent, round-robin admission, durable per-worker failure backoff and `worker status`. One project supervisor serves workers and waiting checks without sharing the serialized condition lock; queue and worker lifecycle controls do not enable or disable each other.
 - Serialized waiting conditions for verification and landing, plus a live dashboard and Herdr integration.
 - Dashboard snapshot `data.etag` and `trk dashboard --json --wait-change` long polling, with bounded timeouts and runner-liveness updates, without a server or lockfile.
 - Store-backed Herdr **Waiting Queue** view in all placements, with issue details, copyable IDs, expandable output and a failed-only filter; `dashboard --json` exposes the latest 100 persisted runs with bounded output, including successes, retries and skips from external watchers.

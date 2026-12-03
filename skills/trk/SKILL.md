@@ -353,8 +353,9 @@ local supervisor or watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers and their supervisor, reporting remote runners rather than signaling
-remote PIDs. Start/stop are human-only: agents must not call them or impersonate
+local watchers, retaining the shared project supervisor while workers are enabled.
+It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
+agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,
 including supervisor-only startup. Foreground `trk queue run --watch` remains
 available, but do not start it yourself since it never returns.
@@ -479,6 +480,19 @@ positive integer `slots`. Queries use the same ready filters and saved views as
 `trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
 fills free slots once and never enables the waiting queue or a daemon. Empty or
 full ticks succeed without starting work.
+
+Humans may opt workers into supervision with `trk worker start NAME...` and disable
+new admissions with `trk worker stop NAME...`; both are human-only and idempotent.
+Agents must not invoke them or change identity to bypass that boundary.
+`trk worker status NAME --json` is read-only: intent/attribution, occupied attempts,
+live shared supervisor, last failure and next retry timing. One project supervisor
+visits enabled workers round-robin, admitting one each before second admissions.
+Queue start never enables workers; worker start never enables waiting checks.
+Worker stop preserves active sessions, checks and other workers. Queue stop
+preserves enabled workers but stops automatic conditions. Slow conditions do not
+block dispatch, and full worker slots do not block checks or eligible wakes.
+Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
+timing survive restart. After supervisor loss, ask a human to start again.
 
 Capacity follows durable worker attempts, including waiting sessions and their
 same-session wakes. Manual launches do not count; changing an owned issue so it

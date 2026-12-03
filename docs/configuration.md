@@ -120,11 +120,12 @@ slots = 2
 
 Both fields are required. `query` accepts ready-work filters and `@saved-view`
 references; saved-view ordering and limits apply. `slots` must be a positive
-integer and bounds this worker's outstanding attempts across explicit
-`trk worker tick backend` commands, including waiting sessions. Adding the table
-does not start a daemon, launch work, or change queue enablement.
+integer and bounds this worker's outstanding attempts across explicit ticks and
+opted-in supervision, including waiting sessions. Adding the table does not launch
+work or change worker or queue enablement. Humans enable continuous admission with
+`trk worker start backend` and stop new admissions with `trk worker stop backend`.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,
-and interrupted-launch recovery.
+supervision and interrupted-launch recovery.
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
 one blocker relationship (stored as `blocks`) are fixed. Agents and prompts are read when a session starts;
