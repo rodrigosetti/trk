@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub mod catalog;
+pub mod effective;
+pub mod effective_settings;
 pub mod graph;
 pub mod resources;
 pub mod settings;
