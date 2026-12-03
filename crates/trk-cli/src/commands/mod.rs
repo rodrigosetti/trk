@@ -191,6 +191,9 @@ pub(super) fn dispatch(
                 dry_run,
             },
         ),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Tick { name, dry_run },
+        } => crate::worker::tick(&env, &name, dry_run),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Dashboard {
             wait_change,

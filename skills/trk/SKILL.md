@@ -417,6 +417,8 @@ trk run --query 'type=bug priority<=P1' --json # start one matching ready issue
 trk run --query '@backend' --dry-run --json   # preview a saved view's first ready match
 trk run --limit 3 --json                    # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
+trk worker tick backend --json             # fill a named project's free worker slots once
+trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -464,6 +466,24 @@ For limits above one, JSON has ordered `results` with `issue`, `status`
 Any failure returns nonzero using the first failure's exit code and includes every
 outcome in `error.results`; pretty output also lists issue IDs and outcomes.
 Limit one retains the single-session output.
+
+Named workers are project-only `[workers.NAME]` tables with `query = "..."` and
+positive integer `slots`. Queries use the same ready filters and saved views as
+`trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
+fills free slots once and never enables the waiting queue or a daemon. Empty or
+full ticks succeed without starting work.
+
+Capacity follows durable worker attempts, including waiting sessions and their
+same-session wakes. Manual launches do not count; changing an owned issue so it
+no longer matches does not free its slot. Closing, releasing, session exit or
+normal started-claim expiry ends ownership. Waiting alone does not.
+
+`--dry-run` reads selection and occupancy without preparing launches, migrating
+the database, expiring claims or recovering reservations. A real tick recovers
+never-launched reservations only after proving the local preparing process is
+gone. Unconfirmed external launches retain their slot and claim across lease
+expiry; `trk reap` skips pending launches. Follow the tick's diagnostic: inspect
+the launcher before releasing ownership, never retry an uncertain launch blindly.
 
 `trk run` selects the first available launcher in configured `[launcher] use` order;
 `--foreground` instead uses the current terminal. The issue type's `worktree` setting

@@ -784,14 +784,25 @@ impl Ctx<'_> {
         self.to_open(&mut issue, &c, json!({"forced": forced}))
     }
 
-    /// Reap an ended session's claim on behalf of `trk reap`.
-    pub fn reap(&self, id: &str, why: &str) -> Result<()> {
+    /// Reap an ended session's claim, excluding launches not yet confirmed started.
+    /// A missing terminal is not proof of an ended session while launch is pending.
+    pub fn reap(&self, id: &str, why: &str) -> Result<bool> {
         let claim = self
             .active_claim(id)?
             .ok_or_else(|| not_found("active claim on", id))?;
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_attempt
+             WHERE claim = ?1 AND phase IN ('reserved', 'launching'))",
+            [claim.id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Ok(false);
+        }
         let mut issue = self.issue(id)?;
         self.note(id, why, None)?;
-        self.to_open(&mut issue, &claim, json!({"reaped": true}))
+        self.to_open(&mut issue, &claim, json!({"reaped": true}))?;
+        Ok(true)
     }
 
     pub fn renew(&self, id: &str, lease: Option<jiff::SignedDuration>) -> Result<Claim> {

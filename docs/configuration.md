@@ -11,7 +11,7 @@ Project state stays in `.trk/` at its root, written by `trk install`:
   .gitignore              "*": nothing here is tracked until you edit it
   trk.db                  the database
   config.toml             user, issue id prefix, leases, condition interval and timeout, worktrees,
-                          launcher templates, harness profiles, saved views
+                          launcher templates, harness profiles, saved views, project workers
   agents/*.toml           instructions, briefing, other MCP servers, harness preferences
   types/*.toml            name, description, agent routing, optional guidance
   prompts/*.j2            MiniJinja templates
@@ -27,9 +27,11 @@ no database or session state is stored there. A missing user directory changes n
 
 `config.toml` merges per key: tables merge recursively, arrays and scalar values replace
 the lower layer. Named `[harness.<name>]` profiles and `[views.<name>]` views therefore
-inherit unspecified keys. Project `[user]` identity and `[issues] prefix` take precedence;
-when absent they can inherit from the user layer. Built-in defaults fill absent settings,
-but do not supply agent/type/template files or harness profiles.
+inherit unspecified keys. `[workers.<name>]` is an exception: only project definitions
+are used, and worker fields never inherit from user settings. Project `[user]` identity
+and `[issues] prefix` take precedence; when absent they can inherit from the user
+layer. Built-in defaults fill absent settings, but do not supply agent/type/template
+files or harness profiles.
 Launcher operations are capability-dependent: non-Herdr profiles require a nonempty
 `start` argv, and CLI resume/automatic wake delivery require `send` on the claim's
 pinned profile. A selected available profile without a usable `start` fails with
@@ -104,6 +106,25 @@ and set `landing = "gitlab"`—no code change or edit to shared rules is needed.
 | `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables automatic failure waking |
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
+
+### Project workers
+
+Named workers are defined only in the project's `.trk/config.toml`, not inherited
+from user configuration:
+
+```toml
+[workers.backend]
+query = "type=bug priority<=P1"
+slots = 2
+```
+
+Both fields are required. `query` accepts ready-work filters and `@saved-view`
+references; saved-view ordering and limits apply. `slots` must be a positive
+integer and bounds this worker's outstanding attempts across explicit
+`trk worker tick backend` commands, including waiting sessions. Adding the table
+does not start a daemon, launch work, or change queue enablement.
+See [named workers](sessions.md#named-workers) for previews, durable occupancy,
+and interrupted-launch recovery.
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
 one blocker relationship (stored as `blocks`) are fixed. Agents and prompts are read when a session starts;
