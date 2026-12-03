@@ -16,6 +16,7 @@ mod render;
 mod run;
 mod session;
 mod skill;
+mod worker;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -402,6 +403,11 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Pull ready work once using a named, capacity-limited project worker
+    Worker {
+        #[command(subcommand)]
+        cmd: WorkerCmd,
+    },
     /// Active and waiting agent sessions with state, terminal and lease
     Sessions,
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
@@ -628,6 +634,18 @@ enum HerdrCmd {
         /// Remove an edited layout too
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkerCmd {
+    /// Start ready sessions up to this worker's free slots; never enables a daemon
+    Tick {
+        /// Name from [workers.NAME] in project config.toml
+        name: String,
+        /// Preview selection and durable occupancy without changing anything
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

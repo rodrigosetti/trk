@@ -229,3 +229,36 @@ fn removed_check_config_is_rejected_even_when_queue_is_present() {
         assert!(hint.contains("[run]"), "{hint}");
     }
 }
+
+#[test]
+fn workers_are_project_only_and_cannot_inherit_partial_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let user = dir.path().join("user");
+    config(
+        &user,
+        "[workers.shared]\nquery = 'type=bug'\nslots = 4\n[workers.invalid]\nslots = 0\n",
+    );
+    let cfg = ConfigDir::with_user_dir(project, Some(user));
+    assert!(cfg.parse_user_config("").unwrap().workers.is_empty());
+    assert!(
+        cfg.parse_user_config("[workers.shared]\nquery = 'type=change'\n")
+            .is_err()
+    );
+    let resolved = cfg
+        .parse_user_config("[workers.shared]\nquery = 'type=change'\nslots = 2\n")
+        .unwrap();
+    assert_eq!(resolved.workers.len(), 1);
+    assert_eq!(resolved.workers["shared"].query, "type=change");
+    assert_eq!(resolved.workers["shared"].slots.get(), 2);
+    for definition in [
+        "[workers.a]\nquery = 'type=bug'\nslots = 0\n",
+        "[workers.a]\nquery = 'type=bug'\nslots = -1\n",
+        "[workers.a]\nslots = 1\n",
+    ] {
+        assert_eq!(
+            cfg.parse_user_config(definition).unwrap_err().code(),
+            Code::ConfigInvalid
+        );
+    }
+}

@@ -342,7 +342,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 15] {
+fn migrations() -> [M<'static>; 16] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -362,6 +362,7 @@ fn migrations() -> [M<'static>; 15] {
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
         M::up(include_str!("queue_supervisor.sql")),
         M::up(include_str!("blocker_mode.sql")),
+        M::up(include_str!("worker.sql")).foreign_key_check(),
         M::up(
             "ALTER TABLE issue ADD COLUMN difficulty TEXT CHECK (difficulty IN ('small', 'standard', 'hard'));",
         ),
@@ -450,10 +451,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// End claims whose lease has expired, returning their issues to open.
+    /// Pending worker launches cannot be retried safely on lease expiry; confirmed
+    /// sessions retain ordinary lease semantics, including expiry after a wake.
     pub fn sweep_leases(&self) -> Result<usize> {
         let mut st = self.conn.prepare(
             "UPDATE claim SET released_at = ?1, release_reason = 'expired'
              WHERE released_at IS NULL AND lease_until < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_attempt w WHERE w.claim = claim.id
+                     AND w.phase IN ('reserved', 'launching')
+               )
              RETURNING id, issue_id, actor, lease_until",
         )?;
         let rows: Vec<(i64, String, String, String)> = st
@@ -789,7 +796,7 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::{ClaimOpts, NewIssue};
+    use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
 
     #[test]
@@ -798,7 +805,7 @@ mod tests {
         let path = dir.path().join("trk.db");
         let mut conn = Connection::open(&path).unwrap();
         let steps = migrations();
-        Migrations::from_slice(&steps[..14])
+        Migrations::from_slice(&steps[..15])
             .to_latest(&mut conn)
             .unwrap();
         seed_legacy_database(&conn);
@@ -833,6 +840,101 @@ mod tests {
             store.read(None, |c| c.issue("trk-old")).unwrap().difficulty,
             None
         );
+    }
+
+    #[test]
+    fn worker_migration_preserves_claims_without_adopting_existing_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..14])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute_batch(
+            "UPDATE issue SET state = 'claimed' WHERE id = 'trk-old';
+             INSERT INTO claim(issue_id, actor, claimed_at)
+             VALUES ('trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_attempts("bugs"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.active_claim("trk-old"))
+                .unwrap()
+                .unwrap()
+                .actor,
+            "human:alice@example.com"
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.issue("trk-old")).unwrap().state,
+            State::Claimed
+        );
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut fresh = Store {
+            conn,
+            opts: store.opts.clone(),
+        };
+        // Both migrated and direct-schema databases must retain ownership across
+        // waits and restore the exact claim that later releases the slot.
+        for database in [&mut store, &mut fresh] {
+            let owner = "agent:omp:migrated-worker";
+            let issue = database
+                .write("human:alice@example.com", false, |ctx| {
+                    ctx.create(NewIssue {
+                        title: "Worker lifecycle".into(),
+                        ..Default::default()
+                    })
+                })
+                .unwrap();
+            let attempt = database
+                .write(owner, false, |ctx| {
+                    ctx.reserve_worker("bugs", 1, &issue, ClaimOpts::default())
+                })
+                .unwrap()
+                .unwrap();
+            database
+                .write(owner, false, |ctx| {
+                    ctx.worker_phase(&attempt.id, "launching")?;
+                    ctx.worker_phase(&attempt.id, "started")?;
+                    ctx.wait(
+                        &issue,
+                        WaitOpts {
+                            reason: Some("Decision".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            let restored = database
+                .write(owner, false, |ctx| ctx.resume_chat(&issue, "Continue"))
+                .unwrap();
+            let owned = database
+                .read(None, |ctx| ctx.worker_attempts("bugs"))
+                .unwrap();
+            assert_eq!(owned[0].id, attempt.id);
+            assert_eq!(owned[0].claim, restored.id);
+            database
+                .write(owner, false, |ctx| ctx.release_claim(&issue, false, None))
+                .unwrap();
+            assert!(
+                database
+                    .read(None, |ctx| ctx.worker_attempts("bugs"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
