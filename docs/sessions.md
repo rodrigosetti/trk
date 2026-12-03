@@ -5,6 +5,8 @@ trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
 trk run --query 'type=bug priority<=P1' # start one matching ready issue
 trk run --query '@backend' --dry-run   # preview a saved view's first ready match
+trk run --limit 3                     # start up to three ready sessions once
+trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
 trk sessions                         # active and waiting sessions: terminal/session liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
@@ -57,19 +59,37 @@ not completion by the agent. The row refreshes from the database on success or e
 remain separate actions. `?` lists the keys. If Resume fails, inspect the error and current
 state; restore session access and retry, or reopen and run a replacement as described above.
 
-Omitting the ID selects one ready issue, ordered by priority (P0–P3), then oldest
-creation time, then ID, matching `trk ready`. Use `trk run --query QUERY` to narrow
-that selection with inline filters or `@saved-view` plus extra terms, just like
-`trk ready QUERY`. Saved-view ordering applies; view fields do not change the launch
-spec, and a view limit of zero selects nothing. Other view limits still launch only
-one session. An ID and `--query` cannot be combined.
+Omitting the ID selects ready issues ordered by priority (P0–P3), then oldest
+creation time, then ID, matching `trk ready`. The default is one session;
+`--limit N` starts up to N distinct sessions in that order, with or without
+`--query QUERY`. Inline filters and `@saved-view` plus extra terms narrow selection,
+just like `trk ready QUERY`. Saved-view ordering applies; view fields do not change
+the launch spec. A view's limit also bounds the batch (zero selects nothing).
+Fewer matches start fewer sessions. This is a **one-shot launch limit**, not a
+persistent concurrency cap; existing sessions do not count against it.
+
+Limits must be positive. An ID cannot be combined with `--query` or `--limit`.
+`--foreground` allows only a limit of one, including with `--dry-run` or `--print`.
+These conflicts fail before any launch.
 
 Readiness always applies: queries cannot select blocked, claimed, waiting, or closed
 issues. Invalid queries, unknown views, and empty matches return an error without
-launching any issue. If another actor claims the selected issue before this run can
-claim it, the command fails without launching or falling back to another issue.
-`trk run --query QUERY --dry-run` previews the same selection without persisting a
-claim, creating a worktree, writing session files, or launching a session.
+launching any issue. The ordered selection is fixed before attempting the batch.
+Each issue is revalidated and claimed independently just before preparation;
+the batch never reserves all selected issues at once. A competing claim or a
+new blocker fails only that attempt, without selecting a replacement.
+Later selected issues are still attempted. Successful launches are never undone.
+An unconfirmed launcher response can retain that issue's claim to prevent duplicates;
+inspect the per-issue error's hint before retrying.
+
+`--dry-run` previews the ordered selection and launch specs without persisting
+claims, creating worktrees, writing session files, or launching sessions.
+`--print` instead prepares and claims each issue without starting its session.
+With `--limit` greater than one, JSON returns ordered `results`, each with `issue`,
+`status` (`preview`, `prepared`, `started`, or `failed`), and either launch `data`
+or an `error`. Any failed attempt makes the command exit nonzero using the first
+failure's exit code; all outcomes remain available in `error.results` (or in pretty
+output). With a limit of one, the existing single-session output is unchanged.
 
 The agent for a run is `--agent` (a one-off override), else the issue type's `agent` mapping.
 The seed types are `change` (default) and `bug` → `implementer`, `research` →

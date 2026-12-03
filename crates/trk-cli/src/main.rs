@@ -371,6 +371,9 @@ enum Cmd {
         /// Query expression or @saved-view to narrow ready issues
         #[arg(long, conflicts_with = "id")]
         query: Option<String>,
+        /// Maximum ready sessions to start once (default: 1; not a concurrency cap)
+        #[arg(long, conflicts_with = "id")]
+        limit: Option<usize>,
         /// Agent definition to use instead of the issue type's agent
         #[arg(long)]
         agent: Option<String>,

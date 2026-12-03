@@ -170,6 +170,7 @@ pub(super) fn dispatch(
         Cmd::Run {
             id,
             query,
+            limit,
             agent,
             harness,
             model,
@@ -181,6 +182,7 @@ pub(super) fn dispatch(
             run::RunArgs {
                 id,
                 query,
+                limit,
                 agent,
                 harness,
                 model,

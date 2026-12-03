@@ -54,6 +54,7 @@ fn send_with_retry(
 pub struct RunArgs {
     pub id: Option<String>,
     pub query: Option<String>,
+    pub limit: Option<usize>,
     pub agent: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -346,6 +347,102 @@ fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
 }
 
 pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
+    let limit = a.limit.unwrap_or(1);
+    if limit == 0 {
+        return Err(trk_core::error::bad_args("--limit must be positive"));
+    }
+    if a.id.is_some() && (a.query.is_some() || a.limit.is_some()) {
+        return Err(trk_core::error::bad_args(
+            "an issue ID cannot be combined with --query or --limit",
+        ));
+    }
+    if a.foreground && limit > 1 {
+        return Err(trk_core::error::bad_args(
+            "--foreground cannot be combined with --limit greater than one",
+        ));
+    }
+    let human = env.actor()?.to_string();
+    let store = env.store()?;
+    let issues = if let Some(id) = a.id.as_deref() {
+        vec![store.read(Some(&human), |c| {
+            let id = c.resolve_id(id)?;
+            c.issue_view(
+                &c.issue(&id)?,
+                With {
+                    deps: true,
+                    ..Default::default()
+                },
+            )
+        })?]
+    } else {
+        let query = crate::query::resolve(
+            env,
+            a.query.as_deref().unwrap_or(""),
+            None,
+            None,
+            None,
+            true,
+        )?;
+        let issues = store.read(Some(&human), |c| {
+            c.list(
+                &query.query,
+                query.sort.as_deref(),
+                Some(query.limit.unwrap_or(limit).min(limit)),
+            )
+        })?;
+        if issues.is_empty() {
+            return Err(
+                Error::new(Code::NotFound, "no ready issues match the query")
+                    .with_hint("use `trk ready QUERY` to inspect matching ready work"),
+            );
+        }
+        issues
+    };
+    drop(store);
+
+    if limit == 1 {
+        return run_one(env, &a, issues.into_iter().next().expect("selected issue"));
+    }
+
+    // Fix the ordered selection once. Each attempt claims independently; a lost
+    // claim or failed launch neither reserves later issues nor selects a replacement.
+    let status = if a.dry_run {
+        "preview"
+    } else if a.print {
+        "prepared"
+    } else {
+        "started"
+    };
+    let mut results = Vec::with_capacity(issues.len());
+    let mut first_error = None;
+    for issue in issues {
+        let id = issue.id.clone();
+        match run_one(env, &a, issue) {
+            Ok(Out::Data(data) | Out::Text(_, data)) => {
+                results.push(json!({"issue": id, "status": status, "data": data}));
+            }
+            Ok(_) => unreachable!("run returns a launch spec or session outcome"),
+            Err(error) => {
+                first_error.get_or_insert(error.code());
+                results.push(json!({"issue": id, "status": "failed", "error": error.to_json()}));
+            }
+        }
+    }
+    if let Some(code) = first_error {
+        return Err(Error::new(
+            code,
+            "some batch attempts failed; successful launches are retained",
+        )
+        .with_detail("limit", limit)
+        .with_detail("dry_run", a.dry_run)
+        .with_detail("results", results));
+    }
+    Ok(Out::Data(
+        json!({"limit": limit, "dry_run": a.dry_run, "results": results}),
+    ))
+}
+
+fn run_one(env: &Env, a: &RunArgs, issue: IssueView) -> Result<Out> {
     let human = env.actor()?.to_string();
     let mut store = env.store()?;
     let IssueView {
@@ -356,41 +453,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         derived,
         issue_type,
         ..
-    } = if let Some(id) = a.id.as_deref() {
-        store.read(Some(&human), |c| {
-            let id = c.resolve_id(id)?;
-            c.issue_view(
-                &c.issue(&id)?,
-                With {
-                    deps: true,
-                    ..Default::default()
-                },
-            )
-        })?
-    } else {
-        let query = crate::query::resolve(
-            env,
-            a.query.as_deref().unwrap_or(""),
-            None,
-            None,
-            None,
-            true,
-        )?;
-        store
-            .read(Some(&human), |c| {
-                c.list(
-                    &query.query,
-                    query.sort.as_deref(),
-                    Some(query.limit.unwrap_or(1).min(1)),
-                )
-            })?
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                Error::new(Code::NotFound, "no ready issues match the query")
-                    .with_hint("use `trk ready QUERY` to inspect matching ready work")
-            })?
-    };
+    } = issue;
 
     // 1. Ready, agent and harness.
     if !derived.ready {
@@ -479,28 +542,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     };
 
     let mut warnings: Vec<String> = vec![];
-    if !a.dry_run {
-        if let (Some(co), Some(wt)) = (&checkout, &worktree) {
-            // The branch is always the issue id: a later session finds the same one.
-            ensure_worktree(
-                co,
-                wt,
-                &id,
-                &base,
-                worktree_plan.expect("validated worktree"),
-            )?;
-            std::fs::create_dir_all(&cwd)?;
-        }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&session_dir)?;
-        let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
-        for warning in installed.warnings {
-            eprintln!("warning: {warning}");
-            warnings.push(warning);
-        }
-    }
 
     // 4. Claim.
     let wt_str = worktree.as_ref().map(|w| w.to_string_lossy().to_string());
@@ -538,6 +579,28 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     // 5. Render the launch spec and write the files the harness reads.
     let cwd_s = cwd.to_string_lossy().to_string();
     let (spec, spec_json) = (|| -> Result<_> {
+        if !a.dry_run {
+            if let (Some(co), Some(wt)) = (&checkout, &worktree) {
+                // The branch is always the issue id: a later session finds the same one.
+                ensure_worktree(
+                    co,
+                    wt,
+                    &id,
+                    &base,
+                    worktree_plan.expect("validated worktree"),
+                )?;
+                std::fs::create_dir_all(&cwd)?;
+            }
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&session_dir)?;
+            let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
+            for warning in installed.warnings {
+                eprintln!("warning: {warning}");
+                warnings.push(warning);
+            }
+        }
         let epics = store.read(Some(&actor), |c| c.epics(false))?;
         let input = trk_agent::prompt::PromptInput {
             issue: &issue_now,

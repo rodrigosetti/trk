@@ -103,6 +103,9 @@ view; explicit `--fields`, `--sort`, and `--limit` override its defaults. Settin
 follow the normal [configuration layers](configuration.md).
 
 `trk run --query 'type=bug priority<=P1'` starts one session for the first matching
-ready issue. `trk run --query '@backend priority<=P1'` uses the saved view's filters
-and ordering, always adding readiness. Preview with `--dry-run`; invalid queries
-and empty results never fall back to unfiltered work. See [agent sessions](sessions.md).
+ready issue. Add `--limit 3` to start up to three distinct ready sessions once.
+`trk run --query '@backend priority<=P1' --limit 3` uses the saved view's filters
+and ordering, always adding readiness; the view's limit is also an upper bound.
+Preview the ordered batch with `--dry-run`; invalid queries and empty results never
+fall back to unfiltered work. See [agent sessions](sessions.md) for independent
+claims and partial-failure outcomes.

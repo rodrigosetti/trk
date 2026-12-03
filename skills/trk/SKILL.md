@@ -415,6 +415,8 @@ A link points at what the work produced. trk only stores and shows it.
 trk run --json                            # start the first ready issue
 trk run --query 'type=bug priority<=P1' --json # start one matching ready issue
 trk run --query '@backend' --dry-run --json   # preview a saved view's first ready match
+trk run --limit 3 --json                    # start up to three ready sessions once
+trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -439,12 +441,29 @@ use `trk renew <ID> --json` when a long-running task needs its lease extended.
 
 Without an ID, `trk run` selects by priority, then oldest creation time, then ID, matching
 `trk ready`. `--query QUERY` narrows ready work with the same filters and `@saved-view`
-ordering as `trk ready QUERY`; extra terms after a view narrow it further. Only one
-session starts, regardless of the view limit (a zero limit selects nothing).
-ID plus `--query` is rejected. Readiness cannot be overridden: blocked, claimed,
-waiting and closed issues never qualify. Invalid queries, unknown views, empty matches,
-or a competing claim fail without launching a fallback issue.
-`trk run --query QUERY --dry-run --json` previews without persisting claims or writing files.
+ordering as `trk ready QUERY`; extra terms after a view narrow it further.
+The default is one session; `--limit N` attempts up to N distinct ready sessions once,
+with or without `--query`. A saved view's limit is also an upper bound (zero selects
+nothing). Fewer matches start fewer sessions. Existing sessions do not count: this
+is not a persistent concurrency cap.
+
+Limits must be positive. ID plus `--query` or `--limit` is rejected; `--foreground`
+rejects a limit above one, even for previews. Readiness cannot be overridden:
+blocked, claimed, waiting and closed issues never qualify. Invalid queries, unknown
+views and empty matches fail without launching anything.
+
+The ordered batch is fixed before launch. Revalidation and claims happen independently
+per issue, not for the whole batch. A competing claim, changed readiness or launch
+failure does not select a replacement or undo successful launches; later selected
+issues are still attempted. Inspect per-issue errors and hints: an unconfirmed launch
+may retain its own claim to prevent a duplicate.
+`--dry-run` previews without persisting claims or writing files; `--print` instead
+claims and prepares each issue without starting it.
+For limits above one, JSON has ordered `results` with `issue`, `status`
+(`preview`, `prepared`, `started`, `failed`), and launch `data` or `error`.
+Any failure returns nonzero using the first failure's exit code and includes every
+outcome in `error.results`; pretty output also lists issue IDs and outcomes.
+Limit one retains the single-session output.
 
 `trk run` selects the first available launcher in configured `[launcher] use` order;
 `--foreground` instead uses the current terminal. The issue type's `worktree` setting
