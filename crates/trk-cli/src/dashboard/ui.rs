@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use serde_json::Value;
 use trk_core::State;
 use trk_core::config::fmt_duration;
+use trk_core::content::IssueContent;
 use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, QueueStatus, Waiting};
 use trk_core::model::{Edge, Event, OnPass, parse_ts};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -1153,12 +1154,25 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
     let Some(d) = detail else {
         return out;
     };
-    out.push(Line::default());
-    out.push(section("Description"));
-    if d.description.trim().is_empty() {
-        out.push(Line::from(Span::styled("  (none)", dim())));
-    } else {
-        markdown(&d.description, &mut out);
+    match &d.content {
+        IssueContent::LegacyDescription { text } => {
+            out.push(Line::default());
+            out.push(section("Description"));
+            if text.trim().is_empty() {
+                out.push(Line::from(Span::styled("  (none)", dim())));
+            } else {
+                markdown(text, &mut out);
+            }
+        }
+        IssueContent::Fields {
+            fields, answers, ..
+        } => {
+            for label in fields {
+                out.push(Line::default());
+                out.push(section(label));
+                markdown(&answers[label], &mut out);
+            }
+        }
     }
 
     let notes: Vec<&Value> = d.notes.iter().filter(|n| n["body"].is_string()).collect();
@@ -1210,16 +1224,15 @@ fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
     let lines = detail_lines(i, loaded, ui);
     let block = Block::bordered().title(format!(" {} ", i.id));
     let inner = block.inner(area);
-    // Wrapping only adds lines, so this bound never hides the end.
-    let max = (lines.len() as u16).saturating_sub(inner.height.min(3));
-    ui.detail_scroll = ui.detail_scroll.min(max);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((ui.detail_scroll, 0))
-            .block(block),
-        area,
-    );
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    if ui.detail_scroll > 0 {
+        let max = paragraph
+            .line_count(inner.width)
+            .saturating_sub(inner.height as usize)
+            .min(u16::MAX as usize) as u16;
+        ui.detail_scroll = ui.detail_scroll.min(max);
+    }
+    frame.render_widget(paragraph.scroll((ui.detail_scroll, 0)).block(block), area);
 }
 
 fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {

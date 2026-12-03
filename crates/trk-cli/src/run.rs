@@ -53,6 +53,8 @@ fn send_with_retry(
 
 pub struct RunArgs {
     pub id: Option<String>,
+    pub query: Option<String>,
+    pub limit: Option<usize>,
     pub agent: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -345,6 +347,112 @@ fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
 }
 
 pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
+    let limit = a.limit.unwrap_or(1);
+    if limit == 0 {
+        return Err(trk_core::error::bad_args("--limit must be positive"));
+    }
+    if a.id.is_some() && (a.query.is_some() || a.limit.is_some()) {
+        return Err(trk_core::error::bad_args(
+            "an issue ID cannot be combined with --query or --limit",
+        ));
+    }
+    if a.foreground && limit > 1 {
+        return Err(trk_core::error::bad_args(
+            "--foreground cannot be combined with --limit greater than one",
+        ));
+    }
+    let human = env.actor()?.to_string();
+    let store = env.store()?;
+    let issues = if let Some(id) = a.id.as_deref() {
+        vec![store.read(Some(&human), |c| {
+            let id = c.resolve_id(id)?;
+            c.issue_view(
+                &c.issue(&id)?,
+                With {
+                    deps: true,
+                    ..Default::default()
+                },
+            )
+        })?]
+    } else {
+        let query = crate::query::resolve(
+            env,
+            a.query.as_deref().unwrap_or(""),
+            None,
+            None,
+            None,
+            true,
+        )?;
+        let issues = store.read(Some(&human), |c| {
+            c.list(
+                &query.query,
+                query.sort.as_deref(),
+                Some(query.limit.unwrap_or(limit).min(limit)),
+            )
+        })?;
+        if issues.is_empty() {
+            return Err(
+                Error::new(Code::NotFound, "no ready issues match the query")
+                    .with_hint("use `trk ready QUERY` to inspect matching ready work"),
+            );
+        }
+        issues
+    };
+    drop(store);
+
+    if limit == 1 {
+        return run_one(
+            env,
+            &a,
+            issues.into_iter().next().expect("selected issue"),
+            None,
+        );
+    }
+
+    // Fix the ordered selection once. Each attempt claims independently; a lost
+    // claim or failed launch neither reserves later issues nor selects a replacement.
+    let status = if a.dry_run {
+        "preview"
+    } else if a.print {
+        "prepared"
+    } else {
+        "started"
+    };
+    let mut results = Vec::with_capacity(issues.len());
+    let mut first_error = None;
+    for issue in issues {
+        let id = issue.id.clone();
+        match run_one(env, &a, issue, None) {
+            Ok(Out::Data(data) | Out::Text(_, data)) => {
+                results.push(json!({"issue": id, "status": status, "data": data}));
+            }
+            Ok(_) => unreachable!("run returns a launch spec or session outcome"),
+            Err(error) => {
+                first_error.get_or_insert(error.code());
+                results.push(json!({"issue": id, "status": "failed", "error": error.to_json()}));
+            }
+        }
+    }
+    if let Some(code) = first_error {
+        return Err(Error::new(
+            code,
+            "some batch attempts failed; successful launches are retained",
+        )
+        .with_detail("limit", limit)
+        .with_detail("dry_run", a.dry_run)
+        .with_detail("results", results));
+    }
+    Ok(Out::Data(
+        json!({"limit": limit, "dry_run": a.dry_run, "results": results}),
+    ))
+}
+
+pub(crate) fn run_one(
+    env: &Env,
+    a: &RunArgs,
+    issue: IssueView,
+    worker: Option<(&str, usize, bool)>,
+) -> Result<Out> {
     let human = env.actor()?.to_string();
     let mut store = env.store()?;
     let IssueView {
@@ -355,28 +463,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         derived,
         issue_type,
         ..
-    } = if let Some(id) = a.id.as_deref() {
-        store.read(Some(&human), |c| {
-            let id = c.resolve_id(id)?;
-            c.issue_view(
-                &c.issue(&id)?,
-                With {
-                    deps: true,
-                    ..Default::default()
-                },
-            )
-        })?
-    } else {
-        store
-            .read(Some(&human), |c| c.list("ready", None, Some(1)))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                Error::new(Code::NotFound, "no ready issues").with_hint(
-                    "use `trk ready` to inspect ready work, or pass an explicit issue ID",
-                )
-            })?
-    };
+    } = issue;
 
     // 1. Ready, agent and harness.
     if !derived.ready {
@@ -465,28 +552,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     };
 
     let mut warnings: Vec<String> = vec![];
-    if !a.dry_run {
-        if let (Some(co), Some(wt)) = (&checkout, &worktree) {
-            // The branch is always the issue id: a later session finds the same one.
-            ensure_worktree(
-                co,
-                wt,
-                &id,
-                &base,
-                worktree_plan.expect("validated worktree"),
-            )?;
-            std::fs::create_dir_all(&cwd)?;
-        }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&session_dir)?;
-        let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
-        for warning in installed.warnings {
-            eprintln!("warning: {warning}");
-            warnings.push(warning);
-        }
-    }
 
     // 4. Claim.
     let wt_str = worktree.as_ref().map(|w| w.to_string_lossy().to_string());
@@ -502,8 +567,24 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     };
     // In a dry run the claim is rolled back, but the issue is rendered as the
     // agent would see it after claiming.
+    let mut attempt = None;
     let issue_now = store.write(&actor, a.dry_run, |c| {
-        c.claim(&id, claim_opts)?;
+        if let Some((name, slots, supervised)) = worker {
+            let reservation = if supervised {
+                c.reserve_enabled_worker(name, slots, &id, claim_opts)?
+            } else {
+                c.reserve_worker(name, slots, &id, claim_opts)?
+            };
+            attempt = Some(reservation.ok_or_else(|| {
+                Error::new(
+                    Code::Busy,
+                    format!("worker {name} is disabled or has no free slots"),
+                )
+                .with_detail("worker_full", true)
+            })?);
+        } else {
+            c.claim(&id, claim_opts)?;
+        }
         // Notes go in the briefing: they are how a returning issue explains itself.
         c.show(
             &id,
@@ -524,6 +605,28 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     // 5. Render the launch spec and write the files the harness reads.
     let cwd_s = cwd.to_string_lossy().to_string();
     let (spec, spec_json) = (|| -> Result<_> {
+        if !a.dry_run {
+            if let (Some(co), Some(wt)) = (&checkout, &worktree) {
+                // The branch is always the issue id: a later session finds the same one.
+                ensure_worktree(
+                    co,
+                    wt,
+                    &id,
+                    &base,
+                    worktree_plan.expect("validated worktree"),
+                )?;
+                std::fs::create_dir_all(&cwd)?;
+            }
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&session_dir)?;
+            let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
+            for warning in installed.warnings {
+                eprintln!("warning: {warning}");
+                warnings.push(warning);
+            }
+        }
         let epics = store.read(Some(&actor), |c| c.epics(false))?;
         let input = trk_agent::prompt::PromptInput {
             issue: &issue_now,
@@ -641,6 +744,23 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     vars.insert("shell_command", spec.shell_command.clone());
     let title = title.as_str();
     vars.insert("title", title.to_owned());
+    // This committed boundary precedes every external start. A crash after it is
+    // ambiguous even when the launcher returned no address; never retry blindly.
+    if let Some(attempt) = &attempt
+        && !store.write(&actor, false, |c| {
+            if let Some((name, _, true)) = worker
+                && !c.worker_setting(name)?.enabled
+            {
+                c.release_claim(&id, false, Some("worker stopped before launch"))?;
+                return Ok(false);
+            }
+            c.worker_phase(&attempt.id, "launching")
+        })?
+    {
+        return Err(
+            Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),
+        );
+    }
     let (output, placement) = if l.is_herdr() {
         let (address, placement) = crate::herdr::start(
             title, &cwd_s, &spec.shell_command, !routing.worktree, &session_dir,
@@ -670,10 +790,17 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
                     Ok(out) => out.text,
                     Err(error) => error.to_string(),
                 };
-                undo(&mut store, &format!("launch failed: {reason}"));
+                if attempt.is_none() {
+                    undo(&mut store, &format!("launch failed: {reason}"));
+                }
                 return Err(
                     Error::new(Code::Internal, format!("launcher start failed: {reason}"))
-                        .with_issue(&id),
+                        .with_issue(&id)
+                        .with_hint(if attempt.is_some() {
+                            "worker slot and claim retained: launch ownership is uncertain; inspect the launcher, then release the claim only after confirming no session started"
+                        } else {
+                            "inspect the launcher configuration before trying again"
+                        }),
                 );
             }
         };
@@ -696,6 +823,9 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         }
         (out.text, None)
     };
+    if let Some(attempt) = &attempt {
+        store.write(&actor, false, |c| c.worker_phase(&attempt.id, "started"))?;
+    }
     if let Some(warning) = placement.as_ref().and_then(|p| p.warning()) {
         eprintln!("warning: {warning}");
         warnings.push(warning);
@@ -1206,8 +1336,9 @@ pub fn reap(env: &Env) -> Result<Out> {
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
-        store.write(&actor, false, |c| c.reap(&id, &why))?;
-        reaped.push((id, r.claim.actor, why));
+        if store.write(&actor, false, |c| c.reap(&id, &why))? {
+            reaped.push((id, r.claim.actor, why));
+        }
     }
     let text = if reaped.is_empty() {
         "nothing to reap".to_string()

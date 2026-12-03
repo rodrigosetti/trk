@@ -134,6 +134,51 @@ python3 scripts/release.py build --target aarch64-apple-darwin  # on arm64 macOS
 do not bypass it or use a local cross-build as evidence of a native packaged trial.
 Generated files live in ignored `dist/`. Build outputs remain in this worktree.
 
+### Upgrade, recovery, and uninstall trial
+
+Run the [operator procedure](install-upgrade.md#upgrading-existing-projects) against
+two real native binaries, not a hand-edited SQLite version:
+
+```sh
+python3 scripts/exercise_upgrade.py \
+  --previous /path/to/retained-previous/trk \
+  --current /path/to/unpacked-current/trk
+```
+
+The trial requires Python 3.12+, Git, and tar. It isolates HOME, user configuration
+and tracker environment in a disposable repository. The previous binary installs
+a project, creates an issue, and customizes the queue interval and a project prompt.
+After stopping its queue, the trial backs up the entire `.trk/` and retains its binary.
+It checks migrate-on-open and the automatic database snapshot, ordinary installation,
+fresh-process restart, issue/config/prompt preservation, `newer_database` from the old
+binary, and full-directory recovery with the matching old binary. It creates a
+post-upgrade issue/config change to prove recovery actually returns to the backup.
+Finally it removes the archive-installed executable, checks every project data file
+and the generated skill remain unchanged, and reinstalls to reopen the issue.
+It does not start agent harnesses or exercise live session migration or Herdr UI.
+
+The previous binary must have an older database schema; the trial fails rather than
+silently skipping migration coverage when both schemas match. For the first release,
+there is no earlier published tag. Use the pre-blocker-mode revision
+`040563742b4a5c0eb99b62c41f7b09359480b098` as the previous-build fixture. Both builds
+are labeled `0.1.0`, so retain their commit identities:
+
+```sh
+cargo build --locked --package trk-cli --bin trk
+cp target/debug/trk target/trk-upgrade-current
+git worktree add --detach target/upgrade-previous 040563742b4a5c0eb99b62c41f7b09359480b098
+cargo build --locked --package trk-cli --bin trk \
+  --manifest-path target/upgrade-previous/Cargo.toml --target-dir "$PWD/target/upgrade-previous-build"
+cp target/upgrade-previous-build/debug/trk target/trk-upgrade-previous
+python3 scripts/exercise_upgrade.py \
+  --previous target/trk-upgrade-previous --current target/trk-upgrade-current
+git worktree remove target/upgrade-previous
+```
+
+Keep these build outputs inside the issue worktree. For later release candidates,
+use retained previous-release archives and the candidate's actual unpacked archive
+instead of rebuilding; the same trial works on either supported native system.
+
 ### Why a small Actions workflow
 
 [cargo-dist](https://axodotdev.github.io/cargo-dist/book/introduction.html) generates

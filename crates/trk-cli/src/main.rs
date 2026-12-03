@@ -11,10 +11,12 @@ mod herdr;
 mod herdr_ui;
 mod install_source;
 mod launcher;
+mod query;
 mod render;
 mod run;
 mod session;
 mod skill;
+mod worker;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -141,6 +143,9 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal (default), P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Optional authored difficulty: small, standard or hard (not priority)
+        #[arg(long)]
+        difficulty: Option<String>,
         /// Issue type (default: [issues] default_type in config.toml)
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -179,6 +184,12 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Replacement difficulty: small, standard or hard (not priority)
+        #[arg(long, conflicts_with = "clear_difficulty")]
+        difficulty: Option<String>,
+        /// Remove the issue's difficulty estimate
+        #[arg(long)]
+        clear_difficulty: bool,
         /// Issue type
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -367,6 +378,12 @@ enum Cmd {
     Run {
         /// Issue ID or unique ID prefix (default: first ready issue)
         id: Option<String>,
+        /// Query expression or @saved-view to narrow ready issues
+        #[arg(long, conflicts_with = "id")]
+        query: Option<String>,
+        /// Maximum ready sessions to start once (default: 1; not a concurrency cap)
+        #[arg(long, conflicts_with = "id")]
+        limit: Option<usize>,
         /// Agent definition to use instead of the issue type's agent
         #[arg(long)]
         agent: Option<String>,
@@ -385,6 +402,11 @@ enum Cmd {
         /// Print the launch spec without claiming or writing anything
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Pull ready work once using a named, capacity-limited project worker
+    Worker {
+        #[command(subcommand)]
+        cmd: WorkerCmd,
     },
     /// Active and waiting agent sessions with state, terminal and lease
     Sessions,
@@ -484,14 +506,9 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Internal detached watcher supervisor
+    /// Internal project supervisor
     #[command(hide = true)]
-    Supervise {
-        #[arg(long, default_value = "30s")]
-        pause: String,
-        #[arg(long)]
-        no_gc: bool,
-    },
+    Supervise,
     /// Disable the queue and gracefully stop local watchers (human only)
     Stop,
     /// Inspect desired enablement, runner identity, timing, log and last failure
@@ -612,6 +629,33 @@ enum HerdrCmd {
         /// Remove an edited layout too
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkerCmd {
+    /// Enable named workers and start or adopt the project supervisor (human only)
+    Start {
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
+    /// Disable new admissions without stopping sessions or waiting checks (human only)
+    Stop {
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+    },
+    /// Inspect worker intent, capacity, supervisor and retry diagnostics
+    Status { name: String },
+    /// Internal single supervised admission
+    #[command(hide = true)]
+    Admit { name: String },
+    /// Start ready sessions up to this worker's free slots; never enables a daemon
+    Tick {
+        /// Name from [workers.NAME] in project config.toml
+        name: String,
+        /// Preview selection and durable occupancy without changing anything
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

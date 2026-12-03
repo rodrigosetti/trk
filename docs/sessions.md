@@ -3,6 +3,10 @@
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
+trk run --query 'type=bug priority<=P1' # start one matching ready issue
+trk run --query '@backend' --dry-run   # preview a saved view's first ready match
+trk run --limit 3                     # start up to three ready sessions once
+trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
 trk sessions                         # active and waiting sessions: terminal/session liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
@@ -55,9 +59,37 @@ not completion by the agent. The row refreshes from the database on success or e
 remain separate actions. `?` lists the keys. If Resume fails, inspect the error and current
 state; restore session access and retry, or reopen and run a replacement as described above.
 
-Omitting the ID selects the first ready issue, ordered by priority (P0–P3), then oldest
-creation time, then ID, matching `trk ready`. If there are no ready issues, the command
-returns an error without launching a session. `trk run --dry-run` previews the selection.
+Omitting the ID selects ready issues ordered by priority (P0–P3), then oldest
+creation time, then ID, matching `trk ready`. The default is one session;
+`--limit N` starts up to N distinct sessions in that order, with or without
+`--query QUERY`. Inline filters and `@saved-view` plus extra terms narrow selection,
+just like `trk ready QUERY`. Saved-view ordering applies; view fields do not change
+the launch spec. A view's limit also bounds the batch (zero selects nothing).
+Fewer matches start fewer sessions. This is a **one-shot launch limit**, not a
+persistent concurrency cap; existing sessions do not count against it.
+
+Limits must be positive. An ID cannot be combined with `--query` or `--limit`.
+`--foreground` allows only a limit of one, including with `--dry-run` or `--print`.
+These conflicts fail before any launch.
+
+Readiness always applies: queries cannot select blocked, claimed, waiting, or closed
+issues. Invalid queries, unknown views, and empty matches return an error without
+launching any issue. The ordered selection is fixed before attempting the batch.
+Each issue is revalidated and claimed independently just before preparation;
+the batch never reserves all selected issues at once. A competing claim or a
+new blocker fails only that attempt, without selecting a replacement.
+Later selected issues are still attempted. Successful launches are never undone.
+An unconfirmed launcher response can retain that issue's claim to prevent duplicates;
+inspect the per-issue error's hint before retrying.
+
+`--dry-run` previews the ordered selection and launch specs without persisting
+claims, creating worktrees, writing session files, or launching sessions.
+`--print` instead prepares and claims each issue without starting its session.
+With `--limit` greater than one, JSON returns ordered `results`, each with `issue`,
+`status` (`preview`, `prepared`, `started`, or `failed`), and either launch `data`
+or an `error`. Any failed attempt makes the command exit nonzero using the first
+failure's exit code; all outcomes remain available in `error.results` (or in pretty
+output). With a limit of one, the existing single-session output is unchanged.
 
 The agent for a run is `--agent` (a one-off override), else the issue type's `agent` mapping.
 The seed types are `change` (default) and `bug` → `implementer`, `research` →
@@ -186,6 +218,105 @@ new session identities can still claim. An already-active claim remains idempote
 For an issue in the waiting state, prefer human `trk resume <ID> --message "instructions"` before
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
+
+## Named workers
+
+A named worker fills a durable capacity bound from ready issues matching a query.
+Define it in the **project's** `.trk/config.toml`; user-level worker definitions
+are not inherited:
+
+```toml
+[workers.backend]
+query = "@backend priority<=P1"
+slots = 2
+```
+
+`query` uses the same filters and saved views as `trk ready`. Saved-view ordering
+and limits apply, but projected fields do not change selection. `slots` is a
+required positive integer.
+
+```sh
+trk worker tick backend --dry-run --json # inspect capacity and selected issue IDs
+trk worker tick backend --json           # fill available slots once
+trk worker start backend frontend --json # human-only: enable supervised admission
+trk worker stop backend --json           # human-only: stop new admissions only
+trk worker status backend --json         # inspect intent, occupancy and retry timing
+```
+
+Configuration alone never starts sessions. A tick fills slots once without
+changing worker or waiting-queue intent; no matches or full capacity succeeds
+with empty `results`. Humans can opt workers into continuous admission with
+`worker start NAME...`; repeating start or stop is idempotent. Intent is stored
+separately from definitions, with the human's attribution and timestamp.
+
+One project supervisor serves enabled workers and the independently enabled
+waiting queue. Workers are visited round-robin, admitting at most one issue each
+before any gets another admission. Overlapping selectors still claim each issue
+only once. Dispatch runs separately from serialized waiting conditions: slow
+verification does not block admission, and full worker slots do not block checks
+or eligible same-session wakes.
+
+Starting the queue never enables workers. Starting workers never enables waiting
+checks. Stopping a worker disables new admissions, not existing sessions, waiting
+checks or other workers. Stopping the queue leaves workers enabled and dispatching,
+but stops automatic conditions. The supervisor exits when neither service is enabled.
+
+`worker status NAME` exposes durable `enabled`, `set_by`, `set_at`, outstanding
+`attempts`, live `supervisor`, and nullable `last_failure`. Launch/preparation
+failures back off independently per worker: 10 seconds, doubling to a five-minute
+cap; a five-minute gap between failures resets the streak. Failure diagnostics
+and `next_retry_at` survive supervisor restart; stop clears pending retry timing
+without erasing the last failure. Other workers continue during backoff.
+After supervisor loss or reboot, a human must start an enabled worker or queue
+again; retained attempts prevent duplicate launches during reconciliation.
+
+Unlike `trk run --limit`, capacity persists across commands. Only this worker's
+outstanding attempts count; manual sessions and other workers' attempts do not.
+An issue keeps its slot even if it stops matching the query or waits for a
+condition. Waking the same session retains its slot despite a new claim.
+Closing or releasing the issue frees it. A supervised harness exit also ends its
+attempt, even if the issue is still waiting; waiting alone does not end ownership.
+Started claims retain normal lease expiry, which also frees their attempts;
+the session supervisor renews the lease. The independently enabled waiting queue
+evaluates conditions as usual; a passing close frees capacity for a later explicit
+tick or the enabled worker's next admission.
+Concurrent ticks cannot exceed a worker's slots or launch the same issue twice,
+including when different workers' queries overlap.
+
+Dry-run is read-only: it reports selected issue IDs and outstanding attempts,
+without resolving launch specs, claiming issues, creating worktrees or session
+files, or invoking launchers. A real tick uses the normal type, agent, harness,
+launcher and worktree configuration.
+
+### Interrupted launches
+
+Worker attempts persist through process crashes. `attempts` exposes each
+outstanding attempt's `phase` and diagnostic: `reserved` means no launcher was
+invoked, `launching` means it may have been invoked, and `started` confirms launch.
+Ended attempts no longer occupy capacity and are omitted from this outstanding list.
+A later real tick can recover a dead local reservation that never reached launch.
+Dry-run does not perform this recovery. `trk reap` skips both reserved and launching
+attempts: an absent prelaunch terminal does not establish that dispatch is safe.
+
+A crash or failure after launcher invocation is **uncertain**, not permission to
+retry. Such an attempt keeps its slot and claim, including past normal claim
+lease expiry, until its outcome is resolved; unknown liveness is not evidence of
+absence. Inspect `trk worker tick backend --dry-run --json`, `trk show <ID> --json`,
+and the recorded launcher/session. If the session exists, let it finish normally.
+Only after inspecting and resolving any running session should you explicitly
+release or close the issue (use `--force` only when deliberately overriding
+another actor's claim). A subsequent explicit tick may dispatch again. Do not
+blindly retry a launch or delete database records to free capacity.
+
+Worker JSON contains `worker`, `slots`, `occupied` (before dispatch), `available`,
+`dry_run`, outstanding `attempts`, and ordered `results`. Results have `issue`,
+`status` (`preview`, `started`, `failed`, or `skipped`), and launch `data` or an
+`error` when applicable; previews contain selection IDs, not launch specs.
+`occupied_after` reports capacity after the tick. A lost capacity/readiness race
+is `skipped`, without selecting a replacement. A failed launch makes the command
+exit nonzero; `error.tick` contains the complete tick result, with all outcomes
+also in `error.results`. Other selected issues are still attempted; successful
+launches are retained. Inspect per-issue errors and attempt diagnostics before recovery.
 
 ## Agent skill
 

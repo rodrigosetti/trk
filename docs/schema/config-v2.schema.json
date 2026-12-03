@@ -1,0 +1,1700 @@
+{
+  "$id": "https://rodrigosetti.github.io/trk/schema/config-v2.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manifest",
+  "description": "Both project/user configuration and imported bundle manifests use this grammar.\nImports expose names; only `use` activates a composition. Missing fields are\nomissions, not effective defaults. A resolver supplies defaults and inheritance.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "#/$defs/ConfigSchemaVersion"
+    },
+    "use": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CompositionRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "imports": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/ImportSource"
+        }
+      },
+      "default": {}
+    },
+    "exports": {
+      "$ref": "#/$defs/Exports",
+      "default": {
+        "compositions": {},
+        "types": {},
+        "agents": {},
+        "compute": {},
+        "harnesses": {},
+        "workflows": {},
+        "landings": {},
+        "prompts": {}
+      }
+    },
+    "compositions": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Composition"
+        }
+      },
+      "default": {}
+    },
+    "types": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/IssueType"
+        }
+      },
+      "default": {}
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Agent"
+        }
+      },
+      "default": {}
+    },
+    "prompts": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Prompt"
+        }
+      },
+      "default": {}
+    },
+    "workflows": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Workflow"
+        }
+      },
+      "default": {}
+    },
+    "landings": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Landing"
+        }
+      },
+      "default": {}
+    },
+    "harnesses": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Harness"
+        }
+      },
+      "default": {}
+    },
+    "compute": {
+      "$ref": "#/$defs/Compute",
+      "default": {
+        "default": null,
+        "by_difficulty": null,
+        "profiles": {}
+      }
+    },
+    "bindings": {
+      "$ref": "#/$defs/Bindings",
+      "default": {
+        "landing": {}
+      }
+    },
+    "routes": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Route"
+        }
+      },
+      "default": {}
+    },
+    "user": {
+      "$ref": "#/$defs/User",
+      "default": {}
+    },
+    "issues": {
+      "$ref": "#/$defs/Issues",
+      "default": {}
+    },
+    "claims": {
+      "$ref": "#/$defs/Claims",
+      "default": {}
+    },
+    "wait": {
+      "$ref": "#/$defs/Wait",
+      "default": {}
+    },
+    "queue": {
+      "$ref": "#/$defs/Queue",
+      "default": {}
+    },
+    "run": {
+      "$ref": "#/$defs/Run",
+      "default": {}
+    },
+    "skill": {
+      "$ref": "#/$defs/Skill",
+      "default": {}
+    },
+    "launcher": {
+      "$ref": "#/$defs/Launcher",
+      "default": {
+        "profiles": {}
+      }
+    },
+    "views": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/View"
+        }
+      },
+      "default": {}
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema"
+  ],
+  "$defs": {
+    "ConfigSchemaVersion": {
+      "type": "integer",
+      "const": 2
+    },
+    "CompositionRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?compositions\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "ImportSource": {
+      "type": "string",
+      "pattern": "^(builtin:[A-Za-z_][A-Za-z0-9_-]*@[1-9][0-9]*|[^:~$*?\\[\\]{}`\\\\\\x00-\\x1f\\x7f-\\x9f]*\\.toml)$"
+    },
+    "Exports": {
+      "description": "Local references export definitions; alias-qualified references explicitly\nre-export an imported public name. Transitive aliases are never consumer paths.",
+      "type": "object",
+      "properties": {
+        "compositions": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/CompositionRef"
+            }
+          },
+          "default": {}
+        },
+        "types": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/TypeRef"
+            }
+          },
+          "default": {}
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/AgentRef"
+            }
+          },
+          "default": {}
+        },
+        "compute": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/ComputeRef"
+            }
+          },
+          "default": {}
+        },
+        "harnesses": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/HarnessRef"
+            }
+          },
+          "default": {}
+        },
+        "workflows": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/WorkflowRef"
+            }
+          },
+          "default": {}
+        },
+        "landings": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/LandingRef"
+            }
+          },
+          "default": {}
+        },
+        "prompts": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/PromptRef"
+            }
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "TypeRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?types\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "AgentRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?agents\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "ComputeRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?compute\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "HarnessRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?harnesses\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "WorkflowRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?workflows\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "LandingRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?landings\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "PromptRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?prompts\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "Composition": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompositionRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "types": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/TypeRef"
+            }
+          },
+          "default": null
+        },
+        "routes": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/Route"
+            }
+          },
+          "default": null
+        },
+        "bindings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bindings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "compute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "default_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Route": {
+      "description": "A route is one complete replacement, never a privilege-bearing deep merge.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentRef"
+        },
+        "workflow": {
+          "$ref": "#/$defs/WorkflowRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "workflow"
+      ]
+    },
+    "Bindings": {
+      "description": "Bind landing to the referenced workflow, not to every route in a composition.",
+      "type": "object",
+      "properties": {
+        "landing": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^([A-Za-z_][A-Za-z0-9_-]*\\.)?workflows\\.[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/LandingRef"
+            }
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "ComputeSelection": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "by_difficulty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByDifficulty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "ByDifficulty": {
+      "type": "object",
+      "properties": {
+        "small": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "standard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Name": {
+      "description": "Identifier shared by aliases, public names, and local resource names.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "IssueType": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fields": {
+          "description": "Ordered required creation answers. Omitted inherits; a list replaces whole.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "default": null
+        },
+        "guidance": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": null
+        },
+        "append_guidance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "Agent": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "instructions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": null
+        },
+        "guidance": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": null
+        },
+        "append_guidance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": []
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "integrations": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/Integration"
+            }
+          },
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "ToolPolicy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "unrestricted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "allow"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "tools"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "deny"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "tools"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ]
+        }
+      ]
+    },
+    "Integration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "transport": {
+              "type": "string",
+              "const": "stdio"
+            },
+            "command": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "transport",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "transport": {
+              "type": "string",
+              "const": "http"
+            },
+            "url": {
+              "type": "string"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "transport",
+            "url"
+          ]
+        }
+      ]
+    },
+    "Prompt": {
+      "description": "Exactly one source per fragment. Paths and includes are bundle-local.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "const": "inline"
+            },
+            "text": {
+              "type": "string"
+            },
+            "extends": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PromptRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "append_guidance": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PromptRef"
+              },
+              "default": []
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "const": "file"
+            },
+            "path": {
+              "type": "string"
+            },
+            "extends": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PromptRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "append_guidance": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PromptRef"
+              },
+              "default": []
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "const": "extends"
+            },
+            "extends": {
+              "$ref": "#/$defs/PromptRef"
+            },
+            "append_guidance": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PromptRef"
+              },
+              "default": []
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "extends"
+          ]
+        }
+      ]
+    },
+    "Workflow": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Workspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "deliverable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deliverable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "guidance": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": null
+        },
+        "append_guidance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "Workspace": {
+      "type": "string",
+      "enum": [
+        "issue_worktree",
+        "project_root",
+        "session_directory"
+      ]
+    },
+    "Deliverable": {
+      "type": "string",
+      "enum": [
+        "branch",
+        "notes",
+        "service_operation",
+        "project_configuration"
+      ]
+    },
+    "Landing": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LandingRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LandingKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "guidance": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": null
+        },
+        "append_guidance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptRef"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "LandingKind": {
+      "type": "string",
+      "enum": [
+        "local_merge",
+        "github_pr"
+      ]
+    },
+    "Harness": {
+      "description": "Adapter templates use the existing MiniJinja convention. Lists/maps replace\nwhole fields through extends. No model, tools or role defaults live here.",
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "args": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "args_json": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "env": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "files": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "model_args": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "reasoning_args": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "high": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "low": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "medium": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "minimal": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "none": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "xhigh": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "default": null
+        },
+        "models": {
+          "description": "Exact model IDs and their supported reasoning levels. Whole-map replacement.\nAn empty level list supports model selection without explicit reasoning.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Reasoning"
+            }
+          },
+          "default": null
+        },
+        "tool_policy": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "none": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unrestricted": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "default": null
+        },
+        "integrations": {
+          "description": "Supported transports; absence inherits, explicit empty supports none.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/IntegrationTransport"
+          },
+          "default": null
+        },
+        "briefing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Briefing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntegrationTransport": {
+      "type": "string",
+      "enum": [
+        "stdio",
+        "http"
+      ]
+    },
+    "Briefing": {
+      "type": "string",
+      "enum": [
+        "arg",
+        "send"
+      ]
+    },
+    "Compute": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "by_difficulty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByDifficulty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "profiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/ComputeProfile"
+            }
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "ComputeProfile": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reasoning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Reasoning": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "User": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Issues": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Claims": {
+      "type": "object",
+      "properties": {
+        "agent_lease": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Wait": {
+      "type": "object",
+      "properties": {
+        "chat_resume": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Queue": {
+      "type": "object",
+      "properties": {
+        "interval": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_wakes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gc": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "gc_grace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Run": {
+      "type": "object",
+      "properties": {
+        "worktrees": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verify": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Skill": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "links": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Launcher": {
+      "type": "object",
+      "properties": {
+        "profiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/LauncherProfile"
+            }
+          },
+          "default": {}
+        },
+        "use": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "send_delay": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "send_retries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "send_retry_delay": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "LauncherProfile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name_chars": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name_max": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "driver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LauncherDriver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "start": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "start_output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attach": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "send": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "exists": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "focus": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "close": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "rename": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "send_delay": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "send_retries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "send_retry_delay": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "LauncherDriver": {
+      "type": "string",
+      "enum": [
+        "herdr"
+      ]
+    },
+    "StartOutput": {
+      "type": "string",
+      "enum": [
+        "line",
+        "json"
+      ]
+    },
+    "View": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "sort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

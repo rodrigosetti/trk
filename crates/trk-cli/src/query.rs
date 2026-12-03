@@ -1,0 +1,50 @@
+//! Shared query and saved-view defaults for listing and dispatch.
+
+use trk_core::error::{Code, Error, Result};
+
+use crate::env::Env;
+
+pub struct Query {
+    pub query: String,
+    pub fields: Option<Vec<String>>,
+    pub sort: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub fn resolve(
+    env: &Env,
+    q: &str,
+    mut fields: Option<Vec<String>>,
+    mut sort: Option<String>,
+    mut limit: Option<usize>,
+    ready: bool,
+) -> Result<Query> {
+    let mut query = q.trim().to_string();
+    if let Some(name) = query.strip_prefix('@') {
+        let (name, rest) = name.split_once(' ').unwrap_or((name, ""));
+        let view = env.user.views.get(name).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("no view '@{name}'")).with_hint(format!(
+                "views: {}",
+                env.user
+                    .views
+                    .keys()
+                    .map(|k| format!("@{k}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ))
+        })?;
+        query = format!("{} {rest}", view.query);
+        fields = fields.or_else(|| view.fields.clone());
+        sort = sort.or_else(|| view.sort.clone());
+        limit = limit.or(view.limit);
+    }
+    if ready {
+        query = format!("ready {query}");
+    }
+    Ok(Query {
+        query,
+        fields,
+        sort,
+        limit,
+    })
+}

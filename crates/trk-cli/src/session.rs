@@ -50,7 +50,7 @@ fn release(store: &mut Store, actor: &str, reason: &str) -> Result<()> {
         for issue in owned_claims(c, actor)? {
             c.release_claim(&issue, false, Some(reason))?;
         }
-        Ok(())
+        c.worker_session_ended()
     })
 }
 

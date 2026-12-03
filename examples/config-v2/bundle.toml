@@ -1,0 +1,101 @@
+# A bundle uses the same grammar as a project. No `use`: export, do not activate.
+schema = 2
+
+[imports]
+std = "builtin:standard@1"
+
+[exports.compositions]
+review = "compositions.review"
+
+[exports.types]
+review = "types.review"
+
+[exports.agents]
+reviewer = "agents.reviewer"
+
+[exports.compute]
+# Explicit typed re-export. Consumers use <alias>.compute.normal,
+# never <alias>.std.compute.normal.
+normal = "std.compute.normal"
+
+[exports.harnesses]
+review = "harnesses.review"
+
+[exports.workflows]
+notes = "workflows.notes"
+
+[exports.landings]
+local = "landings.local"
+
+[exports.prompts]
+evidence = "prompts.evidence"
+
+[prompts.evidence]
+source = "inline"
+text = "Support findings with evidence."
+
+[prompts.risks]
+source = "inline"
+text = "Describe remaining risks."
+
+[prompts.summary]
+source = "inline"
+text = "End with a concise summary."
+
+[prompts.review]
+source = "extends"
+extends = "prompts.evidence"
+append_guidance = ["prompts.risks", "prompts.summary"]
+
+[types.base]
+fields = ["revision", "scope"]
+guidance = ["prompts.evidence"]
+
+[types.review]
+extends = "types.base"
+append_guidance = ["prompts.risks", "prompts.summary"]
+
+[agents.base]
+instructions = ["prompts.review"]
+guidance = ["prompts.evidence"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.reviewer]
+extends = "agents.base"
+# Explicit empty replaces inherited guidance; append follows the replacement.
+guidance = []
+append_guidance = ["prompts.summary"]
+
+[workflows.notes]
+workspace = "project_root"
+deliverable = "notes"
+
+[landings.local]
+kind = "local_merge"
+# Exported for branch workflows; never bound to the notes workflow.
+
+[harnesses.review]
+command = "codex"
+args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+
+[compute.profiles.normal]
+extends = "std.compute.normal"
+harness = "harnesses.review"
+
+[compositions.base]
+description = "Review findings without a branch deliverable"
+default_type = "review"
+types = { review = "types.review" }
+routes = { review = { type = "types.review", agent = "agents.base", workflow = "workflows.notes" } }
+compute = { default = "compute.normal" }
+
+[compositions.review]
+extends = "compositions.base"
+# Omitted types and compute inherit. routes is replaced as a whole map.
+routes = { review = { type = "types.review", agent = "agents.reviewer", workflow = "workflows.notes" } }
+bindings = { landing = {} }

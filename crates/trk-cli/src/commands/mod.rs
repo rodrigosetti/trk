@@ -119,8 +119,8 @@ pub(super) fn dispatch(
             cmd: Some(QueueCmd::Start { pause, no_gc }),
         } => check::lifecycle::start(&env, &pause, no_gc),
         Cmd::Queue {
-            cmd: Some(QueueCmd::Supervise { pause, no_gc }),
-        } => check::supervisor::run(&env, &pause, no_gc),
+            cmd: Some(QueueCmd::Supervise),
+        } => check::supervisor::run(&env),
         Cmd::Queue {
             cmd: Some(QueueCmd::Stop),
         } => check::lifecycle::stop(&env),
@@ -170,6 +170,8 @@ pub(super) fn dispatch(
         ),
         Cmd::Run {
             id,
+            query,
+            limit,
             agent,
             harness,
             model,
@@ -180,6 +182,8 @@ pub(super) fn dispatch(
             &env,
             run::RunArgs {
                 id,
+                query,
+                limit,
                 agent,
                 harness,
                 model,
@@ -188,6 +192,21 @@ pub(super) fn dispatch(
                 dry_run,
             },
         ),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Tick { name, dry_run },
+        } => crate::worker::tick(&env, &name, dry_run),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Start { names },
+        } => crate::worker::start(&env, &names),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Stop { names },
+        } => crate::worker::stop(&env, &names),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Status { name },
+        } => crate::worker::status(&env, &name),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Admit { name },
+        } => crate::worker::admit(&env, &name),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Dashboard {
             wait_change,

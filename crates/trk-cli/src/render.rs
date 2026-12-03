@@ -138,6 +138,20 @@ impl Renderer {
                         }
                     }
                 }
+                if let Some(results) = j.get("results").and_then(Value::as_array) {
+                    for result in results {
+                        let id = result["issue"].as_str().unwrap_or_default();
+                        let status = result["status"].as_str().unwrap_or_default();
+                        s.push_str(&format!("  {id}: {status}"));
+                        if let Some(message) = result["error"]["message"].as_str() {
+                            s.push_str(&format!(": {message}"));
+                        }
+                        s.push('\n');
+                        if let Some(hint) = result["error"]["hint"].as_str() {
+                            s.push_str(&format!("    hint: {hint}\n"));
+                        }
+                    }
+                }
                 if let Some(h) = e.hint() {
                     let label = if self.color {
                         "hint:".cyan().to_string()
@@ -416,6 +430,11 @@ impl Renderer {
         if let Some(epic) = i["epic"].as_str() {
             s.push_str(&format!("{} {epic}\n", self.dim("epic")));
         }
+        s.push_str(&format!(
+            "{} {}\n",
+            self.dim("difficulty"),
+            i["difficulty"].as_str().unwrap_or("unset")
+        ));
         if let Some(count) = i["wake_count"].as_u64() {
             s.push_str(&format!("{} {count}\n", self.dim("wakes")));
         }

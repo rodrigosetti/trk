@@ -1,0 +1,52 @@
+# Complete, file-free authoring graph. No imports or implicit legacy resources.
+# The harness executable/model are deployment choices, not parser checks.
+schema = 2
+
+[issues]
+default_type = "investigation"
+
+[types.investigation]
+description = "Investigate a question and record evidence"
+fields = ["question", "scope"]
+guidance = ["prompts.evidence"]
+
+[prompts.evidence]
+source = "inline"
+text = "Record sources, observations, uncertainty, and a concise conclusion in the issue."
+
+[prompts.researcher]
+source = "inline"
+text = "Investigate without changing repository files. Use trk to record findings and complete the issue."
+
+[agents.researcher]
+instructions = ["prompts.researcher"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[workflows.notes]
+workspace = "project_root"
+deliverable = "notes"
+guidance = ["prompts.evidence"]
+
+[compute]
+default = "compute.normal"
+
+[compute.profiles.normal]
+harness = "harnesses.codex"
+model = "gpt-5"
+reasoning = "medium"
+
+[harnesses.codex]
+command = "codex"
+args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { medium = ["-c", 'model_reasoning_effort="medium"'] }
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+
+[routes.investigation]
+type = "types.investigation"
+agent = "agents.researcher"
+workflow = "workflows.notes"
+# Notes do not produce a branch, so there is deliberately no landing binding.

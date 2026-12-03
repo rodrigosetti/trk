@@ -320,6 +320,7 @@ impl Dashboard {
 #[derive(Debug, Clone, Serialize)]
 pub struct Detail {
     pub description: String,
+    pub content: crate::content::IssueContent,
     pub created_by: String,
     pub notes: Vec<Value>,
     pub events: Vec<Event>,
@@ -959,6 +960,7 @@ impl Ctx<'_> {
         let issue = self.issue(id)?;
         Ok(Detail {
             description: issue.description,
+            content: issue.content,
             created_by: issue.created_by,
             notes: self.notes(id)?,
             events: self.events(id)?,

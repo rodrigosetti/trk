@@ -11,13 +11,15 @@ form a serialized queue that can verify and land the work.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
 may change without notice.
 
-**Upgrading:** finish active sessions first, back up project/shared configuration,
-update your source checkout, and re-run `./install.sh`. Before reinstalling projects,
-migrate any legacy `[check]` settings using the [upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
+**Upgrading:** finish active sessions, stop the queue, and back up the full `.trk/`
+directory and shared configuration before replacing the binary through its installation
+channel. Before reinstalling projects, migrate any legacy `[check]` settings using the
+[upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
 Retain each project's install source: `--preset local`/`github`, `--minimal` for shared
 resources, or the original `--from DIR`. Plain `trk install` selects `local` and adds
 missing project files even without `--force`, potentially shadowing shared definitions.
-See the [changelog](CHANGELOG.md) and [release steps](docs/development.md#releasing-010).
+See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
+the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
 
 ## Prerequisites
 
@@ -40,6 +42,11 @@ cd trk
 
 The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
 put that directory on `PATH`.
+
+Native macOS arm64 and Linux x86-64 archives are published on
+[GitHub Releases](https://github.com/rodrigosetti/trk/releases). See
+[archive installation](docs/install-upgrade.md#release-archives) for supported
+systems, checksums, and installation without Rust.
 
 ## Quick start
 

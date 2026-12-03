@@ -1,0 +1,6 @@
+# The composition changes branch delivery, not agent instructions.
+schema = 2
+use = "std.compositions.github"
+
+[imports]
+std = "builtin:standard@1"

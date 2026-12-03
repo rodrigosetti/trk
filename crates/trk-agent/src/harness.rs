@@ -12,6 +12,7 @@ use trk_core::config::UserConfig;
 use trk_core::error::{Code, Error, Result};
 
 use crate::agent::AgentDef;
+use trk_core::config_v2::{Harness, IntegrationTransport, Reasoning, ToolMode};
 
 #[path = "harness_template.rs"]
 mod template;
@@ -172,6 +173,70 @@ pub fn profiles(user: &UserConfig) -> Result<BTreeMap<String, HarnessProfile>> {
         out.insert(name.clone(), p);
     }
     Ok(out)
+}
+
+/// Check a resolved schema-2 binding before rendering or executing anything.
+/// Overrides must be checked again with the final model and adapter.
+pub fn validate_binding(
+    adapter: &Harness,
+    model: Option<&str>,
+    reasoning: Option<Reasoning>,
+    tools: ToolMode,
+    integrations: &[IntegrationTransport],
+) -> Result<()> {
+    let invalid = |message: String| Error::new(Code::ConfigInvalid, message);
+    if !adapter
+        .tool_policy
+        .as_ref()
+        .is_some_and(|policies| policies.contains_key(&tools))
+    {
+        return Err(invalid(format!(
+            "adapter cannot enforce tool mode {tools:?}"
+        )));
+    }
+    for transport in integrations {
+        if !adapter.integrations.as_ref().is_some_and(|supported| {
+            supported.iter().any(|candidate| {
+                matches!(
+                    (candidate, transport),
+                    (IntegrationTransport::Stdio, IntegrationTransport::Stdio)
+                        | (IntegrationTransport::Http, IntegrationTransport::Http)
+                )
+            })
+        }) {
+            return Err(invalid(format!(
+                "adapter cannot deliver {transport:?} integrations"
+            )));
+        }
+    }
+    if let Some(models) = &adapter.models {
+        let model = model.ok_or_else(|| invalid("adapter requires an explicit model".into()))?;
+        if !models.contains_key(model) {
+            return Err(invalid(format!("adapter does not support model '{model}'"))
+                .with_hint("select a declared model, or explicitly extend the adapter's models capability map"));
+        }
+    }
+    if let Some(level) = reasoning {
+        if !adapter
+            .reasoning_args
+            .as_ref()
+            .and_then(|levels| levels.get(&level))
+            .is_some_and(|args| !args.is_empty())
+        {
+            return Err(invalid(format!(
+                "adapter cannot express reasoning {level:?}"
+            )));
+        }
+        let supported = model
+            .and_then(|model| adapter.models.as_ref()?.get(model))
+            .is_some_and(|levels| levels.contains(&level));
+        if !supported {
+            return Err(invalid(format!(
+                "adapter has no model capability for reasoning {level:?} with model {model:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Is `cmd` an executable on PATH (or an existing path)?

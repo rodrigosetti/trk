@@ -5,7 +5,7 @@ description: Use when the user tracks work with trk, the local issue tracker and
 
 # trk
 
-trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
+trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
 
 ```
 open → claimed → closed
@@ -47,7 +47,7 @@ agent-attributed, including work requested by a human.
 - Invalid CLI syntax fails before JSON rendering: unknown options (such as removed `resume -m`), missing required arguments, or invalid option values produce stderr usage text and exit 2, with empty stdout even with `--json`. Read stderr and fix the invocation; do not parse the empty response or confuse it with a domain-error envelope.
 - Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
 - Keep agent attribution for agent-issued commands; never substitute a human actor. Human-authorized resume must be run by the human, separately from the eligible same-session chat-report path.
-- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, type, epic membership and blocker mode.
+- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, difficulty, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
 - Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
 
@@ -132,6 +132,13 @@ trk create "Investigate lease behavior" --json --type research --blocks orch-9xa
 ```
 
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
+
+Difficulty is an optional authored estimate, independent of urgency: use
+`--difficulty small|standard|hard` on create or edit, and `trk edit <ID>
+--clear-difficulty --json` to remove it. Omission leaves it unset on create and
+unchanged on edit. Set it only when justified; never infer or default to
+`standard`. JSON uses null for absence; create and set events retain actor
+attribution. Difficulty does not change ready ordering or launch behavior.
 
 Built-in types route:
 - `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
@@ -357,8 +364,9 @@ local supervisor or watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers and their supervisor, reporting remote runners rather than signaling
-remote PIDs. Start/stop are human-only: agents must not call them or impersonate
+local watchers, retaining the shared project supervisor while workers are enabled.
+It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
+agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,
 including supervisor-only startup. Foreground `trk queue run --watch` remains
 available, but do not start it yourself since it never returns.
@@ -424,6 +432,12 @@ A link points at what the work produced. trk only stores and shows it.
 
 ```bash
 trk run --json                            # start the first ready issue
+trk run --query 'type=bug priority<=P1' --json # start one matching ready issue
+trk run --query '@backend' --dry-run --json   # preview a saved view's first ready match
+trk run --limit 3 --json                    # start up to three ready sessions once
+trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
+trk worker tick backend --json             # fill a named project's free worker slots once
+trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -447,7 +461,61 @@ sessions alone. Terminal liveness does not prevent normal claim lease expiry;
 use `trk renew <ID> --json` when a long-running task needs its lease extended.
 
 Without an ID, `trk run` selects by priority, then oldest creation time, then ID, matching
-`trk ready`. No ready issues is an error. `trk run --dry-run --json` previews the selection.
+`trk ready`. `--query QUERY` narrows ready work with the same filters and `@saved-view`
+ordering as `trk ready QUERY`; extra terms after a view narrow it further.
+The default is one session; `--limit N` attempts up to N distinct ready sessions once,
+with or without `--query`. A saved view's limit is also an upper bound (zero selects
+nothing). Fewer matches start fewer sessions. Existing sessions do not count: this
+is not a persistent concurrency cap.
+
+Limits must be positive. ID plus `--query` or `--limit` is rejected; `--foreground`
+rejects a limit above one, even for previews. Readiness cannot be overridden:
+blocked, claimed, waiting and closed issues never qualify. Invalid queries, unknown
+views and empty matches fail without launching anything.
+
+The ordered batch is fixed before launch. Revalidation and claims happen independently
+per issue, not for the whole batch. A competing claim, changed readiness or launch
+failure does not select a replacement or undo successful launches; later selected
+issues are still attempted. Inspect per-issue errors and hints: an unconfirmed launch
+may retain its own claim to prevent a duplicate.
+`--dry-run` previews without persisting claims or writing files; `--print` instead
+claims and prepares each issue without starting it.
+For limits above one, JSON has ordered `results` with `issue`, `status`
+(`preview`, `prepared`, `started`, `failed`), and launch `data` or `error`.
+Any failure returns nonzero using the first failure's exit code and includes every
+outcome in `error.results`; pretty output also lists issue IDs and outcomes.
+Limit one retains the single-session output.
+
+Named workers are project-only `[workers.NAME]` tables with `query = "..."` and
+positive integer `slots`. Queries use the same ready filters and saved views as
+`trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
+fills free slots once and never enables the waiting queue or a daemon. Empty or
+full ticks succeed without starting work.
+
+Humans may opt workers into supervision with `trk worker start NAME...` and disable
+new admissions with `trk worker stop NAME...`; both are human-only and idempotent.
+Agents must not invoke them or change identity to bypass that boundary.
+`trk worker status NAME --json` is read-only: intent/attribution, occupied attempts,
+live shared supervisor, last failure and next retry timing. One project supervisor
+visits enabled workers round-robin, admitting one each before second admissions.
+Queue start never enables workers; worker start never enables waiting checks.
+Worker stop preserves active sessions, checks and other workers. Queue stop
+preserves enabled workers but stops automatic conditions. Slow conditions do not
+block dispatch, and full worker slots do not block checks or eligible wakes.
+Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
+timing survive restart. After supervisor loss, ask a human to start again.
+
+Capacity follows durable worker attempts, including waiting sessions and their
+same-session wakes. Manual launches do not count; changing an owned issue so it
+no longer matches does not free its slot. Closing, releasing, session exit or
+normal started-claim expiry ends ownership. Waiting alone does not.
+
+`--dry-run` reads selection and occupancy without preparing launches, migrating
+the database, expiring claims or recovering reservations. A real tick recovers
+never-launched reservations only after proving the local preparing process is
+gone. Unconfirmed external launches retain their slot and claim across lease
+expiry; `trk reap` skips pending launches. Follow the tick's diagnostic: inspect
+the launcher before releasing ownership, never retry an uncertain launch blindly.
 
 `trk run` selects the first available launcher in configured `[launcher] use` order;
 `--foreground` instead uses the current terminal. The issue type's `worktree` setting

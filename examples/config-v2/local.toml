@@ -1,0 +1,6 @@
+# Structural schema-2 example; runtime resolution is a separate feature.
+schema = 2
+use = "std.compositions.local"
+
+[imports]
+std = "builtin:standard@1"

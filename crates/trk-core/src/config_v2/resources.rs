@@ -1,0 +1,215 @@
+//! Explicit embedded bundle registration and manifest-local asset reads.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// Canonical filesystem identity or a versioned embedded manifest origin.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BundleId {
+    File(PathBuf),
+    Builtin {
+        identifier: String,
+        version: String,
+        binary: String,
+        manifest: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum ResourceContext {
+    /// The declaring manifest's canonical absolute path.
+    File { manifest: PathBuf },
+    /// A manifest path relative to the registered embedded tree's root.
+    Embedded {
+        identifier: String,
+        manifest: PathBuf,
+    },
+}
+
+/// An explicitly registered tree, suitable for files supplied by `include_str!`.
+/// `identifier` is the exact bundle API identifier, such as `builtin:standard@1`;
+/// `version` and `binary` identify the release and executable that supplied it.
+#[derive(Clone, Debug)]
+pub struct EmbeddedBundle {
+    pub identifier: String,
+    pub version: String,
+    pub binary: String,
+    pub manifest: PathBuf,
+    pub files: BTreeMap<PathBuf, String>,
+}
+
+impl EmbeddedBundle {
+    pub fn identity(&self) -> BundleId {
+        BundleId::Builtin {
+            identifier: self.identifier.clone(),
+            version: self.version.clone(),
+            binary: self.binary.clone(),
+            manifest: self.manifest.clone(),
+        }
+    }
+
+    /// Reads a tree-root-relative path, without consulting the filesystem.
+    pub fn text(&self, path: &Path) -> Result<&str, String> {
+        let spelling = path
+            .to_str()
+            .ok_or_else(|| "embedded path must be valid UTF-8".to_owned())?;
+        validate_spelling(spelling)?;
+        let normalized = if path
+            .components()
+            .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+        {
+            Some(tree_path(Path::new(""), path)?)
+        } else {
+            None
+        };
+        let path = normalized.as_deref().unwrap_or(path);
+        self.files.get(path).map(String::as_str).ok_or_else(|| {
+            format!(
+                "embedded bundle {:?} has no file {:?}",
+                self.identifier,
+                path.display()
+            )
+        })
+    }
+}
+
+pub trait ResourceProvider {
+    fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle>;
+}
+
+impl ResourceProvider for BTreeMap<String, EmbeddedBundle> {
+    fn bundle(&self, identifier: &str) -> Option<&EmbeddedBundle> {
+        self.get(identifier)
+    }
+}
+
+impl ResourceProvider for () {
+    fn bundle(&self, _: &str) -> Option<&EmbeddedBundle> {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AssetIdentity {
+    File(PathBuf),
+    Embedded { bundle: BundleId, path: PathBuf },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub identity: AssetIdentity,
+    pub text: String,
+}
+
+/// Reads a prompt/include relative to its declaring manifest, never to another
+/// included file or to an ambient project, user directory, or working directory.
+pub fn read_asset(
+    context: &ResourceContext,
+    provider: &dyn ResourceProvider,
+    spelling: &str,
+) -> Result<Asset, String> {
+    match context {
+        ResourceContext::File { manifest } => {
+            validate_spelling(spelling)?;
+            let mut depth = 0usize;
+            for component in Path::new(spelling).components() {
+                match component {
+                    Component::Normal(_) => depth += 1,
+                    Component::ParentDir => {
+                        depth = depth.checked_sub(1).ok_or_else(|| {
+                            format!("resource path {spelling:?} escapes manifest root")
+                        })?;
+                    }
+                    _ => {}
+                }
+            }
+            let root = manifest
+                .parent()
+                .expect("a canonical manifest has a parent directory");
+            let path = root.join(spelling);
+            let canonical = fs::canonicalize(&path)
+                .map_err(|error| format!("cannot resolve asset {}: {error}", path.display()))?;
+            if !canonical.starts_with(root) {
+                return Err(format!(
+                    "asset {spelling:?} escapes manifest root {} through a symlink",
+                    root.display()
+                ));
+            }
+            let text = fs::read_to_string(&canonical)
+                .map_err(|error| format!("cannot read asset {}: {error}", canonical.display()))?;
+            Ok(Asset {
+                identity: AssetIdentity::File(canonical),
+                text,
+            })
+        }
+        ResourceContext::Embedded {
+            identifier,
+            manifest,
+        } => {
+            let bundle = provider
+                .bundle(identifier)
+                .ok_or_else(|| format!("embedded bundle {identifier:?} is not registered"))?;
+            let path = embedded_path(manifest, spelling)?;
+            let text = bundle.text(&path)?.to_owned();
+            Ok(Asset {
+                identity: AssetIdentity::Embedded {
+                    bundle: bundle.identity(),
+                    path,
+                },
+                text,
+            })
+        }
+    }
+}
+
+/// Resolves an embedded import or asset against its declaring manifest's parent.
+/// Parent components may traverse the registered tree, but never escape it.
+pub fn embedded_path(manifest: &Path, spelling: &str) -> Result<PathBuf, String> {
+    validate_spelling(spelling)?;
+    tree_path(
+        manifest.parent().unwrap_or_else(|| Path::new("")),
+        Path::new(spelling),
+    )
+}
+
+fn validate_spelling(spelling: &str) -> Result<(), String> {
+    if spelling.is_empty()
+        || spelling
+            .chars()
+            .any(|c| c.is_control() || ":~$*?[]{}`\\".contains(c))
+    {
+        return Err(format!(
+            "expected an explicit relative path without expansion syntax, got {spelling:?}"
+        ));
+    }
+    if Path::new(spelling).is_absolute() {
+        return Err(format!("absolute resource path is forbidden: {spelling:?}"));
+    }
+    Ok(())
+}
+
+fn tree_path(base: &Path, path: &Path) -> Result<PathBuf, String> {
+    let mut normalized = PathBuf::new();
+    for component in base.components().chain(path.components()) {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(format!(
+                        "resource path {} escapes bundle root",
+                        path.display()
+                    ));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "resource path {} must be relative to the bundle root",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}

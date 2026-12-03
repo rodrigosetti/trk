@@ -16,7 +16,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
      i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -39,6 +39,10 @@ pub struct StoreOpts {
     /// Project type names accepted when creating an issue or setting its type.
     /// Callers supply names from `.trk/types/*.toml`; reads do not validate them.
     pub known_types: Vec<String>,
+    /// None retains legacy creation rules. In fields mode, the catalog supplies
+    /// only active types and their effective field lists/provenance. This is a
+    /// write-validation input, never a source for historical reads.
+    pub type_fields: Option<std::collections::BTreeMap<String, crate::content::FieldList>>,
 }
 
 impl Default for StoreOpts {
@@ -53,6 +57,7 @@ impl Default for StoreOpts {
             prefix: "trk".into(),
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
+            type_fields: None,
         }
     }
 }
@@ -342,7 +347,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 14] {
+fn migrations() -> [M<'static>; 18] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -362,6 +367,12 @@ fn migrations() -> [M<'static>; 14] {
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
         M::up(include_str!("queue_supervisor.sql")),
         M::up(include_str!("blocker_mode.sql")),
+        M::up(include_str!("worker.sql")).foreign_key_check(),
+        M::up(
+            "ALTER TABLE issue ADD COLUMN difficulty TEXT CHECK (difficulty IN ('small', 'standard', 'hard'));",
+        ),
+        M::up(include_str!("issue_content.sql")),
+        M::up(include_str!("worker_settings.sql")).foreign_key_check(),
     ]
 }
 
@@ -447,10 +458,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// End claims whose lease has expired, returning their issues to open.
+    /// Pending worker launches cannot be retried safely on lease expiry; confirmed
+    /// sessions retain ordinary lease semantics, including expiry after a wake.
     pub fn sweep_leases(&self) -> Result<usize> {
         let mut st = self.conn.prepare(
             "UPDATE claim SET released_at = ?1, release_reason = 'expired'
              WHERE released_at IS NULL AND lease_until < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_attempt w WHERE w.claim = claim.id
+                     AND w.phase IN ('reserved', 'launching')
+               )
              RETURNING id, issue_id, actor, lease_until",
         )?;
         let rows: Vec<(i64, String, String, String)> = st
@@ -703,7 +720,18 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
         state: state_col(r, 1)?,
         title: r.get(2)?,
         description: r.get(3)?,
+        content: match r.get::<_, Option<String>>(23)? {
+            Some(content) => serde_json::from_str(&content).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    23,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+            None => crate::content::IssueContent::LegacyDescription { text: r.get(3)? },
+        },
         priority: r.get(4)?,
+        difficulty: r.get(22)?,
         issue_type: r.get(5)?,
         close_reason: r.get(6)?,
         waiting_reason: r.get(7)?,
@@ -785,8 +813,146 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::{ClaimOpts, NewIssue};
+    use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
+
+    #[test]
+    fn difficulty_migration_preserves_unset_legacy_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..15])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
+        assert_eq!(issue.title, "Existing issue");
+        assert_eq!(issue.difficulty, None);
+        let view = store
+            .read(None, |c| c.show("trk-old", With::default()))
+            .unwrap();
+        assert_eq!(view.get("difficulty"), Some(&Value::Null));
+        for value in ["small", "standard", "hard"] {
+            store
+                .conn
+                .execute("UPDATE issue SET difficulty = ?1", [value])
+                .unwrap();
+        }
+        for value in ["", "Small", " standard", "hard ", "unknown"] {
+            assert!(
+                store
+                    .conn
+                    .execute("UPDATE issue SET difficulty = ?1", [value])
+                    .is_err()
+            );
+        }
+        store
+            .conn
+            .execute("UPDATE issue SET difficulty = NULL", [])
+            .unwrap();
+        assert_eq!(
+            store.read(None, |c| c.issue("trk-old")).unwrap().difficulty,
+            None
+        );
+    }
+
+    #[test]
+    fn worker_migration_preserves_claims_without_adopting_existing_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..14])
+            .to_latest(&mut conn)
+            .unwrap();
+        seed_legacy_database(&conn);
+        conn.execute_batch(
+            "UPDATE issue SET state = 'claimed' WHERE id = 'trk-old';
+             INSERT INTO claim(issue_id, actor, claimed_at)
+             VALUES ('trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_attempts("bugs"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.active_claim("trk-old"))
+                .unwrap()
+                .unwrap()
+                .actor,
+            "human:alice@example.com"
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.issue("trk-old")).unwrap().state,
+            State::Claimed
+        );
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut fresh = Store {
+            conn,
+            opts: store.opts.clone(),
+        };
+        // Both migrated and direct-schema databases must retain ownership across
+        // waits and restore the exact claim that later releases the slot.
+        for database in [&mut store, &mut fresh] {
+            let owner = "agent:omp:migrated-worker";
+            let issue = database
+                .write("human:alice@example.com", false, |ctx| {
+                    ctx.create(NewIssue {
+                        title: "Worker lifecycle".into(),
+                        ..Default::default()
+                    })
+                })
+                .unwrap();
+            let attempt = database
+                .write(owner, false, |ctx| {
+                    ctx.reserve_worker("bugs", 1, &issue, ClaimOpts::default())
+                })
+                .unwrap()
+                .unwrap();
+            database
+                .write(owner, false, |ctx| {
+                    ctx.worker_phase(&attempt.id, "launching")?;
+                    ctx.worker_phase(&attempt.id, "started")?;
+                    ctx.wait(
+                        &issue,
+                        WaitOpts {
+                            reason: Some("Decision".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            let restored = database
+                .write(owner, false, |ctx| ctx.resume_chat(&issue, "Continue"))
+                .unwrap();
+            let owned = database
+                .read(None, |ctx| ctx.worker_attempts("bugs"))
+                .unwrap();
+            assert_eq!(owned[0].id, attempt.id);
+            assert_eq!(owned[0].claim, restored.id);
+            database
+                .write(owner, false, |ctx| ctx.release_claim(&issue, false, None))
+                .unwrap();
+            assert!(
+                database
+                    .read(None, |ctx| ctx.worker_attempts("bugs"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
 
     #[test]
     fn blocker_mode_migration_preserves_data_and_requires_completed_blockers() {
@@ -1069,6 +1235,93 @@ mod tests {
         assert_eq!(
             events[0].payload,
             json!({"queue": {"from": false, "to": true}})
+        );
+    }
+
+    #[test]
+    fn worker_settings_migrate_from_version_seventeen_without_changing_queue_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..17])
+            .to_latest(&mut conn)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');
+             UPDATE queue_setting SET enabled = 1, set_by = 'human:alice', set_at = '2026-01-01T00:00:00Z' WHERE id = 1;",
+        ).unwrap();
+        drop(conn);
+        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            18
+        );
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_settings())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+        let queue = store.read(None, |ctx| ctx.queue_setting()).unwrap();
+        assert!(queue.enabled);
+        assert_eq!(queue.set_by.as_deref(), Some("human:alice"));
+        assert_eq!(
+            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
+            ("30s".into(), false)
+        );
+        store
+            .write("human:alice", false, |ctx| {
+                ctx.set_worker_enabled("bugs", true)
+            })
+            .unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn latest_schema_supports_worker_intent_and_queue_watch_options_without_migrations() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut store = Store {
+            conn,
+            opts: StoreOpts::default(),
+        };
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_settings())
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .write("human:alice", false, |ctx| {
+                ctx.set_worker_enabled("bugs", true)?;
+                ctx.set_queue_watch_options("5s", true)
+            })
+            .unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
+            ("5s".into(), true)
         );
     }
 

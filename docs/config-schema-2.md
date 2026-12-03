@@ -1,0 +1,419 @@
+# Configuration schema 2
+
+This is the final **authoring and structural parsing contract**, not a claim that
+schema-2 imports, resolution, launch, migration, or installation are supported by
+the current runtime. Existing legacy runtime configuration remains separate.
+The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
+same typed model, applied to the TOML document's data representation.
+
+## Versions and strictness
+
+Every schema-2 manifest requires the integer `schema = 2`. This is the configuration
+grammar version, independent of CLI JSON output and SQLite/database versions.
+`builtin:standard@1` names version 1 of the standard bundle's public API, not
+configuration schema 1. An explicit unsupported `schema` is an error, not a
+request to fall back to legacy parsing; absence selects legacy grammar detection.
+
+Unknown fields, wrong value types, invalid enum values, malformed names and
+wrong-kind references are errors. All records are strict, including nested and
+variant records. Only the explicitly named maps below accept dynamic keys; these
+are typed maps, not arbitrary TOML configuration trees. Resource names, public
+export names and import aliases match `[A-Za-z_][A-Za-z0-9_-]*`.
+
+Except where marked required, fields can be omitted. Omission is not an effective
+runtime default. In particular, optional scalar settings preserve whether the
+author supplied a value.
+
+## Manifest, imports and activation
+
+Top-level fields are `schema`, `use`, `imports`, `exports`, `compositions`, `types`,
+`agents`, `prompts`, `workflows`, `landings`, `harnesses`, `compute`, `bindings`,
+`routes`, and the settings tables listed below. Resource tables other than
+`compute` are maps keyed by resource name.
+
+```toml
+schema = 2
+use = "std.compositions.local"
+
+[imports]
+std = "builtin:standard@1"
+```
+
+`imports` maps aliases to explicit `.toml` paths or `builtin:<name>@<positive API
+version>`. API versions have no leading zero. Paths may be relative or absolute;
+there is no URL fetch, environment or shell expansion, globbing, executable hook,
+or directory discovery. Control characters and `: ~ $ * ? [ ] { }`,
+backticks and backslashes are disallowed in file import paths; spaces are allowed.
+
+The resolver contract anchors relative imports to the declaring manifest, nested
+imports to their own declaring manifests, and prompt files/includes to their
+owning bundle. Parsing does not read any of these files.
+
+### Import graph and resource identity
+
+The library's `config_v2::graph::ImportGraph` loads an explicitly selected absolute
+entry path; this does not enable schema-2 CLI launch or installation. It validates
+the import graph and typed exports. `config_v2::catalog::Catalog::resolve` then
+resolves activation, inheritance, routes and ordinary settings without launching.
+
+Filesystem manifest identity is its **canonical absolute path**, resolving symlinks.
+Nested relative imports are anchored at that canonical file's directory, not the
+symlink's directory. Two aliases or symlink spellings of the same file share an
+identity; cycles report the full declaring chain, including alias spellings.
+No import consults process cwd, issue worktrees, user resources or ancestor paths.
+Absolute imports and explicit `..` imports are allowed for filesystem manifests.
+
+Embedded bundle APIs are supplied explicitly through `ResourceProvider`, with an
+exact identifier, bundle version, installed-binary identity, manifest and named
+resource tree. Missing API lines fail without selecting another version. Nested
+embedded imports remain inside that tree; they cannot import filesystem paths.
+Graph tests can supply a small resource tree without requiring the standard bundle.
+The provider can accept shipped resources through `include_str!` entries, without
+scanning directories or reading a checkout.
+
+Prompt files and template includes are anchored at the owning manifest's directory.
+They must be explicit relative paths, with no expansion syntax or escape outside
+the filesystem manifest's directory or embedded tree (including filesystem symlinks).
+Embedded lookups never fall back to local files. A vendored manifest imported by path uses its own files,
+not resources from an embedded bundle with a similar name.
+
+Resolution retains the defining bundle/kind/name, referring source span, import
+hops and every public re-export declaration. References inside a resolved public
+resource are resolved in its **defining bundle**, so private dependencies remain
+usable internally without exposing transitive names to the consumer.
+
+**Imports expose names; `use` activates one composition.** Importing standard alone
+does not activate routes, install tools, apply settings, or select compute. Omit
+`use` for a bundle or a fully custom configuration; an import-only document can
+parse without being a complete launch configuration. Local `use` is also valid,
+for example `use = "compositions.review"`.
+
+## References and public exports
+
+References are strings of exactly `kind.name` (local) or `alias.kind.name`
+(imported public name). Kinds are `compositions`, `types`, `agents`, `compute`,
+`harnesses`, `workflows`, `landings`, and `prompts`. Each field accepts only its
+own kind. Compute references are `compute.normal`, **not**
+`compute.profiles.normal`, although definitions live under `compute.profiles`.
+
+Each `[exports.<kind>]` table maps public names to references of that same kind:
+
+```toml
+[exports.agents]
+reviewer = "agents.private_reviewer"
+
+[exports.compute]
+normal = "std.compute.normal"
+```
+
+The first exports a local definition; the second explicitly re-exports an imported
+public resource. There is no separate `reexports` table. Imports are private unless
+explicitly re-exported: a consumer cannot use `team.std.compute.normal` or access
+another bundle's private resource/file layout. Exports do not activate resources.
+
+## Resource fields
+
+In the table, `?` means optional; `[]` means an ordered array; references have the
+kind shown by their name. All `extends` parents are single, same-kind references.
+
+| Definition | Fields |
+| --- | --- |
+| `compositions.<name>` | `extends?`, `description?` string, `types?` map of local type names to type refs, `routes?` map of names to routes, `bindings?`, `compute?` selection, `default_type?` name |
+| `types.<name>` | `extends?`, `description?` catalog string, `fields?` ordered field names[], `guidance?` prompt refs[], `append_guidance` prompt refs[] |
+| `agents.<name>` | `extends?`, `description?` string, `instructions?` prompt refs[], `guidance?` prompt refs[], `append_guidance` prompt refs[], `tools?`, `integrations?` named integration map |
+| `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
+| `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
+| `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
+| `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
+
+`workspace` is `issue_worktree`, `project_root`, or `session_directory`.
+`deliverable` is `branch`, `notes`, `service_operation`, or
+`project_configuration`. Landing `kind` is `local_merge` or `github_pr`.
+Reasoning is `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
+Harness tool modes are `unrestricted`, `allow`, `deny`, and `none`;
+`briefing` is `arg` or `send`. Adapter strings use the existing MiniJinja template
+convention. Adapter definitions translate a selected plan, not grant authority or
+supply hidden agent/model defaults.
+`integrations` lists supported `stdio`/`http` transports. Presence of a reasoning
+or tool-mode key declares support; omission must not imply an unenforced fallback.
+`models` is a capability declaration, not a default model or alias lookup. When
+present, the final model must match an exact key. Explicit reasoning requires both
+a nonempty `reasoning_args` entry and membership in that model's declared levels;
+an absent matrix cannot certify a reasoning request. An empty model-level list
+supports selection without explicit reasoning, not silently ignoring a requested
+level. The entire matrix inherits or replaces, never unions through extension.
+See [standard compute adapters](standard-compute.md) for distributable mappings
+and limits; final bundle activation/installation is separate.
+
+An agent's tool policy is exactly one of:
+
+```toml
+tools = { mode = "unrestricted" }
+# or: { mode = "none" }
+# or: { mode = "allow", tools = ["Read", "Bash"] }
+# or: { mode = "deny", tools = ["Write"] }
+```
+
+Each integration has either `transport = "stdio"`, required `command` string,
+optional `args` strings[] and `env` string map; or `transport = "http"`, required
+`url` string and optional `headers` string map. Omitted variant lists/maps are
+empty. Fields from the other variant are not accepted.
+
+Each prompt has exactly one tagged source:
+
+```toml
+[prompts.inline_example]
+source = "inline"
+text = "Record evidence."
+
+[prompts.file_example]
+source = "file"
+path = "prompts/evidence.md.j2"
+
+[prompts.extended_example]
+source = "extends"
+extends = "prompts.inline_example"
+append_guidance = ["prompts.file_example"]
+```
+
+`text`, `path`, and `extends` respectively are required for their source variant.
+Inline/file variants may also supply one same-kind `extends` parent and
+`append_guidance`; their explicit content replaces the inherited source.
+`source = "extends"` inherits the source unchanged. Every variant's append list
+defaults to empty. A prompt cannot combine inline text and a file path.
+
+## Inheritance, routes and bindings
+
+Resolution follows one same-kind parent before applying the child. Omitted
+optional fields inherit; explicitly supplied scalar values replace. Lists, maps,
+argv, integrations and tool-policy objects replace **whole fields**, never union
+privileges or recursively deep-merge. Thus `guidance = []`, `integrations = {}`,
+or `routes = {}` explicitly clears that inherited field; omission retains it.
+`append_guidance` is the deliberate additive operation: append listed fragments
+after inherited or explicitly replaced guidance, preserving parent-before-child
+and array order, without sorting or implicit deduplication.
+
+Composition `types` activates a catalog of local issue-type names mapped to typed
+resources; defining or importing a type alone does not activate a composition's
+catalog. `default_type` is a catalog name, not a qualified reference.
+If a route omits `type`, its key selects that name in the active type catalog,
+or the same-named local type for an explicitly custom route. An explicit `type`
+can activate an imported public type without a local copy; discovery never routes
+an arbitrary imported definition.
+
+Issue types declare creation fields, for example
+`fields = ["how_to_reproduce", "testing_criteria"]`. Omission inherits the parent
+list; an explicit list replaces it whole, without union or implicit reordering.
+Each listed field requires nonblank text when creating an issue, including when
+the project default selects the type. The answers replace the generic issue
+description; the title remains separate. The type's own `description` remains its
+catalog explanation. These are plain required text fields, not JSON Schema,
+typed/optional fields, or a JSON-document submission API. Creation enforcement
+belongs to the resolver/CLI slices; legacy issue descriptions remain unchanged.
+
+A route requires `agent` and `workflow` refs; `type` is an optional explicit type
+ref. Both top-level `[routes.<name>]` and composition routes use this shape:
+
+```toml
+[routes.investigation]
+type = "types.investigation"
+agent = "agents.researcher"
+workflow = "workflows.notes"
+```
+
+A project route entry replaces the corresponding selected binding completely;
+a route is never partially deep-merged to preserve a hidden agent or privilege.
+Other selected composition bindings are not implicitly replaced. Within
+composition inheritance, the `routes` map itself is a whole-field replacement.
+
+Landing bindings are keyed by **workflow reference**, not route or type name:
+
+```toml
+[bindings.landing]
+"workflows.repository_change" = "landings.local"
+# Imported workflow keys also require TOML quoting:
+"std.workflows.repository_change" = "std.landings.local"
+```
+
+The same `bindings = { landing = { ... } }` record can appear in a composition.
+Branch-delivery bindings must be compatible with the workflow. Notes and service
+operations must not accidentally receive PR/merge instructions.
+
+### Effective catalog and layered activation
+
+`Catalog::resolve(user, project)` accepts explicitly loaded schema-2 graphs.
+It selects project `use` when present, otherwise user `use`. Project selection
+replaces the user composition's catalog/defaults; two compositions are never
+implicitly merged. Imports, local definitions and exports alone activate nothing.
+An import-only configuration therefore has an empty catalog, not standard defaults.
+
+After selecting one composition, root user and then root project routes replace
+the named bindings completely. Each declaration resolves in its own manifest's
+namespace; project aliases cannot alter a user resource's private dependencies.
+An explicit route `type` activates or replaces that catalog name. Without `type`,
+the route preserves an already active type; only a new custom name may select its
+same-named local type. A local definition never silently shadows a composition
+type. Every active type needs a route; no similar-name or discovery-order fallback.
+
+Root landing bindings replace by defining workflow identity, preserving other
+bindings. Landing requires a branch deliverable with an `issue_worktree` workspace;
+every active branch route requires an explicit landing. Notes/service operations
+receive none. Git availability and adapter capability checks belong to run-plan
+compilation, not catalog activation.
+
+Composition compute selection supplies defaults. Explicit root user then project
+compute selections override only the supplied default/difficulty keys. They do
+not change type fields or agent authority. Resource inheritance still replaces
+whole maps/lists, including adapter model matrices, tool policies and integrations.
+
+`issues.default_type` resolves user then project over the selected composition's
+default. It must name an active type; no legacy `change` or first-type fallback
+is inserted. `Catalog::select_type(None)` uses that default and returns the same
+effective required fields as explicit selection. An absent default requires
+explicit selection. Effective types require a declared/inherited `fields` list;
+duplicates and malformed names are errors, and `[]` explicitly requires no answers.
+
+The catalog retains defining resource identities, public reference/re-export
+chains, ordered field origins, and type/route/compute/binding replacement origins.
+`resources` contains only definitions reachable from active selections; inactive
+public definitions remain available through the graph, not selectable types.
+The library API does not change legacy CLI creation or launch behavior.
+
+
+## Compute definitions versus selection
+
+`[compute.profiles.<name>]` defines resources. `[compute]` selects a `default`
+compute ref and optional `by_difficulty` record whose optional keys are `small`,
+`standard`, and `hard`. Composition `compute` is only this selection record: it
+cannot contain profile definitions.
+
+```toml
+[compute]
+default = "compute.normal"
+
+[compute.by_difficulty]
+standard = "compute.normal"
+hard = "compute.deep"
+
+[compute.profiles.normal]
+harness = "harnesses.codex"
+model = "gpt-5"
+reasoning = "medium"
+
+[compute.profiles.deep]
+extends = "compute.normal"
+reasoning = "high"
+```
+
+The canonical standard profile name is **`normal`** (`std.compute.normal`), not
+`standard`. `standard` remains a difficulty key. Difficulty selects compute, not
+agent authority; priority and tags are not difficulty. An unset difficulty uses
+the declared default selection rather than inventing a difficulty value.
+
+## Settings and legacy precedence
+
+Ordinary scalar settings retain **built-in defaults < user < project** precedence.
+This does not authorize recursive merging of imported resources. Scalar settings
+are optional, preserving omission instead of baking effective defaults into the
+parsed document. Legacy runtime resource lookup is not implicitly available to a
+schema-2 document. `run.landing` is removed: use typed workflow landing bindings.
+`launcher` has `use` plus a named `profiles` map, not arbitrary launcher tables.
+
+The optional settings fields are:
+
+| Table | Fields and types |
+| --- | --- |
+| `user` | `email` string |
+| `issues` | `prefix` string, `default_type` name |
+| `claims` | `agent_lease` string |
+| `wait` | `chat_resume` boolean |
+| `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `gc` boolean |
+| `run` | `worktrees`, `base`, `verify` strings |
+| `skill` | `path` string, `links` strings[] |
+| `views.<name>` | `query`, `sort` strings; `fields` strings[]; `limit` nonnegative platform-sized integer |
+| `launcher` | `use` names[]; `send_delay`, `send_retries`, `send_retry_delay` unsigned 64-bit integers; `profiles` named profile map |
+
+All settings fields above preserve omission, except `launcher.profiles`, which
+defaults to an empty map. `launcher.use` is an ordered array of launcher profile
+names, unrelated to the top-level composition `use` reference.
+
+The effective ordinary settings resolver reads only the two graph roots, never
+settings inside imports. It retains built-in/user/project origins and authored
+false, zero and empty values. Named launcher profiles replace whole records,
+including command argv, so a project profile cannot inherit hidden user operations.
+Named views retain per-key ordinary-settings precedence; their field lists replace
+whole lists rather than concatenate.
+
+
+Each `[launcher.profiles.<name>]` is strict and has only optional fields:
+`name`, `name_chars` strings; `name_max` nonnegative platform-sized integer;
+`driver = "herdr"`; `start_output = "line"` or `"json"`; `available`, `start`,
+`attach`, `send`, `exists`, `focus`, `close`, `rename` arrays of strings;
+and `send_delay`, `send_retries`, `send_retry_delay` unsigned 64-bit integers.
+There is no `text` alias for `start_output`.
+
+## Structural parsing versus resolution
+
+Structural parsing checks the version, strict fields, value types, tagged
+variants, enum values, name syntax, import-source syntax, and reference kind/shape.
+It preserves source path and error location. It does **not** perform I/O, execute
+commands, expand paths, resolve imports or exports, activate compositions, merge
+settings/inheritance, or supply effective defaults.
+
+A resolver must additionally check import existence and cycles; public visibility;
+reference existence and inheritance cycles; complete effective resources and
+routes; catalog/default-type consistency; compatible workflow/landing pairs;
+harness reasoning/tool capabilities; and ability to retain required tracker
+access. A structurally valid import-only or partial inherited resource is not
+proof that a complete safe launch plan exists. No fallback may silently broaden
+an agent's tools or reinterpret a notes task as branch delivery.
+
+## Independent examples
+
+- [Local standard composition](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/local.toml)
+- [GitHub standard composition](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/github.toml)
+- [Import without activation](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/import-only.toml)
+- [Fully custom, no-import notes configuration](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/custom.toml)
+- [Bundle exports, explicit re-export and ordered inheritance](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/bundle.toml)
+
+Each is a separate TOML document; none relies on implicit legacy resources.
+Built-in references show the public authoring contract, not completed runtime
+bundle resolution. The custom example defines its full resource graph inline;
+its executable and model still need an appropriate deployment.
+
+### Standard task and role building blocks
+
+The version-controlled [standard catalog](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/catalog.toml)
+exports task contracts and roles without selecting a composition, routing work,
+choosing compute, or granting branch landing. It is authoring content, not a
+runtime/installer cutover to `builtin:standard@1`.
+
+Its eleven standard types are `change` (the generic default for standard
+compositions), `feature`, `bug`, `refactor`, `optimization`, `performance`,
+`cleanup`, `research`, `plan`, `ops`, and `trk_config`. `review` is separately
+exported for explicit opt-in routing. All types declare required plain-text field
+names in `contracts.toml`; every answer must be nonblank. The
+[filing examples](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-filings.toml)
+provide titles and meaningful text answers for each type. That file illustrates
+issue inputs, not a configuration manifest or a JSON submission format.
+
+The catalog exports six agents: `implementer`, `researcher`, `planner`, `operator`,
+`trk_config`, and `reviewer`. Public fragments are `<type>_contract`,
+`<role>_role`, and `tracker_rules`. Private template paths are not customization
+APIs. Contract fragments retain named answers and completion evidence when a
+project overrides a role; role fragments do not select workflows or landing.
+Read-only roles still need shell access for attributed tracker writes: their
+instructions restrict repository/service writes, but do not claim an OS sandbox.
+A selected adapter must support the explicit tool policy or fail.
+
+The [custom standard consumer](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-custom.toml)
+imports the checkout catalog, extends research, and explicitly supplies its own
+notes workflow, route, and compute. It has no `use` or landing binding. Import
+paths resolve from the declaring manifest; templates and their private includes
+remain local to the bundle that owns them.
+
+Regenerate the published schema from the Rust model:
+
+```sh
+cargo run -p trk-core --example config-schema > docs/schema/config-v2.schema.json
+```

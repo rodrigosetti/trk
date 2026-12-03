@@ -1,0 +1,137 @@
+schema = 2
+
+[exports.types]
+change = "types.change"
+feature = "types.feature"
+bug = "types.bug"
+refactor = "types.refactor"
+optimization = "types.optimization"
+performance = "types.performance"
+cleanup = "types.cleanup"
+research = "types.research"
+plan = "types.plan"
+ops = "types.ops"
+trk_config = "types.trk_config"
+review = "types.review"
+
+[exports.prompts]
+change_contract = "prompts.change_contract"
+feature_contract = "prompts.feature_contract"
+bug_contract = "prompts.bug_contract"
+refactor_contract = "prompts.refactor_contract"
+optimization_contract = "prompts.optimization_contract"
+performance_contract = "prompts.performance_contract"
+cleanup_contract = "prompts.cleanup_contract"
+research_contract = "prompts.research_contract"
+plan_contract = "prompts.plan_contract"
+ops_contract = "prompts.ops_contract"
+trk_config_contract = "prompts.trk_config_contract"
+review_contract = "prompts.review_contract"
+
+[types.change]
+description = "Generic repository change; recommended default when no more specific acceptance contract fits."
+fields = ["scope", "acceptance_criteria"]
+guidance = ["prompts.change_contract"]
+
+[types.feature]
+description = "New or extended capability with explicit acceptance criteria."
+fields = ["scope", "acceptance_criteria"]
+guidance = ["prompts.feature_contract"]
+
+[types.bug]
+description = "Repair a reproducible failure with root-cause evidence and regression coverage."
+fields = ["how_to_reproduce", "testing_criteria"]
+guidance = ["prompts.bug_contract"]
+
+[types.refactor]
+description = "Restructure supported code while preserving named behavior invariants."
+fields = ["scope", "behavior_invariants"]
+guidance = ["prompts.refactor_contract"]
+
+[types.optimization]
+description = "Improve resource efficiency or cost at equivalent output within guardrails."
+fields = ["scope", "efficiency_target", "guardrails"]
+guidance = ["prompts.optimization_contract"]
+
+[types.performance]
+description = "Meet a runtime latency, throughput, or runtime-budget target."
+fields = ["scope", "performance_target", "guardrails"]
+guidance = ["prompts.performance_contract"]
+
+[types.cleanup]
+description = "Remove demonstrated-obsolete artifacts without redesigning supported behavior."
+fields = ["scope", "preservation_criteria"]
+guidance = ["prompts.cleanup_contract"]
+
+[types.research]
+description = "Answer a scoped question with evidence and explicit uncertainty."
+fields = ["question", "scope"]
+guidance = ["prompts.research_contract"]
+
+[types.plan]
+description = "Produce an actionable linked issue plan, not implementation or child completion."
+fields = ["goal", "constraints"]
+guidance = ["prompts.plan_contract"]
+
+[types.ops]
+description = "Reach and verify an intended operational state with an action record."
+fields = ["intended_state", "scope"]
+guidance = ["prompts.ops_contract"]
+
+[types.trk_config]
+description = "Narrow current-project tracker configuration change and validation."
+fields = ["requested_local_change", "validation_criteria"]
+guidance = ["prompts.trk_config_contract"]
+
+[types.review]
+description = "Opt-in independent findings for an identified revision and review scope; not approval."
+fields = ["revision", "scope"]
+guidance = ["prompts.review_contract"]
+
+[prompts.change_contract]
+source = "file"
+path = "prompts/contracts/change.md.j2"
+
+[prompts.feature_contract]
+source = "file"
+path = "prompts/contracts/feature.md.j2"
+
+[prompts.bug_contract]
+source = "file"
+path = "prompts/contracts/bug.md.j2"
+
+[prompts.refactor_contract]
+source = "file"
+path = "prompts/contracts/refactor.md.j2"
+
+[prompts.optimization_contract]
+source = "file"
+path = "prompts/contracts/optimization.md.j2"
+
+[prompts.performance_contract]
+source = "file"
+path = "prompts/contracts/performance.md.j2"
+
+[prompts.cleanup_contract]
+source = "file"
+path = "prompts/contracts/cleanup.md.j2"
+
+[prompts.research_contract]
+source = "file"
+path = "prompts/contracts/research.md.j2"
+
+[prompts.plan_contract]
+source = "file"
+path = "prompts/contracts/plan.md.j2"
+
+[prompts.ops_contract]
+source = "file"
+path = "prompts/contracts/ops.md.j2"
+
+[prompts.trk_config_contract]
+source = "file"
+path = "prompts/contracts/trk_config.md.j2"
+
+[prompts.review_contract]
+source = "file"
+path = "prompts/contracts/review.md.j2"

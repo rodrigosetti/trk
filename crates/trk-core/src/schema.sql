@@ -53,7 +53,9 @@ CREATE TABLE issue (
                    CHECK (state IN ('open', 'claimed', 'waiting', 'closed')),
   title            TEXT NOT NULL CHECK (length(title) > 0),
   description      TEXT NOT NULL DEFAULT '',
+  content          TEXT CHECK (content IS NULL OR (json_valid(content) AND json_extract(content, '$.kind') IS 'fields')),
   priority         TEXT NOT NULL DEFAULT 'P2' CHECK (priority IN ('P0', 'P1', 'P2', 'P3')),
+  difficulty       TEXT CHECK (difficulty IN ('small', 'standard', 'hard')),
   -- Legacy SQL fallback is inert: Ctx::create always supplies the configured type.
   type             TEXT NOT NULL DEFAULT 'code-change'   -- routes the issue to an agent
                    CHECK (length(trim(type)) > 0),
@@ -278,6 +280,56 @@ WHERE i.state = 'open'
 CREATE TABLE queue_supervisor (
   id           INTEGER PRIMARY KEY CHECK (id = 1),
   supervisor   TEXT CHECK (supervisor IS NULL OR json_valid(supervisor)),
-  last_failure TEXT CHECK (last_failure IS NULL OR json_valid(last_failure))
+  last_failure TEXT CHECK (last_failure IS NULL OR json_valid(last_failure)),
+  watch_pause  TEXT NOT NULL DEFAULT '30s',
+  watch_no_gc  INTEGER NOT NULL DEFAULT 0 CHECK (watch_no_gc IN (0, 1))
 );
 INSERT INTO queue_supervisor (id) VALUES (1);
+
+-- Worker slots follow the session through waits and same-actor restorations.
+CREATE TABLE worker_attempt (
+  id         TEXT PRIMARY KEY,
+  worker     TEXT NOT NULL,
+  issue      TEXT NOT NULL REFERENCES issue(id),
+  actor      TEXT NOT NULL REFERENCES actor(id),
+  claim      INTEGER NOT NULL REFERENCES claim(id),
+  phase      TEXT NOT NULL CHECK (phase IN ('reserved', 'launching', 'started', 'ended')),
+  pid        INTEGER NOT NULL CHECK (pid > 0),
+  host       TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX worker_attempt_outstanding_issue
+  ON worker_attempt(issue) WHERE phase <> 'ended';
+CREATE INDEX worker_attempt_outstanding_worker
+  ON worker_attempt(worker) WHERE phase <> 'ended';
+CREATE INDEX worker_attempt_by_claim ON worker_attempt(claim);
+
+CREATE TRIGGER worker_attempt_issue_end AFTER UPDATE OF state ON issue
+WHEN NEW.state IN ('open', 'closed')
+BEGIN
+  UPDATE worker_attempt SET phase = 'ended'
+  WHERE issue = NEW.id AND phase <> 'ended';
+END;
+
+CREATE TRIGGER worker_attempt_claim_end AFTER UPDATE OF released_at ON claim
+WHEN NEW.released_at IS NOT NULL AND NEW.release_reason <> 'waiting'
+BEGIN
+  UPDATE worker_attempt SET phase = 'ended'
+  WHERE claim = NEW.id AND phase <> 'ended';
+END;
+
+CREATE TRIGGER worker_attempt_claim_restore AFTER INSERT ON claim
+BEGIN
+  UPDATE worker_attempt SET claim = NEW.id
+  WHERE issue = NEW.issue_id AND actor = NEW.actor AND phase <> 'ended';
+END;
+
+-- Worker opt-in is independent of queue enablement and survives configuration removal.
+CREATE TABLE worker_setting (
+  name         TEXT PRIMARY KEY,
+  enabled      INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  set_by       TEXT REFERENCES actor(id),
+  set_at       TEXT,
+  last_failure TEXT CHECK (last_failure IS NULL OR json_valid(last_failure)),
+  CHECK ((set_by IS NULL) = (set_at IS NULL))
+);

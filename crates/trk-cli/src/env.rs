@@ -284,6 +284,7 @@ impl Env {
                 .filter(|path| path.is_file())
                 .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
                 .collect(),
+            type_fields: None,
         })
     }
 

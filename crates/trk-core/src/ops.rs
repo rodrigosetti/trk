@@ -80,7 +80,10 @@ pub struct NewIssue {
     pub id: Option<String>,
     pub title: String,
     pub description: String,
+    /// Named text inputs; a sequence retains duplicate names for validation.
+    pub answers: Option<Vec<(String, String)>>,
     pub priority: Option<String>,
+    pub difficulty: Option<String>,
     pub issue_type: Option<String>,
     pub epic: Option<String>,
     pub blocker_mode: BlockerMode,
@@ -97,7 +100,10 @@ pub struct NewIssue {
 pub struct Edit {
     pub title: Option<String>,
     pub description: Option<String>,
+    /// Replaces the complete answer set, or explicitly converts legacy content.
+    pub answers: Option<Vec<(String, String)>>,
     pub priority: Option<String>,
+    pub difficulty: Option<Option<String>>,
     pub issue_type: Option<String>,
     pub epic: Option<Option<String>>,
     pub blocker_mode: Option<BlockerMode>,
@@ -181,6 +187,19 @@ fn check_priority(p: &str) -> Result<String> {
             Error::new(Code::InvalidField, format!("invalid priority '{p}'"))
                 .with_detail("allowed", json!(PRIORITIES)),
         )
+    }
+}
+
+fn check_difficulty(difficulty: &str) -> Result<()> {
+    const ALLOWED: [&str; 3] = ["small", "standard", "hard"];
+    if ALLOWED.contains(&difficulty) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Code::InvalidField,
+            format!("invalid difficulty '{difficulty}'"),
+        )
+        .with_detail("allowed", json!(ALLOWED)))
     }
 }
 
@@ -277,7 +296,7 @@ impl Ctx<'_> {
                     close_reason = ?7, waiting_reason = ?8, waiting_check = ?9, check_interval = ?10,
                     next_check_at = ?11, last_check_at = ?12, last_check_exit = ?13, wait_cwd = ?14,
                     closed_at = ?15, updated_at = ?16, wake_count = ?17, epic = ?18,
-                    waiting_on_pass = ?19, blocker_mode = ?20
+                    waiting_on_pass = ?19, blocker_mode = ?20, difficulty = ?21
              WHERE id = ?1",
             params![
                 i.id,
@@ -300,6 +319,7 @@ impl Ctx<'_> {
                 i.epic,
                 i.waiting_on_pass.as_str(),
                 i.blocker_mode.as_str(),
+                i.difficulty,
             ],
         )?;
         Ok(())
@@ -433,6 +453,41 @@ impl Ctx<'_> {
             .unwrap_or(false))
     }
 
+    fn selected_type<'a>(&self, issue_type: &'a str) -> Result<&'a str> {
+        match &self.opts.type_fields {
+            None => check_type(issue_type, &self.opts.known_types),
+            Some(types) if types.contains_key(issue_type.trim()) => Ok(issue_type.trim()),
+            Some(types) => Err(Error::new(
+                Code::InvalidField,
+                format!("unknown active issue type '{issue_type}'"),
+            )
+            .with_detail("allowed", json!(types.keys().collect::<Vec<_>>()))
+            .with_hint("select an active type from the resolved catalog")),
+        }
+    }
+
+    fn field_content(
+        &self,
+        issue_type: &str,
+        answers: Option<Vec<(String, String)>>,
+    ) -> Result<crate::content::IssueContent> {
+        let fields = self
+            .opts
+            .type_fields
+            .as_ref()
+            .and_then(|types| types.get(issue_type))
+            .ok_or_else(|| {
+                Error::new(
+                    Code::InvalidField,
+                    format!("no resolved fields for type '{issue_type}'"),
+                )
+                .with_hint(
+                    "load the active type's field list before editing answers or changing type",
+                )
+            })?;
+        fields.validate(issue_type, answers.unwrap_or_default())
+    }
+
     pub fn create(&self, new: NewIssue) -> Result<String> {
         let title = new.title.trim().to_string();
         if title.is_empty() {
@@ -440,10 +495,29 @@ impl Ctx<'_> {
                 .with_hint("trk create -t TITLE [-d DESCRIPTION]"));
         }
         let priority = check_priority(new.priority.as_deref().unwrap_or(DEFAULT_PRIORITY))?;
-        let issue_type = check_type(
-            new.issue_type.as_deref().unwrap_or(&self.opts.default_type),
-            &self.opts.known_types,
-        )?;
+        if let Some(difficulty) = &new.difficulty {
+            check_difficulty(difficulty)?;
+        }
+        let issue_type =
+            self.selected_type(new.issue_type.as_deref().unwrap_or(&self.opts.default_type))?;
+        let content = if self.opts.type_fields.is_some() {
+            if !new.description.is_empty() {
+                return Err(Error::new(
+                    Code::InvalidField,
+                    "named answers replace the generic description",
+                )
+                .with_hint("answer the selected type's resolved fields instead"));
+            }
+            Some(self.field_content(issue_type, new.answers)?)
+        } else {
+            if new.answers.is_some() {
+                return Err(Error::new(
+                    Code::InvalidField,
+                    "named answers require a resolved field list",
+                ));
+            }
+            None
+        };
         if let Some(epic) = &new.epic {
             self.check_epic_assignment(epic)?;
         }
@@ -486,8 +560,8 @@ impl Ctx<'_> {
         };
         self.conn.execute(
             "INSERT INTO issue (id, state, title, description, priority, type,
-                                created_by, created_at, updated_at, epic, blocker_mode)
-             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
+                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content)
+             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 title,
@@ -498,18 +572,21 @@ impl Ctx<'_> {
                 self.ts(),
                 new.epic,
                 new.blocker_mode.as_str(),
+                new.difficulty,
+                content.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
-        self.event(
-            Some(&id),
-            "create",
-            json!({
-                "title": title,
-                "description": new.description, "priority": priority, "type": issue_type,
-                "blocker_mode": new.blocker_mode,
-                "followup_of": followup_of,
-            }),
-        )?;
+        let mut payload = json!({
+            "title": title,
+            "description": new.description, "priority": priority,
+            "difficulty": new.difficulty, "type": issue_type,
+            "blocker_mode": new.blocker_mode,
+            "followup_of": followup_of,
+        });
+        if let Some(content) = content {
+            payload["content"] = json!(content);
+        }
+        self.event(Some(&id), "create", payload)?;
         if let Some(epic) = &new.epic {
             self.event(
                 Some(&id),
@@ -534,6 +611,40 @@ impl Ctx<'_> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let mut changes = Map::new();
+        let target_type = e.issue_type.as_deref().unwrap_or(&issue.issue_type).trim();
+        let type_changed = target_type != issue.issue_type;
+        if e.issue_type.is_some() {
+            self.selected_type(target_type)?;
+        }
+        let content = if e.answers.is_some()
+            || (type_changed
+                && (self.opts.type_fields.is_some()
+                    || matches!(issue.content, crate::content::IssueContent::Fields { .. })))
+        {
+            Some(self.field_content(target_type, e.answers)?)
+        } else {
+            None
+        };
+        if e.description.is_some()
+            && (content.is_some()
+                || matches!(issue.content, crate::content::IssueContent::Fields { .. }))
+        {
+            return Err(Error::new(
+                Code::InvalidField,
+                "named answers replace the generic description",
+            )
+            .with_hint("edit the selected type's resolved fields instead"));
+        }
+        if let Some(content) = content
+            && content != issue.content
+        {
+            changes.insert(
+                "content".into(),
+                json!({"from": issue.content, "to": content}),
+            );
+            issue.content = content;
+            issue.description.clear();
+        }
         if let Some(t) = e.title {
             let t = t.trim().to_string();
             if t.is_empty() {
@@ -552,6 +663,9 @@ impl Ctx<'_> {
                 json!({"from": issue.description, "to": d}),
             );
             issue.description = d;
+            issue.content = crate::content::IssueContent::LegacyDescription {
+                text: issue.description.clone(),
+            };
         }
         if let Some(p) = e.priority {
             let p = check_priority(&p)?;
@@ -560,12 +674,22 @@ impl Ctx<'_> {
                 issue.priority = p;
             }
         }
-        if let Some(t) = e.issue_type {
-            let t = check_type(&t, &self.opts.known_types)?;
-            if t != issue.issue_type {
-                changes.insert("type".into(), json!({"from": issue.issue_type, "to": t}));
-                issue.issue_type = t.to_owned();
+        if let Some(difficulty) = e.difficulty {
+            if let Some(value) = &difficulty {
+                check_difficulty(value)?;
             }
+            if difficulty != issue.difficulty {
+                changes.insert(
+                    "difficulty".into(),
+                    json!({"from": issue.difficulty, "to": difficulty}),
+                );
+                issue.difficulty = difficulty;
+            }
+        }
+        if type_changed {
+            let t = target_type.to_owned();
+            changes.insert("type".into(), json!({"from": issue.issue_type, "to": t}));
+            issue.issue_type = t;
         }
         if let Some(epic) = e.epic {
             if let Some(name) = &epic {
@@ -587,6 +711,12 @@ impl Ctx<'_> {
         }
         if changes.is_empty() {
             return Ok(changes);
+        }
+        if changes.contains_key("content") {
+            self.conn.execute(
+                "UPDATE issue SET content = ?2 WHERE id = ?1",
+                params![id, issue.content.storage_json()?],
+            )?;
         }
         self.save_issue(&issue)?;
         self.event(Some(&id), "set", json!({"changes": changes}))?;
@@ -784,14 +914,25 @@ impl Ctx<'_> {
         self.to_open(&mut issue, &c, json!({"forced": forced}))
     }
 
-    /// Reap an ended session's claim on behalf of `trk reap`.
-    pub fn reap(&self, id: &str, why: &str) -> Result<()> {
+    /// Reap an ended session's claim, excluding launches not yet confirmed started.
+    /// A missing terminal is not proof of an ended session while launch is pending.
+    pub fn reap(&self, id: &str, why: &str) -> Result<bool> {
         let claim = self
             .active_claim(id)?
             .ok_or_else(|| not_found("active claim on", id))?;
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_attempt
+             WHERE claim = ?1 AND phase IN ('reserved', 'launching'))",
+            [claim.id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Ok(false);
+        }
         let mut issue = self.issue(id)?;
         self.note(id, why, None)?;
-        self.to_open(&mut issue, &claim, json!({"reaped": true}))
+        self.to_open(&mut issue, &claim, json!({"reaped": true}))?;
+        Ok(true)
     }
 
     pub fn renew(&self, id: &str, lease: Option<jiff::SignedDuration>) -> Result<Claim> {

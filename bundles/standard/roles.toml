@@ -1,0 +1,84 @@
+schema = 2
+
+[exports.agents]
+implementer = "agents.implementer"
+researcher = "agents.researcher"
+planner = "agents.planner"
+operator = "agents.operator"
+trk_config = "agents.trk_config"
+reviewer = "agents.reviewer"
+
+[exports.prompts]
+tracker_rules = "prompts.tracker_rules"
+implementer_role = "prompts.implementer_role"
+researcher_role = "prompts.researcher_role"
+planner_role = "prompts.planner_role"
+operator_role = "prompts.operator_role"
+trk_config_role = "prompts.trk_config_role"
+reviewer_role = "prompts.reviewer_role"
+
+# Tool names differ across harnesses. Keep shell tracker access available;
+# the instruction fragments define authority, not a fictitious shell sandbox.
+[agents.implementer]
+description = "Implements scoped repository changes in the selected workflow workspace while retaining the issue type's evidence obligations."
+instructions = ["prompts.tracker_rules", "prompts.implementer_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.researcher]
+description = "Answers a scoped question from repository and external evidence, recording findings and uncertainty in the tracker without changing the investigated systems."
+instructions = ["prompts.tracker_rules", "prompts.researcher_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.planner]
+description = "Produces an actionable tracker plan by reusing or creating bounded issues and real dependency blockers, without launching or implementing child work."
+instructions = ["prompts.tracker_rules", "prompts.planner_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.operator]
+description = "Performs authorized service operations with initial-state, pre-action and verification records, requiring explicit in-session human approval for destructive actions."
+instructions = ["prompts.tracker_rules", "prompts.operator_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.trk_config]
+description = "Changes and validates only the current project's tracker configuration within an explicitly authorized project-configuration workflow."
+instructions = ["prompts.tracker_rules", "prompts.trk_config_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[agents.reviewer]
+description = "Independently reviews an identified revision and boundary, recording evidence-backed actionable findings or scoped no-findings without fixes or approval authority."
+instructions = ["prompts.tracker_rules", "prompts.reviewer_role"]
+tools = { mode = "unrestricted" }
+integrations = {}
+
+[prompts.tracker_rules]
+source = "file"
+path = "prompts/roles/tracker_rules.md.j2"
+
+[prompts.implementer_role]
+source = "file"
+path = "prompts/roles/implementer.md.j2"
+
+[prompts.researcher_role]
+source = "file"
+path = "prompts/roles/researcher.md.j2"
+
+[prompts.planner_role]
+source = "file"
+path = "prompts/roles/planner.md.j2"
+
+[prompts.operator_role]
+source = "file"
+path = "prompts/roles/operator.md.j2"
+
+[prompts.trk_config_role]
+source = "file"
+path = "prompts/roles/trk_config.md.j2"
+
+[prompts.reviewer_role]
+source = "file"
+path = "prompts/roles/reviewer.md.j2"
