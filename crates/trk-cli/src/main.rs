@@ -120,7 +120,7 @@ enum Cmd {
     },
     /// Full issue with derived state
     Show {
-        /// Issue IDs or unique ID prefixes to show
+        /// Local IDs or unique suffixes, or path:issue-id in another local project
         #[arg(required = true)]
         ids: Vec<String>,
         /// Extra sections: notes,events,deps,claims (or all)

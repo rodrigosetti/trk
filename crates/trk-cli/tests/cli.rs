@@ -76,6 +76,9 @@ mod listing;
 #[path = "cli/issue_commands.rs"]
 mod issue_commands;
 
+#[path = "cli/qualified_show.rs"]
+mod qualified_show;
+
 #[path = "cli/check_execution.rs"]
 mod check_execution;
 

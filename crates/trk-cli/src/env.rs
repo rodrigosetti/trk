@@ -291,6 +291,51 @@ impl Env {
         Store::open(&self.db, self.store_opts()?)
     }
 
+    /// An explicit project path, relative to the primary checkout, never
+    /// discovered by searching ancestors. `.` selects this same project.
+    pub fn reference_location(&self, path: &str) -> Result<Location> {
+        let root = if path == "." {
+            self.root.clone()
+        } else {
+            self.checkout()
+                .unwrap_or_else(|| self.root.clone())
+                .join(path)
+        };
+        let missing = |root: &Path| {
+            Error::new(
+                Code::NotFound,
+                format!(
+                    "project checkout is missing or is not a directory: {}",
+                    root.display()
+                ),
+            )
+            .with_hint("check the project path or restore its local checkout")
+        };
+        if !root.is_dir() {
+            return Err(missing(&root));
+        }
+        let root = std::fs::canonicalize(root)?;
+        let git = git_info(&root);
+        let root = match &git {
+            Some(g) => g.primary.join(root.strip_prefix(&g.toplevel).map_err(|_| {
+                Error::new(Code::Internal, "project path is outside its Git checkout")
+            })?),
+            None => root,
+        };
+        if !root.is_dir() {
+            return Err(missing(&root));
+        }
+        let loc = Location {
+            dir: root.join(DIR_NAME),
+            root,
+            git,
+        };
+        if !loc.installed() {
+            return Err(loc.not_installed());
+        }
+        Ok(loc)
+    }
+
     /// The primary checkout of the project's repository: where `trk run`
     /// makes worktrees from, and `TRK_REPO` for conditions.
     pub fn checkout(&self) -> Option<PathBuf> {

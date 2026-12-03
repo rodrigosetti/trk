@@ -10,6 +10,7 @@ mod list;
 mod project;
 mod relations;
 mod show;
+mod show_snapshot;
 mod state;
 
 use std::io::Read;
@@ -87,7 +88,7 @@ pub(super) fn dispatch(
         } => herdr::open(&env, split, space),
         Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
-        Cmd::Show { .. } => show::run(&env, cmd),
+        Cmd::Show { .. } => show::run(&env, g, cmd),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),

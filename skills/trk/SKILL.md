@@ -58,12 +58,23 @@ trk whoami --json                         # actor, project directory, database, 
 trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # description, notes, blockers, claim, waiting, derived
+trk show ../api:api-4kq --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
-`not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; there is no view across projects.
+`not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; commands do not search other repositories.
+
+`trk show path:issue-id` selects an explicit local tracker; bare IDs and unique
+suffixes stay local, and `.:ID` selects the same project. Relative paths start at
+the primary Git checkout root (the project root outside Git), not the invocation
+directory or issue worktree. Qualified reads snapshot the database and WAL under
+file locks without creating or changing target files or upgrading its schema.
+An active writer can return `busy`: retry after the transaction finishes.
+With no WAL-index file, snapshot locking needs read/write database permission,
+but never writes target bytes. Missing projects, installations and issues report
+errors; never install another project's tracker implicitly.
 
 New built-in configs detect launchers in order (Herdr, `hc`, tmux) and harness commands
 in order (`omp`, `claude`, `codex`, `opencode`, `pi`; `claude` selects `claude-code`).
