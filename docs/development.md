@@ -155,7 +155,7 @@ binary, and full-directory recovery with the matching old binary. It creates a
 post-upgrade issue/config change to prove recovery actually returns to the backup.
 Finally it removes the archive-installed executable, checks every project data file
 and the generated skill remain unchanged, and reinstalls to reopen the issue.
-It does not start agent harnesses or exercise live MCP reconnection or Herdr UI.
+It does not start agent harnesses or exercise live session migration or Herdr UI.
 
 The previous binary must have an older database schema; the trial fails rather than
 silently skipping migration coverage when both schemas match. For the first release,

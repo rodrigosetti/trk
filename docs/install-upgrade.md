@@ -213,8 +213,8 @@ Successful setup ends with one `Next:` command to create an issue
 ### Upgrading existing projects
 
 1. Using the **old binary**, finish active sessions, preserve uncommitted work and
-   handoffs, and stop their MCP servers. Inspect `trk sessions`. Replacing a binary
-   does not replace running processes.
+   handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
+   Replacing a binary does not replace running processes.
 2. As the human operator, run `trk queue stop`, then `trk queue status --json`.
    Wait until no runner, supervisor, or condition is active. Stop remote watchers
    on their hosts and any manual one-shot runs too; disabled intent alone is not
@@ -277,8 +277,8 @@ differences count as drift, not project identity or formatting.
 still does not prune other files.
 
 Check an existing issue with `trk show ID`, review configuration drift, then restart
-harness/MCP connections with the new executable. As the human, restart the queue with
-`trk queue start` only when ready for conditions to run.
+harness sessions with the new CLI and migrated profiles below. As the human,
+restart the queue with `trk queue start` only when ready for conditions to run.
 
 Commands that open the database for normal read/write access, including `trk list`
 and `trk install`, apply pending schema migrations. In contrast,
@@ -447,8 +447,9 @@ preserve that copy for inspection first.
    Do not open the restored database with the newer binary: that migrates it again.
 4. Restore separately backed-up shared settings/Herdr resources if they changed.
    Refresh installed Herdr mods from the matching binary if needed. Restart only
-   compatible MCP connections; review old claims, waiting conditions and worktrees
-   before the human starts the queue.
+   compatible harness sessions (and legacy MCP servers if required by the old
+   binary); review old claims, waiting conditions and worktrees before the human
+   starts the queue.
 
 If only an automatic migration snapshot is available, it can recover database
 contents, **not configuration or session files**. Preserve the current directory,
