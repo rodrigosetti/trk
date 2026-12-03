@@ -18,6 +18,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             title,
             description,
             priority,
+            difficulty,
             issue_type,
             epic,
             blocked_by,
@@ -37,6 +38,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     .transpose()?
                     .unwrap_or_default(),
                 priority,
+                difficulty,
                 issue_type,
                 epic,
                 blocked_by,
@@ -73,6 +75,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 .clone()
                 .unwrap_or_else(|| env.user.issues.default_type.clone()),
             epic: new.epic.clone().unwrap_or_default(),
+            difficulty: new.difficulty.clone().unwrap_or_default(),
             description: if new.description.is_empty() {
                 "<!-- What is needed and why, with enough context to start cold. -->\n".into()
             } else {
@@ -85,6 +88,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
             attempt(NewIssue {
                 title: d.title,
                 priority: Some(d.priority).filter(|p| !p.trim().is_empty()),
+                difficulty: (!d.difficulty.trim().is_empty()).then_some(d.difficulty),
                 issue_type: Some(d.issue_type),
                 epic: (!d.epic.trim().is_empty()).then(|| d.epic.trim().to_string()),
                 description: if placeholder {

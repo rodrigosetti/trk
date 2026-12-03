@@ -48,6 +48,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Read-only `trk queue schedule` with pretty and JSON views of runner status, running elapsed time, ordered queue positions and ETAs, future conditions, and stalled work, without executing conditions or taking the queue lock.
 - Persisted per-project queue enablement, defaulting off, with human-only changes and attributed timeline events. `whoami`, `queue list` and `dashboard` expose additive schema-6 `queue` intent, live runner and running/working/stopped/down/unmanaged status; manual one-shot runs remain independent, while watchers that observe enablement exit when disabled.
 - Per-issue incoming blocker modes: `all` (default) requires every blocker to finish as done, while `any` requires one; no blockers satisfies either mode. CLI create/edit accept `--blocker-mode all|any`, and issue details explain the policy and distinguish abandoned blocker edges.
+- Optional authored issue difficulty (`small`, `standard`, `hard`) with CLI/editor create, edit and clear operations, attributed history and JSON/show details. Existing issues stay unset; priority, ready ordering and launch behavior are unchanged.
 
 ### Changed
 

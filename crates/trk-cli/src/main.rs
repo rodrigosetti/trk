@@ -16,6 +16,7 @@ mod render;
 mod run;
 mod session;
 mod skill;
+mod worker;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -142,6 +143,9 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal (default), P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Optional authored difficulty: small, standard or hard (not priority)
+        #[arg(long)]
+        difficulty: Option<String>,
         /// Issue type (default: [issues] default_type in config.toml)
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -180,6 +184,12 @@ enum Cmd {
         /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,
+        /// Replacement difficulty: small, standard or hard (not priority)
+        #[arg(long, conflicts_with = "clear_difficulty")]
+        difficulty: Option<String>,
+        /// Remove the issue's difficulty estimate
+        #[arg(long)]
+        clear_difficulty: bool,
         /// Issue type
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -392,6 +402,11 @@ enum Cmd {
         /// Print the launch spec without claiming or writing anything
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Pull ready work once using a named, capacity-limited project worker
+    Worker {
+        #[command(subcommand)]
+        cmd: WorkerCmd,
     },
     /// Active and waiting agent sessions with state, terminal and lease
     Sessions,
@@ -619,6 +634,18 @@ enum HerdrCmd {
         /// Remove an edited layout too
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkerCmd {
+    /// Start ready sessions up to this worker's free slots; never enables a daemon
+    Tick {
+        /// Name from [workers.NAME] in project config.toml
+        name: String,
+        /// Preview selection and durable occupancy without changing anything
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

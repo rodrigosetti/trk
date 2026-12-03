@@ -219,6 +219,79 @@ For an issue in the waiting state, prefer human `trk resume <ID> --message "inst
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
 
+## Named workers
+
+A named worker fills a durable capacity bound from ready issues matching a query.
+Define it in the **project's** `.trk/config.toml`; user-level worker definitions
+are not inherited:
+
+```toml
+[workers.backend]
+query = "@backend priority<=P1"
+slots = 2
+```
+
+`query` uses the same filters and saved views as `trk ready`. Saved-view ordering
+and limits apply, but projected fields do not change selection. `slots` is a
+required positive integer.
+
+```sh
+trk worker tick backend --dry-run --json # inspect capacity and selected issue IDs
+trk worker tick backend --json           # fill available slots once
+```
+
+Configuration alone never starts sessions. Each tick is explicit: there is no
+worker daemon, and neither worker configuration nor a tick enables, disables, or
+starts the waiting queue. Run another tick after work completes to fill newly
+available slots. No matches or full capacity succeeds with empty `results`.
+
+Unlike `trk run --limit`, capacity persists across commands. Only this worker's
+outstanding attempts count; manual sessions and other workers' attempts do not.
+An issue keeps its slot even if it stops matching the query or waits for a
+condition. Waking the same session retains its slot despite a new claim.
+Closing or releasing the issue frees it. A supervised harness exit also ends its
+attempt, even if the issue is still waiting; waiting alone does not end ownership.
+Started claims retain normal lease expiry, which also frees their attempts;
+the running supervisor renews the lease. The waiting queue evaluates conditions
+as usual; a passing close frees capacity, but does not itself dispatch more work.
+Concurrent ticks cannot exceed a worker's slots or launch the same issue twice,
+including when different workers' queries overlap.
+
+Dry-run is read-only: it reports selected issue IDs and outstanding attempts,
+without resolving launch specs, claiming issues, creating worktrees or session
+files, or invoking launchers. A real tick uses the normal type, agent, harness,
+launcher and worktree configuration.
+
+### Interrupted launches
+
+Worker attempts persist through process crashes. `attempts` exposes each
+outstanding attempt's `phase` and diagnostic: `reserved` means no launcher was
+invoked, `launching` means it may have been invoked, and `started` confirms launch.
+Ended attempts no longer occupy capacity and are omitted from this outstanding list.
+A later real tick can recover a dead local reservation that never reached launch.
+Dry-run does not perform this recovery. `trk reap` skips both reserved and launching
+attempts: an absent prelaunch terminal does not establish that dispatch is safe.
+
+A crash or failure after launcher invocation is **uncertain**, not permission to
+retry. Such an attempt keeps its slot and claim, including past normal claim
+lease expiry, until its outcome is resolved; unknown liveness is not evidence of
+absence. Inspect `trk worker tick backend --dry-run --json`, `trk show <ID> --json`,
+and the recorded launcher/session. If the session exists, let it finish normally.
+Only after inspecting and resolving any running session should you explicitly
+release or close the issue (use `--force` only when deliberately overriding
+another actor's claim). A subsequent explicit tick may dispatch again. Do not
+blindly retry a launch or delete database records to free capacity.
+
+Worker JSON contains `worker`, `slots`, `occupied` (before dispatch), `available`,
+`dry_run`, outstanding `attempts`, and ordered `results`. Results have `issue`,
+`status` (`preview`, `started`, `failed`, or `skipped`), and launch `data` or an
+`error` when applicable; previews contain selection IDs, not launch specs.
+`occupied_after` reports capacity after the tick. A lost capacity/readiness race
+is `skipped`, without selecting a replacement. A failed launch makes the command
+exit nonzero; `error.tick` contains the complete tick result, with all outcomes
+also in `error.results`. Other selected issues are still attempted; successful
+launches are retained. Inspect per-issue errors and attempt diagnostics before recovery.
+
 ## Agent skill
 
 `trk install` also installs a skill (from [`skills/trk/`](https://github.com/rodrigosetti/trk/blob/main/skills/trk/SKILL.md), embedded in the

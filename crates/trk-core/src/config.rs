@@ -8,6 +8,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,9 @@ pub struct UserConfig {
     pub harness: BTreeMap<String, toml::Value>,
     #[serde(default)]
     pub views: BTreeMap<String, View>,
+    /// Project-only worker definitions. Merely configuring a worker starts nothing.
+    #[serde(default)]
+    pub workers: BTreeMap<String, Worker>,
 }
 
 #[derive(Deserialize, Default)]
@@ -91,6 +95,7 @@ struct ConfigInput {
     launcher: Option<toml::Value>,
     harness: BTreeMap<String, toml::Value>,
     views: BTreeMap<String, View>,
+    workers: BTreeMap<String, Worker>,
 }
 
 impl<'de> Deserialize<'de> for UserConfig {
@@ -121,6 +126,7 @@ impl<'de> Deserialize<'de> for UserConfig {
             launcher: input.launcher,
             harness: input.harness,
             views: input.views,
+            workers: input.workers,
         })
     }
 }
@@ -355,6 +361,13 @@ fn default_landing() -> String {
     "merge".into()
 }
 
+/// A project-local worker's ready-issue selection and outstanding-session cap.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Worker {
+    pub query: String,
+    pub slots: NonZeroUsize,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct View {
     pub query: String,
@@ -463,7 +476,13 @@ impl ConfigDir {
         if let Some(user) = &self.user_path {
             let user = user.join("config.toml");
             match std::fs::read_to_string(&user) {
-                Ok(text) => merge(&mut merged, parse_toml::<toml::Value>(&user, &text)?),
+                Ok(text) => {
+                    let mut user = parse_toml::<toml::Value>(&user, &text)?;
+                    if let Some(table) = user.as_table_mut() {
+                        table.remove("workers");
+                    }
+                    merge(&mut merged, user);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
                     return Err(Error::new(

@@ -97,6 +97,9 @@ mod run_launch;
 #[path = "cli/run_query.rs"]
 mod run_query;
 
+#[path = "cli/worker.rs"]
+mod worker;
+
 #[path = "cli/run_worktree.rs"]
 mod run_worktree;
 #[path = "cli/session_supervisor.rs"]

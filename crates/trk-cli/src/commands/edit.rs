@@ -17,6 +17,8 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             title,
             description,
             priority,
+            difficulty,
+            clear_difficulty,
             issue_type,
             epic,
             clear_epic,
@@ -29,6 +31,11 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 title,
                 description: description.as_deref().map(read_value).transpose()?,
                 priority,
+                difficulty: if clear_difficulty {
+                    Some(None)
+                } else {
+                    difficulty.map(Some)
+                },
                 issue_type,
                 epic: if clear_epic {
                     Some(None)
@@ -51,6 +58,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     let nothing = e.title.is_none()
         && e.description.is_none()
         && e.priority.is_none()
+        && e.difficulty.is_none()
         && e.issue_type.is_none()
         && e.epic.is_none()
         && e.blocker_mode.is_none();
@@ -65,7 +73,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     }
     if !editor::is_tty() {
         return Err(bad_args("nothing to change").with_hint(
-            "pass -t TITLE, -d DESCRIPTION, -p PRIORITY, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
+            "pass -t TITLE, -d DESCRIPTION, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
         ));
     }
     let cur = store.read(None, |c| {
@@ -77,6 +85,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         priority: cur.priority.clone(),
         issue_type: cur.issue_type.clone(),
         epic: cur.epic.clone().unwrap_or_default(),
+        difficulty: cur.difficulty.clone().unwrap_or_default(),
         description: cur.description.clone(),
     };
     let v = editor::edit_loop(&doc, |d| {
@@ -87,6 +96,10 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
                     title: Some(d.title),
                     description: Some(d.description),
                     priority: Some(d.priority),
+                    difficulty: {
+                        let difficulty = (!d.difficulty.trim().is_empty()).then_some(d.difficulty);
+                        (difficulty != cur.difficulty).then_some(difficulty)
+                    },
                     issue_type: (d.issue_type.trim() != cur.issue_type).then_some(d.issue_type),
                     epic: {
                         let epic = (!d.epic.trim().is_empty()).then(|| d.epic.trim().to_string());
