@@ -3,13 +3,13 @@
 use serde_json::{Value, json};
 use trk_core::error::{Code, Error, Result};
 use trk_core::system::{hostname, process_started_before};
-use trk_core::worker::WorkerAttempt;
+use trk_core::worker::{WorkerAttempt, WorkerSelection, WorkerStatus};
 
 use crate::env::Env;
 use crate::render::Out;
 use crate::run::{self, RunArgs};
 
-fn describe(attempt: WorkerAttempt) -> Result<Value> {
+fn describe(c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<Value> {
     let diagnostic = match attempt.phase.as_str() {
         "reserved" => {
             format!(
@@ -35,8 +35,10 @@ fn describe(attempt: WorkerAttempt) -> Result<Value> {
         }
         _ => "owned session occupies a slot, including while waiting".to_string(),
     };
+    let state = c.issue(&attempt.issue)?.state;
     let mut value = serde_json::to_value(attempt)?;
     value["diagnostic"] = json!(diagnostic);
+    value["state"] = json!(state);
     Ok(value)
 }
 
@@ -125,16 +127,51 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
             }
         }
     }
-    let attempts = store.read(Some(actor), |c| c.worker_attempts(name))?;
+    let attempts = store.read(Some(actor), |c| {
+        c.worker_attempts(name)?
+            .into_iter()
+            .map(|attempt| describe(c, attempt))
+            .collect::<Result<Vec<_>>>()
+    })?;
     let occupied_after = attempts.len();
-    let attempts = attempts
-        .into_iter()
-        .map(describe)
-        .collect::<Result<Vec<_>>>()?;
+    let decision = if results.iter().any(|result| result["status"] == "failed") {
+        "failed"
+    } else if !results.is_empty() && results.iter().all(|result| result["status"] == "skipped") {
+        "skipped"
+    } else if !results.is_empty() {
+        if dry_run { "preview" } else { "dispatched" }
+    } else if occupied >= slots {
+        "full"
+    } else if query.limit == Some(0) {
+        "view_limit"
+    } else {
+        "no_match"
+    };
+    if !dry_run {
+        let dispatch_results: Vec<_> = results
+            .iter()
+            .map(|result| {
+                json!({
+                    "issue": result["issue"], "status": result["status"], "error": result["error"],
+                })
+            })
+            .collect();
+        store.write(actor, false, |c| {
+            c.record_worker_dispatch(
+                name,
+                &json!({
+                    "at": jiff::Timestamp::now().to_string(),
+                    "decision": decision,
+                    "results": dispatch_results,
+                }),
+            )
+        })?;
+    }
     let data = json!({
         "worker": name, "slots": slots, "occupied": occupied,
         "available": slots.saturating_sub(occupied), "occupied_after": occupied_after,
         "dry_run": dry_run, "attempts": attempts, "results": results,
+        "query": worker.query, "decision": decision,
     });
     if let Some(code) = first_error {
         return Err(Error::new(
@@ -146,10 +183,12 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
         .with_detail("worker", name)
         .with_detail("tick", data.clone())
         .with_detail("results", data["results"].clone())
-        .with_detail("attempts", data["attempts"].clone()));
+        .with_detail("attempts", data["attempts"].clone())
+        .with_hint("inspect `trk worker status NAME`, `trk sessions` and the launcher before retrying an uncertain launch"));
     }
     let mut text = format!(
-        "Worker {name}: {occupied_after}/{slots} slots occupied{}",
+        "Worker {name}: {occupied_after}/{slots} slots occupied; {decision}; query: {}{}",
+        worker.query,
         if dry_run { " (preview)" } else { "" }
     );
     for result in &results {
@@ -161,9 +200,10 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     }
     for attempt in data["attempts"].as_array().into_iter().flatten() {
         text.push_str(&format!(
-            "\n  {} [{}]: {}",
+            "\n  {} [{}; {}]: {}",
             attempt["issue"].as_str().unwrap_or_default(),
             attempt["phase"].as_str().unwrap_or_default(),
+            attempt["state"].as_str().unwrap_or_default(),
             attempt["diagnostic"].as_str().unwrap_or_default()
         ));
     }
@@ -222,41 +262,238 @@ pub(crate) fn stop(env: &Env, names: &[String]) -> Result<Out> {
     ))
 }
 
-pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
-    let store = env.store()?;
-    let (setting, supervisor, attempts) = store.read(None, |c| {
-        Ok((
-            c.worker_setting(name)?,
-            c.queue_supervisor()?,
-            c.worker_attempts(name)?,
-        ))
-    })?;
-    let slots = env.user.workers.get(name).map(|worker| worker.slots.get());
-    let mut data = serde_json::to_value(&setting)?;
-    data["worker"] = json!(name);
-    data["supervisor"] = serde_json::to_value(supervisor)?;
-    data["slots"] = json!(slots);
-    data["occupied"] = json!(attempts.len());
-    data["attempts"] = json!(
-        attempts
-            .into_iter()
-            .map(describe)
-            .collect::<Result<Vec<_>>>()?
-    );
-    data["log_path"] = json!(env.dir.join("queue.log"));
+/// Read-only selection uses the same ready query, view ordering and capacity as a tick.
+fn selection(env: &Env, c: &trk_core::Ctx<'_>, name: &str, occupied: usize) -> WorkerSelection {
+    let Some(worker) = env.user.workers.get(name) else {
+        return WorkerSelection {
+            decision: "unconfigured".into(),
+            issues: Vec::new(),
+            error: None,
+        };
+    };
+    let available = worker.slots.get().saturating_sub(occupied);
+    let selected = (|| {
+        let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
+        let issues = c.list(
+            &query.query,
+            query.sort.as_deref(),
+            Some(query.limit.unwrap_or(available).min(available)),
+        )?;
+        let decision = if available == 0 {
+            "full"
+        } else if query.limit == Some(0) {
+            "view_limit"
+        } else if issues.is_empty() {
+            "no_match"
+        } else {
+            "ready"
+        };
+        Ok::<_, Error>(WorkerSelection {
+            decision: decision.into(),
+            issues: issues.into_iter().map(|issue| issue.id).collect(),
+            error: None,
+        })
+    })();
+    selected.unwrap_or_else(|error| WorkerSelection {
+        decision: "invalid_query".into(),
+        issues: Vec::new(),
+        error: Some(error.to_json()),
+    })
+}
+
+pub(crate) fn snapshot(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    queue: &trk_core::dashboard::QueueState,
+) -> Result<Vec<WorkerStatus>> {
+    let mut names: std::collections::BTreeSet<_> = env.user.workers.keys().cloned().collect();
+    names.extend(c.worker_names()?);
+    names.into_iter().map(|name| {
+        let setting = c.worker_setting(&name)?;
+        let worker = env.user.workers.get(&name);
+        let attempts = c.worker_attempts(&name)?.into_iter()
+            .map(|attempt| describe(c, attempt)).collect::<Result<Vec<_>>>()?;
+        let occupied = attempts.len();
+        let slots = worker.map(|worker| worker.slots.get());
+        let selection = selection(env, c, &name, occupied);
+        let intent = if worker.is_none() { "unconfigured" }
+            else if setting.enabled { "enabled" }
+            else if setting.set_at.is_some() { "paused" } else { "configured" };
+        let status = if worker.is_none() { "unconfigured" }
+            else if !setting.enabled { "disabled" }
+            else if queue.supervisor.is_none() { "down" }
+            else if retry_pending(&setting) { "backoff" } else { "running" };
+        let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
+            "Inspect retained attempt diagnostics and the launcher before releasing or retrying an uncertain launch.".into()
+        } else if worker.is_none() {
+            format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+        } else if selection.error.is_some() {
+            format!("Fix worker {name}'s query or saved view; inspect selection.error.")
+        } else if status == "down" {
+            format!("Ask a human to `trk worker start {name}`; enabled intent has no live supervisor.")
+        } else if status == "backoff" {
+            "Inspect last_failure and the log; automatic admission retries at last_failure.next_retry_at.".into()
+        } else if setting.last_dispatch.as_ref().is_some_and(|dispatch| dispatch["decision"] == "failed") {
+            "Inspect last_dispatch results and launcher/configuration errors before the next tick; do not retry uncertain launches blindly.".into()
+        } else if selection.decision == "full" {
+            "Wait for owned sessions to close or release; waiting retains capacity. Inspect waiting-queue health separately.".into()
+        } else if selection.decision == "no_match" {
+            "No ready issues match the query; inspect `trk ready` or wait for matching work.".into()
+        } else if selection.decision == "view_limit" {
+            "The saved view limit is zero; raise it to select work.".into()
+        } else if !setting.enabled {
+            format!("Preview with `trk worker tick {name} --dry-run`; ask a human to `trk worker start {name}` for automatic admissions.")
+        } else {
+            "The supervisor will admit selected ready work; selection is a read-only snapshot, not a reservation.".into()
+        };
+        Ok(WorkerStatus {
+            worker: name, configured: worker.is_some(),
+            query: worker.map(|worker| worker.query.clone()), slots, occupied,
+            available: slots.unwrap_or(0).saturating_sub(occupied),
+            intent: intent.into(), status: status.into(), selection, attempts,
+            supervisor: queue.supervisor.clone(), log_path: env.dir.join("queue.log"),
+            next_action, setting,
+        })
+    }).collect()
+}
+
+fn worker_text(worker: &WorkerStatus) -> String {
     let mut text = format!(
-        "worker {name}: enabled: {}; {} slots occupied",
-        setting.enabled, data["occupied"]
+        "worker {}: {} / {}; {}/{} slots occupied\n  query: {}\n  selection: {}",
+        worker.worker,
+        worker.intent,
+        worker.status,
+        worker.occupied,
+        worker
+            .slots
+            .map_or_else(|| "?".into(), |slots| slots.to_string()),
+        worker.query.as_deref().unwrap_or("(not configured)"),
+        worker.selection.decision,
     );
-    if let Some(failure) = setting.last_failure {
+    if !worker.selection.issues.is_empty() {
         text.push_str(&format!(
-            "\nlast failure: {} ({})",
+            "; would start: {}",
+            worker.selection.issues.join(", ")
+        ));
+    }
+    if let Some(error) = &worker.selection.error {
+        text.push_str(&format!("; {}", error["message"].as_str().unwrap_or("?")));
+    }
+    text.push_str(&format!(
+        "\n  configured: {}; enabled: {}",
+        worker.configured, worker.setting.enabled
+    ));
+    for attempt in &worker.attempts {
+        text.push_str(&format!(
+            "\n  {} [{}; {}]: {}",
+            attempt["issue"].as_str().unwrap_or("?"),
+            attempt["state"].as_str().unwrap_or("?"),
+            attempt["phase"].as_str().unwrap_or("?"),
+            attempt["diagnostic"].as_str().unwrap_or("?")
+        ));
+    }
+    if let Some(by) = &worker.setting.set_by {
+        text.push_str(&format!(
+            "\n  intent set by: {by} ({})",
+            worker.setting.set_at.as_deref().unwrap_or("?")
+        ));
+    }
+    if let Some(supervisor) = &worker.supervisor {
+        text.push_str(&format!(
+            "\n  supervisor: pid {} on {}",
+            supervisor.pid, supervisor.host
+        ));
+    } else {
+        text.push_str("\n  supervisor: none observed");
+    }
+    if let Some(dispatch) = &worker.setting.last_dispatch {
+        text.push_str(&format!(
+            "\n  last dispatch: {} ({})",
+            dispatch["decision"].as_str().unwrap_or("?"),
+            dispatch["at"].as_str().unwrap_or("?")
+        ));
+        for result in dispatch["results"].as_array().into_iter().flatten() {
+            text.push_str(&format!(
+                "\n    {}: {}",
+                result["issue"].as_str().unwrap_or("?"),
+                result["status"].as_str().unwrap_or("?")
+            ));
+            if let Some(message) = result["error"]["message"].as_str() {
+                text.push_str(&format!(": {message}"));
+            }
+        }
+    } else {
+        text.push_str("\n  last dispatch: none recorded");
+    }
+    if let Some(failure) = &worker.setting.last_failure {
+        text.push_str(&format!(
+            "\n  last failure: {} ({})",
             failure.message, failure.at
         ));
-        if let Some(retry) = failure.next_retry_at {
-            text.push_str(&format!("\nnext retry: {retry}"));
+        if let Some(retry) = &failure.next_retry_at {
+            text.push_str(&format!("\n  next retry: {retry}"));
         }
     }
+    text.push_str(&format!("\n  next: {}", worker.next_action));
+    text.push_str(&format!("\n  log: {}", worker.log_path.display()));
+    text
+}
+
+fn queue_text(queue: &trk_core::dashboard::QueueState) -> Result<String> {
+    let value = serde_json::to_value(queue)?;
+    let mut text = format!(
+        "waiting queue: {} (enabled: {}; independent of worker slots)",
+        value["status"].as_str().unwrap_or("?"),
+        queue.setting.enabled
+    );
+    if let Some(failure) = &queue.last_failure {
+        text.push_str(&format!(
+            "\n  queue last failure: {} ({})",
+            failure.message, failure.at
+        ));
+        if let Some(retry) = &failure.next_retry_at {
+            text.push_str(&format!("\n  queue next retry: {retry}"));
+        }
+    }
+    Ok(text)
+}
+
+pub(crate) fn list(env: &Env) -> Result<Out> {
+    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let (workers, queue) = store.read(None, |c| {
+        let queue = c.queue()?;
+        Ok((snapshot(env, c, &queue)?, queue))
+    })?;
+    let mut text = if workers.is_empty() {
+        "No workers configured or retained; define [workers.NAME] with query and slots.".into()
+    } else {
+        workers
+            .iter()
+            .map(worker_text)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    text.push_str(&format!("\n\n{}", queue_text(&queue)?));
+    Ok(Out::Text(text, json!({"workers": workers, "queue": queue})))
+}
+
+pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
+    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let (workers, queue) = store.read(None, |c| {
+        let queue = c.queue()?;
+        Ok((snapshot(env, c, &queue)?, queue))
+    })?;
+    let worker = workers
+        .into_iter()
+        .find(|worker| worker.worker == name)
+        .ok_or_else(|| {
+            Error::new(Code::NotFound, format!("no project worker '{name}'")).with_hint(
+                "inspect `trk worker list` or define [workers.NAME] in project config.toml",
+            )
+        })?;
+    let text = format!("{}\n\n{}", worker_text(&worker), queue_text(&queue)?);
+    let mut data = serde_json::to_value(&worker)?;
+    data["queue"] = serde_json::to_value(queue)?;
     Ok(Out::Text(text, data))
 }
 

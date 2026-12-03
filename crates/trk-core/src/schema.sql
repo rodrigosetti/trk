@@ -331,5 +331,6 @@ CREATE TABLE worker_setting (
   set_by       TEXT REFERENCES actor(id),
   set_at       TEXT,
   last_failure TEXT CHECK (last_failure IS NULL OR json_valid(last_failure)),
+  last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch)),
   CHECK ((set_by IS NULL) = (set_at IS NULL))
 );

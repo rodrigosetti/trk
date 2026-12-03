@@ -347,7 +347,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 18] {
+fn migrations() -> [M<'static>; 19] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -373,6 +373,9 @@ fn migrations() -> [M<'static>; 18] {
         ),
         M::up(include_str!("issue_content.sql")),
         M::up(include_str!("worker_settings.sql")).foreign_key_check(),
+        M::up(
+            "ALTER TABLE worker_setting ADD COLUMN last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch));",
+        ),
     ]
 }
 
@@ -1258,7 +1261,7 @@ mod tests {
                 .conn
                 .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            18
+            migrations().len() as u32
         );
         assert!(
             store
@@ -1290,6 +1293,47 @@ mod tests {
                 .unwrap()
                 .enabled
         );
+    }
+
+    #[test]
+    fn worker_dispatch_migration_preserves_intent_and_failure_and_read_only_never_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..18])
+            .to_latest(&mut conn)
+            .unwrap();
+        let failure = json!({
+            "at": "2026-01-01T00:00:00Z", "message": "dispatch failed",
+            "exit": 1, "signal": null, "consecutive_failures": 1,
+            "next_retry_at": "2026-01-01T00:00:10Z"
+        });
+        conn.execute_batch(
+            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');",
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO worker_setting (name, enabled, set_by, set_at, last_failure)
+             VALUES ('bugs', 1, 'human:alice', '2026-01-01T00:00:00Z', ?1)",
+            [failure.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(Store::open_read_only(&path, StoreOpts::default()).is_err());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            18
+        );
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+        assert!(setting.enabled);
+        assert_eq!(setting.set_by.as_deref(), Some("human:alice"));
+        assert_eq!(setting.set_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(serde_json::to_value(setting.last_failure).unwrap(), failure);
+        assert!(setting.last_dispatch.is_none());
     }
 
     #[test]

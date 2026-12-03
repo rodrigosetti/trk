@@ -56,7 +56,7 @@ fn open_url(url: &str) -> std::io::Result<()> {
 pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
     store.read(None, |c| {
         let config_error = std::cell::RefCell::new(None);
-        let dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
+        let mut dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
             terminal.filter(|terminal| !terminal.trim().is_empty())?;
             match crate::launcher::for_claim(env, profile) {
                 Ok(Some(launcher)) => run::session_alive(&launcher, host, terminal),
@@ -67,6 +67,8 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
                 }
             }
         })?;
+        dashboard.workers = crate::worker::snapshot(env, c, &dashboard.queue)?;
+        dashboard.etag = dashboard.content_etag()?;
         match config_error.into_inner() {
             Some(error) => Err(error),
             None => Ok(dashboard),
@@ -108,9 +110,14 @@ pub fn dashboard(
         let snap = wait_snapshot(env, etag, timeout)?;
         return Ok(Out::Data(serde_json::to_value(snap)?));
     }
-    let store = env.store()?;
+    let interactive = !json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    let store = if interactive {
+        env.store()?
+    } else {
+        Store::open_read_only(&env.db, env.store_opts()?)?
+    };
     let snap = snapshot(&store, env)?;
-    if json || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+    if !interactive {
         return Ok(Out::Data(serde_json::to_value(&snap)?));
     }
     let project = env

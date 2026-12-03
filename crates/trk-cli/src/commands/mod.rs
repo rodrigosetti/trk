@@ -193,6 +193,9 @@ pub(super) fn dispatch(
             },
         ),
         Cmd::Worker {
+            cmd: crate::WorkerCmd::List,
+        } => crate::worker::list(&env),
+        Cmd::Worker {
             cmd: crate::WorkerCmd::Tick { name, dry_run },
         } => crate::worker::tick(&env, &name, dry_run),
         Cmd::Worker {

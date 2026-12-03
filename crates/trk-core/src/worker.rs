@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::{ActorId, State, fmt_ts};
@@ -18,10 +18,39 @@ pub struct WorkerSetting {
     pub set_by: Option<String>,
     pub set_at: Option<String>,
     pub last_failure: Option<QueueFailure>,
+    pub last_dispatch: Option<Value>,
+}
+
+/// Read-only fleet status assembled with project configuration and liveness observations.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerStatus {
+    #[serde(flatten)]
+    pub setting: WorkerSetting,
+    pub worker: String,
+    pub configured: bool,
+    pub query: Option<String>,
+    pub slots: Option<usize>,
+    pub occupied: usize,
+    pub available: usize,
+    pub intent: String,
+    pub status: String,
+    pub selection: WorkerSelection,
+    pub attempts: Vec<Value>,
+    pub supervisor: Option<crate::queue::QueueSupervisor>,
+    pub log_path: std::path::PathBuf,
+    pub next_action: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerSelection {
+    pub decision: String,
+    pub issues: Vec<String>,
+    pub error: Option<Value>,
 }
 
 fn row_to_setting(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerSetting> {
     let failure: Option<String> = row.get(4)?;
+    let dispatch: Option<String> = row.get(5)?;
     Ok(WorkerSetting {
         name: row.get(0)?,
         enabled: row.get(1)?,
@@ -34,6 +63,17 @@ fn row_to_setting(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerSetting> {
             .map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
                     4,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+        last_dispatch: dispatch
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    5,
                     rusqlite::types::Type::Text,
                     Box::new(error),
                 )
@@ -71,10 +111,22 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
 }
 
 impl Ctx<'_> {
+    /// Persisted workers and outstanding manual attempts, including removed configuration.
+    pub fn worker_names(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name FROM worker_setting
+             UNION SELECT worker FROM worker_attempt WHERE phase <> 'ended'
+             ORDER BY 1",
+        )?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
     /// List persisted rows, including disabled workers, in name order.
     pub fn worker_settings(&self) -> Result<Vec<WorkerSetting>> {
         let mut stmt = self.conn.prepare(
-            "SELECT name, enabled, set_by, set_at, last_failure FROM worker_setting ORDER BY name",
+            "SELECT name, enabled, set_by, set_at, last_failure, last_dispatch FROM worker_setting ORDER BY name",
         )?;
         Ok(stmt
             .query_map([], row_to_setting)?
@@ -84,7 +136,7 @@ impl Ctx<'_> {
     /// An unrecorded worker is disabled without attribution or diagnostics.
     pub fn worker_setting(&self, name: &str) -> Result<WorkerSetting> {
         Ok(self.conn.query_row(
-            "SELECT name, enabled, set_by, set_at, last_failure FROM worker_setting WHERE name = ?1",
+            "SELECT name, enabled, set_by, set_at, last_failure, last_dispatch FROM worker_setting WHERE name = ?1",
             [name],
             row_to_setting,
         ).optional()?.unwrap_or_else(|| WorkerSetting {
@@ -93,6 +145,7 @@ impl Ctx<'_> {
             set_by: None,
             set_at: None,
             last_failure: None,
+            last_dispatch: None,
         }))
     }
 
@@ -136,6 +189,16 @@ impl Ctx<'_> {
             "INSERT INTO worker_setting (name, last_failure) VALUES (?1, ?2)
              ON CONFLICT(name) DO UPDATE SET last_failure = excluded.last_failure",
             params![name, serde_json::to_string(failure)?],
+        )?;
+        Ok(())
+    }
+
+    /// Keep the last real dispatch without changing intent, attribution or failure history.
+    pub fn record_worker_dispatch(&self, name: &str, dispatch: &Value) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO worker_setting (name, last_dispatch) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET last_dispatch = excluded.last_dispatch",
+            params![name, serde_json::to_string(dispatch)?],
         )?;
         Ok(())
     }

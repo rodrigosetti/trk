@@ -241,6 +241,7 @@ trk worker tick backend --json           # fill available slots once
 trk worker start backend frontend --json # human-only: enable supervised admission
 trk worker stop backend --json           # human-only: stop new admissions only
 trk worker status backend --json         # inspect intent, occupancy and retry timing
+trk worker list --json                   # all definitions, persisted intent and retained ownership
 ```
 
 Configuration alone never starts sessions. A tick fills slots once without
@@ -261,12 +262,23 @@ checks. Stopping a worker disables new admissions, not existing sessions, waitin
 checks or other workers. Stopping the queue leaves workers enabled and dispatching,
 but stops automatic conditions. The supervisor exits when neither service is enabled.
 
-`worker status NAME` exposes durable `enabled`, `set_by`, `set_at`, outstanding
-`attempts`, live `supervisor`, and nullable `last_failure`. Launch/preparation
-failures back off independently per worker: 10 seconds, doubling to a five-minute
-cap; a five-minute gap between failures resets the streak. Failure diagnostics
-and `next_retry_at` survive supervisor restart; stop clears pending retry timing
-without erasing the last failure. Other workers continue during backoff.
+`worker list` and `worker status NAME` distinguish configured-but-never-enabled
+(`intent: configured`), explicitly paused (`paused`), opted in (`enabled`), and
+removed definitions (`unconfigured`). Observed `status` is `disabled`, `down`,
+`running`, `backoff`, or `unconfigured`; enabled does not imply a live supervisor.
+They show the query, slots, occupied/available capacity, selected issue IDs,
+outstanding attempts and diagnostics, last dispatch, last failure, retry timing,
+and a suggested next action. Removed definitions remain visible while persisted
+intent or ownership exists; an entirely unknown name returns `not_found`.
+List and status also include the independent waiting queue state. Dashboard JSON
+uses the exact same worker rows. These reads never launch, expire claims, recover
+reservations or migrate the database.
+
+Launch/preparation failures back off independently per worker: 10 seconds,
+doubling to a five-minute cap; a five-minute gap between failures resets the streak.
+Failure diagnostics and `next_retry_at` survive supervisor restart; stop clears
+pending retry timing without erasing the last failure. Other workers continue
+during backoff.
 After supervisor loss or reboot, a human must start an enabled worker or queue
 again; retained attempts prevent duplicate launches during reconciliation.
 
@@ -287,6 +299,71 @@ Dry-run is read-only: it reports selected issue IDs and outstanding attempts,
 without resolving launch specs, claiming issues, creating worktrees or session
 files, or invoking launchers. A real tick uses the normal type, agent, harness,
 launcher and worktree configuration.
+
+### Two-worker operator walkthrough
+
+For example, configure two disjoint selectors:
+
+```toml
+[workers.backend]
+query = "type=bug"
+slots = 1
+
+[workers.frontend]
+query = "type=change"
+slots = 2
+```
+
+From a human shell, preview without enabling anything, then start both:
+
+```sh
+trk worker list
+trk worker tick backend --dry-run --json
+trk worker tick frontend --dry-run --json
+trk worker start backend frontend --json
+trk worker status backend
+trk worker list --json
+```
+
+Before opt-in both rows are configured/disabled. A preview reports `preview` and
+the ordered issue IDs, or `no_match`, `view_limit` (a zero-limit saved view), or
+`full`, with empty results when nothing can be admitted. An empty project with no
+worker definitions or retained records has `workers: []`; a configured worker
+with no ready matches remains visible with `selection.decision: no_match`.
+
+Once backend owns one issue, its capacity is full even after the session finishes
+coding and enters `trk wait` with its real verification-and-landing condition.
+The built-in local landing recipe merges the base into the issue worktree,
+verifies it, then fast-forwards the primary checkout; the GitHub recipe waits
+for the PR to merge. Use the complete recipe in
+[Waiting and the queue](waiting-and-queue.md), not a condition that only verifies.
+Waiting is not completion: the owned issue and attempt remain visible, available
+capacity stays zero, and the next ready bug is not admitted. Independently enable
+checks from the human shell:
+
+```sh
+trk queue start --json
+trk queue status --json
+trk worker status backend --json
+```
+
+A passing close frees the slot; backend's next admission can start the next bug.
+A retry leaves the issue waiting and the slot full. An eligible same-session wake
+keeps that same slot. Neither full worker blocks waiting checks.
+
+```sh
+trk worker stop backend --json
+trk worker list
+trk queue status --json
+```
+
+Backend now shows paused/disabled, but its active or waiting issue is untouched.
+Frontend remains enabled and can admit work, and the waiting queue keeps checking
+and landing independently. `trk queue stop` stops automatic checks, not frontend.
+If the supervisor disappears, enabled workers show `down`, not paused: inspect
+the diagnostics/log path and have a human run `trk worker start frontend --json`
+again. Never blindly retry an uncertain launch; inspect its attempt diagnostic
+and launcher first.
 
 ### Interrupted launches
 
