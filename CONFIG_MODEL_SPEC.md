@@ -8,7 +8,8 @@ they are not configuration to paste into the current binary.
 
 Sections 1–8 describe agreed design decisions and their consequences. Section 9
 contains proposed acceptance scenarios for implementation. Section 10 isolates open
-questions; those questions do not reopen the agreed separation of responsibilities.
+questions; section 11 expands the proposed standard catalog. **trk-ttj** adds the
+schema-2 named text-field contract below; it changes no current CLI/runtime behavior.
 For current behavior, see [the configuration reference](docs/configuration.md).
 
 ## 1. Separate meaning, authority, compute, and delivery
@@ -17,7 +18,7 @@ A composition binds independently named, typed resources:
 
 | Resource | Owns | Does not own |
 | --- | --- | --- |
-| Issue type | What work means, expected evidence, task-specific guidance | Agent privileges, model choice, branch delivery |
+| Issue type | What work means, required creation fields, expected evidence, task-specific guidance | Agent privileges, model choice, branch delivery |
 | Agent | Role, instructions, tool access and configured integrations | Issue semantics, difficulty, workspace or landing selection |
 | Compute profile | Harness, model and reasoning configuration | Tool authority or task guidance |
 | Harness adapter | Translation of the resolved plan into harness-specific argv, files and tool-policy controls | Permission to weaken the selected agent's tools |
@@ -34,6 +35,60 @@ An agent override changes the role/instructions/tool policy, **not** the issue t
 Bug evidence and guidance survive `--agent`. Selecting a more powerful model does
 not grant more tools. A compatible model/harness can run the same role without a
 parallel copy of its instructions.
+
+### Type-owned creation fields
+
+In **schema-2 mode**, each issue type declares or inherits a simple list of
+field names, for example `fields = ["how_to_reproduce", "testing_criteria"]`.
+Every listed field requires a **nonblank text answer** at creation. Resolve the
+active type from explicit selection or the effective project default before
+checking answers; using the default does not waive any required field. Inactive
+exports are not selectable types.
+
+The answers **replace the generic issue description**, not the title. A type's
+catalog `description` still explains when to choose that type; it is metadata,
+not an issue's content or a default answer. There are no per-type JSON Schemas,
+typed fields, optional fields or JSON-document submission requirement. Text may
+contain Markdown or multiple lines; it is not parsed as JSON or template source.
+The unrelated machine-readable schema for TOML configuration remains in scope.
+
+An omitted `fields` declaration inherits through the single same-kind `extends`
+parent. An explicit list replaces the **whole list**, never unions with the
+parent's fields. An effective type without a declared/inherited list is invalid.
+Names must be unique and nonblank; reject malformed declarations with their
+origin. An explicit `fields = []` clears inherited fields and requires no answers;
+it does not restore a generic description. Guidance append and route/agent/compute
+overrides do not alter the effective fields. Retain their origin and inheritance/
+replacement chain.
+
+Proposed creation transaction:
+
+1. Resolve and validate the active type/default and its effective field list
+   with the shared catalog resolver.
+2. Require exactly one text answer for every listed name. Reject omitted,
+   empty or whitespace-only answers, duplicate answers and unknown names.
+   Test blankness without discarding the author's original text.
+3. Report the selected type, field-list origin and missing/invalid field names,
+   including how to inspect the required fields. Do not invent answers or fill
+   them from the title, catalog description or generic description.
+4. Only after successful validation write the issue, creation event, membership
+   and blocker edges atomically. Failure leaves no issue or associated records.
+   All creation surfaces, including editor/integration paths, use this gate.
+
+Persist answers as named text values with their filing-time field list and origin,
+not just a concatenated prose rendering. Later config changes must not rewrite or
+retroactively invalidate existing answers. Answer edits validate against the
+then-effective field list; changing type requires matching answers for the target
+type, atomically. Unrelated edits and historical reads remain possible even if a
+type has since disappeared. Explicit conversion of legacy descriptions follows
+the same gate, without requiring conversion merely to read or work an old issue.
+
+Fields describe **inputs known when filing work**, not completion evidence. A bug
+can require reported reproduction instructions and testing criteria; it must not
+require the future root cause, fix commit, passing regression output or proof of
+landing. Those remain attributed notes, links and workflow deliverables produced
+during work. Complete answers alone do not establish that the report is true or
+that the task is complete.
 
 ### Workflows and landing
 
@@ -237,6 +292,78 @@ harness/model/reasoning cannot widen the engineer's tools. Overriding the agent
 still retains both bug and incident guidance. Neither the issue's priority nor an
 `incident` tag participates in this selection.
 
+### Proposed bug fields, discovery and creation
+
+The following is a proposed schema-2 type definition, not a current seeded type.
+The catalog description remains distinct from each issue's text answers:
+
+```toml
+[types.bug]
+description = "Reported incorrect behavior requiring reproduction and regression coverage"
+fields = ["how_to_reproduce", "testing_criteria"]
+```
+
+Proposed discovery interfaces: the active type catalog lists selectable names,
+catalog descriptions and the effective default; `trk type show bug --json`
+returns the resolved field list and origin/inheritance chain. With no name, it
+inspects the effective default. Authors and integrations can discover the actual
+required names before filing, rather than reverse-engineering a prompt.
+`agent check` validates the effective declarations without inventing answers.
+
+Proposed CLI spelling, **not available in the current CLI** (`--json` selects
+output formatting, not input format):
+
+```sh
+trk type show bug --json
+trk create "Empty ready query crashes" --type bug \
+  --field 'how_to_reproduce=Install an empty tracker in a disposable project, then run trk ready --json. It panics; expected: success with an empty result.' \
+  --field 'testing_criteria=An empty tracker returns an empty result without a panic. A tracker with one ready issue still returns that issue.' \
+  --json
+```
+
+The title stays a title. Each `--field name=text` supplies plain text, not a JSON
+document. Schema-2 `-d/--description` is rejected with guidance to answer the
+type's fields, not silently stored alongside them. If the effective
+`[issues] default_type` is `bug`, the same command without `--type bug` requires
+exactly these answers. An editor presents one required text input per name.
+
+Proposed failure examples (each fails **before any issue is written**):
+
+| Input | Diagnostic / outcome |
+| --- | --- |
+| No `--field` answers | Missing `how_to_reproduce` and `testing_criteria`; point to field discovery. Never substitute the title or catalog description. |
+| Only `--field 'how_to_reproduce=Run trk ready on an empty tracker; it panics.'` | Missing `testing_criteria`. |
+| `--field 'how_to_reproduce='` with testing criteria supplied | Empty required answer: `how_to_reproduce`. |
+| `--field 'how_to_reproduce=   '` with testing criteria supplied | Whitespace-only required answer: `how_to_reproduce`. |
+| Duplicate `how_to_reproduce` answers or an unknown field name | Reject ambiguity/unknown name, listing the accepted names; do not silently overwrite or discard text. |
+| Any of these inputs without `--type` when the default is `bug` | Same no-write gate; report that default selection resolved to `bug`. |
+
+### Proposed reading and prompt contract
+
+Issue JSON exposes a discriminated content value: new schema-2 issues have
+`content.kind = "fields"` and `content.answers` mapping the required names to
+their original text, with the filing-time list/origin available for inspection.
+Legacy issues have `content.kind = "legacy_description"` and `content.text`
+preserving their description verbatim. No synthetic answers are introduced.
+This is a machine-readable output/storage representation, not a requirement for
+authors to submit JSON.
+
+`show`, dashboard/editor readers and exported issue data expose that content
+without requiring today's field list to accept historical answers. Human readers
+render labeled text in the declared order, preserving multiline/Markdown content;
+machine readers retain the names and original text rather than parsing a summary.
+Historical or unrecognized fields must not be silently discarded.
+
+Prompt templates receive the same tagged `issue.content`. A bug template can read
+`issue.content.answers.how_to_reproduce` and
+`issue.content.answers.testing_criteria` after checking the fields variant;
+generic briefings render all labeled answers in filing-time order. For the
+legacy variant they render `issue.content.text` instead. Schema-2 templates must
+not expect a parallel `issue.description` or evaluate answer text as template
+source. Existing legacy-mode templates retain their description context (section
+7). Preview/check/launch share these inputs, including legacy fallback; standard
+fixtures use meaningful filing answers, not fabricated future evidence.
+
 ### Fully custom activation
 
 Omit `use` to opt out of activating a standard composition. Imports can still
@@ -316,8 +443,8 @@ Use one resolver for dry-run, `trk agent check`, and real launch. Resolve in sta
 1. Parse strict manifests; identify the config grammar and legacy/v2 mode.
 2. Load explicitly named imports; collect typed public names and origins. Diagnose
    cycles by manifest identity and preserve the import chain.
-3. Resolve single-parent extension and ordered guidance; activate the selected
-   composition and apply explicit local bindings/replacements.
+3. Resolve single-parent extension and ordered guidance, including whole-list
+   field inheritance/replacement; activate the composition and explicit bindings.
 4. Resolve issue type, role override, workflow/deliverable, landing, and compute.
 5. Validate references, template inputs/includes, and required adapter capabilities;
    render instructions and produce the effective launch plan.
@@ -369,13 +496,14 @@ packaged with the installed trk binary; resolving it downloads nothing. It follo
 binary upgrades within its compatible API line, so `@1` is not a byte-for-byte
 content pin or a promise to retrieve an old binary's bundle.
 
-The stable contract covers public export names and kinds, their meaning, prompt
-inputs, workflow/deliverable semantics, and authority/tool-policy expectations.
-Compatible fixes and additive exports are allowed. Internal paths and exact prompt
-wording need not freeze, but a wording change that changes obligations or authority
-is not merely cosmetic. Removing/renaming exports, changing required prompt inputs,
-changing completion/landing meaning or broadening role authority requires an
-explicit new API line such as `builtin:standard@2`; never redirect `@1` to `@2`.
+The stable contract covers public export names and kinds, their meaning, required
+creation fields, prompt inputs, workflow/deliverable semantics, and authority/tool-
+policy expectations. Compatible fixes and additive exports are allowed. Internal
+paths and exact prompt wording need not freeze, but a wording change that changes
+obligations or authority is not merely cosmetic. Adding/removing/renaming required
+fields, removing/renaming exports, changing required prompt inputs, changing
+completion/landing meaning or broadening role authority requires an explicit new
+API line such as `builtin:standard@2`; never redirect `@1` to `@2`.
 A binary unable to provide a requested supported API must diagnose that request,
 not silently pick a different one.
 
@@ -404,6 +532,15 @@ not renamed or dropped. Existing unresolved legacy type names must be diagnosed
 and mapped deliberately, not hidden by rewriting history. Do not rewrite active
 sessions or retune their plans as part of configuration migration.
 
+Legacy-mode creation remains unchanged. After an explicit schema-2 migration, new
+issues require all named text answers, but existing descriptions remain verbatim
+legacy content, visible in readers and prompt context without validation against
+new field lists. Preview must show those lists/default, changed creation inputs
+and template consumption, and any explicit content conversion separately.
+Migration must not invent reproduction instructions, criteria or other answers;
+conversion occurs only when an author supplies valid answers and accepts it.
+Preserve the original description in history on conversion.
+
 Seed-copy cleanup is part of that explicit migration only. Remove a seeded copy
 only when **known unchanged provenance** identifies its original seed and confirms
 it is unchanged. Filename resemblance, resemblance to the current seed, or today's
@@ -420,10 +557,11 @@ Do not delete existing project resources on minimal install or ordinary upgrade.
 ## 8. Delivery sequence and non-goals
 
 1. **Resolver and distribution foundation first:** strict model/schema, typed
-   imports/exports and extension, standard local/GitHub compositions, shared
-   preview/check/launch plan, origin diagnostics and retained provenance; then
-   explicit legacy migration preview/application with safe seed-copy handling.
-   This stage must work with declared compute defaults without a difficulty field.
+   imports/exports and extension, type-owned required text fields and atomic
+   validated creation/storage/readers, standard local/GitHub compositions, shared
+   preview/check/launch plan and content context, origin diagnostics and retained
+   provenance; then explicit legacy migration preview/application with safe
+   seed-copy handling. This stage works without a difficulty field.
 2. **Persisted difficulty and compute routing second:** optional attributed
    difficulty input, project `by_difficulty` mappings, recorded selection and flag
    overrides, with the same capability checks and no live retuning.
@@ -433,6 +571,25 @@ are requested here. No new lifecycle, LLM dispatcher, remote bundle registry,
 automatic download/update mechanism, arbitrary include scripting, generic deep
 merge, tag-based authority, or hard security sandbox is part of this proposal.
 
+### Existing implementation ownership
+
+Extend the **existing** config-bundles plan from **trk-qhp**, not a parallel fields
+project. Proposed acceptance belongs to these tracked slices:
+
+| Existing issue | Required-field responsibility |
+| --- | --- |
+| `trk-f3n` — strict grammar/schema | Type `fields` list representation and structural diagnostics; keep type catalog descriptions and unrelated config grammar schema. No per-type JSON Schema. |
+| `trk-e3n` — effective catalog | Required effective lists, single-parent inheritance/whole replacement, default selection and field provenance. |
+| `trk-761` — CLI integration/history | Field discovery and all create/edit/editor gates; atomic named-text persistence; human/JSON/dashboard readers and legacy discriminator. No JSON-document input requirement. |
+| `trk-m3r` — run-plan compiler | Tagged answers/legacy prompt context, safe complete rendering, parity across preview/check/launch without fabricated creation evidence. |
+| `trk-2wn` — standard contracts/templates | Define/inherit field lists for all eleven types and opt-in review; every field requires nonblank text; distinguish filing inputs from work evidence; meaningful examples and answer-aware templates. |
+| `trk-gw7` / `trk-yp5` — migration | Preview creation/field/template changes; preserve legacy descriptions/history, explicit author-supplied conversion only. |
+| `trk-hwb` — compatibility/release gate | Packaged explicit/default creation success and missing/empty/blank/duplicate/unknown no-write failures, inherited/replaced lists, reader/template/legacy cases, field API compatibility. |
+
+The existing catalog → compiler → CLI chain provides prerequisites; the existing
+bundle, migration and release dependencies still apply. Do not block grammar
+delivery on later CLI storage work or add a duplicate field resolver/store.
+
 ## 9. Acceptance scenarios for implementation
 
 These scenarios describe future behavior; documenting them does not claim that
@@ -440,6 +597,14 @@ the current CLI implements schema 2.
 
 | Scenario | Required observable outcome |
 | --- | --- |
+| Type fields | Each effective type defines/inherits a list of unique nonblank names; invalid/missing lists fail with origin. Explicit `[]` clears the list. No per-type JSON Schema or typed/optional fields. |
+| Field inheritance | Child omission inherits; explicit replacement replaces the whole list; agent/route/compute overrides do not change it. |
+| Explicit/default creation | Title plus all required nonblank text answers succeeds for explicit bug or default bug; discovery exposes the same names and provenance. No JSON-document submission needed. |
+| No-write input failures | Missing, empty and whitespace-only answers, duplicate answers and unknown names fail with field diagnostics; no issue/event/edges/membership are persisted. |
+| Later edits and history | Answer/type edits validate atomically; unrelated edits/history survive field-list removal or change without losing answers. |
+| Readers and prompts | Named text reaches show/export/dashboard/editor and templates intact; legacy descriptions remain available without invented answers; check/preview/launch agree. |
+| Creation versus evidence | Bug filing needs reproduction instructions and testing criteria, not a root cause or passing test results; completion still requires the separate evidence contract. |
+| Field compatibility | A bundle update changing required fields is breaking, not a compatible `@1` fix; historical content retains its filing-time list. |
 | Minimal local config | Standard routes activate from `use`; repository changes receive verified merge delivery without project seed copies. |
 | Switch local to GitHub | Same roles/types/workflows; only branch delivery changes to PR. Notes/service operations contain no PR or merge recipe. |
 | Hard incident bug on GitHub | Reproduction, root-cause and regression guidance precede incident evidence; specialist tools stay intact; hard selects team deep compute; worktree change delivers by PR. |
@@ -471,10 +636,11 @@ alternatives to the decisions above.
 - **Exact export/re-export and binding syntax:** finalize serialized table/field
   names for public exports, composition routes and workflow landing bindings. Keep
   typed namespaces, import-versus-activation and private transitive imports fixed.
-- **Standard catalog and defaults:** ratify the initial public names (including
-  illustrative `std.compute.standard` and notes workflow names), required prompt
-  inputs, and portable default compute behavior across installed harnesses. Which
-  reasoning modes can each adapter faithfully express and validate?
+- **Standard catalog and defaults:** ratify remaining catalog/field details,
+  required prompt inputs, and portable default compute behavior across installed
+  harnesses. Section 11 proposes the catalog and canonical compute names; every
+  effective type requires a field list under section 1. Which reasoning modes can
+  each adapter faithfully express and validate?
 - **Difficulty interface:** choose create/edit/triage flags, attributed persistence
   and launch-history representation, plus how a project declares its default.
   The values, optionality, independence from priority and launch-only mapping are
@@ -488,6 +654,13 @@ alternatives to the decisions above.
 - **Compatibility gate:** define conformance fixtures for the `standard@1` prompt,
   authority and workflow contract so a purported compatible fix cannot silently
   broaden privileges or change completion obligations.
+- **Field interface details:** finalize discovery/create/edit spellings,
+  filing-time list/origin storage and presentation widgets. The proposed `fields`
+  list and tagged `issue.content` illustrate the contract: every field requires
+  nonblank text, answers replace the description for new schema-2 issues, lists
+  inherit or replace as a whole, and legacy text is preserved without fabrication.
+  Per-type JSON Schemas, typed/optional fields and required JSON-document input
+  are not alternatives.
 
 ## 11. Proposed standard bundle catalog and task contracts
 
@@ -536,6 +709,15 @@ These are distinct task contracts, not tags. In particular, `refactor`,
 all sharing `implementer` / `repository_change`. No separate engineering agents
 or implicit compute assignments accompany them. Role overrides retain the type's
 evidence obligations; compute choices never supply a different tool policy.
+
+Each catalog type, including opt-in `review`, must define or inherit a field list
+under section 1. The table lists **completion deliverables/evidence**, not fields
+all required at filing. For example, research takes a question/scope, plan takes
+the goal/constraints, review takes a revision/boundary, ops takes intended state/
+scope, and engineering types take criteria/invariants/targets as appropriate.
+Answers to research questions, decomposition links, findings, operational results,
+root causes and baseline/result evidence are produced during work, not fabricated
+to pass create. Both compositions share the same fields as well as the catalog.
 
 ### Engineering boundaries and acceptance
 
