@@ -15,5 +15,6 @@
 
 - [Design and state machine](design.md)
 - [Schema-2 authoring contract](config-schema-2.md)
+- [Standard compute adapters](standard-compute.md)
 - [JSON API and errors](json.md)
 - [Development](development.md)

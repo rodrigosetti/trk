@@ -457,6 +457,9 @@ pub struct Harness {
     pub files: Option<BTreeMap<String, String>>,
     pub model_args: Option<Vec<String>>,
     pub reasoning_args: Option<BTreeMap<Reasoning, Vec<String>>>,
+    /// Exact model IDs and their supported reasoning levels. Whole-map replacement.
+    /// An empty level list supports model selection without explicit reasoning.
+    pub models: Option<BTreeMap<String, Vec<Reasoning>>>,
     pub tool_policy: Option<BTreeMap<ToolMode, Vec<String>>>,
     /// Supported transports; absence inherits, explicit empty supports none.
     pub integrations: Option<Vec<IntegrationTransport>>,

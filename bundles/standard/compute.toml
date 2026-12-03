@@ -1,0 +1,166 @@
+# Distributable schema-2 compute/adapter submanifest. Exports do not activate it.
+# Final compositions select normal and preserve the legacy launcher preferences.
+schema = 2
+
+[exports.harnesses]
+omp = "harnesses.omp"
+claude-code = "harnesses.claude-code"
+codex = "harnesses.codex"
+opencode = "harnesses.opencode"
+pi = "harnesses.pi"
+
+[exports.compute]
+light = "compute.light"
+normal = "compute.normal"
+deep = "compute.deep"
+light_codex = "compute.light_codex"
+normal_codex = "compute.normal_codex"
+deep_codex = "compute.deep_codex"
+light_claude = "compute.light_claude"
+normal_claude = "compute.normal_claude"
+deep_claude = "compute.deep_claude"
+light_pi = "compute.light_pi"
+normal_pi = "compute.normal_pi"
+deep_pi = "compute.deep_pi"
+
+# These bindings are also copied into the final standard compositions by packaging.
+# Importing this submanifest alone does not select them in a consuming project.
+[compute]
+default = "compute.normal"
+
+[compute.by_difficulty]
+small = "compute.light"
+standard = "compute.normal"
+hard = "compute.deep"
+
+[compute.profiles.light]
+description = "Bounded, routine work across eligible task types; no authority change"
+harness = "harnesses.omp"
+model = "openai-codex/gpt-6-luna"
+reasoning = "low"
+
+[compute.profiles.normal]
+description = "Ordinary moderate-scope work; default when no difficulty is supplied"
+harness = "harnesses.omp"
+model = "openai-codex/gpt-6.1-sol"
+reasoning = "medium"
+
+[compute.profiles.deep]
+description = "Complex reasoning or investigation; no additional tool authority"
+harness = "harnesses.omp"
+model = "openai-codex/gpt-6-astra"
+reasoning = "high"
+
+[compute.profiles.light_codex]
+extends = "compute.light"
+harness = "harnesses.codex"
+model = "gpt-6-luna"
+
+[compute.profiles.normal_codex]
+extends = "compute.normal"
+harness = "harnesses.codex"
+model = "gpt-6.1-sol"
+
+[compute.profiles.deep_codex]
+extends = "compute.deep"
+harness = "harnesses.codex"
+model = "gpt-6-astra"
+
+[compute.profiles.light_claude]
+extends = "compute.light"
+harness = "harnesses.claude-code"
+model = "claude-sonnet-4-6"
+
+[compute.profiles.normal_claude]
+extends = "compute.normal"
+harness = "harnesses.claude-code"
+model = "claude-sonnet-4-6"
+
+[compute.profiles.deep_claude]
+extends = "compute.deep"
+harness = "harnesses.claude-code"
+model = "claude-opus-4-6"
+
+[compute.profiles.light_pi]
+extends = "compute.light"
+harness = "harnesses.pi"
+
+[compute.profiles.normal_pi]
+extends = "compute.normal"
+harness = "harnesses.pi"
+
+[compute.profiles.deep_pi]
+extends = "compute.deep"
+harness = "harnesses.pi"
+
+# No model defaults or role/tool grants in adapters. Only unrestricted is declared:
+# the old seeds cannot enforce arbitrary allow/deny/none policies either.
+[harnesses.omp]
+command = "omp"
+args = ["--plugin-dir", "{{ session_dir }}/trk", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+files = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
+reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
+models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+tool_policy = { unrestricted = [] }
+integrations = ["stdio"]
+briefing = "arg"
+
+[harnesses.claude-code]
+command = "claude"
+# Explicit approvals, independently of user permission mode; MCP not pre-approved.
+# dontAsk also skips workspace trust in the verified version: trusted repos only.
+args = ["--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { low = ["--effort", "low"], medium = ["--effort", "medium"], high = ["--effort", "high"] }
+models = { "claude-sonnet-4-6" = ["low", "medium", "high"], "claude-opus-4-6" = ["low", "medium", "high"] }
+tool_policy = { unrestricted = [] }
+integrations = ["stdio"]
+briefing = "arg"
+
+[harnesses.codex]
+command = "codex"
+args_json = '''[
+{% for server in mcp_servers %}
+{% if not loop.first %},{% endif %}
+{% for field in ["command", "args", "env"] %}
+{% if not loop.first %},{% endif %}
+"-c", {{ ("mcp_servers." ~ server.name ~ "." ~ field ~ "=" ~ (server[field] | toml)) | tojson }}
+{% endfor %}
+{% endfor %}
+]'''
+args = ["--add-dir", "{{ trk_env.TRK_DIR }}", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { low = ["-c", 'model_reasoning_effort="low"'], medium = ["-c", 'model_reasoning_effort="medium"'], high = ["-c", 'model_reasoning_effort="high"'], xhigh = ["-c", 'model_reasoning_effort="xhigh"'] }
+models = { "gpt-6-luna" = ["low", "medium", "high", "xhigh"], "gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+tool_policy = { unrestricted = [] }
+integrations = ["stdio"]
+briefing = "arg"
+
+[harnesses.opencode]
+command = "opencode"
+args = ["{builtin_tools_args}", "{model_args}", "{agent_args}"]
+model_args = ["--model", "{{ model }}"]
+env = { OPENCODE_CONFIG_CONTENT = '''{"$schema":"https://opencode.ai/config.json","mcp":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"type":"local","command":{{ ([server.command] + server.args) | tojson }},"environment":{{ server.env | tojson }},"enabled":true}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
+# The interactive TUI has no verified reasoning argv. Do not borrow run --variant.
+# Model-only bindings are supported; every explicit reasoning request must fail.
+reasoning_args = {}
+models = { "openai/gpt-6-luna" = [], "openai/gpt-6.1-sol" = [], "openai/gpt-6-astra" = [] }
+tool_policy = { unrestricted = [] }
+integrations = ["stdio"]
+briefing = "send"
+
+[harnesses.pi]
+command = "pi"
+args = ["--extension", "{{ session_dir }}/trk-mcp.js", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
+models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+# Register per-session servers without replacing Pi's user config/auth directory.
+files = { "{{ session_dir }}/trk-mcp.js" = '''export default function (pi) {
+{% for server in mcp_servers %}pi.registerMcpServer({{ server.name | tojson }}, {"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}});
+{% endfor %}}
+''' }
+tool_policy = { unrestricted = [] }
+integrations = ["stdio"]
+briefing = "arg"

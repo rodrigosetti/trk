@@ -1127,6 +1127,20 @@
           "additionalProperties": false,
           "default": null
         },
+        "models": {
+          "description": "Exact model IDs and their supported reasoning levels. Whole-map replacement.\nAn empty level list supports model selection without explicit reasoning.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Reasoning"
+            }
+          },
+          "default": null
+        },
         "tool_policy": {
           "type": [
             "object",
