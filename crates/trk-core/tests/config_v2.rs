@@ -8,6 +8,10 @@ const IMPORT_ONLY: &str = include_str!("../../../examples/config-v2/import-only.
 const CUSTOM: &str = include_str!("../../../examples/config-v2/custom.toml");
 const BUNDLE: &str = include_str!("../../../examples/config-v2/bundle.toml");
 const PUBLISHED_SCHEMA: &str = include_str!("../../../docs/schema/config-v2.schema.json");
+const STANDARD_CATALOG: &str = include_str!("../../../bundles/standard/catalog.toml");
+const STANDARD_CONTRACTS: &str = include_str!("../../../bundles/standard/contracts.toml");
+const STANDARD_ROLES: &str = include_str!("../../../bundles/standard/roles.toml");
+const STANDARD_CUSTOM: &str = include_str!("../../../examples/config-v2/standard-custom.toml");
 
 fn manifest(text: &str) -> Manifest {
     Manifest::parse(Path::new(ORIGIN), text).unwrap()
@@ -28,6 +32,10 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
         ("import-only", IMPORT_ONLY),
         ("custom", CUSTOM),
         ("bundle", BUNDLE),
+        ("standard_catalog", STANDARD_CATALOG),
+        ("standard_contracts", STANDARD_CONTRACTS),
+        ("standard_roles", STANDARD_ROLES),
+        ("standard_custom", STANDARD_CUSTOM),
     ] {
         let doc = Manifest::parse(Path::new(name), text).unwrap();
         let value: toml::Value = toml::from_str(text).unwrap();

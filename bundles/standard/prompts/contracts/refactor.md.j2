@@ -1,0 +1,6 @@
+# refactor task contract
+
+{% include "prompts/contracts/_answers.md.j2" %}
+
+## Completion evidence
+Restructure code that remains supported. Name the behavior invariants that must remain unchanged, such as public results, error semantics, persisted formats, or ordering. Verify those invariants at affected consumer/API, storage, and integration boundaries. Internal structural checks alone are insufficient. This is not a claim that the supported code is obsolete.
