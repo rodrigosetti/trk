@@ -265,13 +265,13 @@ impl<'g, 'p> Builder<'g, 'p> {
                 .types
                 .insert(name, ActiveType { selection, route });
         }
-        if let Some(default) = &self.catalog.default_type {
-            if !self.catalog.types.contains_key(&default.value) {
-                return Err(error(
-                    default.origins.last().cloned(),
-                    format!("default type {:?} is not active", default.value),
-                ));
-            }
+        if let Some(default) = &self.catalog.default_type
+            && !self.catalog.types.contains_key(&default.value)
+        {
+            return Err(error(
+                default.origins.last().cloned(),
+                format!("default type {:?} is not active", default.value),
+            ));
         }
         let compute = &self.catalog.compute;
         let selected: Vec<_> = [
