@@ -11,7 +11,7 @@ use super::graph::{ImportGraph, SourceLocation};
 use super::{Name, settings};
 use crate::config;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum SettingOrigin {
     Builtin,
     Source(SourceLocation),

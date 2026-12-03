@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Canonical filesystem identity or a versioned embedded manifest origin.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum BundleId {
     File(PathBuf),
     Builtin {
@@ -90,7 +90,7 @@ impl ResourceProvider for () {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum AssetIdentity {
     File(PathBuf),
     Embedded { bundle: BundleId, path: PathBuf },

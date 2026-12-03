@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Every declaration contributing to this field, oldest first, including replacements.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Field<T> {
     pub value: T,
     pub origins: Vec<SourceLocation>,
