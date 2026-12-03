@@ -488,3 +488,194 @@ alternatives to the decisions above.
 - **Compatibility gate:** define conformance fixtures for the `standard@1` prompt,
   authority and workflow contract so a purported compatible fix cannot silently
   broaden privileges or change completion obligations.
+
+## 11. Proposed standard bundle catalog and task contracts
+
+**Proposal only — not current behavior.** This standalone appendix expands the
+catalog proposal from **trk-br9** with the engineering contracts in **trk-50a**.
+It specifies proposed exports and activation for `builtin:standard@1`, not a
+runtime, installer, seed, database, or CLI change. Earlier sections and illustrative
+configurations remain intact; this appendix supplies the proposed catalog names
+for the catalog question in section 10, not a finalized configuration schema.
+
+Here `std` is the import alias for the standard bundle. The canonical proposed
+compute profiles are `std.compute.light`, `std.compute.normal`, and
+`std.compute.deep`. Earlier illustrative `std.compute.standard` references mean
+`std.compute.normal` in this catalog: `standard` is the difficulty input, **not
+an extra profile or alias export**. Earlier local types named `feature` and
+`cleanup` intentionally retain their local definitions and routes; sharing a
+basename with a proposed standard export does not replace them or migrate stored
+issues. In particular, that local `cleanup` example need not acquire the narrower
+standard cleanup contract below.
+
+### Active catalog and default routes
+
+Both `std.compositions.local` and `std.compositions.github` activate the same
+**eleven first-class issue types**, default routes, roles, and workflows below.
+`change` is the generic default for new issues; a more specific type expresses
+the task's acceptance contract, not its urgency, compute tier, or authority.
+Type names below denote `std.types.<name>`; role and workflow names denote
+`std.agents.<role>` and `std.workflows.<workflow>`.
+
+| Type | Default role / workflow | Deliverable / required evidence |
+| --- | --- | --- |
+| `change` | `implementer` / `repository_change` | Generic repository change, verified against the issue's acceptance criteria and landed through the selected composition. |
+| `feature` | `implementer` / `repository_change` | New or extended capability, with explicit acceptance criteria and evidence that the requested behavior works. |
+| `bug` | `implementer` / `repository_change` | Reproduction of the failure, recorded root cause, fix, and regression coverage showing the failure is prevented. |
+| `refactor` | `implementer` / `repository_change` | Supported code restructured under named behavior invariants, with verification at affected boundaries. |
+| `optimization` | `implementer` / `repository_change` | Improved resource efficiency or cost at equivalent output, with comparable baseline/result measurements, guardrails, and tradeoffs. |
+| `performance` | `implementer` / `repository_change` | Runtime service-level target met, with a comparable reproducible workload and baseline/result measurements against the target. |
+| `cleanup` | `implementer` / `repository_change` | Shown-obsolete or unused artifacts removed after checking consumers, with evidence that supported behavior remains intact; no redesign. |
+| `research` | `researcher` / `notes` | Answer to a scoped question, supporting evidence, and explicit uncertainty or remaining unknowns. |
+| `plan` | `planner` / `notes` | Recorded, linked set of new or reused well-scoped trk issues with acceptance criteria and real dependency blockers; no launches. |
+| `ops` | `operator` / `service_operation` | Intended operational state reached and verified, with initial state, actions, results, and required authorization recorded. |
+| `trk_config` | `trk_config` / `project_configuration` | Scoped current-project tracker configuration change and validation record; not changes to the standard bundle source. |
+
+These are distinct task contracts, not tags. In particular, `refactor`,
+`optimization`, `performance`, and `cleanup` are active in **both** compositions,
+all sharing `implementer` / `repository_change`. No separate engineering agents
+or implicit compute assignments accompany them. Role overrides retain the type's
+evidence obligations; compute choices never supply a different tool policy.
+
+### Engineering boundaries and acceptance
+
+- **Refactor:** restructure code that remains supported, naming the behavior that
+  must not change: public API results, error semantics, persisted formats, or
+  ordering, for example. Verify those invariants at the affected consumer/API,
+  storage, or integration boundaries, not just the new internal structure.
+  Example: split a supported parser into stages while preserving accepted input,
+  diagnostics, and output ordering.
+- **Cleanup:** remove artifacts demonstrated to be obsolete or unused. Check
+  consumers, references, build paths, and relevant external/public contracts
+  before removal; an internal search alone cannot prove a public API unused.
+  Verify remaining supported consumers. Example: delete a retired adapter and
+  its unused fixtures after confirming no supported route or consumer uses them.
+  Redesigning a live adapter is refactor, not cleanup.
+- **Performance:** address a runtime service-level metric, such as p95 latency,
+  throughput, a regression, or a runtime budget. State the metric and target,
+  workload/input scale, environment, and measurement method so baseline and
+  result are reproducible and comparable; preserve correctness and other named
+  guardrails. Example: restore p95 query latency below 100 ms on the same
+  documented workload, rather than merely claiming the code is faster.
+- **Optimization:** improve resource efficiency or cost for equivalent output
+  within explicit correctness and service-level guardrails. Record the resource
+  or cost metric, comparable workload/method, baseline and result, plus tradeoffs.
+  Examples: fewer allocations per parse, fewer bytes transferred per sync, or
+  fewer paid API calls for the same answers without breaching a latency budget.
+  A resource saving alone does not prove a latency target, nor does lower latency
+  alone establish a resource or cost saving.
+
+Choose the type by the **primary acceptance metric**, not every secondary benefit.
+If caching must meet a latency budget, use `performance`; if it must reduce paid
+API calls at equivalent output within that budget, use `optimization`. A refactor
+may remove dead helpers, and a performance fix may reduce allocations: neither
+requires duplicate issues for the same work. Use separate issues only for genuinely
+separable deliverables, with real dependencies where needed.
+
+### Non-branch contracts
+
+**Research** records the answer and its evidence in the issue, distinguishing
+observed facts from inference and uncertainty. A recommendation to change code
+is not itself a landed repository change.
+
+**Plan** creates or reuses well-scoped trk issues with explicit acceptance criteria.
+Inspect existing issues before creating work; rerunning or revising a plan reuses
+matching issues and updates the recorded plan rather than creating duplicates.
+Set difficulty only when justified, never as mandatory planning bookkeeping.
+Add blockers only for real prerequisites, not a preferred execution order.
+Record the proposed decomposition, rationale, and linked issue IDs on the plan
+issue. Planning must not launch sessions or start the child work. It is done when
+the actionable plan is recorded, **not** when all child issues finish; children
+have their own lifecycle and completion evidence.
+
+**Ops** delivers a verified operational state, not a repository branch. Record the
+initial state and intended result, state-changing actions, and post-action
+verification. Obtain explicit user authorization **before destructive or
+irreversible action**, even when the action is routine, urgent, or assigned light
+compute. A compute profile does not grant permission or waive this requirement.
+Repository fixes discovered during operations belong in linked repository-change
+issues rather than silently expanding the operation's scope.
+
+**Tracker configuration** is limited to the current project's tracker
+configuration and its validation. It does not cover tracker runtime source,
+standard bundle definitions or seeds, user-wide settings, or other projects.
+Changing the distributed standard bundle is repository work, not `trk_config`.
+An explicitly scoped project-configuration workflow may handle already-tracked
+project configuration directly; that does not create a branch landing or PR
+obligation.
+
+### Opt-in independent review
+
+`std.types.review` is an additional **opt-in export**, not a twelfth active type
+in either standard composition. A project can explicitly activate a route to
+`std.agents.reviewer` / `std.workflows.notes`. Its deliverable is independent
+findings scoped to an identified revision and review boundary: record the revision,
+scope, evidence, actionable findings, and limitations (or that no findings were
+found within that scope). It does not implement fixes or inherit implementer
+authority. Findings about one revision do not certify a later revision.
+
+Review is not automatically launched, a mandatory PR gate, or implied merge
+approval. Activating it does not add an approval requirement to local landing or
+authorize a GitHub merge; any such project policy must be explicit. Existing local
+`review` definitions retain their deliberately mapped role, authority, and intent.
+
+### Same catalog, different branch landing
+
+The compositions differ **only in branch landing**, not in active catalog, default
+routes, role/tool authority, task evidence, or compute selection:
+
+- **Local:** `repository_change` uses an issue branch/worktree and lands by verified,
+  serialized local merge. Integrate the current base and verify the combined result
+  in the issue worktree before fast-forwarding the primary checkout under the
+  serialized queue. Empty configured verification skips that command, not the
+  merge. No automatic review or approval gate is added.
+- **GitHub:** the same repository-change work produces a PR and tracks its outcome;
+  opening a PR is not completion of landing. The issue waits for the required
+  merged result, surfacing failed checks or conflicts for repair. PR creation or
+  tracking implies **no merge approval or authority to merge**.
+
+`plan`, `research`, `ops`, and `trk_config` receive **no PR or branch landing**
+recipe in either composition. Their completion is the plan, answer, operation, or
+scoped configuration deliverable respectively. Opt-in review likewise delivers
+revision-scoped findings, not a branch. A workflow without a branch cannot inherit
+repository landing merely because the GitHub composition was selected.
+
+### Difficulty, compute, priority, and authority stay independent
+
+Difficulty is an optional attributed issue estimate, not a type, role, priority,
+or permission level. These are the proposed defaults in both compositions;
+projects may explicitly override compatible compute bindings as in section 4.
+
+| Difficulty input | Proposed compute selection | Intended sizing |
+| --- | --- | --- |
+| `hard` | `std.compute.deep` | Complex reasoning or investigation. |
+| `standard` | `std.compute.normal` | Ordinary work of moderate scope. |
+| `small` | `std.compute.light` | Bounded, routine work across any eligible type; not an ops-specific tier. |
+| Unset | `std.compute.normal` | Default selection; leave the issue estimate unset, without persisting `standard`. |
+
+The estimate selects harness/model/reasoning through the compute profile at
+launch. Priority orders urgency/readiness; it does not choose compute. Type
+selects task meaning/evidence, role selects authority, workflow selects workspace
+and deliverable, and composition selects branch landing. No inference from tags
+or automatic difficulty classification changes these axes. Explicit compute
+overrides still require adapter compatibility and enforcement of the selected
+agent's tool policy; `light` is neither a permission downgrade nor a bypass, and
+`deep` is not a permission upgrade.
+
+Short proposed scenarios:
+
+- A P0 `bug` estimated `small` uses light compute while retaining reproduction,
+  root-cause, regression, and repository landing obligations.
+- A P3 `refactor` estimated `hard` uses deep compute with named behavior invariants
+  and the same implementer authority, not a privileged refactoring agent.
+- A routine `ops` issue estimated `small` can use light compute, but destructive
+  data removal still requires prior authorization and operational verification.
+- A `performance` issue with no estimate uses normal compute without storing an
+  estimate; switching local to GitHub changes its landing to PR tracking, not its
+  workload, target, evidence, or tools.
+- A GitHub `plan` estimated `hard` produces linked issues and real blockers without
+  launching children or opening a PR; a rerun reuses that issue set. Its completion
+  does not wait for those children.
+
+These are acceptance examples for the proposal, not claims about installed routes,
+available CLI estimate flags, current seeds, or implemented compute selection.
