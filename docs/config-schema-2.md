@@ -49,6 +49,39 @@ The resolver contract anchors relative imports to the declaring manifest, nested
 imports to their own declaring manifests, and prompt files/includes to their
 owning bundle. Parsing does not read any of these files.
 
+### Import graph and resource identity
+
+The library's `config_v2::graph::ImportGraph` loads an explicitly selected absolute
+entry path; this does not enable schema-2 CLI launch or installation. It validates
+the import graph and typed exports, leaving activation, inheritance and effective
+catalog validation to later resolution stages.
+
+Filesystem manifest identity is its **canonical absolute path**, resolving symlinks.
+Nested relative imports are anchored at that canonical file's directory, not the
+symlink's directory. Two aliases or symlink spellings of the same file share an
+identity; cycles report the full declaring chain, including alias spellings.
+No import consults process cwd, issue worktrees, user resources or ancestor paths.
+Absolute imports and explicit `..` imports are allowed for filesystem manifests.
+
+Embedded bundle APIs are supplied explicitly through `ResourceProvider`, with an
+exact identifier, bundle version, installed-binary identity, manifest and named
+resource tree. Missing API lines fail without selecting another version. Nested
+embedded imports remain inside that tree; they cannot import filesystem paths.
+Graph tests can supply a small resource tree without requiring the standard bundle.
+The provider can accept shipped resources through `include_str!` entries, without
+scanning directories or reading a checkout.
+
+Prompt files and template includes are anchored at the owning manifest's directory.
+They must be explicit relative paths, with no expansion syntax or escape outside
+the filesystem manifest's directory or embedded tree (including filesystem symlinks).
+Embedded lookups never fall back to local files. A vendored manifest imported by path uses its own files,
+not resources from an embedded bundle with a similar name.
+
+Resolution retains the defining bundle/kind/name, referring source span, import
+hops and every public re-export declaration. References inside a resolved public
+resource are resolved in its **defining bundle**, so private dependencies remain
+usable internally without exposing transitive names to the consumer.
+
 **Imports expose names; `use` activates one composition.** Importing standard alone
 does not activate routes, install tools, apply settings, or select compute. Omit
 `use` for a bundle or a fully custom configuration; an import-only document can

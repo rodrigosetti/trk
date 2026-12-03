@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub mod graph;
+pub mod resources;
 pub mod settings;
 
 /// Configuration grammar version, independent of JSON/SQLite and bundle API.
