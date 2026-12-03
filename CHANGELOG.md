@@ -34,6 +34,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Configuration reference links and user-layer guidance in installed config and skill files, plus a manual link in CLI help.
 - Project install provenance stored separately from configuration and reported by `install` and `whoami`; legacy projects remain unknown and missing custom sources are unavailable, without guessing a built-in preset.
 - Native draggable list/details split in the Herdr dashboard, retaining pane sizes while browsing issues.
+- Herdr issue details show labeled, selectable Markdown sections in filing order, preserving historical field names after type changes, with separate notes and readable legacy descriptions.
 - Theme-colored issue-type badges in Herdr dashboard rows and details, with readable labels and stable colors for custom types.
 - Aligned Herdr dashboard issue IDs, type badges, and text across sections, with wrapped titles and custom type names that stay within narrow list panes.
 - Per-panel Herdr dashboard sorting by priority, updated time, creation time, or type, with direction toggles, `o`/`O` shortcuts, and an optional initial `sort` prop.

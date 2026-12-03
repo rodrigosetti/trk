@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { SourceTextModule, SyntheticModule } from "node:vm";
 
@@ -26,6 +27,7 @@ class Element {
   id(value) { this.elementId = value; return this; }
   tooltip(value) { this.tooltipText = value; return this; }
   on_click(action) { this.click = action; return this; }
+  selectable(value) { this.isSelectable = value; return this; }
 }
 
 function content(node) {
@@ -51,7 +53,7 @@ async function dashboard(state) {
       InputState: { new: () => ({
         text: "", on() {}, focus() {}, set_value(text) { this.text = text; }, value() { return this.text; },
       }) },
-      Input: { new: () => new Element("input") }, TextView: { markdown: (_id, text) => new Element("markdown").child(text) },
+      Input: { new: () => new Element("input") }, TextView: { markdown: (id, text) => new Element("markdown").id(id).child(text) },
     },
     herdr: {
       spaces: () => state.spaces,
@@ -445,7 +447,22 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     delete env.TRK_DIR;
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
     cli(["--json", "install", "--prefix", "test"]);
-    const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue"])).data;
+    const legacy = "Legacy **description**\n\nSecond paragraph.\n";
+    const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue", "-d", legacy])).data;
+    const longAnswer = "## Evidence\n\n" + "Multiline **Markdown** answer with Unicode 尾.\n\n".repeat(120) + "Last line.\n";
+    const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--type", "bug", "-d", "Obsolete description"])).data;
+    const empty = JSON.parse(cli(["--json", "create", "Empty fields", "-d", "Do not render this"])).data;
+    cli(["--json", "edit", fields.id, "--type", "research"]);
+    // Persist filing-time snapshots independently of today's type definition.
+    const db = new DatabaseSync(join(folder, ".trk", "trk.db"));
+    try {
+      const save = db.prepare("UPDATE issue SET content = ? WHERE id = ?");
+      save.run(JSON.stringify({
+        kind: "fields", fields: ["reproduction", "acceptance"], origin: { resource: "historical.types.bug" },
+        answers: { acceptance: "Must preserve the original field names.", reproduction: longAnswer },
+      }), fields.id);
+      save.run(JSON.stringify({ kind: "fields", fields: [], answers: {}, origin: {} }), empty.id);
+    } finally { db.close(); }
     cli(["--json", "note", issue.id, "--", "Ordinary v5 note"]);
     const state = {
       ...spaceState(), props: { folder },
@@ -472,6 +489,37 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     assert.ok(content(findElement(tree, `detail-${issue.id}`)).includes("Ordinary v5 note"));
     assert.ok(content(tree).includes("Timeline"));
     assert.equal(content(tree).some((text) => /to.agent/i.test(text)), false);
+    assert.deepEqual(content(findElement(tree, `content-${issue.id}-Description`)), ["Description", legacy]);
+    assert.equal(findElement(tree, `section-${issue.id}-Description`).isSelectable, true);
+    for (const width of [640, 1000]) {
+      view.size = { width };
+      view.select(fields.id, cx);
+      await settle();
+      tree = view.render();
+      const detail = findElement(tree, `detail-${fields.id}`);
+      const texts = content(detail);
+      assert.ok(texts.indexOf("reproduction") < texts.indexOf("acceptance"), "filing order, not answer-key order");
+      assert.deepEqual(content(findElement(detail, `content-${fields.id}-reproduction`)), ["reproduction", longAnswer]);
+      assert.deepEqual(content(findElement(detail, `content-${fields.id}-acceptance`)), ["acceptance", "Must preserve the original field names."]);
+      assert.equal(findElement(detail, `section-${fields.id}-reproduction`).isSelectable, true);
+      assert.equal(findElement(detail, `section-${fields.id}-acceptance`).isSelectable, true);
+      assert.ok(texts.includes("research"), "changing type must retain historical fields");
+      assert.equal(texts.includes("Description"), false);
+      assert.equal(texts.includes("Obsolete description"), false);
+      view.select(empty.id, cx);
+      await settle();
+      tree = view.render();
+      assert.equal(content(tree).includes("Description"), false, "empty fields must not fall back to description");
+      assert.equal(content(tree).includes("Do not render this"), false);
+      assert.equal(content(tree).includes(longAnswer), false, "switching rows removes previous sections");
+      view.select(issue.id, cx);
+      await settle();
+      tree = view.render();
+      assert.deepEqual(content(findElement(tree, `content-${issue.id}-Description`)), ["Description", legacy]);
+      assert.equal(content(tree).includes(longAnswer), false);
+      assert.ok(content(tree).indexOf(legacy) < content(tree).indexOf("Notes"), "notes remain separate from saved content");
+    }
+    delete view.size;
 
     findElement(tree, `note-${issue.id}`).click({}, cx);
     view.input.set_value("Note submitted from the dashboard");
@@ -634,6 +682,32 @@ function findElement(node, id) {
   if (typeof node === "string") return null;
   return node.elementId === id ? node : node.nodes.map((child) => findElement(child, id)).find(Boolean);
 }
+
+test("late section reads cannot overwrite another row and untagged legacy details stay readable", async () => {
+  const state = spaceState();
+  const reads = [];
+  state.exec = (_command, args) => new Promise((resolve) => reads.push({ id: args[2], resolve }));
+  const { view } = await dashboard(state);
+  view.context = { cwd: "/current-project" };
+  view.data = { issues: sortIssues() };
+  view.size = { width: 1000 };
+  view.render();
+  const pending = [];
+  const cx = { ...sortContext, spawn: (run) => pending.push(run(cx)) };
+  view.select("a", cx);
+  view.select("b", cx);
+  reads[1].resolve(reply({ id: "b", description: "Untagged legacy\n\n**body**" }));
+  await pending[1];
+  reads[0].resolve(reply({
+    id: "a", content: { kind: "fields", fields: ["old field"], answers: { "old field": "Stale answer" }, origin: {} },
+  }));
+  await pending[0];
+  const texts = content(view.render());
+  assert.ok(texts.includes("Description"));
+  assert.ok(texts.includes("Untagged legacy\n\n**body**"));
+  assert.equal(texts.includes("old field"), false);
+  assert.equal(texts.includes("Stale answer"), false);
+});
 
 test("Run confirmation survives refresh and dispatches once after a stale action completes", async () => {
   const state = { ...spaceState(), props: { fixedTab: true }, shared: new Map() };
