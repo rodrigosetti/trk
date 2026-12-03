@@ -7,6 +7,10 @@ expression: snap
   "id": "<A>",
   "title": "Add leases to claims",
   "description": "Claims need leases.",
+  "content": {
+    "kind": "legacy_description",
+    "text": "Claims need leases."
+  },
   "state": "waiting",
   "priority": "P1",
   "type": "change",

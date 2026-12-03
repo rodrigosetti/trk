@@ -121,6 +121,7 @@ pub struct IssueView {
     pub id: String,
     pub title: String,
     pub description: String,
+    pub content: crate::content::IssueContent,
     pub state: State,
     pub priority: String,
     #[serde(rename = "type")]

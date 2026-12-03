@@ -16,7 +16,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
      i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.content";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -39,6 +39,10 @@ pub struct StoreOpts {
     /// Project type names accepted when creating an issue or setting its type.
     /// Callers supply names from `.trk/types/*.toml`; reads do not validate them.
     pub known_types: Vec<String>,
+    /// None retains legacy creation rules. In fields mode, the catalog supplies
+    /// only active types and their effective field lists/provenance. This is a
+    /// write-validation input, never a source for historical reads.
+    pub type_fields: Option<std::collections::BTreeMap<String, crate::content::FieldList>>,
 }
 
 impl Default for StoreOpts {
@@ -53,6 +57,7 @@ impl Default for StoreOpts {
             prefix: "trk".into(),
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
+            type_fields: None,
         }
     }
 }
@@ -342,7 +347,7 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
-fn migrations() -> [M<'static>; 14] {
+fn migrations() -> [M<'static>; 15] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -362,6 +367,7 @@ fn migrations() -> [M<'static>; 14] {
         M::up(include_str!("queue_settings.sql")).foreign_key_check(),
         M::up(include_str!("queue_supervisor.sql")),
         M::up(include_str!("blocker_mode.sql")),
+        M::up(include_str!("issue_content.sql")),
     ]
 }
 
@@ -703,6 +709,16 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
         state: state_col(r, 1)?,
         title: r.get(2)?,
         description: r.get(3)?,
+        content: match r.get::<_, Option<String>>(22)? {
+            Some(content) => serde_json::from_str(&content).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    22,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+            None => crate::content::IssueContent::LegacyDescription { text: r.get(3)? },
+        },
         priority: r.get(4)?,
         issue_type: r.get(5)?,
         close_reason: r.get(6)?,

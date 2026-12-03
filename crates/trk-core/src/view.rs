@@ -137,6 +137,7 @@ impl Ctx<'_> {
             id: issue.id.clone(),
             title: issue.title.clone(),
             description: issue.description.clone(),
+            content: issue.content.clone(),
             state: issue.state,
             priority: issue.priority.clone(),
             issue_type: issue.issue_type.clone(),

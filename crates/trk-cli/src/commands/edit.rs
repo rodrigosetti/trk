@@ -38,6 +38,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 blocker_mode: blocker_mode
                     .as_deref()
                     .map(|mode| BlockerMode::parse(mode).expect("clap validates blocker mode")),
+                ..Default::default()
             },
             dry_run,
         ),
@@ -93,6 +94,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
                         (epic != cur.epic).then_some(epic)
                     },
                     blocker_mode: None,
+                    ..Default::default()
                 },
             )?;
             c.show(&cur.id, SHOWN)

@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod config_v2;
+pub mod content;
 pub mod dashboard;
 pub mod epic;
 pub mod error;
