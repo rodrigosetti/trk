@@ -54,10 +54,6 @@ fn foreground_exit_releases_unfinished_claim_with_status() {
         let notes = issue["notes"].as_array().unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["actor"], result["actor"]);
-        assert_eq!(
-            notes[0]["body"],
-            format!("foreground session exited (exit status: {code})")
-        );
         assert_eq!(e.ok(&["ready"])[0]["id"], id);
     }
 }
@@ -153,9 +149,6 @@ fn foreground_interrupt_releases_claim_after_harness_stops() {
         assert!(issue["claim"].is_null());
         assert_eq!(issue["derived"]["ready"], true);
         let note = issue["notes"][0]["body"].as_str().unwrap();
-        assert!(
-            note.starts_with("foreground session exited (signal:"),
-            "{note}"
-        );
+        assert!(note.starts_with("session exited (signal:"), "{note}");
     }
 }

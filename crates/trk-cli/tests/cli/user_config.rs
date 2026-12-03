@@ -315,47 +315,8 @@ fn minimal_install_accepts_user_only_types_on_create_and_edit() {
     assert!(!e.trk_dir().join("types").exists());
 }
 
-struct Mcp {
-    child: std::process::Child,
-    stdin: std::process::ChildStdin,
-    stdout: BufReader<std::process::ChildStdout>,
-    next: u64,
-}
-
-impl Mcp {
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next += 1;
-        let id = self.next;
-        writeln!(
-            self.stdin,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-        )
-        .unwrap();
-        loop {
-            let mut line = String::new();
-            assert!(
-                self.stdout.read_line(&mut line).unwrap() > 0,
-                "MCP server closed"
-            );
-            let response: Value = serde_json::from_str(&line).unwrap();
-            if response["id"] == id {
-                assert!(response.get("error").is_none(), "{response:#}");
-                return response["result"].clone();
-            }
-        }
-    }
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[test]
-fn cli_and_mcp_with_trk_dir_resolve_the_same_explicit_or_default_user_layer() {
+fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
     for explicit in [true, false] {
         let e = Env::with_install(true);
         let xdg = e.dir.path().join("xdg");
@@ -374,54 +335,23 @@ fn cli_and_mcp_with_trk_dir_resolve_the_same_explicit_or_default_user_layer() {
             }
             command
         };
-        let id = command_data(cli(), &["create", "Shared MCP session"])["id"]
+        let id = command_data(cli(), &["create", "Shared CLI session"])["id"]
             .as_str()
             .unwrap()
             .to_owned();
         let spec = command_data(cli(), &["run", &id, "--harness", "test", "--print"]);
         let actor = spec["actor"].as_str().unwrap();
-        let trk_server = &spec["mcp_servers"]["mcpServers"]["trk"];
         assert_eq!(
-            trk_server["env"]["TRK_DIR"],
+            spec["env"]["TRK_DIR"],
             json!(e.trk_dir().canonicalize().unwrap())
         );
-        assert_eq!(trk_server["env"]["TRK_USER_DIR"], json!(user));
-        let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
-        command
-            .current_dir(e.dir.path())
-            .args(["mcp", "--issue", &id, "--actor", actor, "--agent", "shared"])
-            .env("TRK_DIR", e.trk_dir())
-            .env("HOME", e.dir.path().join("home"))
-            .env("XDG_CONFIG_HOME", &xdg)
-            .env("TRK_NOW", "2026-11-20T10:00:00Z")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        if explicit {
-            command.env("TRK_USER_DIR", &user);
-        } else {
-            command.env_remove("TRK_USER_DIR");
+        assert_eq!(spec["env"]["TRK_USER_DIR"], json!(user));
+        let mut command = e.cmd();
+        command.current_dir(spec["cwd"].as_str().unwrap());
+        for (key, value) in spec["env"].as_object().unwrap() {
+            command.env(key, value.as_str().unwrap());
         }
-        let mut child = command.spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut mcp = Mcp {
-            child,
-            stdin,
-            stdout,
-            next: 0,
-        };
-        let initialized = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}));
-        assert_eq!(initialized["instructions"], spec["instructions"]);
-        writeln!(
-            mcp.stdin,
-            "{}",
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        )
-        .unwrap();
-        let result = mcp.request("tools/call", json!({"name": "get_task", "arguments": {}}));
-        assert_ne!(result["isError"], true, "{result:#}");
-        let task: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let task = command_data(command, &["show", &id]);
         let shown = command_data(cli(), &["show", &id]);
         for field in [
             "type",
@@ -434,12 +364,13 @@ fn cli_and_mcp_with_trk_dir_resolve_the_same_explicit_or_default_user_layer() {
             assert_eq!(task["routing"][field], spec["routing"][field], "{field}");
             assert_eq!(shown["routing"][field], task["routing"][field], "{field}");
         }
+        assert_eq!(task["claim"]["actor"], actor);
         assert_eq!(shown["claim"]["lease_until"], "2026-11-20T12:00:00Z");
     }
 }
 
 #[test]
-fn dry_run_reports_only_templates_loaded_by_the_selected_harness_folding_mode() {
+fn dry_run_reports_templates_loaded_with_session_instructions() {
     let e = Env::with_install(true);
     shared_config(&e.user_dir());
     write_file(
@@ -454,18 +385,6 @@ fn dry_run_reports_only_templates_loaded_by_the_selected_harness_folding_mode() 
         "FOLDED {{ instructions }}",
     );
     let id = e.create(&["Report actual conditional templates"]);
-    let separate = e.ok(&["run", &id, "--dry-run"]);
-    assert_eq!(separate["briefing"], "SEPARATE");
-    assert_eq!(
-        separate["templates"]["prompts/separate.md.j2"]["layer"],
-        "user"
-    );
-    assert!(separate["templates"].get("prompts/folded.md.j2").is_none());
-    write_file(
-        &e.user_dir(),
-        "config.toml",
-        "[harness]\nprefer = [\"test\"]\n[harness.test]\ncommand = \"echo\"\nargs = [\"{{ briefing }}\"]\nserver_instructions = false\n",
-    );
     let folded = e.ok(&["run", &id, "--dry-run"]);
     assert!(
         folded["briefing"]

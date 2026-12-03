@@ -37,14 +37,6 @@ Known vulnerabilities fail CI. Unmaintained-only advisories remain warnings:
 they report maintenance risk, not a known vulnerability. This is an advisory
 check, not a license policy check.
 
-`rmcp` is pinned to revision `9043cdfa8694d83bf506c2f3eb0313ec173edd7e` from
-[upstream PR #1474](https://github.com/modelcontextprotocol/rust-sdk/pull/1474),
-which makes its unmaintained `chrono` dependency optional. Default features are
-disabled; `base64`, `macros`, `server`, and `transport-io` retain the previous MCP
-feature set without `chrono`. The revision uses `jiff` internally and preserves
-timestamp and timeout formatting. Return to a crates.io release containing that
-change when available, retaining the explicit feature selection.
-
 Rust dependency builds (including bundled SQLite) are cached by OS, toolchain,
 and Cargo manifests/lockfile; only `main` runs save caches, while pull requests
 can restore them. Third-party actions in all workflows use full commit SHAs.
@@ -203,8 +195,7 @@ do not maintain parallel release pipelines.
 | Crate | Role |
 | --- | --- |
 | `trk-core` | The state machine, claims and leases, the waiting queue, query language, `Store` (the only writer) |
-| `trk-agent` | Agent definitions, the eight trk tools and their executor, prompt rendering, harness profiles, launch spec |
-| `trk-mcp` | The per-issue MCP server (rmcp, single-threaded Tokio) |
+| `trk-agent` | Agent definitions, prompt rendering, harness profiles and launch specs |
 | `trk-cli` | The `trk` binary, rendering, `trk queue run`, `trk run` and the launcher templates |
 
 `seed/` holds the default configuration, embedded into the binary for `trk install`.
@@ -217,30 +208,14 @@ do not maintain parallel release pipelines.
 
 - **Harness names**: the Claude Code profile is `claude-code`, matching `agent:claude-code:<id>`.
   A harness is registered the first time one of its sessions acts.
-- **omp** (verified on 19.4.0): loads session MCP servers from
-  `<session_dir>/trk/.mcp.json` through `--plugin-dir <session_dir>/trk`, never
-  workspace `.omp/mcp.json`. MCP server instructions reach the model without folding.
-  The plugin directory and server names namespace tools as `mcp__trk_trk_<tool>`.
-  Its `--tools` flag hides unlisted MCP tools; the read-only allowlist uses that namespace.
-  It keeps `write` available even with a restricted `--tools` list, so `builtin_tools = "read-only"`
-  is not fully enforced there.
-  The optional live discovery regression runs without model calls:
-  `cargo test -p trk-cli --test cli session_files::omp_live_session_plugin_discovery -- --ignored`.
-  It requires omp 19.4.0 on PATH and uses its
-  [extension tool-discovery API](https://github.com/can1357/oh-my-pi/blob/v19.4.0/packages/coding-agent/src/extensibility/extensions/types.ts)
-  to inspect active MCP tools in normal, restricted, and fresh manual processes.
-- **Claude Code** (verified live on 2026-11-24, version **2.1.331**, `--model sonnet`,
-  resolved to Sonnet 5.5): tested in throwaway Git repositories through `trk install`
-  and `trk run`, with Herdr/`hc` terminals. The original profile stopped at workspace
-  trust; after approval its default auto mode did not prompt for MCP or Bash.
-  The explicit-permission profile started in a fresh repository without manual
-  input, received MCP server instructions, called `get_task`/`add_note`/`wait`,
-  created and edited a file, committed in its issue worktree, and landed through
-  `trk queue run` using the seed merge recipe. Failed-condition wake and `trk send`
-  acknowledgements were verified. `read-only` and `none` were also exercised live.
-- **Unverified harness profiles**: the Codex, OpenCode and pi profiles were not run live.
-- **Session liveness** comes from the local claim's terminal via its pinned launcher's `exists` operation or Herdr driver.
-  MCP pid, host and exit metadata in `actor.meta` report MCP status separately, not session death.
+- **Tracker interface**: all agents use the shared CLI skill. Instructions and
+  briefings are launch inputs, not MCP server instructions. Additional configured
+  MCP servers are independent of trk and must survive profile migrations.
+- **Harness policies**: tracker lifecycle commands require shell execution. A
+  read-only/no-tools policy that removes the shell cannot operate trk; harness
+  tool restrictions are not an issue permission boundary or a filesystem sandbox.
+- **Session liveness** comes from the local claim's terminal via its pinned
+  launcher's `exists` operation or Herdr driver, not a tracker server process.
 - **`trk queue run` lock**: a row holding the runner's PID, host, start time and active
   condition process group. Automatic recovery requires the same-host runner and its
   condition group to be confirmed gone. A dead runner PID alone is insufficient:

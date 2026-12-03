@@ -180,7 +180,7 @@ fn verify_failure_wakes_a_live_waiting_session_even_for_exit_75() {
                     ..Default::default()
                 },
             )?;
-            c.patch_actor_meta(&actor, json!({"mcp_pid": std::process::id()}))
+            Ok(())
         })
         .unwrap();
     drop(store);

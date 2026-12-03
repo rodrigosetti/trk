@@ -8,7 +8,7 @@ Use these terms consistently in commands, prompts and discussion:
 | **Claimant** | The actor holding an issue's active claim. A waiting session has no active claim. |
 | **Release** | The claimant returns a claimed issue to `open`. Closing or waiting **ends its claim**, but is not a release action. |
 | **Wake** | The waiting queue restores the original eligible live waiting session's claim after a condition result so that session can continue. |
-| **Resume** | Restoration of a live waiting session's claim, authorized by a human through `trk resume`, or by the same session reporting an actual human chat reply through MCP `resume` when enabled for a wait without a condition. |
+| **Resume** | Restoration of a live waiting session's claim, authorized by a human through `trk resume`, or by the same session reporting an actual human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when enabled for a wait without a condition. |
 | **Condition** | A noninteractive, repeat-safe shell command run later by the **waiting queue**. Exit 0 passes, exit 75 requests a **retry**, and other exits or a timeout fail. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |
 | **Blocker** | An issue whose completion can make another issue ready. Only `closed` as `done` satisfies a blocker; `abandoned` never does. The blocked issue's mode requires every blocker (`all`, the default) or at least one (`any`); no blockers satisfies either mode. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |

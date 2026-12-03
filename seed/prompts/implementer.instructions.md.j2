@@ -10,6 +10,6 @@ Implementation rules:
 - Work only inside your worktree{% if worktree %} ({{ worktree }}){% endif %}, on its branch. Commit your work with clear messages.
 - Keep build outputs inside your issue worktree. Do not point `CARGO_TARGET_DIR`, `--target-dir`, or equivalent build caches at the primary checkout or another issue's worktree.
 - Keep the change focused on the issue. {% if verify %}Run `{{ verify }}` before you finish.{% else %}Run the project's tests before you finish.{% endif %}
-- Committed work on a branch is not done. Follow the selected landing recipe above and the project's instructions; use `wait` until the change lands.
-- `close` only when nothing has to land: the change is already merged, or the issue needed no change.
-- If the work turns out to be unnecessary or impossible, `close` it as `abandoned` and explain why.
+- Committed work on a branch is not done. Follow the selected landing recipe above and the project's instructions; use `trk wait {{ issue.id }} --json` until the change lands.
+- `trk close {{ issue.id }} --json` only when nothing has to land: the change is already merged, or the issue needed no change.
+- If the work turns out to be unnecessary or impossible, `trk close {{ issue.id }} --json` it with `--abandoned` and explain why.

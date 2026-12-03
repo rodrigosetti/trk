@@ -37,7 +37,7 @@ it from the directory name: lowercase ASCII letters, keep only ASCII letters and
 digits, then remove leading digits; use `trk` if nothing remains. For example,
 `123-My_Project` becomes `myproject`. Override it with `trk install --prefix NAME`.
 Changing it later only affects new issues.
-`[issues] default_type` selects the type for CLI and editor creation and MCP follow-ups
+`[issues] default_type` selects the type for CLI and editor creation
 when no explicit type is supplied; `trk whoami` reports it. The default is `change`.
 Set it to a type discovered in either layer (for example,
 `default_type = "task"` with `types/task.toml`) before removing or renaming the seed type.
@@ -45,14 +45,13 @@ Set it to a type discovered in either layer (for example,
 Agents, types, and prompts resolve by filename, **project first, then user**, without
 merging file contents. Template `{% include "prompts/_rules.md.j2" %}` uses the same
 search order, even when the including template comes from the other layer.
-The MCP server uses these same layers when started with `TRK_DIR`.
+Managed launches preserve project selection with `TRK_DIR`.
 
-Issue creation, explicit type edits, the interactive editor and MCP `report_followup`
+Issue creation, explicit type edits and the interactive editor
 accept names discovered from `types/*.toml` in both layers. A same-filename project
 type shadows the user definition completely; a user-only type needs no project copy.
 Unknown or empty names return `invalid_field` with accepted names in `error.allowed`
-and a hint to choose one or add a definition in either layer. MCP advertises these
-resolved names and descriptions in the `report_followup.type` schema.
+and a hint to choose one or add a definition in either layer.
 Removing a definition does not invalidate existing issues' reads or unrelated edits;
 explicitly setting a missing type is refused. `trk agent check` reports a configured
 `default_type` missing from both layers.
@@ -195,6 +194,11 @@ args = { omp = ["--thinking", "high"] }
 in a model table falls back to the profile default. `harness.args` is a table of
 harness names to argument lists; only the selected harness's list is used.
 
+Shipped agents use `builtin_tools = "default"`; shipped profiles no longer include
+read-only/none levels that prevent CLI access. Custom policies must allow shell
+execution and writes to the selected `TRK_DIR`, including when it is outside the
+worktree. Remove old selections or define an explicit compatible custom level.
+
 Agent `harness.builtin_tools` levels are open-ended: `default` is reserved and adds
 no restriction arguments; any other name (for example `no-network` or `plan-only`)
 must be defined by at least one profile's `builtin_tools.<level>` argument list.
@@ -208,7 +212,7 @@ that profile or select a profile that supports it.
 ### Claude Code permissions
 
 The seed uses `--permission-mode dontAsk` with `--allowedTools` for Bash, Edit,
-Write, NotebookEdit and the exact trk MCP tools exposed to that session. Other
+Write and NotebookEdit. Other
 operations that need approval are denied rather than prompting; extra agent MCP
 servers are not automatically approved. This avoids depending on the user's
 permission mode or a model-specific auto classifier, without using
@@ -222,14 +226,11 @@ project profile if its commands can be enumerated, accepting that other commands
 will be denied. Existing installations keep their profile; copy the Claude Code
 section from `seed/config.toml` to adopt these changes.
 
-Claude's `read-only` level exposes Read/Grep/Glob plus ToolSearch; `none` exposes
-only ToolSearch, not file, shell or delegation tools. ToolSearch is a deliberate
-discovery-only exception: with literal `--tools ""`, Claude 2.1.331 can start its
-first turn without any MCP tools and cannot call `get_task` or `wait`. Both
-restricted levels retain discovery of the agent's trk MCP tools without relying
-on a delayed launcher briefing (which `--foreground` does not send automatically).
-These levels restrict built-ins, not MCP side effects or shell conditions submitted
-through `wait`; they are not filesystem sandboxes.
+Tracker access requires shell execution for `trk`. Built-in tool levels constrain
+the harness, not issue ownership; they are not filesystem sandboxes. A level that
+removes shell execution cannot perform the tracker lifecycle. Choose a profile
+that permits the CLI for managed work. Additional MCP servers remain separately
+configured and are not automatically approved.
 
 ### Models and launch arguments
 
@@ -242,10 +243,9 @@ model = "openai/gpt-4.1"
 ```
 
 Tables merge, so this override retains the seeded `model_args`, `args` and `files`.
-Arrays replace rather than append: if you override `args`, preserve
-`--plugin-dir`, `"{{ session_dir }}/trk"` as separate entries. That session-only
-plugin loads the issue-scoped trk MCP registration from `trk/.mcp.json`; without
-it, the agent loses its tracker tools.
+Arrays replace rather than append: preserve instruction/briefing delivery and any
+custom unrelated MCP registration when replacing `args`. No trk MCP registration
+or plugin is needed for tracker access.
 
 `model` is optional; `model_args` defaults to an empty list and is inserted only
 when a model resolves. Set `model_args` to the harness's model-selection flags.
@@ -266,7 +266,7 @@ configured `model`, effective `models` by harness (null means harness default),
 and extra `args`.
 
 Agent instructions, type guidance and briefings are MiniJinja templates with the same
-context in `trk run`, the MCP server and `trk agent preview`:
+context in `trk run` and `trk agent preview`:
 
 | Variable | Value |
 | --- | --- |
@@ -278,10 +278,9 @@ context in `trk run`, the MCP server and `trk agent preview`:
 | `config.claims.agent_lease`, `config.run.worktrees` | Configured lease duration and worktree directory |
 | `config.run.landing` | Landing recipe name, used by the implementer's dynamic template include |
 | `agent.name`, `agent.description` | Selected agent metadata |
-| `tools` | List of available tools, each with `name` and `description` |
 | `worktree`, `actor`, `harness` | Session worktree path, actor and harness name; worktree/harness may be null |
 | `base` | Resolved `[run] base` branch |
-| `fold_instructions`, `instructions` | Whether instructions are folded into the briefing, and their rendered text (otherwise null) |
+| `fold_instructions`, `instructions` | Instructions are delivered through the launch prompt/briefing; rendered instruction text |
 
 Durations and `config.run.worktrees` retain their configured strings (for example `5m`
 and `.trk/worktrees`), without path expansion. Example: `{{ project.name }}:
@@ -292,16 +291,14 @@ with sample issue/type/project values (project root `/tmp/project`, type from
 `[issues] default_type`, initially `change`, with description `Sample type description`),
 using the project's configured settings.
 
-The `wait` tool advertises the configured condition interval and wake cap; with
-`max_wakes = 0`, failures reopen the issue instead of waking the session.
-Seed waiting rules render these settings from the template context. Tool descriptions
-cover the condition mechanism only; branch landing and pull-request policy live in the
-instruction templates, where projects can change them.
+Seed waiting rules render the configured condition interval and wake cap.
+With `max_wakes = 0`, failures reopen instead of waking. Landing policy lives
+in the instruction templates, not a tracker tool description.
 
 `[wait] chat_resume = true` is the default, including when `[wait]` is omitted.
 Set `chat_resume = false` under `[wait]` in `.trk/config.toml` to require human
 CLI resume instead of allowing the waiting agent to report an actual human chat
-reply. This applies only to conditionless waits; condition waits always refuse MCP chat
+reply. This applies only to conditionless waits; condition waits always refuse CLI chat
 resume, preserving the automatic `[queue] max_wakes` defense. Both chat and human
 CLI resume preserve `wake_count`. See [waiting and queue](waiting-and-queue.md#same-session-chat-resume).
 
@@ -315,9 +312,9 @@ rendered once; substituted values are never expanded recursively.
 | `model` | Resolved model string, or an empty string when unset |
 | `cwd`, `worktree`, `session_dir` | Launch directory, worktree (falls back to `cwd`) and session scratch directory |
 | `briefing`, `briefing_file`, `instructions`, `instructions_file` | Rendered prompt text and corresponding file paths |
-| `mcp_json_file`, `trk_command` | Generic pretty MCP JSON file path and trk executable path |
-| `trk_args`, `trk_env`, `trk_tools` | trk MCP argument list, environment map and available trk tool names |
-| `mcp_servers` | Server list, trk first; each has `name`, `command`, `args` and `env` |
+| `trk_command`, `trk_env` | trk CLI executable path and project environment map |
+| `mcp_json_file` | Generic JSON file for user-configured additional MCP servers |
+| `mcp_servers` | User-configured additional servers only; each has `name`, `command`, `args` and `env` |
 
 Server environments already expand `${env:NAME}` from trk's environment.
 
@@ -328,7 +325,7 @@ and tables such as `{key = value}`). MiniJinja loops, expressions and built-in
 `mcp_json_file` always points to the generic pretty JSON, not a harness dialect.
 The seed profiles include generic MCP and OpenCode examples.
 
-The Codex seed emits individual overrides for trk and every agent `[[mcp]]`
+The Codex seed emits individual overrides for every agent `[[mcp]]`
 server, without replacing other servers configured in Codex. `args_json` renders
 a JSON array of strings prepended to the static `args`; this allows loops to
 generate a variable number of flags without shell splitting:
@@ -347,7 +344,7 @@ args_json = '''[
 ]'''
 args = ["{builtin_tools_args}", "{model_args}", "{agent_args}", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
-builtin_tools = { read-only = ["--sandbox", "read-only"] }
+# Optional custom levels must retain shell execution and TRK_DIR writes.
 ```
 
 `trk install` reports `config.toml` in `differ` when its harness profiles differ

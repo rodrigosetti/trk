@@ -9,7 +9,6 @@ use trk_core::config::{ConfigDir, Diagnostic, UserConfig};
 use crate::agent::{AgentDef, apply_preferences, load_agent_file};
 use crate::harness::{installed, profiles};
 use crate::prompt::{PromptInput, briefing, instructions};
-use crate::tools::{agent_tools, unmatched_includes};
 
 /// A sample issue object for rendering templates during checks.
 pub fn sample_issue(user: &UserConfig) -> Value {
@@ -151,20 +150,6 @@ pub fn check_agents(cfg: &ConfigDir, user: &UserConfig) -> Vec<Diagnostic> {
                 ));
             }
         }
-        for miss in unmatched_includes(a, user) {
-            d.push(Diagnostic::error(
-                Some(file),
-                format!("trk_tools.include: there is no tool '{miss}'"),
-            ));
-        }
-        let tools = agent_tools(a, user);
-        let ends = |n: &str| tools.iter().any(|t| t.name == n);
-        if !ends("close") && !ends("wait") && !ends("release") {
-            d.push(Diagnostic::error(
-                Some(file),
-                "the agent has none of close, wait, release: it could never end a session",
-            ));
-        }
         let issue = sample_issue(user);
         let input = PromptInput {
             issue: &issue,
@@ -175,7 +160,6 @@ pub fn check_agents(cfg: &ConfigDir, user: &UserConfig) -> Vec<Diagnostic> {
             type_description: "Sample type description",
             type_guidance: None,
             agent: a,
-            tools: &tools,
             worktree: Some("/tmp/wt"),
             base: user.run.base.as_deref().unwrap_or("main"),
             verify: &user.run.verify,

@@ -183,6 +183,39 @@ fn install_reports_outdated_codex_profile_without_overwriting_config() {
 }
 
 #[test]
+fn install_refreshes_only_unchanged_legacy_prompts() {
+    let e = Env::named();
+    let dir = e.trk_dir();
+    let config = std::fs::read(dir.join("config.toml")).unwrap();
+    let legacy =
+        include_str!("../../../trk-agent/tests/fixtures/researcher.instructions.legacy.j2");
+    std::fs::write(dir.join("prompts/researcher.instructions.md.j2"), legacy).unwrap();
+    let custom = "Custom legacy workflow: use get_task and add_note.";
+    std::fs::write(dir.join("prompts/operator.instructions.md.j2"), custom).unwrap();
+    let result = e.ok(&["install"]);
+    assert!(
+        result["written"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("prompts/researcher.instructions.md.j2"))
+    );
+    let refreshed =
+        std::fs::read_to_string(dir.join("prompts/researcher.instructions.md.j2")).unwrap();
+    assert!(refreshed.contains("trk close {{ issue.id }} --json"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prompts/operator.instructions.md.j2")).unwrap(),
+        custom
+    );
+    assert_eq!(std::fs::read(dir.join("config.toml")).unwrap(), config);
+    assert!(
+        result["differ"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("prompts/operator.instructions.md.j2"))
+    );
+}
+
+#[test]
 fn the_project_is_found_from_subdirectories_worktrees_and_trk_dir() {
     let e = Env::new();
     let id = e.create(&["Visible everywhere"]);

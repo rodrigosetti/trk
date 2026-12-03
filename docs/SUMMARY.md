@@ -14,6 +14,5 @@
 # Reference
 
 - [Design and state machine](design.md)
-- [MCP tool contract](mcp.md)
 - [JSON API and errors](json.md)
 - [Development](development.md)

@@ -629,14 +629,10 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
             }
             parts.push(who);
             parts.push(
-                match (s.alive, s.mcp_alive) {
-                    (Some(true), Some(false)) => "dormant (MCP stopped)",
-                    (Some(true), Some(true)) => "session alive · MCP running",
-                    (Some(true), None) => "session alive · MCP unknown",
-                    (Some(false), _) => "session ended",
-                    (None, Some(true)) => "session unknown · MCP running",
-                    (None, Some(false)) => "session unknown · MCP stopped",
-                    (None, None) => "session unknown · MCP unknown",
+                match s.alive {
+                    Some(true) => "session alive",
+                    Some(false) => "session ended",
+                    None => "session unknown",
                 }
                 .into(),
             );
@@ -1554,7 +1550,7 @@ mod wake_tests {
             })
             .unwrap();
         let snap = store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
         let ui = Ui::new("test".into(), snap, store.now());
         let lines = detail_lines(ui.issue().unwrap(), None, &ui);

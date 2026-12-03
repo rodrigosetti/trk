@@ -71,8 +71,6 @@ pub struct Session {
     pub active: bool,
     /// Whether the session's terminal is alive, when that can be told.
     pub alive: Option<bool>,
-    /// Whether the session's MCP server is running, independently of its terminal.
-    pub mcp_alive: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -652,13 +650,8 @@ impl Ctx<'_> {
     }
 
     /// The snapshot. The caller probes terminal liveness from the pinned
-    /// launcher, host and terminal, and MCP liveness from actor metadata.
-    pub fn dashboard(
-        &self,
-        activity: usize,
-        alive: &TerminalAlive<'_>,
-        mcp_alive: &dyn Fn(&Value) -> Option<bool>,
-    ) -> Result<Dashboard> {
+    /// launcher, host and terminal.
+    pub fn dashboard(&self, activity: usize, alive: &TerminalAlive<'_>) -> Result<Dashboard> {
         let now = self.ts();
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state != 'closed'
@@ -671,23 +664,16 @@ impl Ctx<'_> {
 
         // Sessions: the active claim, or the one released to wait.
         let mut st = self.conn.prepare(&format!(
-            "SELECT {CLAIM_COLS}, a.harness, a.meta
+            "SELECT {CLAIM_COLS}, a.harness
              FROM claim c JOIN actor a ON a.id = c.actor JOIN issue i ON i.id = c.issue_id
              WHERE {SESSION_CLAIM_FILTER} ORDER BY c.released_at IS NULL"
         ))?;
         let mut sessions: HashMap<String, Session> = HashMap::new();
         let rows = st.query_map([], |r| {
-            Ok((
-                row_to_claim(r)?,
-                r.get::<_, Option<String>>(13)?,
-                r.get::<_, Option<String>>(14)?,
-            ))
+            Ok((row_to_claim(r)?, r.get::<_, Option<String>>(13)?))
         })?;
         for row in rows {
-            let (c, harness, meta) = row?;
-            let meta: Value = meta
-                .and_then(|m| serde_json::from_str(&m).ok())
-                .unwrap_or(Value::Null);
+            let (c, harness) = row?;
             let is_agent = c.actor.starts_with("agent:");
             sessions.insert(
                 c.issue_id.clone(),
@@ -701,7 +687,6 @@ impl Ctx<'_> {
                     } else {
                         None
                     },
-                    mcp_alive: if is_agent { mcp_alive(&meta) } else { None },
                     actor: c.actor,
                     agent: c.agent,
                     harness,

@@ -1,5 +1,6 @@
 //! `trk`: a local issue tracker and agent launcher.
 
+mod chat_resume;
 mod check;
 mod commands;
 mod dashboard;
@@ -12,13 +13,13 @@ mod install_source;
 mod launcher;
 mod render;
 mod run;
+mod session;
 mod skill;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use trk_core::error::Error;
 
 use crate::render::{Format, Renderer};
 
@@ -288,19 +289,32 @@ enum Cmd {
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
-    /// Human-authorized resume of the original live waiting session
+    /// Resume the original live waiting session
     #[command(
-        after_help = "Requires a human actor and a nonempty resume message. Restores the original\n\
-        live session's claim with a fresh lease before sending instructions; never starts a replacement.\n\
-        Works with or without a waiting condition and does not consume or reset automatic failure wakes.\n\
-        If the session is gone, a human must reopen the issue and use `trk run`.\n\
-        `trk send` only delivers text; it never restores a claim."
+        after_help = "A human may authorize a resume with or without a condition. An original agent may\n\
+        report a genuine, unmarked human chat reply with --chat-reply, only for a conditionless\n\
+        wait with [wait] chat_resume enabled. Restores the original live session's claim;\n\
+        never starts a replacement. `trk send` alone never restores a claim."
     )]
     Resume {
         /// Waiting issue ID or unique ID prefix to resume
         id: String,
-        /// Human authorization and instructions for the next turn (required)
-        message: String,
+        /// Resume instructions or the verbatim human chat reply
+        #[arg(
+            required_unless_present = "message_option",
+            conflicts_with = "message_option"
+        )]
+        message: Option<String>,
+        /// Resume instructions or the verbatim human chat reply
+        #[arg(
+            long = "message",
+            required_unless_present = "message",
+            conflicts_with = "message"
+        )]
+        message_option: Option<String>,
+        /// Report a genuine human chat reply as the original waiting agent
+        #[arg(long)]
+        chat_reply: bool,
     },
     /// Inspect and run the waiting queue
     Queue {
@@ -424,17 +438,11 @@ enum Cmd {
         #[arg(long, requires = "ids")]
         legacy_hc: bool,
     },
-    /// The per-issue MCP server (started by the harness)
-    Mcp {
-        /// Issue ID served by this MCP process
-        #[arg(long)]
-        issue: String,
-        /// Agent actor identity authorized for this issue
-        #[arg(long)]
-        actor: String,
-        /// Agent definition selecting the session's tools
-        #[arg(long)]
-        agent: String,
+    /// Internal session process supervisor
+    #[command(hide = true)]
+    Session {
+        #[command(subcommand)]
+        cmd: SessionCmd,
     },
     /// Inspect agent definitions
     Agent {
@@ -608,10 +616,22 @@ enum HerdrCmd {
 }
 
 #[derive(Subcommand)]
+enum SessionCmd {
+    Supervise {
+        #[arg(long)]
+        issue: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(required = true, last = true)]
+        argv: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum AgentCmd {
     /// List agent definitions and their effective models
     List,
-    /// What a session would receive: instructions, briefing, tools, MCP servers
+    /// What a session receives: instructions, briefing and configured MCP servers
     Preview {
         /// Agent definition name to preview
         agent: String,
@@ -652,21 +672,15 @@ fn main() {
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::stdout().is_terminal();
     let r = Renderer { format, color };
-    if let Cmd::Mcp {
-        issue,
-        actor,
-        agent,
+    if let Cmd::Session {
+        cmd: SessionCmd::Supervise { issue, actor, argv },
     } = &cli.cmd
     {
-        // The MCP server owns stdout; errors go to stderr.
-        let code = match commands::mcp(&g, issue, actor, agent) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("trk mcp: {e:#}");
-                if let Some(hint) = e.downcast_ref::<Error>().and_then(Error::hint) {
-                    eprintln!("hint: {hint}");
-                }
-                1
+        let code = match session::supervise(&g, issue, actor, argv) {
+            Ok(code) => code,
+            Err(error) => {
+                r.error(&error);
+                error.exit_code()
             }
         };
         std::process::exit(code);

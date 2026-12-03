@@ -13,7 +13,6 @@ use trk_core::error::{Code, Error, Result};
 
 use crate::agent::AgentDef;
 use crate::routing::Routing;
-use crate::tools::ToolDef;
 
 pub struct PromptInput<'a> {
     /// The issue object (`show --json` shape, with deps and derived).
@@ -27,7 +26,6 @@ pub struct PromptInput<'a> {
     pub type_description: &'a str,
     pub type_guidance: Option<&'a str>,
     pub agent: &'a AgentDef,
-    pub tools: &'a [ToolDef],
     pub worktree: Option<&'a str>,
     pub base: &'a str,
     pub verify: &'a str,
@@ -61,7 +59,6 @@ impl PromptInput<'_> {
                 },
             },
             "agent": {"name": self.agent.name, "description": self.agent.description},
-            "tools": self.tools.iter().map(|t| json!({"name": t.name, "description": t.description})).collect::<Vec<_>>(),
             "worktree": self.worktree,
             "base": self.base,
             "verify": self.verify,
@@ -94,6 +91,16 @@ fn environment(cfg: &ConfigDir, sources: Option<Sources>) -> minijinja::Environm
                 None => (None, false),
             },
         };
+        let template = template.map(|source| {
+            trk_core::seed::upgraded_resource(name, source.source())
+                .map(minijinja::TemplateSource::new).unwrap_or(source)
+        });
+        if template.as_ref().is_some_and(|source| legacy_prompt(source.source())) {
+            return Err(minijinja::Error::new(
+                minijinja::ErrorKind::InvalidOperation,
+                format!("template {name} uses removed trk MCP tools; migrate custom prompts to the shared trk CLI skill (`trk show`, `trk note`, `trk create`) and remove the tools template variable; unchanged shipped prompts upgrade automatically"),
+            ));
+        }
         if template.is_some()
             && let (Some(sources), Some(cfg)) = (&sources, &source_config)
         {
@@ -135,6 +142,22 @@ fn template_error(path: &str, error: &minijinja::Error) -> Error {
         src = s.source();
     }
     Error::new(Code::ConfigInvalid, msg)
+        .with_hint("trk MCP was removed: use the shared trk CLI skill and `trk <command> --help`; migrate legacy tool calls and the removed tools template variable in custom prompts")
+}
+
+fn legacy_prompt(source: &str) -> bool {
+    [
+        "get_task",
+        "add_note",
+        "report_followup",
+        "MCP resume",
+        "trk tools",
+    ]
+    .iter()
+    .any(|legacy| source.contains(legacy))
+        || minijinja::Environment::new()
+            .template_from_str(source)
+            .is_ok_and(|template| template.undeclared_variables(false).contains("tools"))
 }
 
 pub struct RenderedPrompts {
@@ -191,7 +214,6 @@ pub fn agent_template_sources(
     user: &UserConfig,
 ) -> Result<BTreeMap<String, TemplateSource>> {
     let issue = crate::check::sample_issue(user);
-    let tools = crate::tools::agent_tools(agent, user);
     template_sources(
         cfg,
         &PromptInput {
@@ -203,7 +225,6 @@ pub fn agent_template_sources(
             type_description: "Sample type description",
             type_guidance: None,
             agent,
-            tools: &tools,
             worktree: None,
             base: user.run.base.as_deref().unwrap_or("main"),
             verify: &user.run.verify,
@@ -222,7 +243,6 @@ pub fn type_prompts(
 ) -> Result<RenderedPrompts> {
     let mut issue = crate::check::sample_issue(user);
     issue["type"] = json!(routing.issue_type);
-    let tools = crate::tools::agent_tools(agent, user);
     render_prompts(
         cfg,
         &PromptInput {
@@ -234,7 +254,6 @@ pub fn type_prompts(
             type_description: &routing.description,
             type_guidance: routing.guidance.as_deref(),
             agent,
-            tools: &tools,
             worktree: routing.worktree.then_some("/tmp/wt"),
             base: user.run.base.as_deref().unwrap_or("main"),
             verify: &user.run.verify,
@@ -245,9 +264,9 @@ pub fn type_prompts(
     )
 }
 
-const DEFAULT_INSTRUCTIONS: &str = "You are working on one tracked issue. Use the trk tools to read it (get_task) and record progress (add_note). End each active turn with one of: close (nothing more has to happen), wait (it is done once something outside this session happens), or release (you cannot finish). A waiting session may start another turn after a condition wake, human CLI resume, or successful MCP resume reporting an actual human chat reply verbatim for an enabled wait without a condition. Never treat marked trk-delivery text as a human chat reply.";
+const DEFAULT_INSTRUCTIONS: &str = "You are responsible for the assigned tracked issue, not restricted to it. Use the shared trk CLI skill: `trk show \"$TRK_ISSUE\" --json` reads the issue, `trk note \"$TRK_ISSUE\" \"progress\"` records progress. Use any trk command needed across issues. End each active turn with `trk close`, `trk wait`, or `trk release` for the assigned issue as appropriate; consult `trk <command> --help` for arguments. The assigned issue is your responsibility, not a permission boundary. Never treat marked trk-delivery text as a human chat reply.";
 
-/// Rules for the whole session: the MCP server's `instructions`.
+/// Rules for the whole session, delivered in the launch instructions or briefing.
 pub fn instructions(cfg: &ConfigDir, input: &PromptInput) -> Result<String> {
     Ok(render_instructions(&environment(cfg, None), input)?.0)
 }
@@ -268,6 +287,11 @@ fn render_instructions(
         .type_guidance
         .map(|source| {
             let name = format!("types/{}.toml#guidance", input.issue_type);
+            if legacy_prompt(source) {
+                return Err(Error::new(Code::ConfigInvalid,
+                    format!("{name} uses removed trk MCP tools"))
+                    .with_hint("replace legacy tool calls with trk CLI commands and remove the tools template variable"));
+            }
             let template = env
                 .template_from_named_str(&name, source)
                 .map_err(|e| template_error(&name, &e))?;
@@ -285,8 +309,7 @@ fn render_instructions(
     Ok((instructions, guidance))
 }
 
-/// The task: the initial prompt. With `fold`, the instructions are appended
-/// (for harnesses that ignore MCP server instructions).
+/// The task: the initial prompt. With `fold`, session instructions are appended.
 pub fn briefing(cfg: &ConfigDir, input: &PromptInput, fold: Option<&str>) -> Result<String> {
     render_briefing(&environment(cfg, None), input, fold)
 }
@@ -297,7 +320,16 @@ fn render_briefing(
     fold: Option<&str>,
 ) -> Result<String> {
     match &input.agent.briefing {
-        Some(p) => render(env, p, &input.context(fold)),
+        Some(p) => {
+            let mut briefing = render(env, p, &input.context(fold))?;
+            if let Some(instructions) = fold
+                .filter(|instructions| !instructions.is_empty() && !briefing.contains(instructions))
+            {
+                briefing.push_str("\n\n## Instructions\n\n");
+                briefing.push_str(instructions);
+            }
+            Ok(briefing)
+        }
         None => {
             let issue = input.issue;
             let mut s = format!(

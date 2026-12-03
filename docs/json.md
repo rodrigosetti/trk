@@ -9,7 +9,6 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
-- The [MCP server](mcp.md) owns its stdio transport.
 - `trk queue run --watch` prints human-readable progress lines as conditions
   finish, even with a JSON format selected. Use a single `trk queue run --json`
   pass for machine-readable results, or `trk dashboard --json` for bounded,
@@ -181,7 +180,7 @@ Additional fields depend on context:
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
 - `show` adds `routing` for a known issue type, including the resolved worktree
-  policy. MCP `get_task` includes notes, blocker relationships and its session's routing.
+  policy. Use `trk show --with notes,deps,claims` for detailed issue context.
 
 Timestamps are RFC 3339 UTC with second precision, such as
 `2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
@@ -457,8 +456,7 @@ Check the process exit status and keep stdout and stderr separate: when stdout
 is empty on failure, read stderr rather than trying to parse an envelope.
 Empty stdout alone is not a failure (`queue log` can succeed without output).
 Pretty-mode command errors go to stderr. Warnings and diagnostics can appear
-on stderr separately from a valid stdout JSON document. The MCP server has its
-own [tool error behavior](mcp.md#tool-results-and-errors).
+on stderr separately from a valid stdout JSON document.
 
 Implementation: [renderer](https://github.com/rodrigosetti/trk/blob/main/crates/trk-cli/src/render.rs),
 [read models](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/view.rs),

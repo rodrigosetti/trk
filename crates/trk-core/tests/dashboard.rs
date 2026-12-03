@@ -8,7 +8,7 @@ const HUMAN: &str = "human:alice@example.com";
 fn snapshot(store: &Store) -> Value {
     serde_json::to_value(
         store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap(),
     )
     .unwrap()

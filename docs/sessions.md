@@ -3,21 +3,20 @@
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
-trk sessions                         # active and waiting sessions: terminal/session and separate MCP liveness
+trk sessions                         # active and waiting sessions: terminal/session liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
 trk send orch-4kq "Wrap up and finish"                # typed into the session
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
-trk agent preview implementer --issue orch-4kq --json # instructions, briefing, full tools[].input_schema
+trk agent preview implementer --issue orch-4kq --json # instructions, briefing, rendered instructions and briefing
 ```
 
-Without `--json`, agent preview shows tool names, required arguments and descriptions,
-not the full input schemas.
+Agent preview shows rendered instructions and briefing; it does not expose a tracker tool catalog.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
-A session adds one with its `link` tool (the seed PR landing recipe asks for `PR #<number>`), and
+A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
 you can with `trk link orch-4kq https://… -l "PR #12"`; `trk unlink` removes it. trk only stores
 and shows them: the first link appears on the issue's row in the dashboard, where `l` opens it
 in the browser, and the details list them all. In Herdr the links are clickable.
@@ -127,33 +126,32 @@ its claim. SIGKILL or a process crash cannot run this cleanup; normal lease
 expiry remains the fallback for those terminal-less claims, which `trk reap`
 cannot classify.
 
-The MCP server (`trk mcp --issue … --actor … --agent …`, started by the harness) serves exactly one
-issue with eight tools: `get_task`, `add_note`, `link`, `report_followup`, `release`, `close`,
-`wait` and `resume`.
-It renews the claim's lease while it runs. The briefing carries the issue's description and every
-note, which is how an issue that came back from a failed condition explains itself.
-The built-in briefing also shows the issue's epic membership and a menu of active
-epic names and descriptions. Prompt templates receive `issue.epic` (name or null)
-and `epics` (the active epic objects), including when rendered through
-`trk agent preview` or `trk run --dry-run`. Follow-ups may select an existing epic
-only when its description fits; omit the assignment otherwise. The MCP schema
-advertises the active choices, but exposes no epic-management tools.
+Managed and unmanaged sessions use the same [trk skill](#agent-skill) and CLI.
+The briefing carries the issue description, notes, epic membership and active epic
+menu. Prompt templates receive `issue.epic` and `epics`. Read current state with
+`trk show ID --json`, record findings with `trk note ID "finding" --json`, and file
+follow-ups with `trk create "title" -d "description" --json` under the session actor.
+An assigned issue is a responsibility, not a permissions boundary: agents can inspect
+and maintain related work without switching identities or stealing claims.
 
-Leaving an issue waiting ends its claim, not its terminal. While the issue stays
-waiting, the actor of its latest claim ended with storage reason `waiting` can still call
-`add_note`, `link` and `report_followup`.
-It cannot call `wait`, `close` or `release` again without a claim. `trk send` and
-`trk attach` use that waiting session's terminal when there is no active claim; an
-active claim always takes precedence, even if it has no terminal. `trk sessions` marks
-waiting sessions with `state: "waiting"` (their displayed lease is historical), and
-`trk reap` skips them. Closing, reopening or claiming the issue for a replacement ends
-the old session's access.
-For a conditionless wait with `[wait] chat_resume` enabled (default), that same session
-may report an actual unmarked human reply through MCP `resume` to restore its
-claim and continue. This is agent-reported resume, not human CLI authorization.
-Condition waits and disabled chat resume require the human CLI path instead.
+Managed sessions inherit `TRK_ACTOR` unchanged. Unmanaged agents must establish a
+stable `agent:<harness>:<session-id>` identity when it is absent, using
+`export TRK_ACTOR='agent:<harness>:<session-id>'` or the same `--as` value on every
+command. Use the real harness and a unique session ID (generate a UUID once if
+needed), then verify with `trk whoami --json`. Do not silently use the configured
+human fallback, substitute a human actor, or rotate identities to bypass refusals.
 
-Session liveness comes from the recorded terminal, not the MCP process. A recorded
+`trk wait ID --reason "pending work" --json` ends the claim, not the terminal.
+`trk send` and `trk attach` use that waiting terminal when no active claim exists;
+an active claim always takes precedence. Waiting leases are historical and `reap`
+skips them. Restore the assigned claim before continuing its work. With no condition
+and `[wait] chat_resume = true`, the same waiting agent may report a genuine unmarked
+human reply using `trk resume ID --chat-reply --message "verbatim human reply" --json`.
+Continue only after success. This is agent attribution, not human CLI authorization.
+Conditions and disabled chat resume require the separate human `trk resume ID --message
+"decision"` path. Never substitute a human actor or manufacture a reply.
+
+Session liveness comes from the recorded terminal. A recorded
 launcher profile, a known claim host matching this machine and a nonblank terminal
 are required; otherwise liveness is unknown. Unnamed historical or non-launcher claims
 cannot use launcher-based attach, send, CLI resume or automatic wakes;
@@ -162,7 +160,7 @@ other profiles use optional `exists` argv: exit 0 means live, a nonzero exit mea
 and command errors or a
 missing/empty operation mean unknown. Unknown sessions are neither automatically
 woken nor CLI-resumed or reaped; a failed condition instead reopens. Wakes and CLI
-resume require the pinned profile's `send`. MCP chat resume does not probe terminal liveness.
+resume require the pinned profile's `send`. CLI chat resume does not probe terminal liveness.
 
 `[launcher] send_delay` waits before the initial briefing (default 5 seconds).
 All sends—briefings, `trk send`, resume, and condition wakes/notifications—use
@@ -170,14 +168,11 @@ All sends—briefings, `trk send`, resume, and condition wakes/notifications—u
 `send_retry_delay` seconds between failed attempts (default 3).
 Every delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
-as a human chat reply for MCP `resume`, even if a human invoked `trk send`.
+as a human chat reply for `trk resume <ID> --chat-reply --message "verbatim human reply"`, even if a human invoked `trk send`.
 
-`trk sessions` and the dashboard distinguish terminal/session liveness from MCP liveness.
-A live terminal with a stopped MCP server is **dormant**, not a dead session; it can
-receive a wake or human-authorized resume. Restart its MCP connection with the same
-identity to use tools again. `trk reap` leaves dormant and unknown sessions alone.
-Lease renewal stops while MCP is stopped, however: active claims can still expire
-through the normal lease expiry processing. Terminal liveness does not prevent expiry.
+Session liveness comes from the recorded terminal. `trk reap` leaves unknown
+sessions alone. Terminal liveness does not prevent normal claim lease expiry;
+use `trk renew <ID> --json` when a long-running task needs its lease extended.
 
 After lease expiry or a human reopen, a continuing launched session must not use
 `trk claim` to recover its claim. A fresh claim cannot establish the session's terminal association:
@@ -188,7 +183,7 @@ replacement with `trk run <ID>` from their own shell once the issue is open.
 The issue's existing branch and worktree are reused, but the replacement gets a new
 session identity. Ordinary metadata-less CLI claims can still be reclaimed, and
 new session identities can still claim. An already-active claim remains idempotent.
-For an issue in the waiting state, prefer human `trk resume <ID> "instructions"` before
+For an issue in the waiting state, prefer human `trk resume <ID> --message "instructions"` before
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
 
@@ -213,9 +208,9 @@ and `whoami` follow this section; a disabled skill reports `"disabled"` and adds
 or warnings. Changing the section does not remove previously installed files, links, or excludes.
 Install JSON reports symlinks in `skill.links` as `{path, linked}` entries.
 
-Sessions started by `trk run` should reach trk only through their [MCP server](mcp.md). That is
-why the skill is kept out of git with `.git/info/exclude`: the worktrees `trk run` creates do not
-contain it, so those sessions do not see it. `trk install` and `trk run` warn when a repository
-tracks the skill anyway; the omp profile also hides it with a per-session `--config` overlay
-(`skills.ignoredSkills: [trk]`), and the skill itself tells an agent that has trk MCP tools to stop.
-
+The same skill is available in managed launch working directories, including issue
+worktrees and nested projects, as in unmanaged sessions. Git excludes keep generated
+skill copies out of commits, not out of agent sessions. Keep shell execution available
+for the CLI; a harness policy that disables shell access cannot operate the tracker.
+There is no trk MCP server or MCP tool allowlist. User-configured unrelated MCP servers
+remain supported and are not removed by this cutover.

@@ -16,8 +16,8 @@ use trk_agent::harness::{self, LaunchInput};
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, Claim, State};
 use trk_core::ops::ClaimOpts;
-use trk_core::system::{Liveness, hostname, process_liveness};
-use trk_core::view::{ClaimView, IssueView, McpStatus, RunView, With};
+use trk_core::system::hostname;
+use trk_core::view::{ClaimView, IssueView, RunView, With};
 use trk_core::wake::{WakeDisposition, WakeStatus};
 
 use crate::env::{Env, git};
@@ -476,25 +476,16 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
                 worktree_plan.expect("validated worktree"),
             )?;
             std::fs::create_dir_all(&cwd)?;
-            // Agents reach trk through MCP only; a committed skill would reach them anyway.
-            for rel in crate::skill::paths(&env.user.skill) {
-                let full = env.root.join(rel);
-                if let Ok(relative) = full.strip_prefix(&env.root)
-                    && git(&cwd, &["ls-files", "--", &relative.to_string_lossy()])
-                        .is_some_and(|s| !s.is_empty())
-                {
-                    let w = format!(
-                        "{rel} is tracked in this repo, so the session will see the trk CLI skill"
-                    );
-                    eprintln!("warning: {w}");
-                    warnings.push(w);
-                }
-            }
         }
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&session_dir)?;
+        let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
+        for warning in installed.warnings {
+            eprintln!("warning: {warning}");
+            warnings.push(warning);
+        }
     }
 
     // 4. Claim.
@@ -511,7 +502,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     };
     // In a dry run the claim is rolled back, but the issue is rendered as the
     // agent would see it after claiming.
-    let tools = trk_agent::agent_tools(&agent, &env.user);
     let issue_now = store.write(&actor, a.dry_run, |c| {
         c.claim(&id, claim_opts)?;
         // Notes go in the briefing: they are how a returning issue explains itself.
@@ -544,18 +534,13 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             type_description: &routing.description,
             type_guidance: routing.guidance.as_deref(),
             agent: &agent,
-            tools: &tools,
             worktree: wt_str.as_deref(),
             actor: &actor,
             harness: Some(&hname),
             base: &base,
             verify: &env.user.run.verify,
         };
-        let prompts = trk_agent::prompt::render_prompts(
-            &resolved.config,
-            &input,
-            !profile.server_instructions,
-        )?;
+        let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, true)?;
         let mut trk_env = BTreeMap::new();
         trk_env.insert("TRK_DIR".to_string(), env.dir_env());
         if let Some(user_dir) = &env.config.user_path {
@@ -580,7 +565,6 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             trk_env,
             briefing: prompts.briefing,
             instructions: prompts.instructions,
-            tools: tools.iter().map(|t| t.name.clone()).collect(),
         })?;
         let mut spec_json = serde_json::to_value(&spec)?;
         spec_json["type"] = json!(routing.issue_type);
@@ -666,7 +650,14 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
                     .with_issue(&id)
                     .with_hint("claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim")
             })?;
-        store.write(&actor, false, |c| c.bind_terminal(&id, &address))?;
+        store.write(&actor, false, |c| {
+            if c.active_claim(&id)?
+                .is_some_and(|claim| claim.actor == actor)
+            {
+                c.bind_terminal(&id, &address)?;
+            }
+            Ok(())
+        })?;
         terminal = address;
         vars.insert("name", terminal.clone());
         (String::new(), Some(placement))
@@ -692,7 +683,14 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             )
         })?;
         if let Some(address) = address {
-            store.write(&actor, false, |c| c.bind_terminal(&id, &address))?;
+            store.write(&actor, false, |c| {
+                if c.active_claim(&id)?
+                    .is_some_and(|claim| claim.actor == actor)
+                {
+                    c.bind_terminal(&id, &address)?;
+                }
+                Ok(())
+            })?;
             terminal = address;
             vars.insert("name", terminal.clone());
         }
@@ -729,22 +727,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     ))
 }
 
-/// Liveness of a run's MCP server: Some(true) alive, Some(false) gone, None unknown.
-pub fn mcp_alive(meta: &Value) -> Option<bool> {
-    let meta = McpStatus::from(meta);
-    if meta.exited_at.is_some() {
-        return Some(false);
-    }
-    let pid = meta.pid?;
-    let host = meta.host;
-    if host.is_some() && host != hostname() {
-        return None;
-    }
-    // Preserve false for invalid IDs or other unknown probe failures.
-    Some(process_liveness(pid) == Liveness::Alive)
-}
-
-/// Session liveness comes only from a known local terminal, never its MCP server.
+/// Session liveness comes from a known local terminal.
 pub fn session_alive(
     launcher: &Launcher,
     host: Option<&str>,
@@ -780,7 +763,6 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
 struct RunStatus {
     #[serde(flatten)]
     run: RunView,
-    mcp_alive: Option<bool>,
     session_alive: Option<bool>,
 }
 
@@ -791,7 +773,6 @@ pub fn sessions(env: &Env) -> Result<Out> {
         .into_iter()
         .map(|run| {
             Ok(RunStatus {
-                mcp_alive: mcp_alive(&run.meta),
                 session_alive: claim_session_alive(env, &run.claim)?,
                 run,
             })
@@ -800,8 +781,7 @@ pub fn sessions(env: &Env) -> Result<Out> {
     let mut t = comfy_table::Table::new();
     t.load_style(comfy_table::presets::NOTHING);
     t.set_header([
-        "ISSUE", "STATE", "WAITING", "AGENT", "HARNESS", "TERMINAL", "LEASE", "SESSION", "MCP",
-        "TITLE",
+        "ISSUE", "STATE", "WAITING", "AGENT", "HARNESS", "TERMINAL", "LEASE", "SESSION", "TITLE",
     ]);
     for r in &runs {
         t.add_row([
@@ -819,12 +799,6 @@ pub fn sessions(env: &Env) -> Result<Out> {
             match r.session_alive {
                 Some(true) => "live".into(),
                 Some(false) => "ended".into(),
-                None => "?".into(),
-            },
-            match r.mcp_alive {
-                Some(true) => "up".into(),
-                Some(false) if r.session_alive == Some(true) => "dormant".into(),
-                Some(false) => "stopped".into(),
                 None => "?".into(),
             },
             r.run.title.clone(),
@@ -907,7 +881,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
             .with_issue(id)
-            .with_hint("ask the human to run `trk resume <ID> \"resume instructions\"`; an eligible direct human chat reply may also resume a wait without a condition through MCP"));
+            .with_hint("ask the human to run `trk resume <ID> \"resume instructions\"`; the original agent may report an eligible genuine chat reply with `trk resume <ID> --chat-reply --message \"reply\"`"));
     }
     let message = message.trim();
     if message.is_empty() {
@@ -952,7 +926,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
             c.resume(&id, previous.id, revision, message)
         })?;
         let instructions = format!(
-            "Human-authorized resume for {id}. Your original session's claim and MCP tools have been restored with a fresh lease. \
+            "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
              This manual resume does not consume or reset the automatic failed-condition wake budget.\n\n{message}"
         );
@@ -1164,7 +1138,7 @@ pub fn waiting_session(
     Ok(routed_session(&claim, launcher, name))
 }
 
-/// Best-effort Herdr marker after a direct CLI or MCP close.
+/// Best-effort Herdr marker after a direct CLI close.
 pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
     let (claim, title) = env.store()?.read(None, |c| {
         let id = c.resolve_id(issue)?;

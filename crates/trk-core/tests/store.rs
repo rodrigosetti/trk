@@ -247,11 +247,14 @@ fn claim_close_and_claimant_rules() {
         .write(AGENT2, false, |c| c.claim(&id, ClaimOpts::default()))
         .unwrap_err();
     assert_eq!(e.code(), Code::ClaimedByOther);
-    // Agents write only to what they claim.
-    let e = s
-        .write(AGENT2, false, |c| c.note(&id, "hi", None))
-        .unwrap_err();
-    assert_eq!(e.code(), Code::NotPermitted);
+    // Cross-issue collaboration does not transfer lifecycle ownership.
+    s.write(AGENT2, false, |c| c.note(&id, "hi", None)).unwrap();
+    assert_eq!(
+        s.write(AGENT2, false, |c| c.close(&id, "done", None, false))
+            .unwrap_err()
+            .code(),
+        Code::NotPermitted
+    );
     // A human needs --force to close someone else's claim.
     let e = s
         .write(HUMAN, false, |c| c.close(&id, "done", None, false))
@@ -393,9 +396,7 @@ fn an_expired_lease_returns_the_issue_to_open() {
     assert_eq!(ids(&s, "stale-lease"), Vec::<String>::new());
     s.opts.now = Some(ts("2026-11-20T10:31:00Z"));
     assert_eq!(ids(&s, "stale-lease"), vec![id.clone()]);
-    let d = s
-        .read(None, |c| c.dashboard(0, &live_terminal, &|_| Some(true)))
-        .unwrap();
+    let d = s.read(None, |c| c.dashboard(0, &live_terminal)).unwrap();
     let r = d.issues.iter().find(|i| i.id == id).unwrap();
     assert_eq!(r.state, State::Claimed);
     assert_eq!(r.group, Group::Attention);
@@ -419,11 +420,9 @@ fn an_expired_lease_returns_the_issue_to_open() {
     assert!(ops_of(&s, &id).contains(&"release".to_string()));
     let d = s
         .read(None, |c| {
-            c.dashboard(
-                0,
-                &|_, _, _| panic!("released terminals must not be probed"),
-                &|_| panic!("released MCP sessions must not be probed"),
-            )
+            c.dashboard(0, &|_, _, _| {
+                panic!("released terminals must not be probed")
+            })
         })
         .unwrap();
     let r = d.issues.iter().find(|i| i.id == id).unwrap();
@@ -441,9 +440,7 @@ fn dashboard_reports_a_confirmed_reap_as_an_ended_session() {
     let id = create(&mut s, "Ended work");
     claim(&mut s, AGENT, &id);
     let d = s
-        .read(None, |c| {
-            c.dashboard(0, &|_, _, _| Some(false), &|_| Some(false))
-        })
+        .read(None, |c| c.dashboard(0, &|_, _, _| Some(false)))
         .unwrap();
     let r = d.issues.iter().find(|i| i.id == id).unwrap();
     assert_eq!(r.attention, ["session ended; reap to release"]);
@@ -451,11 +448,7 @@ fn dashboard_reports_a_confirmed_reap_as_an_ended_session() {
         .unwrap();
     let d = s
         .read(None, |c| {
-            c.dashboard(
-                0,
-                &|_, _, _| panic!("reaped terminals must not be probed"),
-                &|_| None,
-            )
+            c.dashboard(0, &|_, _, _| panic!("reaped terminals must not be probed"))
         })
         .unwrap();
     let r = d.issues.iter().find(|i| i.id == id).unwrap();
@@ -546,7 +539,7 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
 }
 
 #[test]
-fn waiting_session_permissions_end_when_waiting_ends() {
+fn waiting_ends_lifecycle_ownership_but_not_collaboration() {
     for transition in ["close", "reopen", "pass", "fail"] {
         let (_d, mut s) = setup();
         let id = create(&mut s, "Waiting work");
@@ -557,18 +550,9 @@ fn waiting_session_permissions_end_when_waiting_ends() {
             ..new("Follow-up")
         };
         s.write(AGENT, false, |c| c.create(follow())).unwrap();
-        assert_eq!(
-            s.write(AGENT2, false, |c| c.note(&id, "not mine", None))
-                .unwrap_err()
-                .code(),
-            Code::NotPermitted
-        );
-        assert_eq!(
-            s.write(AGENT2, false, |c| c.create(follow()))
-                .unwrap_err()
-                .code(),
-            Code::NotPermitted
-        );
+        s.write(AGENT2, false, |c| c.note(&id, "another session", None))
+            .unwrap();
+        s.write(AGENT2, false, |c| c.create(follow())).unwrap();
         assert_eq!(
             s.write(AGENT, false, |c| c.close(&id, "done", None, false))
                 .unwrap_err()
@@ -581,18 +565,16 @@ fn waiting_session_permissions_end_when_waiting_ends() {
                 .code(),
             Code::NotPermitted
         );
-        assert_eq!(
-            s.write(AGENT, false, |c| c.edit(
+        s.write(AGENT, false, |c| {
+            c.edit(
                 &id,
                 Edit {
-                    title: Some("not allowed".into()),
+                    title: Some("Updated while waiting".into()),
                     ..Default::default()
-                }
-            ))
-            .unwrap_err()
-            .code(),
-            Code::NotPermitted
-        );
+                },
+            )
+        })
+        .unwrap();
         let runs = s.read(None, |c| c.runs()).unwrap();
         assert_eq!(runs[0].claim.actor, AGENT);
         assert_eq!(runs[0].state, State::Waiting);
@@ -613,23 +595,14 @@ fn waiting_session_permissions_end_when_waiting_ends() {
         }
         assert!(s.read(None, |c| c.session_claim(&id)).unwrap().is_none());
         assert!(s.read(None, |c| c.runs()).unwrap().is_empty());
-        assert_eq!(
-            s.write(AGENT, false, |c| c.note(&id, "too late", None))
-                .unwrap_err()
-                .code(),
-            Code::NotPermitted
-        );
-        assert_eq!(
-            s.write(AGENT, false, |c| c.create(follow()))
-                .unwrap_err()
-                .code(),
-            Code::NotPermitted
-        );
+        s.write(AGENT, false, |c| c.note(&id, "after waiting", None))
+            .unwrap();
+        s.write(AGENT, false, |c| c.create(follow())).unwrap();
     }
 }
 
 #[test]
-fn only_the_latest_session_can_act_when_waiting_again() {
+fn collaboration_does_not_change_the_latest_waiting_session() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     claim(&mut s, AGENT, &id);
@@ -646,12 +619,8 @@ fn only_the_latest_session_can_act_when_waiting_again() {
     wait(&mut s, AGENT2, &id, None, Some("second review"));
     s.write(AGENT2, false, |c| c.note(&id, "current session", None))
         .unwrap();
-    assert_eq!(
-        s.write(AGENT, false, |c| c.note(&id, "old session", None))
-            .unwrap_err()
-            .code(),
-        Code::NotPermitted
-    );
+    s.write(AGENT, false, |c| c.note(&id, "earlier collaborator", None))
+        .unwrap();
     let runs = s.read(None, |c| c.runs()).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].claim.actor, AGENT2);
@@ -1605,23 +1574,21 @@ fn blocks_edges_are_acyclic() {
 }
 
 #[test]
-fn agents_file_follow_ups_only_from_issues_they_claim() {
+fn agents_create_issues_and_follow_ups_without_a_claim() {
     let (_d, mut s) = setup();
     let parent = create(&mut s, "Parent");
-    let e = s
-        .write(AGENT, false, |c| c.create(new("Stray")))
-        .unwrap_err();
-    assert_eq!(e.code(), Code::NotPermitted);
+    let independent = s
+        .write(AGENT, false, |c| c.create(new("Independent")))
+        .unwrap();
+    assert_eq!(
+        s.read(None, |c| c.issue(&independent)).unwrap().created_by,
+        AGENT
+    );
     let follow = |blocks: bool| NewIssue {
         followup_of: Some(parent.clone()),
         blocks: if blocks { vec![parent.clone()] } else { vec![] },
         ..new("Follow-up")
     };
-    let e = s
-        .write(AGENT, false, |c| c.create(follow(false)))
-        .unwrap_err();
-    assert_eq!(e.code(), Code::NotPermitted);
-    claim(&mut s, AGENT, &parent);
     let f = s.write(AGENT, false, |c| c.create(follow(false))).unwrap();
     assert_eq!(state(&s, &f), State::Open);
     let ev = s.read(None, |c| c.events(&f)).unwrap();
@@ -1837,9 +1804,7 @@ fn dashboard_groups_issues_by_what_they_need() {
         .unwrap();
 
     let d = s
-        .read(None, |c| {
-            c.dashboard(3, &|_, _, _| Some(true), &|_| Some(true))
-        })
+        .read(None, |c| c.dashboard(3, &|_, _, _| Some(true)))
         .unwrap();
     let group = |id: &str| d.issues.iter().find(|i| i.id == id).unwrap().group;
     assert_eq!(group(&ready), Group::Ready);
@@ -1872,18 +1837,14 @@ fn dashboard_groups_issues_by_what_they_need() {
 
     // Only a terminal known to be gone marks the session ended.
     let d = s
-        .read(None, |c| {
-            c.dashboard(0, &|_, _, _| Some(false), &|_| Some(true))
-        })
+        .read(None, |c| c.dashboard(0, &|_, _, _| Some(false)))
         .unwrap();
     let r = d.issues.iter().find(|i| i.id == running).unwrap();
     assert_eq!(r.group, Group::Attention);
     assert_eq!(r.attention, ["session ended; reap to release"]);
     s.opts.now = Some(ts("2026-11-20T12:00:00Z"));
     let d = s
-        .read(None, |c| {
-            c.dashboard(0, &|_, _, _| Some(true), &|_| Some(false))
-        })
+        .read(None, |c| c.dashboard(0, &|_, _, _| Some(true)))
         .unwrap();
     let r = d.issues.iter().find(|i| i.id == running).unwrap();
     assert_eq!(r.attention, ["lease expired"]);
@@ -1895,7 +1856,7 @@ fn dashboard_groups_issues_by_what_they_need() {
 }
 
 #[test]
-fn dashboard_tracks_terminal_and_mcp_liveness_independently() {
+fn dashboard_tracks_terminal_liveness_for_active_and_waiting_sessions() {
     use trk_core::dashboard::Group;
 
     let (_d, mut s) = setup();
@@ -1918,43 +1879,35 @@ fn dashboard_tracks_terminal_and_mcp_liveness_independently() {
     wait(&mut s, AGENT, &waiting, Some("false"), None);
 
     for terminal_alive in [Some(true), Some(false), None] {
-        for mcp_alive in [Some(true), Some(false), None] {
-            let d = s
-                .read(None, |c| {
-                    c.dashboard(
-                        0,
-                        &|launcher, host, terminal| {
-                            assert_eq!(launcher, Some("pinned-profile"));
-                            assert_eq!(host, Some("session-host"));
-                            assert_eq!(terminal, Some("original-terminal"));
-                            terminal_alive
-                        },
-                        &|_| mcp_alive,
-                    )
+        let d = s
+            .read(None, |c| {
+                c.dashboard(0, &|launcher, host, terminal| {
+                    assert_eq!(launcher, Some("pinned-profile"));
+                    assert_eq!(host, Some("session-host"));
+                    assert_eq!(terminal, Some("original-terminal"));
+                    terminal_alive
                 })
-                .unwrap();
-            for issue in &d.issues {
-                let session = issue.session.as_ref().unwrap();
-                assert_eq!(session.alive, terminal_alive);
-                assert_eq!(session.mcp_alive, mcp_alive);
-                let json = serde_json::to_value(session).unwrap();
-                assert_eq!(json["alive"], serde_json::json!(terminal_alive));
-                assert_eq!(json["mcp_alive"], serde_json::json!(mcp_alive));
-                assert_eq!(json["launcher"], "pinned-profile");
-            }
-            let a = d.issues.iter().find(|i| i.id == active).unwrap();
-            if terminal_alive == Some(false) {
-                assert_eq!(a.group, Group::Attention);
-                assert_eq!(a.attention, ["session ended; reap to release"]);
-            } else {
-                assert_eq!(a.group, Group::Running);
-                assert!(a.attention.is_empty());
-            }
-            let w = d.issues.iter().find(|i| i.id == waiting).unwrap();
-            assert_eq!(w.group, Group::Waiting);
-            assert!(w.attention.is_empty());
-            assert!(!w.session.as_ref().unwrap().active);
+            })
+            .unwrap();
+        for issue in &d.issues {
+            let session = issue.session.as_ref().unwrap();
+            assert_eq!(session.alive, terminal_alive);
+            let json = serde_json::to_value(session).unwrap();
+            assert_eq!(json["alive"], serde_json::json!(terminal_alive));
+            assert_eq!(json["launcher"], "pinned-profile");
         }
+        let a = d.issues.iter().find(|i| i.id == active).unwrap();
+        if terminal_alive == Some(false) {
+            assert_eq!(a.group, Group::Attention);
+            assert_eq!(a.attention, ["session ended; reap to release"]);
+        } else {
+            assert_eq!(a.group, Group::Running);
+            assert!(a.attention.is_empty());
+        }
+        let w = d.issues.iter().find(|i| i.id == waiting).unwrap();
+        assert_eq!(w.group, Group::Waiting);
+        assert!(w.attention.is_empty());
+        assert!(!w.session.as_ref().unwrap().active);
     }
     assert_eq!(state(&s, &active), State::Claimed);
     assert_eq!(state(&s, &waiting), State::Waiting);
@@ -2018,11 +1971,11 @@ fn links_are_stored_shown_and_recorded_without_being_interpreted() {
             .unwrap_err();
         assert_eq!(e.code(), Code::InvalidField, "{bad}");
     }
-    // An agent links only the issue its session serves.
-    let e = s
-        .write(AGENT, false, |c| c.link_add(&other, pr, None))
-        .unwrap_err();
-    assert_eq!(e.code(), Code::NotPermitted);
+    // The same actor may collaborate on unrelated issues.
+    assert!(
+        s.write(AGENT, false, |c| c.link_add(&other, pr, None))
+            .unwrap()
+    );
 
     // Links outlive the claim: the waiting session keeps them and may add more.
     wait(&mut s, AGENT, &id, Some("true"), Some("merge"));
@@ -2030,21 +1983,15 @@ fn links_are_stored_shown_and_recorded_without_being_interpreted() {
         c.link_add(&id, "https://ci.example.com/runs/7", Some("CI"))
     })
     .unwrap();
-    let d = s
-        .read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
-        .unwrap();
+    let d = s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap();
     let row = d.issues.iter().find(|i| i.id == id).unwrap();
     assert_eq!(
         row.links.iter().map(|l| l.text()).collect::<Vec<_>>(),
         ["PR #12 (draft)", "preview.example.com/", "CI"]
     );
-    assert!(
-        d.issues
-            .iter()
-            .find(|i| i.id == other)
-            .unwrap()
-            .links
-            .is_empty()
+    assert_eq!(
+        d.issues.iter().find(|i| i.id == other).unwrap().links[0].url,
+        pr
     );
 
     s.write(HUMAN, false, |c| {
@@ -2166,11 +2113,8 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     assert_eq!(shown["waiting"]["on_pass"], "wake");
     let runs = serde_json::to_value(s.read(None, |c| c.runs()).unwrap()).unwrap();
     assert_eq!(runs[0]["waiting"]["on_pass"], "wake");
-    let dashboard = serde_json::to_value(
-        s.read(None, |c| c.dashboard(0, &|_, _, _| None, &|_| None))
-            .unwrap(),
-    )
-    .unwrap();
+    let dashboard =
+        serde_json::to_value(s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap()).unwrap();
     let row = dashboard["issues"]
         .as_array()
         .unwrap()

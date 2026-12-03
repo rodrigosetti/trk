@@ -686,7 +686,7 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     let first = ui.issue("First live review");
     let second = ui.issue("Second live review");
     ui.launch(&first);
-    let launched = ui.launch(&second);
+    ui.launch(&second);
     ui.ok(&["send", &first, "only first"]);
     ui.ok(&["send", &second, "only second"]);
     ui.ok(&["attach", &first]);
@@ -694,22 +694,6 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     command.env("HC_TERMINAL_ID", "dashboard-terminal");
     resume::success(command, &["attach", &second]);
 
-    let mut store = trk_core::Store::open(
-        &ui.e.trk_dir().join("trk.db"),
-        trk_core::StoreOpts {
-            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    store
-        .write(launched["actor"].as_str().unwrap(), false, |context| {
-            context.patch_actor_meta(
-                launched["actor"].as_str().unwrap(),
-                json!({"mcp_pid": std::process::id(), "mcp_host": local_host()}),
-            )
-        })
-        .unwrap();
     ui.e.ok(&[
         "wait",
         &second,
@@ -818,10 +802,10 @@ fn herdr_ordinary_close_marks_only_the_issue_tab_in_shared_project_space() {
 }
 
 #[test]
-fn herdr_mcp_close_marks_only_its_shared_issue_tab() {
+fn herdr_agent_cli_close_marks_only_its_shared_issue_tab() {
     let ui = Herdr::new();
     ui.space("project", "Project", &ui.root(), None);
-    let first = ui.issue("MCP review complete");
+    let first = ui.issue("Agent review complete");
     let second = ui.issue("Other review");
     let launched = ui.launch(&first);
     ui.launch(&second);
@@ -831,75 +815,26 @@ fn herdr_mcp_close_marks_only_its_shared_issue_tab() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
         .current_dir(ui.e.repo())
         .env("PATH", path)
         .env("TRK_TEST_HERDR", ui.e.dir.path())
         .env("HOME", ui.e.dir.path().join("home"))
         .env("TRK_USER_DIR", ui.e.user_dir())
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
+        .env("TRK_ACTOR", actor)
         .env_remove("TRK_DIR")
         .env_remove("HC_TERMINAL_ID")
-        .args([
-            "mcp",
-            "--issue",
-            &first,
-            "--actor",
-            actor,
-            "--agent",
-            "researcher",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
+        .args(["--json", "close", &first, "--message", "Review finished"])
+        .output()
         .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    for (id, method, params) in [
-        (
-            1,
-            "initialize",
-            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "herdr-close", "version": "1"}}),
-        ),
-        (
-            2,
-            "tools/call",
-            json!({"name": "close", "arguments": {"reason": "done", "note": "Review finished"}}),
-        ),
-    ] {
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-        )
-        .unwrap();
-        loop {
-            let mut line = String::new();
-            assert!(stdout.read_line(&mut line).unwrap() > 0, "MCP closed");
-            let response: Value = serde_json::from_str(&line).unwrap();
-            if response["id"] == id {
-                assert!(response.get("error").is_none(), "{response}");
-                assert_ne!(response["result"]["isError"], true, "{response}");
-                break;
-            }
-        }
-        if id == 1 {
-            writeln!(
-                stdin,
-                "{}",
-                json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            )
-            .unwrap();
-        }
-    }
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
+    assert!(output.status.success(), "{output:?}");
     assert_eq!(ui.e.ok(&["show", &first])["state"], "closed");
     assert_eq!(ui.e.ok(&["show", &second])["state"], "claimed");
     assert_eq!(ui.text("spaces/project/name"), "Project");
     assert_eq!(
         ui.text("spaces/project/tabs/issue-tab-1/name"),
-        "[closed] MCP review complete"
+        "[closed] Agent review complete"
     );
     assert_eq!(
         ui.text("spaces/project/tabs/issue-tab-2/name"),

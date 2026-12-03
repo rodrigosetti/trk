@@ -301,6 +301,13 @@ fn install(
         let p = dir.join(&rel);
         let name = rel.to_string_lossy().into_owned();
         if p.exists() && !force {
+            if let Ok(installed) = std::fs::read_to_string(&p)
+                && let Some(upgraded) = seed::upgraded_resource(&name, &installed)
+            {
+                std::fs::write(&p, upgraded)?;
+                written.push(name);
+                continue;
+            }
             kept.push(name.clone());
             if std::fs::read(&p).is_ok_and(|installed| {
                 if rel == Path::new("config.toml") {

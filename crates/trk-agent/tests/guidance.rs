@@ -26,7 +26,7 @@ fn guidance_keeps_type_context_and_layered_includes_with_agent_overrides() {
         "types/bug.toml",
         r#"description = 'Fix a bug'
 agent = 'mapped'
-guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ agent.name }} / {{ base }} / {{ verify }} / {{ actor }} / {{ harness }} / {{ worktree }} / {{ config.queue.interval }} / {{ tools[0].name }}: {% include 'prompts/reproduce.j2' %}'''
+guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ agent.name }} / {{ base }} / {{ verify }} / {{ actor }} / {{ harness }} / {{ worktree }} / {{ config.queue.interval }}: {% include 'prompts/reproduce.j2' %}'''
 "#,
     );
     for name in ["mapped", "override"] {
@@ -51,7 +51,6 @@ guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ 
     for override_agent in [None, Some("override")] {
         let route = routing.resolve("bug", override_agent).unwrap();
         let resolved = routing.load(&route).unwrap();
-        let tools = trk_agent::agent_tools(&resolved.agent, &config);
         let input = PromptInput {
             issue: &issue,
             epics: &[],
@@ -61,7 +60,6 @@ guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ 
             type_description: &route.description,
             type_guidance: route.guidance.as_deref(),
             agent: &resolved.agent,
-            tools: &tools,
             worktree: Some("/tmp/bug-worktree"),
             base: "develop",
             verify: "cargo test",
@@ -69,8 +67,8 @@ guidance = '''{{ type.name }} / {{ type.description }} / {{ issue.title }} / {{ 
             harness: Some("local"),
         };
         let expected_guidance = format!(
-            "bug / Fix a bug / Literal {{{{ agent.name }}}} / {} / develop / cargo test / agent:local:1 / local / /tmp/bug-worktree / {} / {}: Reproduce bug; land a regression test",
-            route.agent, config.check.interval, tools[0].name,
+            "bug / Fix a bug / Literal {{{{ agent.name }}}} / {} / develop / cargo test / agent:local:1 / local / /tmp/bug-worktree / {}: Reproduce bug; land a regression test",
+            route.agent, config.check.interval,
         );
         let expected_instructions = format!(
             "Agent {}\n\n## Type guidance\n\n{expected_guidance}",

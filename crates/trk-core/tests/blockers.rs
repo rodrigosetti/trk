@@ -100,7 +100,7 @@ fn blocker_modes_agree_across_readiness_claims_and_dashboard() {
                         c.list("blocked", None, None)?.iter().any(|i| i.id == id),
                         !expected
                     );
-                    let dash = c.dashboard(0, &|_, _, _| None, &|_| None)?;
+                    let dash = c.dashboard(0, &|_, _, _| None)?;
                     let row = dash.issues.iter().find(|i| i.id == id).unwrap();
                     assert_eq!(row.blocker_mode, mode);
                     assert_eq!(

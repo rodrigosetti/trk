@@ -3,7 +3,6 @@
 //! and instructions are passed. Profiles render against a structured session
 //! context using MiniJinja templates.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -42,18 +41,10 @@ pub struct HarnessProfile {
     /// Extra arguments per project-defined `builtin_tools` level; `default` is reserved.
     #[serde(default)]
     pub builtin_tools: BTreeMap<String, Vec<String>>,
-    /// Whether the harness shows MCP server instructions to the model. When
-    /// false, trk folds the instructions into the briefing.
-    #[serde(default = "yes")]
-    pub server_instructions: bool,
     /// How the briefing reaches the harness: "arg" (the `briefing` template
     /// variable) or "send" (typed in with the launcher's send template).
     #[serde(default)]
     pub briefing: Option<String>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl HarnessProfile {
@@ -62,13 +53,34 @@ impl HarnessProfile {
         if level == "default" {
             return Ok(None);
         }
+        if let Some(args) = self.builtin_tools.get(level) {
+            let command = Path::new(&self.command)
+                .file_name()
+                .and_then(|name| name.to_str());
+            let read_only_sandbox = command == Some("codex")
+                && args
+                    .windows(2)
+                    .any(|pair| pair == ["--sandbox", "read-only"]);
+            let no_shell = matches!(command, Some("omp" | "claude"))
+                && args.windows(2).any(|pair| {
+                    pair[0] == "--tools"
+                        && !pair[1]
+                            .split(',')
+                            .any(|tool| matches!(tool, "bash" | "Bash"))
+                });
+            if read_only_sandbox || no_shell {
+                return Err(Error::new(Code::ConfigInvalid,
+                    format!("harness '{harness}' builtin_tools.{level} prevents trk CLI access"))
+                    .with_hint("use builtin_tools = \"default\", or update this custom level to allow shell commands and write access to TRK_DIR; trk MCP is no longer available"));
+            }
+        }
         self.builtin_tools.get(level).map(Some).ok_or_else(|| {
             Error::new(
                 Code::ConfigInvalid,
                 format!("harness '{harness}' cannot enforce builtin_tools = \"{level}\" (no builtin_tools.{level} in its profile)"),
             )
             .with_hint(format!(
-                "define builtin_tools.{level} in [harness.{harness}] in config.toml, or select a harness that defines it with --harness"
+                "define builtin_tools.{level} in [harness.{harness}] in config.toml, or choose builtin_tools = \"default\"; trk CLI sessions require shell access and write access to TRK_DIR"
             ))
         })
     }
@@ -242,14 +254,12 @@ pub struct LaunchInput<'a> {
     /// One-run model override; otherwise use the agent or profile model.
     pub model: Option<&'a str>,
     pub session_dir: &'a str,
-    /// Absolute path of the trk binary the MCP server is started with.
+    /// Absolute path of the CLI binary, also placed on the launch PATH.
     pub trk_bin: &'a str,
-    /// TRK_DIR for the MCP server, so it reaches the project's database and config.
+    /// Project environment, including TRK_DIR and any explicit user config layer.
     pub trk_env: BTreeMap<String, String>,
     pub briefing: String,
     pub instructions: String,
-    /// Names of the agent's trk tools.
-    pub tools: Vec<String>,
 }
 
 pub fn sh_quote(s: &str) -> String {
@@ -299,19 +309,12 @@ pub fn subst(s: &str, vars: &BTreeMap<&str, String>) -> String {
     out
 }
 
-pub fn trk_mcp_args(issue: &str, actor: &str, agent: &str) -> Vec<String> {
-    ["mcp", "--issue", issue, "--actor", actor, "--agent", agent]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-}
-
 #[derive(Serialize)]
 struct SessionServer<'a> {
     name: &'a str,
     command: &'a str,
     args: &'a [String],
-    env: Cow<'a, BTreeMap<String, String>>,
+    env: BTreeMap<String, String>,
 }
 
 pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
@@ -321,14 +324,7 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
     let model = input
         .profile
         .resolve_model(input.agent, input.harness, input.model);
-    let trk_args = trk_mcp_args(input.issue, input.actor, &input.agent.name);
-    let mut session_servers = Vec::with_capacity(1 + input.agent.mcp.len());
-    session_servers.push(SessionServer {
-        name: "trk",
-        command: input.trk_bin,
-        args: &trk_args,
-        env: Cow::Borrowed(&input.trk_env),
-    });
+    let mut session_servers = Vec::with_capacity(input.agent.mcp.len());
     for server in &input.agent.mcp {
         let env: BTreeMap<_, _> = server
             .env
@@ -339,7 +335,7 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
             name: &server.name,
             command: &server.command,
             args: &server.args,
-            env: Cow::Owned(env),
+            env,
         });
     }
 
@@ -371,9 +367,7 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
         instructions_file => format!("{session_dir}/instructions.md"),
         mcp_json_file => format!("{session_dir}/mcp.json"),
         trk_command => input.trk_bin,
-        trk_args => &trk_args,
         trk_env => &input.trk_env,
-        trk_tools => &input.tools,
         mcp_servers => minijinja::value::Serde(&session_servers),
     };
     let renderer = Renderer::new();
@@ -442,11 +436,27 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
         }
     }
 
-    let mut env = BTreeMap::from([("TRK_ACTOR".into(), input.actor.to_string())]);
+    let mut env = BTreeMap::new();
     for (key, source) in &input.profile.env {
         env.insert(key.clone(), render(source)?);
     }
-
+    env.extend(input.trk_env);
+    env.insert("TRK_ACTOR".into(), input.actor.to_string());
+    env.insert("TRK_ISSUE".into(), input.issue.to_string());
+    env.insert("TRK_AGENT".into(), input.agent.name.clone());
+    let cli_dir = Path::new(input.trk_bin)
+        .parent()
+        .ok_or_else(|| Error::new(Code::ConfigInvalid, "trk_bin must have a parent directory"))?;
+    let inherited_path = env
+        .get("PATH")
+        .cloned()
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let paths =
+        std::iter::once(cli_dir.to_path_buf()).chain(std::env::split_paths(&inherited_path));
+    let path = std::env::join_paths(paths).map_err(|error| {
+        Error::new(Code::ConfigInvalid, format!("cannot set CLI PATH: {error}"))
+    })?;
+    env.insert("PATH".into(), path.to_string_lossy().into_owned());
     let mut files = BTreeMap::new();
     files.insert(format!("{session_dir}/briefing.md"), input.briefing.clone());
     files.insert(
@@ -471,7 +481,19 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
     for (k, v) in &env {
         sh.push_str(&format!(" {}={}", k, sh_quote(v)));
     }
-    for a in &argv {
+    for a in [
+        input.trk_bin,
+        "session",
+        "supervise",
+        "--issue",
+        input.issue,
+        "--actor",
+        input.actor,
+        "--",
+    ]
+    .into_iter()
+    .chain(argv.iter().map(String::as_str))
+    {
         sh.push(' ');
         sh.push_str(&sh_quote(a));
     }

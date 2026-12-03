@@ -88,7 +88,7 @@ pub struct NewIssue {
     pub blocked_by: Vec<String>,
     /// Issues the new one blocks.
     pub blocks: Vec<String>,
-    /// The issue this one was discovered from. Agents must own its active or waiting session.
+    /// The issue this one was discovered from.
     pub followup_of: Option<String>,
 }
 
@@ -360,25 +360,19 @@ impl Ctx<'_> {
         Ok(false)
     }
 
-    fn is_claimed_by_me(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .active_claim(id)?
-            .is_some_and(|c| c.actor == self.actor_str()))
-    }
-
-    /// Require the supplied claim or session to belong to the acting agent.
+    /// Lifecycle writes require the acting agent's active claim.
     fn agent_gate(&self, issue_id: &str, claim: &Option<Claim>) -> Result<()> {
         if self.actor().is_agent() && claim.as_ref().is_none_or(|c| c.actor != self.actor_str()) {
             let mut error = Error::new(
                 Code::NotPermitted,
-                "agent actors may only write with an active claim or, for notes and follow-ups, their waiting session",
+                "agent lifecycle writes require their active claim",
             )
             .with_issue(issue_id);
             if self.session_claim(issue_id)?.is_some_and(|c| {
                 c.actor == self.actor_str() && c.release_reason.as_deref() == Some("waiting")
             }) {
                 error = error.with_hint(format!(
-                    "waiting ended your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply through the MCP resume tool; otherwise ask a human to run `trk resume {issue_id} \"resume instructions\"`; restored access and marked trk deliveries never restore a claim"
+                    "waiting ended your claim; for a wait without a condition and with [wait] chat_resume enabled, report an actual unmarked human chat reply with `trk resume {issue_id} --chat-reply --message \"human reply\"`; otherwise ask a human to run `trk resume {issue_id} \"resume instructions\"`; restored access and marked trk deliveries never restore a claim"
                 ));
             }
             return Err(error);
@@ -458,20 +452,6 @@ impl Ctx<'_> {
             .as_deref()
             .map(|p| self.resolve_id(p))
             .transpose()?;
-        if self.actor().is_agent() {
-            let ok = match &followup_of {
-                Some(p) => self
-                    .session_claim(p)?
-                    .is_some_and(|c| c.actor == self.actor_str()),
-                None => false,
-            };
-            if !ok {
-                return Err(Error::new(
-                    Code::NotPermitted,
-                    "agent actors may create issues only as follow-ups of their active or waiting session",
-                ));
-            }
-        }
         let blocked_by = new
             .blocked_by
             .iter()
@@ -553,8 +533,6 @@ impl Ctx<'_> {
     pub fn edit(&self, id: &str, e: Edit) -> Result<Map<String, Value>> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
-        let claim = self.active_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
         let mut changes = Map::new();
         if let Some(t) = e.title {
             let t = t.trim().to_string();
@@ -959,7 +937,7 @@ impl Ctx<'_> {
                 return Err(Error::new(Code::InvalidField, format!("on_pass wake is unroutable: {reason}"))
                     .with_issue(&id)
                     .with_hint(format!(
-                        "your claim is retained; use --on-pass close (MCP on_pass: close) for a headless condition, or release the claim before asking the human to start a tracked replacement with `trk run {id}`"
+                        "your claim is retained; use --on-pass close for a headless condition, or release the claim before asking the human to start a tracked replacement with `trk run {id}`"
                     )));
             }
             if let Some(session) = session
@@ -1026,7 +1004,24 @@ impl Ctx<'_> {
     pub fn reopen(&self, id: &str, note: Option<&str>) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
-        self.agent_gate(&id, &None)?;
+        if self.actor().is_agent()
+            && issue.state == State::Waiting
+            && self.session_claim(&id)?.is_some_and(|claim| {
+                claim.actor == self.actor_str()
+                    && (claim.agent.is_some()
+                        || claim.terminal.is_some()
+                        || claim.launcher.is_some())
+            })
+        {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "the original launched session cannot reopen its own waiting issue",
+            )
+            .with_issue(&id)
+            .with_hint(format!(
+                "use `trk resume {id} --chat-reply --message \"human reply\"` only after an eligible unmarked human reply; otherwise ask the human to resume or reopen the issue"
+            )));
+        }
         if !matches!(issue.state, State::Waiting | State::Closed) {
             return Err(self.invalid_state(&issue, "only waiting or closed issues can be reopened"));
         }
@@ -1104,8 +1099,8 @@ impl Ctx<'_> {
     }
 
     /// Resume this agent's waiting session without a condition after it reports a human
-    /// reply in chat. All guards and restoration run in the write transaction;
-    /// the call itself proves liveness, so no terminal probe or delivery occurs.
+    /// reply in chat. All ownership guards and restoration run in the write
+    /// transaction; no terminal delivery is needed for an already-received reply.
     pub fn resume_chat(&self, id: &str, message: &str) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
@@ -1163,6 +1158,11 @@ impl Ctx<'_> {
         if message.trim().is_empty() {
             return Err(bad_args("resume needs a nonempty human chat message"));
         }
+        if message.trim_start().starts_with("[trk-delivery ") {
+            return Err(refused(
+                "marked trk deliveries are not eligible human chat replies",
+            ));
+        }
         self.note(
             &id,
             &format!("Session reported a human reply in chat:\n\n{message}"),
@@ -1185,7 +1185,7 @@ impl Ctx<'_> {
         if self.actor().is_agent() {
             return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
                 .with_issue(id)
-                .with_hint(format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply through the MCP resume tool")));
+                .with_hint(format!("ask the human to run `trk resume {id} \"resume instructions\"`; only an eligible waiting session without a condition may instead report a human chat reply with `trk resume {id} --chat-reply --message \"human reply\"`")));
         }
         Ok(())
     }
@@ -1879,8 +1879,6 @@ impl Ctx<'_> {
 
     pub fn note(&self, id: &str, body: &str, amends: Option<i64>) -> Result<i64> {
         let id = self.resolve_id(id)?;
-        let claim = self.session_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
         if body.trim().is_empty() {
             return Err(bad_args("a note needs text"));
         }
@@ -1969,21 +1967,10 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    fn dep_authorize(&self, a: &str, b: &str) -> Result<()> {
-        if self.actor().is_agent() && !self.is_claimed_by_me(a)? && !self.is_claimed_by_me(b)? {
-            return Err(Error::new(
-                Code::NotPermitted,
-                "agent actors may only add or remove edges touching an issue they claim",
-            ));
-        }
-        Ok(())
-    }
-
     /// `blocker` blocks `blocked`. Returns false when the edge already existed.
     pub fn dep_add(&self, blocker: &str, blocked: &str) -> Result<bool> {
         let blocker = self.resolve_id(blocker)?;
         let blocked = self.resolve_id(blocked)?;
-        self.dep_authorize(&blocker, &blocked)?;
         let added = self.dep_insert(&blocker, &blocked)?;
         self.touch_lease(&blocker)?;
         self.touch_lease(&blocked)?;
@@ -1993,7 +1980,6 @@ impl Ctx<'_> {
     pub fn dep_rm(&self, blocker: &str, blocked: &str) -> Result<()> {
         let blocker = self.resolve_id(blocker)?;
         let blocked = self.resolve_id(blocked)?;
-        self.dep_authorize(&blocker, &blocked)?;
         let n = self.conn.execute(
             "DELETE FROM dep WHERE src = ?1 AND dst = ?2",
             params![blocker, blocked],
@@ -2019,11 +2005,9 @@ impl Ctx<'_> {
     // ------------------------------------------------------------------
 
     /// Attach `url` to the issue, or change its label. Returns false when
-    /// nothing changed. The session may link while it waits, like notes.
+    /// nothing changed.
     pub fn link_add(&self, id: &str, url: &str, label: Option<&str>) -> Result<bool> {
         let id = self.resolve_id(id)?;
-        let claim = self.session_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
         let link = Link {
             url: check_link_url(url)?,
             label: check_link_label(label)?,
@@ -2044,8 +2028,6 @@ impl Ctx<'_> {
 
     pub fn link_rm(&self, id: &str, url: &str) -> Result<()> {
         let id = self.resolve_id(id)?;
-        let claim = self.session_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
         let url = url.trim();
         let old = self
             .links(&id)?

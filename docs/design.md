@@ -1,9 +1,9 @@
 # Design and state model
 
 `trk` is a local issue tracker and agent launcher in one Rust binary. Each project
-owns a SQLite database in `.trk/`; there is no global issue registry. Humans use
-the CLI and dashboards. Sessions launched for an issue use its per-issue MCP
-server, so their tracker context and tools stay focused on that issue.
+owns a SQLite database in `.trk/`; there is no global issue registry. Humans and agents use the CLI; agents share the trk skill in managed and unmanaged
+sessions. A launched session is responsible for its assigned issue, not restricted
+to it. Dashboards provide an interactive view of the same project state.
 
 An **agent** is instructions plus tools; a **harness** runs the agent; a
 **launcher** provides its terminal/session. Types route issues to agents, choose
@@ -20,7 +20,7 @@ They do not introduce different state machines or custom issue fields.
   or a decision is waiting, not done. Waiting does not count as completed blocker work.
 - Return failed conditions as actionable work, with evidence, rather than silently retrying
   errors forever.
-- Share domain rules across CLI, MCP and the queue runner through `trk-core`.
+- Share domain rules across CLI and the queue runner through `trk-core`.
 
 There are no configurable workflows, issue hierarchies, network synchronization,
 networked multi-user service or web issue editor. Types do not require evidence on
@@ -108,12 +108,12 @@ it is not a parent/child hierarchy or an implicit blocker.
 | From | To | Cause |
 | --- | --- | --- |
 | `open` | `claimed` | Claim a ready issue |
-| `claimed` | `open` | CLI or MCP release, lease expiry, or reap of a confirmed-gone local session |
+| `claimed` | `open` | CLI release, lease expiry, or reap of a confirmed-gone local session |
 | `claimed` | `waiting` | Claimant waits with a reason, condition, or both |
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
 | `waiting` | `waiting` | Condition returns 75, or a human replaces its waiting settings |
-| `waiting` | `claimed` | A successful condition with `on_pass: wake` or a failed condition restores its eligible live session, a human authorizes CLI resume, or the same waiting agent reports an actual human chat reply through MCP resume for an enabled conditionless wait |
+| `waiting` | `claimed` | A successful condition with `on_pass: wake` or a failed condition restores its eligible live session, a human authorizes CLI resume, or the same waiting agent reports an actual human chat reply through CLI chat resume for an enabled conditionless wait |
 | `waiting` | `open` | A successful or failed condition cannot wake its session, or restored-claim delivery fails |
 | `waiting` or `closed` | `open` | Human reopens |
 | `waiting` | `closed` | Condition passes with default `on_pass: close`, or passes again after a successful pass wake |
@@ -151,9 +151,8 @@ closure as done, this blocker does not count toward dependent readiness. Direct 
 
 Automatic restoration requires a confirmed-live terminal on the known local claim
 host and the original pinned launcher's send operation. Failed-condition restoration
-also requires remaining automatic wake budget. Terminal liveness is separate from MCP liveness: a dormant MCP connection
-does not make a terminal dead, but must reconnect with the same identity before
-using tools. Unknown or remote liveness does not authorize restoration.
+also requires remaining automatic wake budget. Unknown or remote terminal liveness
+does not authorize restoration.
 
 A restored claim has a fresh lease and preserves actor, worktree, host, agent,
 terminal and launcher. Failed-condition restoration increments persistent `wake_count`,
@@ -174,6 +173,12 @@ is everything after the second colon, kept verbatim; `trk run` mints a UUID befo
 launch. An agent may record the human it acts on behalf of. CLI actor selection
 uses `--as`, then `TRK_ACTOR`, then configured human identity.
 
+Managed agents retain their inherited `TRK_ACTOR`. Unmanaged agents establish a
+stable `agent:<harness>:<session-id>` through `TRK_ACTOR` or per-command `--as`
+before using the CLI; the configured human fallback does not identify the agent.
+Use the real harness and a unique session identifier, retained for the session.
+Agent-issued commands, including human-requested creation, remain agent-attributed.
+
 Claim creation and the transition to `claimed` are atomic. A partial unique index
 permits at most one active claim per issue, and core maintains the stronger
 invariant: **an issue is claimed if and only if it has an active claim**. Claims
@@ -182,37 +187,30 @@ metadata after the claim ends. Historical storage release reasons remain `closed
 `expired` and `stolen`.
 
 Agent claims have a default 30-minute lease; human claims have none by default.
-Explicit renewal, the running MCP server and claimant writes renew leases.
+Explicit CLI renewal and claimant writes renew leases.
 Lease expiry is processed at the start of write transactions, ending their
 claims and reopening issues without a lease daemon. A live terminal does not
-prevent lease expiry when MCP renewal stops.
+prevent lease expiry. Use `trk renew ID --json` for long-running work.
 
-Core enforces agent authorization for the CLI as well as MCP:
+The assigned issue is responsibility, not a permissions boundary. Agents use the
+same CLI for reading and maintaining related issues, notes, links, blockers and
+follow-ups. Claims coordinate ownership; do not steal another actor's claim or
+switch identities to bypass lifecycle safeguards.
 
-- Ordinary issue edits and lifecycle actions require the agent's active claim.
-- A **waiting session** is the latest claim's actor only while the issue remains
-  waiting and that claim ended with storage reason `waiting`. It has no lease or active claim.
-- Its remaining access is notes, links and follow-up creation, plus receiving
-  messages. It cannot close, wait again or release without a restored claim.
-- Closing, reopening or a replacement claim ends the old waiting session's access.
-- Follow-ups may be created only from the agent's active or waiting session.
-  Blocker edits require an active claim on at least one endpoint.
-- Only a human may authorize CLI resume. For a conditionless wait with `[wait] chat_resume`
-  enabled (default), the same waiting agent may instead report an actual unmarked
-  human chat reply, verbatim, through MCP `resume`. That report restores its claim;
-  it is attributed to the agent, not recorded as human authorization.
-- Chat resume transactionally requires the issue in the waiting state, no active claim,
-  no condition, and the latest waiting claim belonging to the caller. It restores the
-  original metadata with a fresh lease, without terminal probing or delivery.
-- Condition waits and disabled chat resume refuse this path with `not_permitted`
-  and the human `trk resume` hint; chat resume cannot bypass `[queue] max_wakes`.
-  Agents must not impersonate a human or treat tracker deliveries as chat replies.
+Human-authorized `trk resume ID --message "decision"` is distinct from an agent's
+`trk resume ID --chat-reply --message "verbatim human reply"`. Chat resume requires
+`[wait] chat_resume = true`, a conditionless waiting issue with no active claim, and
+the caller's own latest waiting claim. It restores that claim with a fresh lease,
+without terminal probing or delivery, preserving `wake_count`. Only an actual
+unmarked human reply in that same session qualifies. Tracker deliveries, notes,
+condition output and agent text do not. Conditions and disabled chat resume refuse
+this path; agents cannot impersonate a human or bypass the wake cap.
 
 Actor identifiers are attribution and application policy, not authenticated
 operating-system identities. A harness that can reach the database or select a
 human identity is not hard-isolated by these rules. Hard isolation requires an
 execution environment where the database is inaccessible. See
-[Agent sessions](sessions.md) for the MCP interface and session lifecycle.
+[Agent sessions](sessions.md) for the shared CLI interface and session lifecycle.
 
 ## History
 
@@ -238,8 +236,7 @@ authorization and delivery records, distinguishable in `trk show` and the dashbo
 
 `trk-core` owns domain rules and the `Store` write path. `trk-cli` implements human
 interfaces, project resolution, launch orchestration and the queue runner;
-`trk-agent` defines and executes agent tools and renders launch instructions;
-`trk-mcp` exposes a per-issue server and renews its claim. See
+`trk-agent` defines agents, renders launch instructions and prepares harness launches. See
 [Development](development.md) for the crate layout and contributor commands.
 
 Project `.trk/` contains `trk.db`, configuration/resources, worktrees, session
@@ -254,7 +251,7 @@ also searches the corresponding path and ancestors in the primary checkout, so
 nested projects resolve correctly. The fallback is the primary Git checkout root,
 or the current directory outside Git. Normal commands require an installed database
 and configuration; they never implicitly create a new project database.
-Launched MCP sessions and conditions receive `TRK_DIR` to preserve project identity.
+Launched sessions and conditions receive `TRK_DIR` to preserve project identity.
 
 ### Transactions and condition ownership
 
@@ -282,7 +279,7 @@ Normal read/write opens apply migrations using SQLite `user_version`; a database
 newer than the executable is refused, not downgraded or reset.
 `trk dashboard --json --wait-change ETAG` opens read-only, requires the current
 schema and never migrates it; use `trk list` or `trk install` to migrate first.
-Running MCP servers require an explicit compatible restart after an upgrade.
+Use a compatible CLI after an upgrade; preserve active session work before restarting.
 Backups use `VACUUM INTO` for a consistent copy.
 
 ### Data model
