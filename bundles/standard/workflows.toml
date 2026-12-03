@@ -1,0 +1,53 @@
+schema = 2
+
+[exports.workflows]
+repository_change = "workflows.repository_change"
+notes = "workflows.notes"
+service_operation = "workflows.service_operation"
+project_configuration = "workflows.project_configuration"
+
+[exports.prompts]
+repository_change_workflow = "prompts.repository_change_workflow"
+notes_workflow = "prompts.notes_workflow"
+service_operation_workflow = "prompts.service_operation_workflow"
+project_configuration_workflow = "prompts.project_configuration_workflow"
+
+[workflows.repository_change]
+description = "Implement in an issue Git branch/worktree and deliver a verified landed change through the selected landing policy"
+workspace = "issue_worktree"
+deliverable = "branch"
+guidance = ["prompts.repository_change_workflow"]
+
+[workflows.notes]
+description = "Read from the project root and deliver evidence-backed findings or a linked actionable plan in issue notes"
+workspace = "project_root"
+deliverable = "notes"
+guidance = ["prompts.notes_workflow"]
+
+[workflows.service_operation]
+description = "Perform authorized service operations from the project root and deliver the verified operational result and record"
+workspace = "project_root"
+deliverable = "service_operation"
+guidance = ["prompts.service_operation_workflow"]
+
+[workflows.project_configuration]
+description = "Edit only current-project tracker configuration directly in the primary checkout on its configured base, validate and complete without branch landing"
+workspace = "project_root"
+deliverable = "project_configuration"
+guidance = ["prompts.project_configuration_workflow"]
+
+[prompts.repository_change_workflow]
+source = "file"
+path = "prompts/workflows/repository_change.md.j2"
+
+[prompts.notes_workflow]
+source = "file"
+path = "prompts/workflows/notes.md.j2"
+
+[prompts.service_operation_workflow]
+source = "file"
+path = "prompts/workflows/service_operation.md.j2"
+
+[prompts.project_configuration_workflow]
+source = "file"
+path = "prompts/workflows/project_configuration.md.j2"

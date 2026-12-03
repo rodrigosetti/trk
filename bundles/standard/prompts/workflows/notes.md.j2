@@ -1,0 +1,7 @@
+## Notes workflow
+
+The workspace is the primary project root, `{{ project.root }}`, for read-only investigation; it is not authorization to edit repository files, configuration or external systems. No issue branch or worktree is produced. Keep findings and deliverables in tracker notes and links, subject to the selected role's narrower authority.
+
+Research delivers its scoped answer, evidence and uncertainty. Planning delivers the recorded decomposition and linked new or reused issues, acceptance criteria and real prerequisite blockers, without launching or implementing child work. An explicitly routed independent review delivers findings tied to its identified revision and scope, not fixes or approval. Follow the applicable type contract; do not substitute one of these deliverables for another.
+
+Record the completed deliverable with `trk note {{ issue.id }} "findings, evidence and limitations" --json` and relevant `trk link` commands, then `trk close {{ issue.id }} -m "outcome and evidence" --json` when nothing remains. Do not wait for planned children or recommended implementation to finish. This workflow has no branch landing, merge, PR or landing-queue step, even in the GitHub composition. Use the shared lifecycle for a genuinely incomplete investigation or unanswered decision, not a fabricated landing obligation.

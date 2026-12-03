@@ -1,0 +1,27 @@
+schema = 2
+
+[exports.landings]
+local_merge = "landings.local_merge"
+github_pr = "landings.github_pr"
+
+[exports.prompts]
+local_merge_landing = "prompts.local_merge_landing"
+github_pr_landing = "prompts.github_pr_landing"
+
+[landings.local_merge]
+description = "Land the issue branch by serialized base integration and worktree verification, then guarded primary-checkout fast-forward"
+kind = "local_merge"
+guidance = ["prompts.local_merge_landing"]
+
+[landings.github_pr]
+description = "Create or reuse and link a GitHub PR, then wait for merge while surfacing conflicts, failed head CI and query errors; no merge authority"
+kind = "github_pr"
+guidance = ["prompts.github_pr_landing"]
+
+[prompts.local_merge_landing]
+source = "file"
+path = "prompts/landings/local_merge.md.j2"
+
+[prompts.github_pr_landing]
+source = "file"
+path = "prompts/landings/github_pr.md.j2"

@@ -65,11 +65,12 @@ Absolute imports and explicit `..` imports are allowed for filesystem manifests.
 
 Embedded bundle APIs are supplied explicitly through `ResourceProvider`, with an
 exact identifier, bundle version, installed-binary identity, manifest and named
-resource tree. Missing API lines fail without selecting another version. Nested
+resource tree. `config_v2::resources::BuiltinResources` provides the packaged
+`builtin:standard@1` tree, including all manifests and prompt/include resources.
+It reads no checkout files and requires no network access. Missing API lines,
+including `builtin:standard@2`, fail without selecting another version. Nested
 embedded imports remain inside that tree; they cannot import filesystem paths.
 Graph tests can supply a small resource tree without requiring the standard bundle.
-The provider can accept shipped resources through `include_str!` entries, without
-scanning directories or reading a checkout.
 
 Prompt files and template includes are anchored at the owning manifest's directory.
 They must be explicit relative paths, with no expansion syntax or escape outside
@@ -87,6 +88,47 @@ does not activate routes, install tools, apply settings, or select compute. Omit
 `use` for a bundle or a fully custom configuration; an import-only document can
 parse without being a complete launch configuration. Local `use` is also valid,
 for example `use = "compositions.review"`.
+
+### Packaged standard compositions
+
+`std.compositions.local` and `std.compositions.github` select `change` by default.
+Both activate `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`,
+`cleanup`, `research`, `plan`, `ops`, and `trk_config`. The first seven route to
+`implementer` with the `repository_change` issue-worktree/branch workflow.
+`research` and `plan` use their respective roles with the `notes` workflow;
+`ops` uses `operator` / `service_operation`; `trk_config` uses
+`trk_config` / `project_configuration`.
+
+Only branch landing differs: local integrates the current base and verifies the
+combined result in the issue worktree before a serialized, guarded fast-forward;
+GitHub creates/links a PR and waits for merge, surfacing conflicts, failed head
+checks and closure without merge. PR tracking grants no authority to merge.
+Non-branch workflows receive neither recipe. Project configuration explicitly
+permits scoped, already-tracked configuration commits in the primary checkout on
+the configured base after validation; operations retain prior human authorization
+for destructive or irreversible actions.
+
+Both compositions select `std.compute.normal` without requiring or inventing an
+issue difficulty. `light`, `normal`, `deep` and explicit Codex/Claude/Pi variants
+are public exports; final difficulty bindings are a separate activation step.
+The public API also exports all twelve types, six agents, five harnesses, four
+workflows, two landings (`local_merge`, `github_pr`), and reusable prompt fragments.
+Private manifest/template paths are not API names.
+
+`review` is exported but inactive. To opt in without adding a branch/approval gate:
+
+```toml
+[routes.review]
+type = "std.types.review"
+agent = "std.agents.reviewer"
+workflow = "std.workflows.notes"
+```
+
+An import-only custom configuration may use the same explicit route and select
+`[compute] default = "std.compute.normal"` without `use`; no other standard routes
+activate. This package does not change legacy installs or copy/select a composition
+for them. Compatible fixes follow the installed binary's `@1`; changing required
+fields, authority or completion meaning requires a new explicitly selected major.
 
 ## References and public exports
 
@@ -377,9 +419,9 @@ an agent's tools or reinterpret a notes task as branch delivery.
 - [Bundle exports, explicit re-export and ordered inheritance](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/bundle.toml)
 
 Each is a separate TOML document; none relies on implicit legacy resources.
-Built-in references show the public authoring contract, not completed runtime
-bundle resolution. The custom example defines its full resource graph inline;
-its executable and model still need an appropriate deployment.
+Built-in references resolve through the packaged library provider; CLI activation
+and installation cutover remain separate. The custom example defines its full
+resource graph inline; its executable and model still need an appropriate deployment.
 
 ### Standard task and role building blocks
 
