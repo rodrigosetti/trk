@@ -11,6 +11,7 @@ mod herdr;
 mod herdr_ui;
 mod install_source;
 mod launcher;
+mod query;
 mod render;
 mod run;
 mod session;
@@ -367,6 +368,9 @@ enum Cmd {
     Run {
         /// Issue ID or unique ID prefix (default: first ready issue)
         id: Option<String>,
+        /// Query expression or @saved-view to narrow ready issues
+        #[arg(long, conflicts_with = "id")]
+        query: Option<String>,
         /// Agent definition to use instead of the issue type's agent
         #[arg(long)]
         agent: Option<String>,

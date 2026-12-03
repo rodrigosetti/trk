@@ -104,6 +104,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
             env,
             run::RunArgs {
                 id: Some(id.to_string()),
+                query: None,
                 agent: None,
                 harness: None,
                 model: None,

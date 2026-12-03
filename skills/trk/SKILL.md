@@ -413,6 +413,8 @@ A link points at what the work produced. trk only stores and shows it.
 
 ```bash
 trk run --json                            # start the first ready issue
+trk run --query 'type=bug priority<=P1' --json # start one matching ready issue
+trk run --query '@backend' --dry-run --json   # preview a saved view's first ready match
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
@@ -436,7 +438,13 @@ sessions alone. Terminal liveness does not prevent normal claim lease expiry;
 use `trk renew <ID> --json` when a long-running task needs its lease extended.
 
 Without an ID, `trk run` selects by priority, then oldest creation time, then ID, matching
-`trk ready`. No ready issues is an error. `trk run --dry-run --json` previews the selection.
+`trk ready`. `--query QUERY` narrows ready work with the same filters and `@saved-view`
+ordering as `trk ready QUERY`; extra terms after a view narrow it further. Only one
+session starts, regardless of the view limit (a zero limit selects nothing).
+ID plus `--query` is rejected. Readiness cannot be overridden: blocked, claimed,
+waiting and closed issues never qualify. Invalid queries, unknown views, empty matches,
+or a competing claim fail without launching a fallback issue.
+`trk run --query QUERY --dry-run --json` previews without persisting claims or writing files.
 
 `trk run` selects the first available launcher in configured `[launcher] use` order;
 `--foreground` instead uses the current terminal. The issue type's `worktree` setting

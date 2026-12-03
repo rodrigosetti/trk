@@ -101,3 +101,8 @@ sort = "next-run"
 Run `trk list @mine` or `trk list '@waiting priority<=P1'`. Extra terms narrow the
 view; explicit `--fields`, `--sort`, and `--limit` override its defaults. Settings
 follow the normal [configuration layers](configuration.md).
+
+`trk run --query 'type=bug priority<=P1'` starts one session for the first matching
+ready issue. `trk run --query '@backend priority<=P1'` uses the saved view's filters
+and ordering, always adding readiness. Preview with `--dry-run`; invalid queries
+and empty results never fall back to unfiltered work. See [agent sessions](sessions.md).

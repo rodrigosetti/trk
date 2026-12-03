@@ -3,6 +3,8 @@
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
+trk run --query 'type=bug priority<=P1' # start one matching ready issue
+trk run --query '@backend' --dry-run   # preview a saved view's first ready match
 trk sessions                         # active and waiting sessions: terminal/session liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
@@ -55,9 +57,19 @@ not completion by the agent. The row refreshes from the database on success or e
 remain separate actions. `?` lists the keys. If Resume fails, inspect the error and current
 state; restore session access and retry, or reopen and run a replacement as described above.
 
-Omitting the ID selects the first ready issue, ordered by priority (P0–P3), then oldest
-creation time, then ID, matching `trk ready`. If there are no ready issues, the command
-returns an error without launching a session. `trk run --dry-run` previews the selection.
+Omitting the ID selects one ready issue, ordered by priority (P0–P3), then oldest
+creation time, then ID, matching `trk ready`. Use `trk run --query QUERY` to narrow
+that selection with inline filters or `@saved-view` plus extra terms, just like
+`trk ready QUERY`. Saved-view ordering applies; view fields do not change the launch
+spec, and a view limit of zero selects nothing. Other view limits still launch only
+one session. An ID and `--query` cannot be combined.
+
+Readiness always applies: queries cannot select blocked, claimed, waiting, or closed
+issues. Invalid queries, unknown views, and empty matches return an error without
+launching any issue. If another actor claims the selected issue before this run can
+claim it, the command fails without launching or falling back to another issue.
+`trk run --query QUERY --dry-run` previews the same selection without persisting a
+claim, creating a worktree, writing session files, or launching a session.
 
 The agent for a run is `--agent` (a one-off override), else the issue type's `agent` mapping.
 The seed types are `change` (default) and `bug` → `implementer`, `research` →

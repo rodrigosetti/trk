@@ -53,6 +53,7 @@ fn send_with_retry(
 
 pub struct RunArgs {
     pub id: Option<String>,
+    pub query: Option<String>,
     pub agent: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -367,14 +368,27 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             )
         })?
     } else {
+        let query = crate::query::resolve(
+            env,
+            a.query.as_deref().unwrap_or(""),
+            None,
+            None,
+            None,
+            true,
+        )?;
         store
-            .read(Some(&human), |c| c.list("ready", None, Some(1)))?
+            .read(Some(&human), |c| {
+                c.list(
+                    &query.query,
+                    query.sort.as_deref(),
+                    Some(query.limit.unwrap_or(1).min(1)),
+                )
+            })?
             .into_iter()
             .next()
             .ok_or_else(|| {
-                Error::new(Code::NotFound, "no ready issues").with_hint(
-                    "use `trk ready` to inspect ready work, or pass an explicit issue ID",
-                )
+                Error::new(Code::NotFound, "no ready issues match the query")
+                    .with_hint("use `trk ready QUERY` to inspect matching ready work")
             })?
     };
 
