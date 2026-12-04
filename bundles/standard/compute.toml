@@ -1,5 +1,5 @@
 # Distributable schema-2 compute/adapter submanifest. Exports do not activate it.
-# Final compositions select normal and preserve the legacy launcher preferences.
+# Final compositions share difficulty bindings and preserve launcher preferences.
 schema = 2
 
 [exports.harnesses]

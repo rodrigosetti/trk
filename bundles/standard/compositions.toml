@@ -40,7 +40,11 @@ plan = { agent = "catalog.agents.planner", workflow = "workflows.workflows.notes
 ops = { agent = "catalog.agents.operator", workflow = "workflows.workflows.service_operation" }
 trk_config = { agent = "catalog.agents.trk_config", workflow = "workflows.workflows.project_configuration" }
 
-# Difficulty activation is deliberately deferred; an absent estimate stays absent.
+# Shared by both public compositions; the default never authors an issue estimate.
 [compositions.shared.compute]
 default = "compute.compute.normal"
 
+[compositions.shared.compute.by_difficulty]
+small = "compute.compute.light"
+standard = "compute.compute.normal"
+hard = "compute.compute.deep"

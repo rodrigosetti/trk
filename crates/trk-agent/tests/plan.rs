@@ -126,10 +126,11 @@ fn compile(
     let session_dir = dir.path().join("session-not-created");
     let worktree = dir.path().join("worktree-not-created");
     let env = BTreeMap::from([("TRK_DIR".into(), dir.path().to_string_lossy().into_owned())]);
+    let mut issue = issue.clone();
+    issue["difficulty"] = json!(difficulty);
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
-        issue,
+        issue: &issue,
         epics: &[],
-        difficulty,
         overrides,
         session: SessionContext {
             project_root: dir.path(),

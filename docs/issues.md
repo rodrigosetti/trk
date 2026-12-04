@@ -116,7 +116,12 @@ Invalid values return `invalid_field` with the allowed values. The interactive
 editor includes `difficulty = ""`; an empty value or removing the key clears it.
 `trk show` labels absent difficulty as `unset`; issue JSON uses a string or null.
 Creation and changes (including clearing) are attributed in `trk log`.
-Difficulty does not change priority, ready ordering, launch behavior or a live session.
+Difficulty does not change priority, ready ordering, authority or a live session.
+In schema-2 projects it selects compute at launch: both standard compositions map
+small to light, standard to normal and hard to deep. Unset uses normal without
+storing an estimate. Project bindings may replace those selections; legacy launch
+behavior is unchanged. Preview and retained launch history distinguish an absent
+estimate from explicit standard. Later estimate/config edits affect only later runs.
 
 ## Blockers
 
