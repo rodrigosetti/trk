@@ -80,7 +80,11 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
         })
     };
     let v = if new.title.trim().is_empty() && editor::is_tty() && !dry_run {
-        let doc = editor::Doc {
+        let type_fields = env
+            .schema2
+            .as_ref()
+            .map(crate::schema2::Schema2::type_fields);
+        let mut doc = editor::Doc {
             title: String::new(),
             priority: new
                 .priority
@@ -92,15 +96,26 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 .unwrap_or_else(|| env.user.issues.default_type.clone()),
             epic: new.epic.clone().unwrap_or_default(),
             difficulty: new.difficulty.clone().unwrap_or_default(),
-            description: if new.description.is_empty() {
+            answers: new.answers.clone(),
+            description: if type_fields.is_some() {
+                new.description.clone()
+            } else if new.description.is_empty() {
                 "<!-- What is needed and why, with enough context to start cold. -->\n".into()
             } else {
                 new.description.clone()
             },
         };
-        editor::edit_loop(&doc, |d| {
+        if let Some(fields) = type_fields
+            .as_ref()
+            .and_then(|types| types.get(&doc.issue_type))
+        {
+            doc.set_fields(&fields.fields);
+        }
+        editor::edit_loop(&doc, type_fields.as_ref(), |d| {
             let description = d.description.trim();
-            let placeholder = description.starts_with("<!--") && description.ends_with("-->");
+            let placeholder = type_fields.is_none()
+                && description.starts_with("<!--")
+                && description.ends_with("-->");
             attempt(NewIssue {
                 title: d.title,
                 priority: Some(d.priority).filter(|p| !p.trim().is_empty()),
@@ -112,6 +127,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 } else {
                     d.description
                 },
+                answers: d.answers,
                 ..new.clone()
             })
         })?

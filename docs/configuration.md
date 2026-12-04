@@ -63,6 +63,16 @@ Removing a definition does not invalidate existing issues' reads or unrelated ed
 explicitly setting a missing type is refused. `trk agent check` reports a configured
 `default_type` missing from both layers.
 
+In schema-2 projects, interactive `trk create` and `trk edit` use one labeled
+`[[fields]]` section per required field, in type order. Write multiline answers
+inside each section's triple-quoted `text` value (TOML escaping applies). Saving
+with missing or blank answers reopens the editor with the field names; no partial
+issue changes are written. Empty the entire file or exit the editor unsuccessfully
+to cancel. Reopening an issue loads its saved answers. Changing `type` reopens with
+the target field list, retaining unmatched historical sections and any legacy
+description until you explicitly move or remove that text. Legacy issues keep
+their editable markdown description unless explicitly converted by a type change.
+
 New normal `trk install` writes complete project and machine settings, but uses
 schema-2 imports/activation instead of copying standard agents, types and prompts.
 Remove project setting keys to inherit user values. `schema = 2` versions the

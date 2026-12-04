@@ -88,14 +88,36 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         epic: cur.epic.clone().unwrap_or_default(),
         difficulty: cur.difficulty.clone().unwrap_or_default(),
         description: cur.description.clone(),
+        answers: match &cur.content {
+            trk_core::content::IssueContent::Fields {
+                fields, answers, ..
+            } => Some(
+                fields
+                    .iter()
+                    .map(|name| (name.clone(), answers[name].clone()))
+                    .collect(),
+            ),
+            trk_core::content::IssueContent::LegacyDescription { .. } => None,
+        },
     };
-    let v = editor::edit_loop(&doc, |d| {
+    let type_fields = env
+        .schema2
+        .as_ref()
+        .map(crate::schema2::Schema2::type_fields);
+    let v = editor::edit_loop(&doc, type_fields.as_ref(), |d| {
+        if d.answers.is_some() && !d.description.is_empty() {
+            return Err(bad_args("named answers replace the generic description")
+                .with_hint("preserve needed legacy text in the named fields, then explicitly remove the body below +++"));
+        }
         store.write(&actor, dry_run, |c| {
             c.edit(
                 &cur.id,
                 Edit {
                     title: Some(d.title),
-                    description: Some(d.description),
+                    description: d.answers.is_none().then_some(d.description),
+                    answers: (d.answers != doc.answers || d.issue_type.trim() != cur.issue_type)
+                        .then_some(d.answers)
+                        .flatten(),
                     priority: Some(d.priority),
                     difficulty: {
                         let difficulty = (!d.difficulty.trim().is_empty()).then_some(d.difficulty);
@@ -107,7 +129,6 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
                         (epic != cur.epic).then_some(epic)
                     },
                     blocker_mode: None,
-                    ..Default::default()
                 },
             )?;
             c.show(&cur.id, SHOWN)

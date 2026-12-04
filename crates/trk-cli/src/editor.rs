@@ -1,10 +1,12 @@
-//! Interactive editing: authored fields are TOML front matter
-//! between `+++` lines and the description is the markdown body. When
-//! validation fails on save, the file reopens with the errors as comments.
+//! Interactive editing: metadata and ordered multiline answer sections are TOML
+//! front matter between `+++` lines. Legacy descriptions remain the markdown body.
+//! Validation failures reopen the document without saving any issue changes.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Command;
 
+use trk_core::content::FieldList;
 use trk_core::error::{Code, Error, Result};
 
 pub fn is_tty() -> bool {
@@ -21,10 +23,53 @@ pub struct Doc {
     pub epic: String,
     pub difficulty: String,
     pub description: String,
+    pub answers: Option<Vec<(String, String)>>,
 }
 
 fn toml_str(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
+}
+
+impl Doc {
+    /// Retain unmatched historical answers until the author explicitly removes
+    /// them. Validation rejects them rather than silently discarding text.
+    pub fn set_fields(&mut self, fields: &[String]) {
+        let mut old = self.answers.take().unwrap_or_default();
+        let mut answers = Vec::with_capacity(fields.len() + old.len());
+        for field in fields {
+            let text = old
+                .iter()
+                .position(|(name, _)| name == field)
+                .map(|index| old.remove(index).1)
+                .unwrap_or_default();
+            answers.push((field.clone(), text));
+        }
+        answers.extend(old);
+        self.answers = Some(answers);
+    }
+}
+
+fn multiline(s: &str) -> String {
+    // JSON and TOML basic strings share these escapes; only newline is made
+    // literal so the answer is an editable text area rather than one long line.
+    let quoted = serde_json::to_string(s).expect("strings serialize");
+    let mut text = String::from("\"\"\"\n");
+    let mut chars = quoted[1..quoted.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next().expect("JSON escape") {
+                'n' => text.push('\n'),
+                escaped => {
+                    text.push('\\');
+                    text.push(escaped);
+                }
+            }
+        } else {
+            text.push(c);
+        }
+    }
+    text.push_str("\"\"\"");
+    text
 }
 
 pub fn document(errors: &[String], d: &Doc) -> String {
@@ -46,6 +91,21 @@ pub fn document(errors: &[String], d: &Doc) -> String {
         "difficulty = {}  # small, standard or hard; empty clears it (not priority)\n",
         toml_str(&d.difficulty)
     ));
+    if let Some(answers) = &d.answers {
+        s.push_str(
+            "# Each field requires a nonblank answer. Edit text inside the triple quotes.\n",
+        );
+        if answers.is_empty() {
+            s.push_str("fields = []\n");
+        }
+        for (name, text) in answers {
+            s.push_str(&format!(
+                "\n[[fields]]\nname = {}\ntext = {}\n",
+                toml_str(name),
+                multiline(text)
+            ));
+        }
+    }
     s.push_str("+++\n");
     s.push_str(&d.description);
     if !d.description.ends_with('\n') {
@@ -60,11 +120,31 @@ pub fn parse(doc: &str) -> Result<Doc> {
         .trim_start()
         .strip_prefix("+++")
         .ok_or_else(|| bad("the file must start with a +++ front matter block".into()))?;
-    let (front, body) = rest
-        .split_once("\n+++")
-        .ok_or_else(|| bad("front matter is not closed with +++".into()))?;
-    let table: toml::Table =
-        toml::from_str(front).map_err(|e| bad(format!("front matter: {e}")))?;
+    // A multiline answer may itself contain a +++ line. Only a delimiter after
+    // a complete TOML document closes the front matter.
+    let mut first_error = None;
+    let mut parsed = None;
+    for (index, _) in rest.match_indices("\n+++") {
+        let tail = &rest[index + 4..];
+        if !tail.is_empty() && !tail.starts_with('\n') && !tail.starts_with("\r\n") {
+            continue;
+        }
+        match toml::from_str::<toml::Table>(&rest[..index]) {
+            Ok(table) => {
+                parsed = Some((table, tail));
+                break;
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    let (mut table, body) = parsed.ok_or_else(|| {
+        bad(first_error.map_or_else(
+            || "front matter is not closed with +++".into(),
+            |error| format!("front matter: {error}"),
+        ))
+    })?;
     if !table.contains_key("type") {
         return Err(bad("front matter requires 'type'".into()));
     }
@@ -72,6 +152,30 @@ pub fn parse(doc: &str) -> Result<Doc> {
         description: body.trim().to_string(),
         ..Default::default()
     };
+    if let Some(fields) = table.remove("fields") {
+        let fields = fields
+            .as_array()
+            .ok_or_else(|| bad("'fields' must contain named text sections".into()))?;
+        let mut answers = Vec::with_capacity(fields.len());
+        for field in fields {
+            let section = field
+                .as_table()
+                .ok_or_else(|| bad("each field requires 'name' and 'text' strings".into()))?;
+            let name = section.get("name").and_then(toml::Value::as_str);
+            let text = section.get("text").and_then(toml::Value::as_str);
+            match (name, text) {
+                (Some(name), Some(text)) if section.len() == 2 => {
+                    answers.push((name.to_owned(), text.to_owned()));
+                }
+                _ => {
+                    return Err(bad(
+                        "each field requires only 'name' and 'text' strings".into()
+                    ));
+                }
+            }
+        }
+        d.answers = Some(answers);
+    }
     for (k, v) in table {
         let v = match v {
             toml::Value::String(s) => s,
@@ -90,19 +194,29 @@ pub fn parse(doc: &str) -> Result<Doc> {
 }
 
 /// Open `$EDITOR` on the document until `apply` accepts it. Returns `apply`'s result.
-pub fn edit_loop<T>(initial: &Doc, mut apply: impl FnMut(Doc) -> Result<T>) -> Result<T> {
+pub fn edit_loop<T>(
+    initial: &Doc,
+    type_fields: Option<&BTreeMap<String, FieldList>>,
+    mut apply: impl FnMut(Doc) -> Result<T>,
+) -> Result<T> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".into());
-    let path = std::env::temp_dir().join(format!("trk-{}.md", std::process::id()));
+    let file = tempfile::Builder::new()
+        .prefix("trk-")
+        .suffix(".md")
+        .tempfile()?;
+    let path = file.path();
+    let mut displayed_type = initial.issue_type.trim().to_owned();
+    let mut displayed_fields = initial.answers.is_some();
     let mut doc = document(&[], initial);
     loop {
-        std::fs::File::create(&path)?.write_all(doc.as_bytes())?;
+        std::fs::File::create(path)?.write_all(doc.as_bytes())?;
         let status = Command::new("sh")
             .arg("-c")
             .arg(format!("{editor} \"$1\""))
             .arg("sh")
-            .arg(&path)
+            .arg(path)
             .status()?;
         if !status.success() {
             return Err(Error::new(
@@ -110,28 +224,69 @@ pub fn edit_loop<T>(initial: &Doc, mut apply: impl FnMut(Doc) -> Result<T>) -> R
                 "editor exited with an error; nothing saved",
             ));
         }
-        let edited = std::fs::read_to_string(&path)?;
+        let edited = std::fs::read_to_string(path)?;
         if edited.trim().is_empty() {
-            let _ = std::fs::remove_file(&path);
             return Err(Error::new(Code::BadArgs, "empty file; nothing saved"));
         }
-        // Strip previous error comments before parsing.
-        let cleaned: String = edited
-            .lines()
-            .filter(|l| !l.starts_with("# error:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        match parse(&cleaned).and_then(&mut apply) {
-            Ok(v) => {
-                let _ = std::fs::remove_file(&path);
+        // Remove only our leading comments, never similarly named answer text.
+        let cleaned = if let Some(mut rest) = edited.strip_prefix("+++\n") {
+            while rest.starts_with("# error:") {
+                rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+            }
+            format!("+++\n{rest}")
+        } else {
+            edited
+        };
+        let result = parse(&cleaned).and_then(|mut d| {
+            if displayed_fields && d.answers.is_none() {
+                d.answers = Some(Vec::new());
+            }
+            if d.issue_type.trim() != displayed_type
+                && let Some(fields) = type_fields.and_then(|types| types.get(d.issue_type.trim()))
+            {
+                d.set_fields(&fields.fields);
+                displayed_type = d.issue_type.trim().to_owned();
+                displayed_fields = true;
+                doc = document(
+                    &["type changed: answer the target fields; explicitly remove obsolete sections and any legacy body after preserving needed text".into()],
+                    &d,
+                );
+                return Ok(None);
+            }
+            apply(d).map(Some)
+        });
+        match result {
+            Ok(None) => continue,
+            Ok(Some(v)) => {
                 return Ok(v);
             }
             Err(e) => {
                 let mut errors = vec![e.message()];
+                if let Error::Coded(coded) = &e {
+                    for key in ["missing", "blank", "duplicate", "unknown"] {
+                        if let Some(values) =
+                            coded.detail.get(key).and_then(serde_json::Value::as_array)
+                            && !values.is_empty()
+                        {
+                            errors.push(format!(
+                                "{key}: {}",
+                                values
+                                    .iter()
+                                    .map(|v| v.as_str().unwrap_or(""))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                    }
+                }
                 if let Some(h) = e.hint() {
                     errors.push(format!("hint: {h}"));
                 }
-                let notes: String = errors.iter().map(|e| format!("# error: {e}\n")).collect();
+                let notes: String = errors
+                    .iter()
+                    .flat_map(|e| e.lines())
+                    .map(|e| format!("# error: {e}\n"))
+                    .collect();
                 // Keep what the user typed; put the errors where they will be seen.
                 doc = match cleaned.trim_start().strip_prefix("+++") {
                     Some(rest) => format!("+++\n{notes}{}\n", rest.trim_start_matches('\n')),
@@ -155,9 +310,20 @@ mod tests {
             epic: "reliability".into(),
             difficulty: "hard".into(),
             description: "Some context\n\nMore.".into(),
+            answers: None,
         };
         let text = document(&["bad priority".into()], &d);
         assert!(text.contains("# error: bad priority"));
+        let mut structured = d.clone();
+        structured.description.clear();
+        structured.answers = Some(vec![
+            (
+                "scope".into(),
+                "  first\n\n+++\n# error: authored\n\"\"\"\\n\r\t\u{0001}\nlast  \n".into(),
+            ),
+            ("acceptance_criteria".into(), "second".into()),
+        ]);
+        assert_eq!(parse(&document(&[], &structured)).unwrap(), structured);
         assert_eq!(parse(&text).unwrap(), d);
         assert!(parse("no front matter").is_err());
         assert!(parse("+++\nowner = \"x\"\n+++\n").is_err());
