@@ -50,6 +50,22 @@ disables automatic restarts; starting enables the queue, including session-reque
 merges. The log temporarily takes over the terminal: Ctrl-C, then Enter returns to
 the dashboard. See [Waiting and the queue](waiting-and-queue.md) for lifecycle details.
 
+Press **`w`** for the project's **Automation** overview: separate **Workers** and
+**Waiting checks** sections, using the CLI's read-only status model. `Tab` cycles the
+worker list, selected worker details and waiting checks; `j`/`k`, arrows, `g`/`G`
+and page keys navigate. Worker rows show occupied/total slots and explicit paused,
+no-ready-match, full, service-down and failed/uncertain-launch states. Details show
+the selector, selected ready issues, occupied-slot ownership and recovery guidance.
+Waiting-to-land sessions still occupy slots. Use left/right in worker details to
+select an occupied slot, then `Enter` to open its issue.
+
+For the selected worker, **`s`** starts admissions and **`x`** pauses new starts;
+both require confirmation bound to that worker. Pausing never cancels sessions or
+waiting checks. **`p`** previews with `trk worker tick NAME --dry-run` and shows
+selected IDs without launching. Pending actions are not reported as successful
+until the command returns; errors and hints appear in the footer. Queue keys
+**`S`**, **`X`**, **`L`** remain separate. **`w`** returns to issues.
+
 In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
 original session, including when it has no condition. Enter a nonempty resume message
 (for example, `SSH unlocked; continue`) and press Enter; Esc cancels without changes.

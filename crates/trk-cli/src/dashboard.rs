@@ -28,7 +28,7 @@ use trk_core::{State, Store};
 use crate::env::Env;
 use crate::render::Out;
 use crate::run;
-use ui::{Confirm, Input, Mode, Status, Ui};
+use ui::{AutomationFocus, Confirm, Input, Mode, Status, Ui};
 
 /// Events shown in the activity pane.
 const ACTIVITY: usize = 30;
@@ -78,6 +78,7 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
 
 struct Job {
     label: String,
+    preview_worker: Option<String>,
     result: std::result::Result<String, String>,
 }
 
@@ -243,6 +244,26 @@ impl App<'_> {
     fn tick(&mut self) {
         while let Ok(job) = self.jobs.try_recv() {
             self.ui.busy.retain(|l| *l != job.label);
+            if let Some(worker) = job.preview_worker {
+                let error = job.result.is_err();
+                let text = match job.result {
+                    Ok(text) | Err(text) => text,
+                };
+                self.ui
+                    .previews
+                    .insert(worker.clone(), Status { text, error });
+                if error {
+                    self.fail(format!(
+                        "preview failed for {worker}; retained in worker details"
+                    ));
+                } else {
+                    self.say(format!(
+                        "read-only preview for {worker} retained in worker details"
+                    ));
+                }
+                self.refresh();
+                continue;
+            }
             match job.result {
                 Ok(text) => self.say(text),
                 Err(text) => self.fail(text),
@@ -265,8 +286,36 @@ impl App<'_> {
         match snapshot(&self.store, self.env) {
             Ok(snap) => {
                 let keep = self.ui.issue().map(|i| i.id.clone());
+                let worker = self.ui.worker().map(|w| w.worker.clone());
+                let slot = self.ui.slot_issue().map(str::to_owned);
                 self.ui.snap = snap;
                 self.ui.refilter(keep.as_deref());
+                if let Some(worker) = worker {
+                    self.ui.worker_selected = self
+                        .ui
+                        .snap
+                        .workers
+                        .iter()
+                        .position(|w| w.worker == worker)
+                        .unwrap_or(0);
+                }
+                self.ui.worker_selected = self
+                    .ui
+                    .worker_selected
+                    .min(self.ui.snap.workers.len().saturating_sub(1));
+                let slot = slot.and_then(|id| {
+                    self.ui
+                        .worker()?
+                        .attempts
+                        .iter()
+                        .position(|a| a["issue"] == id)
+                });
+                self.ui.worker_slot = slot.unwrap_or(self.ui.worker_slot).min(
+                    self.ui
+                        .worker()
+                        .map_or(0, |w| w.attempts.len())
+                        .saturating_sub(1),
+                );
                 self.after_snapshot();
             }
             Err(e) => self.fail(e.message()),
@@ -423,6 +472,14 @@ impl App<'_> {
     }
 
     fn normal_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+        if key.code == KeyCode::Char('w') {
+            self.ui.automation = !self.ui.automation;
+            return Ok(());
+        }
+        if self.ui.automation && !matches!(key.code, KeyCode::Char('S' | 'X' | 'L' | '?' | 'q')) {
+            self.automation_key(key.code);
+            return Ok(());
+        }
         let page = (terminal.size()?.height / 2).max(1) as i32;
         // With the details full screen, the plain movement keys scroll them.
         let zoom = self.ui.zoom;
@@ -538,6 +595,98 @@ impl App<'_> {
         Ok(())
     }
 
+    fn automation_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.ui.automation = false,
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.ui.automation_focus = match (self.ui.automation_focus, code) {
+                    (AutomationFocus::Workers, KeyCode::Tab) => AutomationFocus::Detail,
+                    (AutomationFocus::Detail, KeyCode::Tab) => AutomationFocus::Checks,
+                    (AutomationFocus::Checks, KeyCode::BackTab) => AutomationFocus::Detail,
+                    (AutomationFocus::Detail, KeyCode::BackTab) => AutomationFocus::Workers,
+                    (_, KeyCode::BackTab) => AutomationFocus::Checks,
+                    _ => AutomationFocus::Workers,
+                };
+            }
+            KeyCode::Char('s' | 'x') if self.ui.automation_focus != AutomationFocus::Checks => {
+                if let Some(worker) = self.ui.worker() {
+                    self.ui.mode = Mode::Confirm(Confirm::Worker {
+                        name: worker.worker.clone(),
+                        start: code == KeyCode::Char('s'),
+                    });
+                }
+            }
+            KeyCode::Char('p') if self.ui.automation_focus != AutomationFocus::Checks => {
+                if let Some(name) = self.ui.worker().map(|w| w.worker.clone()) {
+                    let label = format!("previewing worker {name}");
+                    if !self.ui.busy.contains(&label) {
+                        self.ui.automation_focus = AutomationFocus::Detail;
+                        self.ui.automation_scroll = 0;
+                        self.background_command(
+                            label,
+                            vec![
+                                "worker".into(),
+                                "tick".into(),
+                                name.clone(),
+                                "--dry-run".into(),
+                            ],
+                            String::new(),
+                            Some(name),
+                        );
+                    }
+                }
+            }
+            KeyCode::Enter if self.ui.automation_focus == AutomationFocus::Workers => {
+                self.ui.automation_focus = AutomationFocus::Detail;
+            }
+            KeyCode::Enter if self.ui.automation_focus == AutomationFocus::Detail => {
+                if self.ui.open_owned_issue() {
+                    self.load_detail();
+                } else {
+                    self.fail("no occupied issue available in the current snapshot");
+                }
+            }
+            KeyCode::Left | KeyCode::Right
+                if self.ui.automation_focus == AutomationFocus::Detail =>
+            {
+                let to = if code == KeyCode::Left {
+                    self.ui.worker_slot.saturating_sub(1)
+                } else {
+                    self.ui.worker_slot.saturating_add(1)
+                };
+                self.ui.select_slot(to);
+            }
+            _ if self.ui.automation_focus == AutomationFocus::Workers => {
+                let to = match code {
+                    KeyCode::Down | KeyCode::Char('j') => self.ui.worker_selected.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => self.ui.worker_selected.saturating_sub(1),
+                    KeyCode::Home | KeyCode::Char('g') => 0,
+                    KeyCode::End | KeyCode::Char('G') => usize::MAX,
+                    KeyCode::PageDown => self.ui.worker_selected.saturating_add(5),
+                    KeyCode::PageUp => self.ui.worker_selected.saturating_sub(5),
+                    _ => return,
+                };
+                self.ui.select_worker(to);
+            }
+            _ => {
+                let scroll = if self.ui.automation_focus == AutomationFocus::Checks {
+                    &mut self.ui.checks_scroll
+                } else {
+                    &mut self.ui.automation_scroll
+                };
+                *scroll = match code {
+                    KeyCode::Down | KeyCode::Char('j') => scroll.saturating_add(1),
+                    KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
+                    KeyCode::PageDown | KeyCode::Char('J' | ' ') => scroll.saturating_add(5),
+                    KeyCode::PageUp | KeyCode::Char('K') => scroll.saturating_sub(5),
+                    KeyCode::Home | KeyCode::Char('g') => 0,
+                    KeyCode::End | KeyCode::Char('G') => u16::MAX,
+                    _ => return,
+                };
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Actions
     // ------------------------------------------------------------------
@@ -586,6 +735,19 @@ impl App<'_> {
     }
 
     fn confirmed(&mut self, what: Confirm) {
+        if let Confirm::Worker { name, start } = &what {
+            let action = if *start { "start" } else { "stop" };
+            self.background(
+                format!("{action} worker {name}"),
+                vec!["worker".into(), action.into(), name.clone()],
+                if *start {
+                    format!("worker {name} started")
+                } else {
+                    format!("worker {name}: paused new starts; existing sessions and checks not cancelled")
+                },
+            );
+            return;
+        }
         if what == Confirm::Reap {
             match run::reap(self.env) {
                 Ok(Out::Text(text, _)) => self.say(text.replace('\n', "; ")),
@@ -620,7 +782,7 @@ impl App<'_> {
                     c.release_claim(&id, true, None)
                 });
             }
-            Confirm::Reap | Confirm::StopQueue => {}
+            Confirm::Reap | Confirm::StopQueue | Confirm::Worker { .. } => {}
         }
     }
 
@@ -637,6 +799,16 @@ impl App<'_> {
 
     /// Run `trk <args> --json` off the UI thread and report how it went.
     fn background(&mut self, label: String, args: Vec<String>, done: String) {
+        self.background_command(label, args, done, None);
+    }
+
+    fn background_command(
+        &mut self,
+        label: String,
+        args: Vec<String>,
+        done: String,
+        preview_worker: Option<String>,
+    ) {
         let mut cmd = self.trk();
         cmd.args(&args)
             .arg("--json")
@@ -651,9 +823,38 @@ impl App<'_> {
                 Ok(out) => {
                     let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
                     if out.status.success() && reply["ok"] == true {
-                        match reply["data"]["warnings"][0].as_str() {
-                            Some(w) => Ok(format!("{done} (warning: {w})")),
-                            None => Ok(done),
+                        if preview_worker.is_some() {
+                            let data = &reply["data"];
+                            let mut text = format!(
+                                "Decision: {}\nSelected IDs/results:\n",
+                                data["decision"].as_str().unwrap_or("?"),
+                            );
+                            if let Some(results) = data["results"].as_array() {
+                                if results.is_empty() {
+                                    text.push_str("(none)\n");
+                                }
+                                for result in results {
+                                    text.push_str(&format!(
+                                        "{}: {}",
+                                        result["issue"].as_str().unwrap_or("?"),
+                                        result["status"].as_str().unwrap_or("?"),
+                                    ));
+                                    if let Some(error) = result.get("error") {
+                                        text.push_str(&format!(" · {error}"));
+                                    }
+                                    text.push('\n');
+                                }
+                            }
+                            text.push_str(&format!(
+                                "{} occupied · {} available · {} slots",
+                                data["occupied"], data["available"], data["slots"],
+                            ));
+                            Ok(text)
+                        } else {
+                            match reply["data"]["warnings"][0].as_str() {
+                                Some(w) => Ok(format!("{done} (warning: {w})")),
+                                None => Ok(done),
+                            }
                         }
                     } else {
                         let e = &reply["error"];
@@ -669,7 +870,11 @@ impl App<'_> {
                     }
                 }
             };
-            let _ = tx.send(Job { label, result });
+            let _ = tx.send(Job {
+                label,
+                preview_worker,
+                result,
+            });
         });
     }
 

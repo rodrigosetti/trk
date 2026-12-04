@@ -12,8 +12,8 @@ trk herdr open                   # the panel for this project, as a tab in this 
 trk herdr open --split right     # beside this terminal's pane instead (or: down)
 ```
 
-Native **Issues / Waiting Queue** tabs switch views in tabs, splits, and the fixed first tab in the **trk**
-layout. **Waiting Queue** starts with **Upcoming**: the running condition shows elapsed seconds and
+Native **Issues / Automation** tabs switch views in tabs, splits, and the fixed first tab in the **trk**
+layout. **Automation** combines separate **Workers** and **Waiting checks** sections. Waiting checks starts with **Upcoming**: the running condition shows elapsed seconds and
 the runner's timeout, queued conditions show their position and estimated-start countdown,
 and scheduled conditions show a countdown. Stalled conditions are marked explicitly; without
 a live runner the header says **no runner** and no start ETA is invented. The header
@@ -38,12 +38,29 @@ with a 30-second default for conditions without history; earlier conditions can 
 Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
 earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
-memory; set `"view": "queue"` in mod props to start on Waiting Queue.
+memory; set `"view": "queue"` in mod props to start on Automation.
+
+### Workers
+
+Automation reads the same worker status as `trk worker list`: worker names, occupied/total
+slots, selector, ready selection, last dispatch, retained launch diagnostics and next action.
+Six workers are shown per page; **Previous workers / Next workers** or `j`/`k`, `g`/`G`
+browse the fleet. Paused, no ready match, full, service down, failed dispatch and uncertain
+launches have distinct text labels. Waiting-to-land sessions retain their occupied slots.
+Click an occupied slot, or select it with `[`/`]` and press `Enter`, to reveal its issue.
+
+**Start worker** (`s`) and **Pause new starts** (`x`) require confirmation and run the
+worker lifecycle commands for the selected worker only. Pausing does not cancel sessions
+or waiting checks. **Preview (no launch)** (`p`) runs `trk worker tick NAME --dry-run`;
+its result shows what would start without launching or replacing dispatch history.
+Commands remain pending until the CLI returns; failures and recovery hints appear in
+the footer. `w` opens Automation and `i` returns to Issues. Rows and controls wrap in
+narrow panels; the overview scrolls independently from issue details.
 
 ### Queue controls
 
-The panel never starts the queue on load. **Waiting Queue** has **Start**, **Stop**
-and **Log** controls, for local and remote projects alike. Start runs `trk queue start`:
+The panel never starts the queue on load. The **Waiting checks** section has **Start checks**, **Stop checks**
+and **Log** controls, for local and remote projects alike. Start checks runs `trk queue start`:
 **this enables waiting conditions, including session-requested merges**. Stop requires
 a second click, then runs `trk queue stop` to disable the queue and stop its runner.
 These settings belong to the project, not the panel; closing a panel, space or Herdr

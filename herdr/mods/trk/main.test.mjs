@@ -1408,7 +1408,7 @@ test("Waiting Queue accepts only the canonical queue view", async () => {
   const { view } = await dashboard({ ...spaceState(), props: { view: "queue" } });
   assert.equal(view.view, "queue");
   view.data = { issues: [], condition_runs: [] };
-  assert.ok(content(view.render()).includes("Waiting Queue"));
+  assert.ok(content(view.render()).includes("Automation"));
   assert.ok(findElement(view.render(), "view-queue"));
   const legacy = await dashboard({ ...spaceState(), props: { view: "checks", watchChecks: true } });
   assert.equal(legacy.view.view, "issues");
@@ -1665,10 +1665,10 @@ test("queue Start and confirmed Stop dispatch once while busy and refresh the sn
     assert.equal(h.executions.filter((e) => e.args.at(-1) === "dashboard").length, 2);
 
     click("queue-stop");
-    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop?"]);
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop checks?"]);
     assert.equal(h.executions.filter((e) => e.args.includes("stop")).length, 0);
     await h.snapshot({ issues: [], queue: queueState("working") });
-    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop?"], "refresh retains confirmation");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop checks?"], "refresh retains confirmation");
     click("queue-stop");
     click("queue-stop");
     click("queue-start");
@@ -1685,7 +1685,7 @@ test("queue Start and confirmed Stop dispatch once while busy and refresh the sn
     click("queue-stop");
     click("view-issues");
     click("view-queue");
-    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop"], "leaving Queue cancels confirmation");
+    assert.deepEqual(content(findElement(h.view.render(), "queue-stop")), ["Stop checks"], "leaving Automation cancels confirmation");
   } finally { await h.view.close(); }
 });
 
@@ -1964,3 +1964,113 @@ test("ordinary and remote dashboards carry their exact origin only for issue lau
   }
 });
 
+function automationWorkers() {
+  return Array.from({ length: 9 }, (_, n) => ({
+    worker: `worker-${n}`, configured: true, query: `type=change priority<=P${n % 4}`,
+    slots: 1, occupied: n === 0 ? 1 : 0, available: n === 0 ? 0 : 1,
+    enabled: n !== 1, intent: n === 1 ? "paused" : "enabled",
+    status: n === 1 ? "disabled" : n === 2 ? "down" : "running",
+    selection: { decision: n === 0 ? "full" : n === 1 ? "no_match" : "ready", issues: n > 1 ? ["ready-1"] : [], error: null },
+    attempts: n === 0 ? [{ id: "attempt-1", issue: "a", state: "waiting", phase: "started", diagnostic: "owned session occupies a slot, including while waiting" }] : [],
+    last_dispatch: n === 3 ? { decision: "failed", at: "2026-12-03T12:00:00Z", results: [{ issue: "b", status: "failed", error: { message: "launcher unavailable" } }] } : null,
+    last_failure: null, next_action: "Inspect owned sessions and waiting-queue health separately.", log_path: "/project/.trk/queue.log",
+  }));
+}
+
+test("Automation scans many workers and opens a waiting slot's issue at narrow and wide widths", async () => {
+  for (const width of [280, 1000]) {
+    const { view } = await dashboard({ ...spaceState(), props: { view: "queue", group: "epic" } });
+    const issue = { ...sortIssues()[0], state: "waiting", group: "waiting", waiting: {
+      condition: "test -f landed", on_pass: "close", phase: "stalled", reason: "land the change",
+    } };
+    view.data = { issues: [issue], workers: automationWorkers(), queue: queueState("stopped") };
+    view.context = { dir: "/project/.trk" };
+    view.size = { width };
+    let pending;
+    const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
+    view.trk = async () => ({ data: { id: "a" } });
+    let tree = view.render();
+    const text = content(tree).join("\n");
+    for (const state of ["Workers", "Waiting checks", "full", "paused", "no ready match", "service down", "last launch failed", "waiting-to-land", "slot retained", "Checks disabled"]) assert.ok(text.includes(state), state);
+    assert.ok(content(findElement(tree, "worker-detail")).includes(`Selector: ${view.worker().query}`));
+    for (let n = 1; n < 9; n++) view.key({ key_char: "j" }, sortContext);
+    tree = view.render();
+    assert.equal(view.worker().worker, "worker-8");
+    assert.ok(findElement(tree, "worker-row-worker-8"), "navigation reveals the selected page");
+    assert.equal(findElement(tree, "worker-row-worker-0"), undefined);
+    view.key({ key_char: "g" }, sortContext);
+    view.key({ key_char: "x" }, sortContext);
+    assert.equal(view.confirm, "worker-stop-worker-0");
+    view.key({ key: "down" }, sortContext);
+    assert.equal(view.confirm, null, "changing workers cannot confirm another worker's action");
+    view.key({ key_char: "g" }, sortContext);
+    view.folded.add("waiting");
+    view.foldedEpics.add(JSON.stringify(["waiting", issue.epic ?? null]));
+    view.key({ key: "enter" }, cx);
+    await pending;
+    assert.equal(view.view, "issues");
+    tree = view.render();
+    assert.equal(view.selected, "a");
+    assert.ok(findElement(tree, "detail-a"), "owned issue is revealed even inside folded groups");
+    assert.equal(findElement(tree, "queue-controls"), undefined, "queue controls never become worker controls");
+  }
+});
+
+test("Automation preview and lifecycle wait for CLI results, preserve errors, and keep queue commands separate", async () => {
+  const h = await queueDashboard({ props: { view: "queue" } });
+  const pending = [];
+  const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
+  const drain = async () => { while (pending.length) await pending.shift(); };
+  try {
+    const data = { issues: [], workers: automationWorkers(), queue: queueState() };
+    await h.snapshot(data);
+    let finish;
+    const exec = h.state.exec;
+    h.state.exec = (command, args, options) => args.includes("worker")
+      ? new Promise((resolve) => { finish = resolve; }) : exec(command, args, options);
+    const click = (id) => findElement(h.view.render(), id).click({}, cx);
+    click("worker-preview-worker-0");
+    assert.equal(h.view.status, null);
+    assert.equal(h.view.workerPreview, null);
+    assert.ok(content(h.view.render()).join("\n").includes("preview worker-0…"));
+    click("worker-start-worker-0");
+    assert.equal(h.view.confirm, null, "busy cannot arm another action");
+    finish(reply({ decision: "full", results: [] }));
+    await drain();
+    assert.ok(content(h.view.render()).join("\n").includes("Preview result: full; would start none; nothing launched."));
+    assert.deepEqual(h.executions.filter((e) => e.args.includes("worker")).map((e) => e.args),
+      [["--json", "worker", "tick", "worker-0", "--dry-run"]]);
+    for (const [id, action] of [["worker-start-worker-0", "start"], ["worker-stop-worker-0", "stop"]]) {
+      click(id);
+      assert.ok(content(findElement(h.view.render(), id))[0].endsWith("?"));
+      click(id);
+      assert.equal(h.view.status, null);
+      finish({ code: 1, stdout: JSON.stringify({ ok: false, error: { message: "human-only operation", hint: "Ask a human to start workers." } }), stderr: "" });
+      await drain();
+      assert.equal(h.view.status.level, "error");
+      assert.match(h.view.status.text, /human-only operation\nAsk a human/);
+      assert.deepEqual(h.executions.filter((e) => e.args.includes(action) && e.args.includes("worker")).at(-1).args,
+        ["--json", "worker", action, "worker-0"]);
+    }
+    assert.equal(h.executions.some((e) => e.args.includes("queue")), false);
+    h.view.selectWorker("worker-2", cx);
+    click("worker-preview-worker-2");
+    finish(reply({ decision: "preview", results: [{ issue: "ready-1", status: "preview" }] }));
+    await drain();
+    assert.ok(content(h.view.render()).join("\n").includes("would start ready-1; nothing launched."));
+    h.view.selectWorker("worker-0", cx);
+    assert.ok(!content(h.view.render()).join("\n").includes("would start ready-1; nothing launched."), "preview is scoped to its worker");
+  } finally { await h.view.close(); }
+});
+
+test("Automation distinguishes uncertain ownership and failed launch details without masking service health", async () => {
+  const { view } = await dashboard({ ...spaceState(), props: { view: "queue" } });
+  const workers = automationWorkers();
+  workers[0].status = "down";
+  workers[0].attempts[0].phase = "launching";
+  workers[0].attempts[0].diagnostic = "Inspect launcher before releasing; unconfirmed launch retains its slot.";
+  workers[0].last_failure = { at: "2026-12-03T12:01:00Z", message: "launcher failed", next_retry_at: "2026-12-03T12:02:00Z" };
+  view.data = { issues: [], workers, queue: queueState("down") };
+  const text = content(view.render()).join("\n");
+  for (const state of ["service down", "full", "uncertain launch", "Inspect launcher before releasing", "launcher failed", "retry 2026-12-03T12:02:00Z"]) assert.ok(text.includes(state), state);
+});
