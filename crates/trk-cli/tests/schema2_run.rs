@@ -133,15 +133,41 @@ deliverable = "{}"
 {}
 [compute]
 default = "compute.normal"
+[compute.by_difficulty]
+small = "compute.light"
+standard = "compute.normal"
+hard = "compute.deep"
 [compute.profiles.normal]
 harness = "harnesses.controlled"
 model = "original-model"
+reasoning = "medium"
+[compute.profiles.light]
+extends = "compute.normal"
+model = "light-model"
+reasoning = "low"
+[compute.profiles.deep]
+extends = "compute.normal"
+model = "deep-model"
+reasoning = "high"
 [harnesses.controlled]
 command = "/bin/sh"
-args = ["{}", "{{{{ instructions }}}}", "{{{{ briefing }}}}", "{{{{ model }}}}"]
+args = ["{}", "{{{{ instructions }}}}", "{{{{ briefing }}}}", "{{reasoning_args}}", "{{{{ model }}}}"]
+reasoning_args = {{ low = ["--effort", "low"], medium = ["--effort", "medium"], high = ["--effort", "high"] }}
+models = {{ "original-model" = ["medium"], "light-model" = ["low"], "deep-model" = ["high"], "explicit-model" = ["low", "medium", "high"] }}
 tool_policy = {{ unrestricted = [] }}
 integrations = ["stdio"]
 briefing = "arg"
+[harnesses.compatible]
+extends = "harnesses.controlled"
+[harnesses.no_reasoning]
+extends = "harnesses.controlled"
+reasoning_args = {{}}
+[harnesses.restricted]
+extends = "harnesses.controlled"
+tool_policy = {{ none = [] }}
+[harnesses.low_only]
+extends = "harnesses.controlled"
+models = {{ "low-only-model" = ["low"] }}
 [launcher]
 use = ["missing", "controlled"]
 [launcher.profiles.missing]
@@ -194,6 +220,38 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut output = BTreeMap::new();
     visit(root, &mut output);
     output
+}
+
+fn assert_compute(
+    plan: &Value,
+    difficulty: Option<&str>,
+    profile: &str,
+    model: &str,
+    reasoning: &str,
+) {
+    assert_eq!(plan["difficulty"], json!(difficulty));
+    assert_eq!(plan["issue"]["difficulty"], json!(difficulty));
+    assert_eq!(plan["compute"]["reference"]["identity"]["name"], profile);
+    assert_eq!(plan["model"], model);
+    assert_eq!(plan["reasoning"], reasoning);
+    let field = match difficulty {
+        Some(difficulty) => json!(["compute", "by_difficulty", difficulty]),
+        None => json!(["compute", "default"]),
+    };
+    assert!(
+        plan["provenance"]["compute_selection"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|origin| origin["field"] == field),
+        "{plan:#}"
+    );
+    let argv = plan["execution"]["argv"].as_array().unwrap();
+    assert!(
+        argv.windows(2)
+            .any(|args| args == [json!("--effort"), json!(reasoning)])
+    );
+    assert_eq!(argv.last(), Some(&json!(model)));
 }
 
 #[test]
@@ -311,17 +369,292 @@ fn print_prepares_the_validated_worktree_without_operational_probes() {
 }
 
 #[test]
-fn config_edits_select_a_new_plan_without_retuning_prior_launches() {
+fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
     let fixture = Fixture::new();
-    let first = fixture.ok(&["run", &fixture.id, "--foreground"]);
-    fixture.replace("original-model", "later-model");
-    let second = fixture.ok(&["run", &fixture.id, "--foreground"]);
-    assert_eq!(first["plan"]["model"], "original-model");
-    assert_eq!(second["plan"]["model"], "later-model");
-    assert_ne!(first["actor"], second["actor"]);
-    let history = fixture.ok(&["show", &fixture.id]);
-    assert_eq!(history["launches"][0]["plan"], first["plan"]);
-    assert_eq!(history["launches"][1]["plan"], second["plan"]);
+    let mut launches = Vec::new();
+    for (difficulty, profile, model, reasoning) in [
+        (None, "normal", "original-model", "medium"),
+        (Some("standard"), "normal", "original-model", "medium"),
+        (Some("small"), "light", "later-model", "low"),
+        (Some("hard"), "deep", "deep-model", "high"),
+        (None, "normal", "original-model", "medium"),
+    ] {
+        if let Some(difficulty) = difficulty {
+            fixture.ok(&["edit", &fixture.id, "--difficulty", difficulty]);
+        } else {
+            fixture.ok(&["edit", &fixture.id, "--clear-difficulty"]);
+        }
+        if difficulty == Some("small") {
+            fixture.replace("light-model", "later-model");
+        }
+        let expected = if launches.is_empty() {
+            Value::Null
+        } else {
+            json!(launches)
+        };
+        assert_eq!(fixture.ok(&["show", &fixture.id])["launches"], expected);
+        let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+        assert_compute(&preview, difficulty, profile, model, reasoning);
+        let launched = fixture.ok(&["run", &fixture.id, "--foreground"]);
+        assert_compute(&launched["plan"], difficulty, profile, model, reasoning);
+        let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+        assert!(actual.ends_with(&format!("--effort\n{reasoning}\n{model}\n")));
+        let history = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
+        let snapshots = history["launches"].as_array().unwrap();
+        assert_eq!(&snapshots[..launches.len()], launches.as_slice());
+        let latest = snapshots.last().unwrap();
+        assert_eq!(latest["actor"], launched["actor"]);
+        assert_eq!(latest["plan"], launched["plan"]);
+        assert_eq!(
+            latest["plan"]["execution"]["argv"],
+            preview["execution"]["argv"]
+        );
+        assert_eq!(
+            latest["plan"]["harness"]["reference"]["identity"]["name"],
+            "controlled"
+        );
+        assert_eq!(
+            latest["plan"]["provenance"]["overrides"]["model"],
+            Value::Null
+        );
+        launches.push(latest.clone());
+    }
+    assert_eq!(launches[0]["plan"]["difficulty"], Value::Null);
+    assert_eq!(launches[0]["plan"]["issue"]["difficulty"], Value::Null);
+    assert_eq!(launches[1]["plan"]["difficulty"], "standard");
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["difficulty"],
+        Value::Null
+    );
+    assert!(!fixture.temp.path().join("probes").exists());
+}
+
+#[test]
+fn difficulty_selection_is_independent_of_priority_and_preview_surface() {
+    let fixture = Fixture::new();
+    for (difficulty, profile, model, reasoning) in [
+        ("small", "light", "light-model", "low"),
+        ("hard", "deep", "deep-model", "high"),
+    ] {
+        for priority in ["P0", "P3"] {
+            fixture.ok(&[
+                "edit",
+                &fixture.id,
+                "--difficulty",
+                difficulty,
+                "--priority",
+                priority,
+            ]);
+            let before = files(&fixture.root.join(".trk"));
+            let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+            let agent = fixture.ok(&["agent", "preview", "agents.worker", "--issue", &fixture.id]);
+            for plan in [&preview, &agent] {
+                assert_compute(plan, Some(difficulty), profile, model, reasoning);
+                assert_eq!(plan["issue"]["priority"], priority);
+                assert_eq!(plan["tools"]["mode"], "unrestricted");
+                assert_eq!(
+                    plan["harness"]["reference"]["identity"]["name"],
+                    "controlled"
+                );
+                assert_eq!(plan["issue_type"], "change");
+            }
+            assert_eq!(before, files(&fixture.root.join(".trk")));
+        }
+    }
+    assert!(!fixture.temp.path().join("actual").exists());
+    assert!(!fixture.temp.path().join("probes").exists());
+    assert!(!fixture.temp.path().join("never").exists());
+}
+
+#[test]
+fn compatible_compute_overrides_are_executed_and_retained_with_authored_difficulty() {
+    let fixture = Fixture::new();
+    fixture.ok(&["edit", &fixture.id, "--difficulty", "hard"]);
+    let baseline = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    for overrides in [
+        vec!["--model", "explicit-model"],
+        vec![
+            "--harness",
+            "harnesses.compatible",
+            "--model",
+            "explicit-model",
+        ],
+    ] {
+        let mut args = vec!["run", &fixture.id, "--dry-run"];
+        args.extend_from_slice(&overrides);
+        let preview = fixture.ok(&args);
+        assert_compute(&preview, Some("hard"), "deep", "explicit-model", "high");
+        assert_eq!(preview["tools"], baseline["tools"]);
+        assert_eq!(preview["integrations"], baseline["integrations"]);
+        assert_eq!(preview["agent"], baseline["agent"]);
+        assert_eq!(preview["workflow"], baseline["workflow"]);
+        assert_eq!(
+            preview["provenance"]["overrides"]["model"],
+            "explicit-model"
+        );
+        let harness = if overrides.len() == 4 {
+            "compatible"
+        } else {
+            "controlled"
+        };
+        assert_eq!(preview["harness"]["reference"]["identity"]["name"], harness);
+        assert_eq!(
+            preview["provenance"]["overrides"]["harness"],
+            if harness == "compatible" {
+                json!("harnesses.compatible")
+            } else {
+                Value::Null
+            }
+        );
+        args[2] = "--foreground";
+        let launched = fixture.ok(&args);
+        assert_compute(
+            &launched["plan"],
+            Some("hard"),
+            "deep",
+            "explicit-model",
+            "high",
+        );
+        assert_eq!(launched["plan"]["provenance"], preview["provenance"]);
+        assert_eq!(
+            launched["plan"]["execution"]["argv"],
+            preview["execution"]["argv"]
+        );
+        let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+        assert!(actual.ends_with("--effort\nhigh\nexplicit-model\n"));
+        let history = fixture.ok(&["show", &fixture.id]);
+        assert_eq!(
+            history["launches"].as_array().unwrap().last().unwrap()["plan"],
+            launched["plan"]
+        );
+    }
+    assert!(!fixture.temp.path().join("probes").exists());
+    assert!(!fixture.temp.path().join("never").exists());
+}
+
+#[test]
+fn incompatible_explicit_overrides_fail_before_probes_claims_or_preparation() {
+    let fixture = Fixture::new();
+    fixture.ok(&["edit", &fixture.id, "--difficulty", "hard"]);
+    let before = files(&fixture.root.join(".trk"));
+    for overrides in [
+        vec!["--model", "unsupported-model"],
+        vec!["--harness", "harnesses.no_reasoning"],
+        vec!["--harness", "harnesses.restricted"],
+        vec![
+            "--harness",
+            "harnesses.low_only",
+            "--model",
+            "low-only-model",
+        ],
+    ] {
+        for mode in [
+            None,
+            Some("--dry-run"),
+            Some("--foreground"),
+            Some("--print"),
+        ] {
+            let mut args = vec!["run", &fixture.id];
+            args.extend_from_slice(&overrides);
+            args.extend(mode);
+            let (success, result) = fixture.invoke(&args);
+            assert!(!success, "{args:?}: {result:#}");
+            assert_eq!(result["error"]["code"], "config_invalid");
+        }
+    }
+    assert_eq!(before, files(&fixture.root.join(".trk")));
+    let issue = fixture.ok(&["show", &fixture.id]);
+    assert_eq!(issue["state"], "open");
+    assert!(issue["claim"].is_null());
+    assert!(issue["launches"].is_null());
+    assert!(!fixture.temp.path().join("actual").exists());
+    assert!(!fixture.temp.path().join("probes").exists());
+    assert!(!fixture.temp.path().join("never").exists());
+}
+
+#[test]
+fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overrides() {
+    let fixture = Fixture::new();
+    for composition in ["local", "github"] {
+        std::fs::write(
+            fixture.root.join(".trk/config.toml"),
+            format!(
+                "schema = 2\nuse = \"std.compositions.{composition}\"\n\
+                 [imports]\nstd = \"builtin:standard@1\"\n\
+                 [compute.by_difficulty]\nsmall = \"std.compute.deep\"\n"
+            ),
+        )
+        .unwrap();
+        for (difficulty, profile, model, reasoning) in [
+            (None, "normal", "openai-codex/gpt-6.1-sol", "medium"),
+            (
+                Some("standard"),
+                "normal",
+                "openai-codex/gpt-6.1-sol",
+                "medium",
+            ),
+            (Some("small"), "deep", "openai-codex/gpt-6-astra", "high"),
+            (Some("hard"), "deep", "openai-codex/gpt-6-astra", "high"),
+        ] {
+            if let Some(difficulty) = difficulty {
+                fixture.ok(&["edit", &fixture.id, "--difficulty", difficulty]);
+            } else {
+                fixture.ok(&["edit", &fixture.id, "--clear-difficulty"]);
+            }
+            let before = files(&fixture.root.join(".trk"));
+            let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+            assert_eq!(plan["difficulty"], json!(difficulty));
+            assert_eq!(plan["issue"]["difficulty"], json!(difficulty));
+            assert_eq!(plan["compute"]["reference"]["identity"]["name"], profile);
+            assert_eq!(plan["model"], model);
+            assert_eq!(plan["reasoning"], reasoning);
+            assert_eq!(plan["tools"]["mode"], "unrestricted");
+            assert_eq!(
+                plan["agent"]["reference"]["identity"]["name"],
+                "implementer"
+            );
+            assert_eq!(
+                plan["landing_kind"],
+                if composition == "local" {
+                    "local_merge"
+                } else {
+                    "github_pr"
+                }
+            );
+            if difficulty == Some("small") {
+                assert!(
+                    plan["provenance"]["compute_selection"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|origin| origin["field"]
+                            == json!(["compute", "by_difficulty", "small"]))
+                );
+            }
+            let compatible = fixture.ok(&[
+                "run",
+                &fixture.id,
+                "--dry-run",
+                "--harness",
+                "std.harnesses.codex",
+                "--model",
+                "gpt-6-astra",
+            ]);
+            assert_eq!(compatible["difficulty"], json!(difficulty));
+            assert_eq!(compatible["reasoning"], reasoning);
+            assert_eq!(compatible["tools"], plan["tools"]);
+            assert_eq!(
+                compatible["harness"]["reference"]["identity"]["name"],
+                "codex"
+            );
+            assert_eq!(
+                compatible["provenance"]["overrides"]["model"],
+                "gpt-6-astra"
+            );
+            assert_eq!(before, files(&fixture.root.join(".trk")));
+        }
+    }
+    assert!(!fixture.temp.path().join("actual").exists());
     assert!(!fixture.temp.path().join("probes").exists());
 }
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::effective::{Field, Resolver};
@@ -23,7 +23,7 @@ use crate::plan_harness::{self, LowerInput, LoweredHarness};
 use crate::plan_prompt::{PlanRenderer, RenderedFragment};
 use crate::prompt;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Difficulty {
     Small,
@@ -61,8 +61,6 @@ pub struct CompileInput<'a> {
     /// The same show-shaped issue object used by check, preview and launch.
     pub issue: &'a Value,
     pub epics: &'a [Epic],
-    /// Absence selects the declared default without inventing an issue estimate.
-    pub difficulty: Option<Difficulty>,
     pub overrides: Overrides,
     pub session: SessionContext<'a>,
 }
@@ -296,6 +294,15 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let issue_type = input.issue["type"].as_str().ok_or_else(|| {
             Error::new(Code::ConfigInvalid, "issue.type must name an active type")
         })?;
+        // One input snapshot drives selection, prompt context and retained provenance.
+        // Missing/null stays absent; default compute never authors an estimate.
+        let difficulty =
+            Option::<Difficulty>::deserialize(&input.issue["difficulty"]).map_err(|error| {
+                Error::new(
+                    Code::ConfigInvalid,
+                    format!("invalid issue.difficulty: {error}"),
+                )
+            })?;
         let (active, issue_type_def) = self
             .catalog
             .select_type(Some(issue_type))
@@ -393,7 +400,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
         });
         let landing_kind =
             landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| field.value));
-        let compute_selection = match input.difficulty {
+        let compute_selection = match difficulty {
             Some(Difficulty::Small) => self.catalog.compute.small.as_ref(),
             Some(Difficulty::Standard) => self.catalog.compute.standard.as_ref(),
             Some(Difficulty::Hard) => self.catalog.compute.hard.as_ref(),
@@ -647,7 +654,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
         }
         Ok(RunPlan {
             issue_type: issue_type.into(),
-            difficulty: input.difficulty,
+            difficulty,
             issue,
             type_resource: selection!(
                 &active.selection.value,

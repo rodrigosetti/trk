@@ -42,20 +42,13 @@ impl<'g, 'p> PlanRenderer<'g, 'p> {
         reference: &ResolvedReference,
         context: &Value,
     ) -> Result<Vec<RenderedFragment>> {
-        // Explicit DFS frames avoid imposing a guidance-depth limit or consuming
-        // the Rust call stack. Only the active path participates in cycle checks.
-        enum Frame {
-            Enter(ResolvedReference),
-            Leave,
-        }
-        let mut pending = vec![Frame::Enter(reference.clone())];
+        // Explicit DFS entries avoid imposing a guidance-depth limit or consuming
+        // the Rust call stack. Each depth retains only the active ancestor path.
+        let mut pending = vec![(reference.clone(), 0)];
         let mut chain: Vec<ResolvedReference> = Vec::new();
         let mut fragments = Vec::new();
-        while let Some(frame) = pending.pop() {
-            let Frame::Enter(reference) = frame else {
-                chain.pop();
-                continue;
-            };
+        while let Some((reference, depth)) = pending.pop() {
+            chain.truncate(depth);
             if chain
                 .iter()
                 .any(|ancestor| ancestor.identity == reference.identity)
@@ -85,9 +78,15 @@ impl<'g, 'p> PlanRenderer<'g, 'p> {
                 text,
                 sources,
             });
-            pending.push(Frame::Leave);
             if let Some(guidance) = effective.guidance {
-                pending.extend(guidance.value.into_iter().rev().map(Frame::Enter));
+                let depth = chain.len();
+                pending.extend(
+                    guidance
+                        .value
+                        .into_iter()
+                        .rev()
+                        .map(|reference| (reference, depth)),
+                );
             }
         }
         Ok(fragments)

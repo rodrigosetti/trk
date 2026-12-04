@@ -191,8 +191,11 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   failed dashboard read removes its counts. Linked worktree rows never inherit their parent’s counts.
   Space names, Git ↑/↓ indicators and row interactions stay unchanged; switching to **main**
   restores Herdr’s original sidebar.
-- Select an issue for its description, notes and timeline, and to go to or peek at its session,
+- Select an issue for its saved sections, notes and timeline, and to go to or peek at its session,
   run it, send text, resume, Run condition now, add notes, change priority, release, reopen or close.
+  Each saved field has its original label and selectable Markdown answer, in filing order even
+  after its type changes. Empty field lists show no content sections; legacy descriptions remain
+  readable under **Description**. Notes stay in their own **Notes** section.
   Run and destructive buttons ask for a second click on the same button. Confirmation
   survives dashboard refreshes and has no timed expiry; changing selection, hiding details,
   or opening a prompt cancels it. Pending commands show in the status footer and cannot

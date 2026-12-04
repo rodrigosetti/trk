@@ -315,7 +315,10 @@ impl<'a> ImportGraph<'a> {
         if let ResourceContext::Embedded { identifier, .. } = &context {
             provider.insert(
                 identifier.clone(),
-                self.provider.bundle(identifier).expect("loaded embedded bundle").clone(),
+                self.provider
+                    .bundle(identifier)
+                    .expect("loaded embedded bundle")
+                    .clone(),
             );
         }
         let origin = self.location(declaring, field);
