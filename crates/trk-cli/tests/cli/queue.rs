@@ -1499,16 +1499,25 @@ struct DashboardTerminal {
     master: std::fs::File,
     child: std::process::Child,
     output: String,
+    transcript: String,
 }
 
 impl DashboardTerminal {
     fn new(e: &Env) -> Self {
+        Self::with_size(e, 140, 40)
+    }
+
+    fn with_size(e: &Env, width: u16, height: u16) -> Self {
+        Self::with_actor(e, width, height, "human:alice@example.com")
+    }
+
+    fn with_actor(e: &Env, width: u16, height: u16, actor: &str) -> Self {
         use std::os::fd::FromRawFd;
 
         let (mut master, mut slave) = (-1, -1);
         let mut size = libc::winsize {
-            ws_row: 40,
-            ws_col: 140,
+            ws_row: height,
+            ws_col: width,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
@@ -1535,7 +1544,7 @@ impl DashboardTerminal {
             .current_dir(e.repo())
             .env("HOME", e.dir.path().join("home"))
             .env("TRK_USER_DIR", e.user_dir())
-            .env("TRK_ACTOR", "human:alice@example.com")
+            .env("TRK_ACTOR", actor)
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env("TERM", "xterm-256color")
             .env_remove("TRK_DIR")
@@ -1558,6 +1567,28 @@ impl DashboardTerminal {
             master,
             child: command.spawn().unwrap(),
             output: String::new(),
+            transcript: String::new(),
+        }
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        use std::os::fd::AsRawFd;
+        let size = libc::winsize {
+            ws_row: height,
+            ws_col: width,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: the PTY master is live, and size points to an initialized winsize.
+        unsafe {
+            assert_eq!(
+                libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size),
+                0
+            );
+            assert_eq!(
+                libc::kill(self.child.id() as libc::pid_t, libc::SIGWINCH),
+                0
+            );
         }
     }
 
@@ -1582,7 +1613,11 @@ impl DashboardTerminal {
         loop {
             let mut buffer = [0; 8192];
             match self.master.read(&mut buffer) {
-                Ok(n) => self.output.push_str(&String::from_utf8_lossy(&buffer[..n])),
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&buffer[..n]);
+                    self.output.push_str(&text);
+                    self.transcript.push_str(&text);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 other => panic!("reading dashboard: {other:?}; {:?}", self.output),
             }
@@ -1591,9 +1626,13 @@ impl DashboardTerminal {
                 answered += position + 4;
                 self.master.write_all(b"\x1b[1;1R").unwrap();
             }
-            if let Some(position) = self.output.find(text)
-                && (!frame || self.output[position..].contains("\x1b[?25l"))
-            {
+            let found = if frame {
+                dashboard_screen(&self.transcript).contains(text)
+                    && self.output.contains("\x1b[?25l")
+            } else {
+                self.output.contains(text)
+            };
+            if found {
                 return;
             }
             assert!(
@@ -1604,6 +1643,81 @@ impl DashboardTerminal {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+}
+
+// Ratatui emits cell deltas, not complete strings. Interpret its cursor/erase
+// commands so PTY assertions describe the visible surface after any repaint.
+fn dashboard_screen(transcript: &str) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut rows: Vec<Vec<char>> = Vec::new();
+    let (mut row, mut col) = (0usize, 0usize);
+    let mut chars = transcript.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.next() != Some('[') {
+                continue;
+            }
+            let mut params = String::new();
+            let command = loop {
+                let Some(ch) = chars.next() else {
+                    return rows
+                        .into_iter()
+                        .map(|r| r.into_iter().collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                };
+                if ('@'..='~').contains(&ch) {
+                    break ch;
+                }
+                params.push(ch);
+            };
+            let values: Vec<usize> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
+            let first = values[0];
+            match command {
+                'H' | 'f' => {
+                    row = first.max(1) - 1;
+                    col = values.get(1).copied().unwrap_or(1).max(1) - 1;
+                }
+                'A' => row = row.saturating_sub(first.max(1)),
+                'B' => row += first.max(1),
+                'C' => col += first.max(1),
+                'D' => col = col.saturating_sub(first.max(1)),
+                'G' => col = first.max(1) - 1,
+                'J' if first == 2 || first == 3 => rows.clear(),
+                'K' if row < rows.len() => match first {
+                    0 => rows[row].truncate(col),
+                    1 => {
+                        let end = (col + 1).min(rows[row].len());
+                        rows[row][..end].fill(' ');
+                    }
+                    2 => rows[row].clear(),
+                    _ => {}
+                },
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '\r' => col = 0,
+            '\n' => row += 1,
+            ch if !ch.is_control() => {
+                let width = ch.width().unwrap_or(0);
+                if width == 0 {
+                    continue;
+                }
+                rows.resize_with(rows.len().max(row + 1), Vec::new);
+                let cells = &mut rows[row];
+                cells.resize(cells.len().max(col + width), ' ');
+                cells[col] = ch;
+                col += width;
+            }
+            _ => {}
+        }
+    }
+    rows.into_iter()
+        .map(|r| r.into_iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Drop for DashboardTerminal {
@@ -1663,4 +1777,144 @@ fn dashboard_queue_keys_start_confirm_stop_and_follow_log_without_selection() {
         status.is_some()
     });
     assert!(status.unwrap().success());
+}
+
+#[test]
+fn dashboard_automation_narrow_navigation_preview_and_worker_controls_are_separate() {
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(e.trk_dir().join("config.toml"))
+        .unwrap();
+    writeln!(config, "\n[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=change'\nslots = 1").unwrap();
+    drop(config);
+    let id = e.create(&["Preview candidate", "--type", "bug"]);
+    let original = e.ok(&["worker", "status", "a"]);
+    let mut terminal = DashboardTerminal::with_size(&e, 44, 18);
+    terminal.expect_frame("w Automation");
+    terminal.send(b"w");
+    terminal.expect_frame("Automation");
+    terminal.send(b"G");
+    terminal.expect_frame("");
+    terminal.send(b"g");
+    terminal.expect_frame("");
+    terminal.send(b"p");
+    terminal.expect_frame("read-only preview for a");
+    assert_eq!(e.ok(&["worker", "status", "a"]), original);
+    assert_eq!(e.ok(&["show", &id])["state"], "open");
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
+
+    terminal.resize(140, 40);
+    terminal.expect_frame("Selected IDs/results:");
+    terminal.expect(&id);
+    // Preview entered details. Shift-Tab returns to the worker list; select b,
+    // whose empty query result ensures enabling it cannot launch the candidate.
+    terminal.send(b"\x1b[Zj");
+    terminal.expect_frame("");
+    terminal.send(b"s");
+    terminal.expect_frame("Start automatic admissions for worker b?");
+    terminal.send(b"n");
+    terminal.expect_frame("");
+    assert_eq!(e.ok(&["worker", "status", "b"])["enabled"], false);
+    terminal.send(b"s");
+    terminal.expect_frame("Start automatic admissions for worker b?");
+    terminal.send(b"y");
+    terminal.expect_frame("worker b started");
+    let enabled = e.ok(&["worker", "status", "b"]);
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["set_by"], "human:alice@example.com");
+    assert_eq!(e.ok(&["worker", "status", "a"])["enabled"], false);
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
+
+    terminal.send(b"x");
+    terminal.expect_frame("Pause new starts for worker b?");
+    terminal.send(b"y");
+    terminal.expect_frame("paused new starts");
+    assert_eq!(e.ok(&["worker", "status", "b"])["enabled"], false);
+    assert_eq!(e.ok(&["show", &id])["state"], "open");
+    terminal.send(b"\t\t");
+    terminal.expect_frame("");
+    terminal.send(b"\x1b");
+    terminal.expect_frame("Preview candidate");
+    terminal.send(b"q");
+    terminal.expect("\x1b[?1049l");
+    let mut status = None;
+    check_wait_until("the Automation dashboard to quit", || {
+        status = terminal.child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(status.unwrap().success());
+}
+
+#[test]
+fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
+    let e = Env::new();
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(e.trk_dir().join("config.toml"))
+        .unwrap();
+    writeln!(config, "\n[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=change'\nslots = 1").unwrap();
+    drop(config);
+    let id = e.create(&["Owned waiting landing", "--type", "bug"]);
+    let actor = "agent:omp:automation-pty";
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write(actor, false, |c| {
+            let attempt = c.reserve_worker("a", 1, &id, Default::default())?.unwrap();
+            c.worker_phase(&attempt.id, "launching")?;
+            c.worker_phase(&attempt.id, "started")?;
+            c.wait(
+                &id,
+                trk_core::ops::WaitOpts {
+                    check: Some("exit 75".into()),
+                    reason: Some("land the change".into()),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_worker_enabled("a", false)?;
+            c.set_worker_enabled("b", true)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let snapshot = e.ok(&["dashboard"]);
+    assert_eq!(snapshot["workers"][0]["occupied"], 1);
+    assert_eq!(snapshot["workers"][0]["selection"]["decision"], "full");
+    assert_eq!(snapshot["workers"][1]["status"], "down");
+    assert_eq!(snapshot["queue"]["enabled"], false);
+    let output = e
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .args(["--json", "worker", "start", "a"])
+        .output()
+        .unwrap();
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "not_permitted");
+    let message = error["error"]["message"].as_str().unwrap();
+    let mut terminal = DashboardTerminal::with_actor(&e, 100, 34, actor);
+    terminal.expect_frame("Owned waiting landing");
+    terminal.send(b"w");
+    terminal.expect_frame("Workers");
+    terminal.expect_frame("Waiting checks");
+    terminal.expect_frame("full");
+    terminal.expect_frame("paused");
+    terminal.expect_frame("service down");
+    terminal.send(b"s");
+    terminal.expect_frame("Start automatic admissions for worker a?");
+    terminal.send(b"y");
+    terminal.expect_frame(message);
+    assert_eq!(e.ok(&["worker", "status", "a"])["enabled"], false);
+    terminal.send(b"\r");
+    terminal.expect_frame("waiting-to-land");
+    terminal.send(b"\r");
+    terminal.expect_frame("Owned waiting landing");
+    assert_eq!(e.ok(&["show", &id])["state"], "waiting");
+    terminal.send(b"q");
+    terminal.expect("\x1b[?1049l");
 }

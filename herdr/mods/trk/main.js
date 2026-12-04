@@ -8,7 +8,7 @@
 //   focus   "agent": selecting an issue shows its session in an agent block.
 //   sort  priority (default), updated, created or type; "-" reverses the natural direction.
 //   group  "epic": bucket issues by epic inside each state group; flat by default.
-//   view  "queue": start on recorded condition executions; issues by default.
+//   view  "queue": start on Automation (workers and waiting checks); issues by default.
 //   fixedTab  layout-owned dashboard; project/machine come from trk-tabs, never discovery.
 
 import { View, div, svg } from "gpui-kit";
@@ -176,6 +176,9 @@ export default class Trk extends View {
     this.group = props()?.group === "epic" ? "epic" : null;
     this.view = props()?.view === "queue" ? "queue" : "issues";
     this.failedOnly = false;
+    this.workerSelected = null;
+    this.workerSlot = 0;
+    this.workerPreview = null;
     this.expandedChecks = new Set();
     this.busy = null;
     this.status = null;
@@ -266,7 +269,7 @@ export default class Trk extends View {
     }
     let out = null;
     try { out = JSON.parse(r.stdout); } catch { /* not JSON: reported below */ }
-    if (out?.ok) return out;
+    if (out?.ok && r.code === 0) return out;
     const err = out?.error;
     const message = (typeof err === "string" ? err : err?.message) || r.stderr.trim() || r.stdout.trim() || `trk exited ${r.code}`;
     throw new Error(err?.hint ? `${message}\n${err.hint}` : message);
@@ -309,6 +312,9 @@ export default class Trk extends View {
     this.open = Boolean(this.selected);
     this.prompt = null; this.confirm = null; this.status = null;
     this.expandedChecks.clear();
+    this.workerSelected = null;
+    this.workerSlot = 0;
+    this.workerPreview = null;
   }
 
   load(cx, restart = false) {
@@ -548,7 +554,12 @@ export default class Trk extends View {
       let done = null;
       try {
         done = await this.trk(args, timeout);
-        if (this.context === context) this.say(`${label}: done`);
+        if (this.context === context) {
+          if (args[0] === "worker" && args[1] === "tick" && args.includes("--dry-run")) {
+            this.workerPreview = { worker: args[2], data: done.data };
+            this.say(`Preview ${args[2]}: ${done.data.decision}; nothing launched`);
+          } else this.say(`${label}: done`);
+        }
       } catch (e) {
         if (this.context === context) this.say(`${label}: ${e.message}`, "error");
         else notify({ title: `${label}: failed`, body: e.message, level: "error" });
@@ -643,6 +654,66 @@ export default class Trk extends View {
     cx.notify();
   }
 
+  worker() {
+    const workers = this.data?.workers ?? [];
+    return workers.find((w) => w.worker === this.workerSelected) ?? workers[0];
+  }
+
+  selectWorker(name, cx) {
+    if (this.workerSelected !== name) {
+      this.workerSlot = 0;
+      this.confirm = null;
+    }
+    this.workerSelected = name;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  moveWorker(to, cx) {
+    const workers = this.data?.workers ?? [];
+    const worker = workers[Math.max(0, Math.min(workers.length - 1, to))];
+    if (worker) this.selectWorker(worker.worker, cx);
+  }
+
+  workerAction(action, cx) {
+    const worker = this.worker();
+    if (!worker || this.busy) return;
+    const name = worker.worker;
+    if (action === "preview") {
+      this.workerPreview = null;
+      this.act(cx, `preview ${name}`, ["worker", "tick", name, "--dry-run"], 120000);
+    } else if (this.confirmed(`worker-${action}-${name}`, cx)) {
+      this.act(cx, action === "stop" ? `pause new starts: ${name}` : `start worker ${name}`, ["worker", action, name], 120000);
+    }
+  }
+
+  openOwnedIssue(id, cx) {
+    this.view = "issues";
+    const issue = this.data?.issues.find((i) => i.id === id);
+    if (!issue) { this.say(`${id} is no longer in the active issue snapshot; refresh to inspect ownership.`, "error"); cx.notify(); return; }
+    this.folded.delete(this.groupOf(issue));
+    this.foldedEpics.delete(JSON.stringify([this.groupOf(issue), issue.epic ?? null]));
+    this.select(id, cx);
+  }
+
+  workerState(worker) {
+    const selection = {
+      no_match: "no ready match", full: "full", view_limit: "saved view limit zero",
+      invalid_query: "invalid selector", ready: "ready matches",
+    }[worker.selection.decision] ?? worker.selection.decision;
+    const health = { disabled: "paused", down: "service down", backoff: "failed; retry backoff" }[worker.status] ?? worker.status;
+    const uncertain = worker.attempts.some((a) => a.phase !== "started");
+    return [health, selection, uncertain ? "uncertain launch; slot retained" : null,
+      worker.last_dispatch?.decision === "failed" ? "last launch failed" : null].filter(Boolean).join(" · ");
+  }
+
+  slotState(attempt) {
+    const issue = this.data?.issues.find((i) => i.id === attempt.issue);
+    if (attempt.state === "waiting") return issue?.waiting?.condition && issue.waiting.on_pass !== "wake"
+      ? "waiting-to-land · slot retained" : "waiting · slot retained";
+    return `${attempt.state} · ${attempt.phase}`;
+  }
+
   sortBy(key, cx) {
     this.sort = { key, desc: key === this.sort.key ? !this.sort.desc : SORT_KEYS[key].desc };
     cx.notify();
@@ -675,15 +746,38 @@ export default class Trk extends View {
       return;
     }
     if (e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt) return;
+    const k = e.key_char ?? e.key;
+    if (k === "w" || k === "i") {
+      this.view = k === "w" ? "queue" : "issues";
+      this.confirm = null;
+      cx.notify(); cx.stop_propagation(); return;
+    }
     if (this.view === "queue") {
-      if (e.key === "escape") { this.status = null; this.hideDetail(cx); cx.stop_propagation(); }
+      const workers = this.data?.workers ?? [];
+      const worker = this.worker();
+      const at = workers.indexOf(worker);
+      if (k === "j" || e.key === "down") this.moveWorker(at + 1, cx);
+      else if (k === "k" || e.key === "up") this.moveWorker(at - 1, cx);
+      else if (k === "g") this.moveWorker(0, cx);
+      else if (k === "G") this.moveWorker(workers.length - 1, cx);
+      else if (k === "[" || k === "]") {
+        this.workerSlot = Math.max(0, Math.min((worker?.attempts.length ?? 0) - 1, this.workerSlot + (k === "]" ? 1 : -1)));
+        cx.notify();
+      }
+      else if (e.key === "enter" && worker?.attempts[this.workerSlot]) this.openOwnedIssue(worker.attempts[this.workerSlot].issue, cx);
+      else if (k === "s") this.workerAction("start", cx);
+      else if (k === "x") this.workerAction("stop", cx);
+      else if (k === "p") this.workerAction("preview", cx);
+      else if (e.key === "escape") { this.confirm = null; this.status = null; this.hideDetail(cx); }
+      else return;
+      cx.stop_propagation();
       return;
     }
     const order = this.order ?? [];
     const at = order.indexOf(this.selected);
     const issue = this.data?.issues.find((i) => i.id === this.selected);
     const move = (to) => { if (order.length) this.select(order[Math.max(0, Math.min(order.length - 1, to))], cx, this.open); };
-    const k = e.key_char ?? e.key;
+    // Issue actions are unavailable while browsing Automation.
     if (k === "j" || e.key === "down") move(at + 1);
     else if (k === "k" || e.key === "up") move(at < 0 ? 0 : at - 1);
     else if (k === "g") move(0);
@@ -936,10 +1030,10 @@ export default class Trk extends View {
 
   queueControls(t) {
     if (!this.data?.queue || !this.context?.dir) return null;
-    return h_flex().id("queue-controls").flex_none().gap(3).items_center()
-      .child(this.button(t, "queue-start", "Start", (cx) => this.act(cx, "queue start", ["queue", "start"]),
+    return h_flex().id("queue-controls").flex_none().gap(3).items_center().flex_wrap()
+      .child(this.button(t, "queue-start", "Start checks", (cx) => this.act(cx, "queue start", ["queue", "start"]),
         { tip: "Enable the queue and start its runner; conditions can land queued merges" }))
-      .child(this.button(t, "queue-stop", "Stop", (cx) => {
+      .child(this.button(t, "queue-stop", "Stop checks", (cx) => {
         if (this.confirmed("queue-stop", cx)) this.act(cx, "queue stop", ["queue", "stop"]);
       }, { danger: true, tip: "Disable the queue and stop its runner for this project" }))
       .child(this.button(t, "queue-log", "Log", () => {
@@ -993,13 +1087,12 @@ export default class Trk extends View {
   }
 
   viewRow(t) {
-    const controls = this.view === "queue" ? this.queueControls(t) : null;
     return h_flex().id("views").min_h(32).px(8).py(4).gap(6).flex_wrap().flex_none().items_center()
       .child(Tabs.new("view-tabs").flex().flex_row().flex_none().border_b(1).border_color(t.border).children(["issues", "queue"].map((view) =>
         Tab.new(`view-${view}`).selected(this.view === view).h(28).px(10).flex().items_center()
           .border_b(2).border_color(this.view === view ? t.accent : t.border)
           .text_size(12).font_medium().text_color(this.view === view ? t.foreground : t.muted)
-          .cursor_pointer().child(view === "issues" ? "Issues" : "Waiting Queue")
+          .cursor_pointer().child(view === "issues" ? "Issues" : "Automation")
           .on_click((_e, cx) => {
             cx.stop_propagation();
             this.view = view;
@@ -1007,12 +1100,54 @@ export default class Trk extends View {
             this.confirm = null;
             this.handle.focus();
             cx.notify();
-          }))))
-      .when(this.view === "queue", (el) => el.child(this.button(t, "queue-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
-        this.failedOnly = !this.failedOnly;
-        cx.notify();
-      }, { primary: this.failedOnly })))
-      .when(Boolean(controls), (el) => el.child(controls));
+          }))));
+  }
+
+  workersView(t) {
+    const workers = this.data.workers ?? [];
+    const worker = this.worker();
+    const at = workers.indexOf(worker);
+    this.workerSlot = Math.min(this.workerSlot, Math.max(0, (worker?.attempts.length ?? 0) - 1));
+    const start = Math.floor(Math.max(0, at) / 6) * 6;
+    const preview = worker && this.workerPreview?.worker === worker.worker ? this.workerPreview.data : null;
+    const line = (text) => div().min_w(0).whitespace_normal().text_size(11.5).text_color(t.muted).child(text);
+    return v_flex().id("automation-workers").min_w(0).px(8).py(8).gap(6).flex_none()
+      .child(div().font_semibold().child("Workers"))
+      .child(line("j/k select worker · [/] select occupied slot · Enter open issue · s start · x pause new starts · p preview · i issues"))
+      .when(!workers.length, (el) => el.child(line("No project workers configured.")))
+      .children(workers.slice(start, start + 6).map((w) => h_flex().id(`worker-row-${w.worker}`).min_w(0).flex_wrap().gap(6).px(6).py(5).rounded(6)
+        .when(w === worker, (el) => el.bg(t.selected)).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.selectWorker(w.worker, cx))
+        .child(div().min_w(0).whitespace_normal().font_semibold().child(w.worker))
+        .child(line(`${w.occupied}/${w.slots ?? "?"} slots · ${this.workerState(w)}`))))
+      .when(workers.length > 6, (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
+        .child(line(`${start + 1}–${Math.min(start + 6, workers.length)} of ${workers.length} workers`))
+        .child(this.button(t, "workers-prev", "Previous workers", (cx) => this.moveWorker(Math.max(0, start - 6), cx)))
+        .child(this.button(t, "workers-next", "Next workers", (cx) => this.moveWorker(Math.min(workers.length - 1, start + 6), cx)))))
+      .when(Boolean(worker), (el) => el.child(v_flex().id("worker-detail").min_w(0).gap(6).p(8).rounded(6).border_1().border_color(t.border)
+        .child(line(`Worker ${worker.worker} · ${worker.intent} · ${this.workerState(worker)}`))
+        .child(line(`Selector: ${worker.query ?? "(definition removed)"}`))
+        .child(line(`Occupied: ${worker.occupied}/${worker.slots ?? "?"}; available: ${worker.available}. Waiting sessions retain slots.`))
+        .child(line(`Selection: ${worker.selection.decision}${worker.selection.issues.length ? ` · would start ${worker.selection.issues.join(", ")}` : ""}`))
+        .when(Boolean(worker.selection.error), (el) => el.child(line(`Selector error: ${worker.selection.error?.message ?? JSON.stringify(worker.selection.error)}`)))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(this.button(t, `worker-start-${worker.worker}`, "Start worker", (cx) => this.workerAction("start", cx), { tip: "Enable new session starts for this worker only (s; confirm)" }))
+          .child(this.button(t, `worker-stop-${worker.worker}`, "Pause new starts", (cx) => this.workerAction("stop", cx), { tip: "Do not cancel sessions or waiting checks (x; confirm)" }))
+          .child(this.button(t, `worker-preview-${worker.worker}`, "Preview (no launch)", (cx) => this.workerAction("preview", cx))))
+        .child(line("Pausing does not cancel sessions or waiting checks. Queue controls below affect checks only."))
+        .when(Boolean(preview), (el) => el.child(line(`Preview result: ${preview.decision}; would start ${(preview.results ?? []).map((r) => r.issue).join(", ") || "none"}; nothing launched.`)))
+        .child(line("Occupied slots (click to inspect the owning issue)"))
+        .when(!worker.attempts.length, (el) => el.child(line("No occupied slots.")))
+        .children(worker.attempts.map((a, n) => v_flex().id(`worker-slot-${a.id ?? n}`).min_w(0).p(5).gap(3).rounded(4)
+          .when(n === this.workerSlot, (el) => el.bg(t.selected)).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.openOwnedIssue(a.issue, cx))
+          .child(line(`${n === this.workerSlot ? "› " : ""}${a.issue} · ${this.slotState(a)}`))
+          .child(line(a.diagnostic))))
+        .child(line(worker.last_dispatch ? `Last dispatch: ${worker.last_dispatch.decision} · ${worker.last_dispatch.at}` : "Last dispatch: none recorded"))
+        .children((worker.last_dispatch?.results ?? []).map((r) => line(`${r.issue}: ${r.status}${r.error?.message ? ` · ${r.error.message}` : ""}`)))
+        .when(Boolean(worker.last_failure), (el) => el.child(line(`Last failure: ${worker.last_failure?.message} · ${worker.last_failure?.at}${worker.last_failure?.next_retry_at ? ` · retry ${worker.last_failure.next_retry_at}` : ""}`)))
+        .child(line(worker.next_action))
+        .child(line(`Log: ${worker.log_path}`))));
   }
 
   checkRow(t, check) {
@@ -1055,6 +1190,7 @@ export default class Trk extends View {
 
   queueView(t, now) {
     this.order = [];
+    const controls = this.queueControls(t);
     const runs = this.data.condition_runs ?? [];
     const rank = { running: 0, queued: 1, scheduled: 2, stalled: 3 };
     const upcoming = this.data.issues.filter((i) => i.state === "waiting" && i.waiting?.condition).sort((a, b) => {
@@ -1077,6 +1213,15 @@ export default class Trk extends View {
     const list = v_flex().id("trk-checks").w_full().flex_1().min_w(0).min_h(0).px(6).pb(8).overflow_y_scrollbar()
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.blocked).child(this.error)))
+      .child(this.workersView(t))
+      .child(v_flex().id("automation-checks").min_w(0).px(8).pt(12).pb(4).gap(6).border_t(1).border_color(t.border)
+        .child(div().font_semibold().child("Waiting checks"))
+        .when(Boolean(this.data.queue), (el) => el.child(div().whitespace_normal().text_size(11.5).text_color(t.muted)
+          .child(`Checks ${this.data.queue?.enabled ? "enabled" : "disabled"} · ${this.data.queue?.status}. Independent of worker admissions.`)))
+        .when(Boolean(controls), (el) => el.child(controls))
+        .child(this.button(t, "queue-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
+          this.failedOnly = !this.failedOnly; cx.notify();
+        }, { primary: this.failedOnly })))
       .child(div().id("checks-upcoming").px(8).pt(8).pb(4).font_semibold().text_color(t.foreground).child("Upcoming"))
       .when(!upcoming.length, (el) => el.child(div().px(8).py(6).text_color(t.dim).child("No upcoming conditions.")))
       .children(upcoming.flatMap((issue) => [this.upcomingRow(t, issue, now), ...(!this.wide && details && issue.id === this.selected ? [details] : [])]))

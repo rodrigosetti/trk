@@ -14,6 +14,7 @@ use trk_core::config::fmt_duration;
 use trk_core::content::IssueContent;
 use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, QueueStatus, Waiting};
 use trk_core::model::{Edge, Event, OnPass, parse_ts};
+use trk_core::worker::WorkerStatus;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Text the person is typing in the footer.
@@ -25,13 +26,14 @@ pub enum Input {
 }
 
 /// Something that asks for a yes first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
     Run,
     Reopen,
     Release,
     Reap,
     StopQueue,
+    Worker { name: String, start: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,13 @@ pub enum Mode {
     CloseReason,
     Priority,
     Help,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomationFocus {
+    Workers,
+    Detail,
+    Checks,
 }
 
 pub struct Status {
@@ -71,6 +80,15 @@ pub struct Ui {
     pub busy: Vec<String>,
     /// First list line shown; kept so the selection scrolls smoothly.
     pub list_top: usize,
+    pub automation: bool,
+    pub automation_focus: AutomationFocus,
+    pub worker_selected: usize,
+    pub worker_top: usize,
+    pub worker_slot: usize,
+    pub automation_scroll: u16,
+    pub checks_scroll: u16,
+    /// Read-only command results stay available independently of transient status.
+    pub previews: BTreeMap<String, Status>,
 }
 
 impl Ui {
@@ -90,6 +108,14 @@ impl Ui {
             status: None,
             busy: vec![],
             list_top: 0,
+            automation: false,
+            automation_focus: AutomationFocus::Workers,
+            worker_selected: 0,
+            worker_top: 0,
+            worker_slot: 0,
+            automation_scroll: 0,
+            checks_scroll: 0,
+            previews: BTreeMap::new(),
         };
         ui.refilter(None);
         ui
@@ -99,6 +125,45 @@ impl Ui {
         self.rows
             .get(self.selected)
             .and_then(|i| self.snap.issues.get(*i))
+    }
+
+    pub fn worker(&self) -> Option<&WorkerStatus> {
+        self.snap.workers.get(self.worker_selected)
+    }
+
+    pub fn slot_issue(&self) -> Option<&str> {
+        self.worker()?.attempts.get(self.worker_slot)?["issue"].as_str()
+    }
+
+    pub fn select_worker(&mut self, to: usize) {
+        let to = to.min(self.snap.workers.len().saturating_sub(1));
+        if to != self.worker_selected {
+            self.worker_selected = to;
+            self.worker_slot = 0;
+            self.automation_scroll = 0;
+        }
+    }
+
+    pub fn select_slot(&mut self, to: usize) {
+        self.worker_slot = to.min(
+            self.worker()
+                .map_or(0, |w| w.attempts.len())
+                .saturating_sub(1),
+        );
+    }
+
+    pub fn open_owned_issue(&mut self) -> bool {
+        let Some(id) = self.slot_issue().map(str::to_owned) else {
+            return false;
+        };
+        if !self.snap.issues.iter().any(|i| i.id == id) {
+            return false;
+        }
+        self.filter.clear();
+        self.refilter(Some(&id));
+        self.automation = false;
+        self.zoom = true;
+        true
     }
 
     pub fn toggle_epics(&mut self) {
@@ -1268,8 +1333,337 @@ fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+fn worker_state(worker: &WorkerStatus) -> String {
+    let mut states = vec![];
+    if !worker.configured {
+        states.push("unconfigured");
+    }
+    if !worker.setting.enabled {
+        states.push("paused (new starts disabled)");
+    }
+    match worker.status.as_str() {
+        "down" => states.push("service down"),
+        "backoff" => states.push("failed / retry backoff"),
+        "running" => states.push("running"),
+        _ => {}
+    }
+    if worker.attempts.iter().any(|a| a["phase"] != "started") {
+        states.push("uncertain launch (slot retained)");
+    }
+    if worker
+        .setting
+        .last_dispatch
+        .as_ref()
+        .is_some_and(|d| d["decision"] == "failed")
+    {
+        states.push("failed last dispatch");
+    }
+    if worker.selection.error.is_some() {
+        states.push("selection error");
+    }
+    match worker.selection.decision.as_str() {
+        "full" => states.push("full"),
+        "no_match" => states.push("no ready match"),
+        "view_limit" => states.push("saved view limit zero"),
+        _ => {}
+    }
+    if worker.attempts.iter().any(|a| a["state"] == "waiting") {
+        states.push("waiting-to-land (owns slot)");
+    }
+    if states.is_empty() {
+        states.push("ready selection");
+    }
+    states.join(" · ")
+}
+
+fn worker_lines(ui: &Ui) -> Vec<Line<'static>> {
+    let Some(w) = ui.worker() else {
+        return vec![Line::from("No workers configured or retained.")];
+    };
+    let mut lines = vec![];
+    if let Some(preview) = ui.previews.get(&w.worker) {
+        lines.push(section("Preview · read-only · p refresh"));
+        lines.push(Line::from(if preview.error {
+            "Preview failed:"
+        } else {
+            "Preview result (no launches):"
+        }));
+        lines.extend(preview.text.lines().map(|s| Line::from(s.to_owned())));
+        lines.push(Line::default());
+    }
+    lines.extend([
+        field("Worker", &w.worker),
+        field(
+            "Owned issue (←/→ select, Enter open)",
+            ui.slot_issue().unwrap_or("(no occupied slot)"),
+        ),
+        field("State", worker_state(w)),
+        field("Intent / service", format!("{} / {}", w.intent, w.status)),
+        field("Query", w.query.as_deref().unwrap_or("(not configured)")),
+        field(
+            "Slots",
+            format!(
+                "{} occupied / {} total · {} available",
+                w.occupied,
+                w.slots.map_or_else(|| "?".into(), |n| n.to_string()),
+                w.available,
+            ),
+        ),
+        field("Selection", &w.selection.decision),
+        field(
+            "Selected IDs (snapshot, not reserved)",
+            if w.selection.issues.is_empty() {
+                "(none)".into()
+            } else {
+                w.selection.issues.join(", ")
+            },
+        ),
+        field("Next action", &w.next_action),
+        Line::from("s start worker · x pause new starts · p preview (read-only)"),
+        Line::from("Pausing does not cancel existing sessions or waiting checks."),
+    ]);
+    if !ui.previews.contains_key(&w.worker) {
+        lines.push(Line::from(
+            "Preview not requested. p runs worker tick NAME --dry-run only.",
+        ));
+    }
+    if let Some(error) = &w.selection.error {
+        lines.push(field("Selection error", error.to_string()));
+    }
+    lines.push(section("Occupied slots · ←/→ select · Enter owned issue"));
+    if w.attempts.is_empty() {
+        lines.push(Line::from("(none)"));
+    }
+    // Show the selected slot first, so any slot remains reachable without
+    // scrolling past every earlier diagnostic.
+    if let Some(a) = w.attempts.get(ui.worker_slot) {
+        lines.push(field(
+            "Selected slot",
+            format!(
+                "{} / {} · {} · {} · {}",
+                ui.worker_slot + 1,
+                w.attempts.len(),
+                a["issue"].as_str().unwrap_or("?"),
+                if a["state"] == "waiting" {
+                    "waiting-to-land (owns slot)"
+                } else {
+                    a["state"].as_str().unwrap_or("?")
+                },
+                a["phase"].as_str().unwrap_or("?"),
+            ),
+        ));
+        for key in ["actor", "host", "pid", "created_at", "diagnostic"] {
+            if let Some(value) = a.get(key) {
+                lines.push(field(
+                    key,
+                    value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned),
+                ));
+            }
+        }
+    }
+    for (n, a) in w.attempts.iter().enumerate() {
+        lines.push(Line::from(format!(
+            "{} slot {}: {} · {} · {}",
+            if n == ui.worker_slot { ">" } else { " " },
+            n + 1,
+            a["issue"].as_str().unwrap_or("?"),
+            if a["state"] == "waiting" {
+                "waiting-to-land (owns slot)"
+            } else {
+                a["state"].as_str().unwrap_or("?")
+            },
+            a["phase"].as_str().unwrap_or("?"),
+        )));
+    }
+    lines.push(section("Retained diagnostics"));
+    if let Some(failure) = &w.setting.last_failure {
+        lines.push(field(
+            "Last failure",
+            format!("{} · {}", failure.at, failure.message),
+        ));
+        lines.push(field(
+            "Failure details",
+            format!(
+                "{} consecutive · exit {:?} · signal {:?}",
+                failure.consecutive_failures, failure.exit, failure.signal,
+            ),
+        ));
+        lines.push(field(
+            "Next retry",
+            failure
+                .next_retry_at
+                .as_deref()
+                .unwrap_or("(none scheduled)"),
+        ));
+    } else {
+        lines.push(field("Last failure", "(none recorded)"));
+    }
+    lines.push(section("Last dispatch"));
+    if let Some(dispatch) = &w.setting.last_dispatch {
+        lines.extend(
+            serde_json::to_string_pretty(dispatch)
+                .unwrap_or_else(|_| dispatch.to_string())
+                .lines()
+                .map(|s| Line::from(s.to_owned())),
+        );
+    } else {
+        lines.push(Line::from("(none recorded)"));
+    }
+    lines.push(field(
+        "Intent set by",
+        w.setting.set_by.as_deref().unwrap_or("(not recorded)"),
+    ));
+    lines.push(field(
+        "Intent set at",
+        w.setting.set_at.as_deref().unwrap_or("(not recorded)"),
+    ));
+    lines.push(field(
+        "Supervisor",
+        w.supervisor.as_ref().map_or_else(
+            || "none observed".into(),
+            |s| format!("pid {} on {}", s.pid, s.host),
+        ),
+    ));
+    lines.push(field("Log", w.log_path.display().to_string()));
+    lines
+}
+
+fn scrolling_pane(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    scroll: &mut u16,
+) {
+    let block = Block::bordered().title(format!(" {title} "));
+    let inner = block.inner(area);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = paragraph
+        .line_count(inner.width.max(1))
+        .saturating_sub(inner.height as usize)
+        .min(u16::MAX as usize) as u16;
+    *scroll = (*scroll).min(max);
+    frame.render_widget(paragraph.scroll((*scroll, 0)).block(block), area);
+}
+
+fn automation(frame: &mut Frame, area: Rect, ui: &mut Ui) {
+    let focused = |focus| {
+        if ui.automation_focus == focus {
+            " [focus]"
+        } else {
+            ""
+        }
+    };
+    let worker_title = format!(
+        "Workers · {}{}",
+        ui.snap.workers.len(),
+        focused(AutomationFocus::Workers)
+    );
+    let detail_title = format!("Worker details{}", focused(AutomationFocus::Detail));
+    let checks_title = format!("Waiting checks{}", focused(AutomationFocus::Checks));
+    let checks_focus = ui.automation_focus == AutomationFocus::Checks;
+    let [workers, details, checks] = Layout::vertical([
+        Constraint::Length(if checks_focus {
+            3
+        } else {
+            (area.height / 4).clamp(3, 8)
+        }),
+        Constraint::Min(if checks_focus { 3 } else { 5 }),
+        Constraint::Length(if checks_focus {
+            area.height.saturating_sub(6)
+        } else {
+            4
+        }),
+    ])
+    .areas(area);
+    let block = Block::bordered().title(format!(" {worker_title} "));
+    let inner = block.inner(workers);
+    let visible = (inner.height as usize).max(1);
+    ui.worker_selected = ui
+        .worker_selected
+        .min(ui.snap.workers.len().saturating_sub(1));
+    ui.worker_top = ui.worker_top.min(ui.worker_selected);
+    if ui.worker_selected >= ui.worker_top + visible {
+        ui.worker_top = ui.worker_selected + 1 - visible;
+    }
+    let rows: Vec<_> = ui
+        .snap
+        .workers
+        .iter()
+        .enumerate()
+        .skip(ui.worker_top)
+        .take(visible)
+        .map(|(n, w)| {
+            Line::from(format!(
+                "{} {} · {}/{} · {}",
+                if n == ui.worker_selected { ">" } else { " " },
+                w.worker,
+                w.occupied,
+                w.slots.map_or_else(|| "?".into(), |n| n.to_string()),
+                worker_state(w),
+            ))
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(if rows.is_empty() {
+            vec![Line::from("(none)")]
+        } else {
+            rows
+        })
+        .block(block),
+        workers,
+    );
+    let lines = worker_lines(ui);
+    scrolling_pane(
+        frame,
+        details,
+        &detail_title,
+        lines,
+        &mut ui.automation_scroll,
+    );
+    let mut lines = vec![
+        checks_status(ui),
+        field(
+            "Queue intent",
+            if ui.snap.queue.setting.enabled {
+                "enabled"
+            } else {
+                "paused"
+            },
+        ),
+        Line::from("S start queue · X stop queue · L queue log (separate from workers)"),
+    ];
+    for issue in &ui.snap.issues {
+        if let Some(waiting) = &issue.waiting {
+            lines.push(field(&issue.id, waiting_status(waiting, ui.now)));
+        }
+    }
+    if !ui.snap.issues.iter().any(|i| i.waiting.is_some()) {
+        lines.push(Line::from("No waiting issues or checks."));
+    }
+    if let Some(failure) = &ui.snap.queue.last_failure {
+        lines.push(field(
+            "Last queue failure",
+            format!("{} · {}", failure.at, failure.message),
+        ));
+    }
+    scrolling_pane(frame, checks, &checks_title, lines, &mut ui.checks_scroll);
+}
+
 fn hints(ui: &Ui) -> String {
-    let mut keys = vec!["j/k move"];
+    if ui.automation {
+        return match ui.automation_focus {
+            AutomationFocus::Workers => {
+                " j/k workers · Enter details · s start · x pause · p preview"
+            }
+            AutomationFocus::Detail => " j/k scroll · ←/→ slot · Enter issue · p preview",
+            AutomationFocus::Checks => " j/k scroll · S start queue · X stop queue · L log",
+        }
+        .into();
+    }
+    let mut keys = vec!["w Automation", "j/k move"];
     keys.push(if ui.zoom { "⏎ list" } else { "⏎ details" });
     keys.push(if ui.group_epics {
         "E epics:on"
@@ -1360,7 +1754,11 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
         .max(title.width() + 2) as u16
         + 4;
     let width = width.min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let height = paragraph
+        .line_count(width.saturating_sub(4).max(1))
+        .saturating_add(2)
+        .min(area.height as usize) as u16;
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 3,
@@ -1369,7 +1767,7 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
     );
     frame.render_widget(Clear, rect);
     frame.render_widget(
-        Paragraph::new(lines).block(
+        paragraph.block(
             Block::bordered()
                 .title(format!(" {title} "))
                 .border_style(Style::new().fg(Color::Yellow))
@@ -1380,6 +1778,22 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
 }
 
 const HELP: &[(&str, &str)] = &[
+    (
+        "w",
+        "Automation: Workers and separate Waiting checks; w/Esc back",
+    ),
+    (
+        "Tab",
+        "Automation: focus workers, worker details, waiting checks",
+    ),
+    (
+        "s / x / p",
+        "Automation: start / pause new starts / read-only preview",
+    ),
+    (
+        "← → / Enter",
+        "Automation details: select occupied slot / open owned issue",
+    ),
     ("j k ↑ ↓", "move the selection"),
     ("g G", "first, last issue"),
     (
@@ -1452,6 +1866,21 @@ fn overlay(frame: &mut Frame, ui: &Ui) {
                     "Disable the queue and stop its local runner? Automatic restarts stop too."
                         .to_string(),
                 ),
+                Confirm::Worker { name, start } => (
+                    if *start {
+                        "Start worker"
+                    } else {
+                        "Pause new starts"
+                    },
+                    format!(
+                        "{} worker {name}? Existing sessions and waiting checks are not cancelled.",
+                        if *start {
+                            "Start automatic admissions for"
+                        } else {
+                            "Pause new starts for"
+                        },
+                    ),
+                ),
             };
             popup(
                 frame,
@@ -1490,6 +1919,25 @@ fn overlay(frame: &mut Frame, ui: &Ui) {
 
 pub fn draw(frame: &mut Frame, ui: &mut Ui) {
     let area = frame.area();
+    if ui.automation {
+        let [top, body, bottom] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(if ui.status.is_some() { 3 } else { 2 }),
+        ])
+        .areas(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(format!(" {} · Automation", ui.project)).style(bold()),
+                Line::from("w back · Tab focus · ? help"),
+            ]),
+            top,
+        );
+        automation(frame, body, ui);
+        footer(frame, bottom, ui);
+        overlay(frame, ui);
+        return;
+    }
     let activity_height = match area.height {
         _ if ui.zoom => 0,
         0..18 => 0,
@@ -1578,5 +2026,260 @@ mod wake_tests {
         assert!(text.contains("Condition history"));
         assert!(text.contains("**condition evidence**\n<raw output>"));
         assert!(!text.contains("waiting for your decision"));
+    }
+}
+
+#[cfg(test)]
+mod automation_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use trk_core::worker::{WorkerSelection, WorkerSetting};
+
+    fn worker(name: &str) -> WorkerStatus {
+        WorkerStatus {
+            setting: WorkerSetting {
+                name: name.into(),
+                enabled: false,
+                set_by: Some("human:alice@example.com".into()),
+                set_at: Some("2026-11-20T10:00:00Z".into()),
+                last_failure: None,
+                last_dispatch: None,
+            },
+            worker: name.into(),
+            configured: true,
+            query: Some("type=bug".into()),
+            slots: Some(2),
+            occupied: 0,
+            available: 2,
+            intent: "paused".into(),
+            status: "disabled".into(),
+            selection: WorkerSelection {
+                decision: "no_match".into(),
+                issues: vec![],
+                error: None,
+            },
+            attempts: vec![],
+            supervisor: None,
+            log_path: "queue.log".into(),
+            next_action: "Inspect ready issues.".into(),
+        }
+    }
+
+    fn fixture() -> (tempfile::TempDir, trk_core::Store, Ui) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = trk_core::Store::install(
+            &dir.path().join("trk.db"),
+            trk_core::StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        let mut ui = Ui::new("test".into(), snap, store.now());
+        ui.automation = true;
+        (dir, store, ui)
+    }
+
+    fn screen(ui: &mut Ui, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, ui)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn automation_many_workers_remain_selectable_on_narrow_screens() {
+        let (_dir, _store, mut ui) = fixture();
+        ui.snap.workers = (0..35).map(|n| worker(&format!("worker-{n:02}"))).collect();
+        for width in [32, 80] {
+            ui.select_worker(usize::MAX);
+            let text = screen(&mut ui, width, 18);
+            assert!(text.contains("> worker-34"), "{text}");
+            assert!(text.contains("Workers"), "{text}");
+            assert!(text.contains("Waiting checks"), "{text}");
+            ui.select_worker(0);
+            let text = screen(&mut ui, width, 18);
+            assert!(text.contains("> worker-00"), "{text}");
+        }
+    }
+
+    #[test]
+    fn automation_waiting_slot_opens_owned_issue_despite_filter_and_epic_grouping() {
+        use trk_core::ops::{ClaimOpts, NewIssue, WaitOpts};
+        let (_dir, mut store, mut ui) = fixture();
+        let (running, waiting) = store
+            .write("agent:omp:test", false, |c| {
+                let running = c.create(NewIssue {
+                    title: "Running".into(),
+                    ..Default::default()
+                })?;
+                let waiting = c.create(NewIssue {
+                    title: "Waiting".into(),
+                    ..Default::default()
+                })?;
+                c.claim(&waiting, ClaimOpts::default())?;
+                c.wait(
+                    &waiting,
+                    WaitOpts {
+                        reason: Some("landing".into()),
+                        ..Default::default()
+                    },
+                )?;
+                Ok((running, waiting))
+            })
+            .unwrap();
+        ui.snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        let mut w = worker("owned");
+        w.occupied = 2;
+        w.available = 0;
+        w.selection.decision = "full".into();
+        w.attempts = vec![
+            serde_json::json!({"issue": running, "state": "claimed", "phase": "started"}),
+            serde_json::json!({"issue": waiting, "state": "waiting", "phase": "started"}),
+        ];
+        assert!(worker_state(&w).contains("waiting-to-land (owns slot)"));
+        assert!(worker_state(&w).contains("full"));
+        ui.snap.workers.push(w);
+        ui.filter = "hidden-by-filter".into();
+        ui.group_epics = true;
+        ui.refilter(None);
+        ui.select_slot(usize::MAX);
+        assert_eq!(ui.slot_issue(), Some(waiting.as_str()));
+        assert!(ui.open_owned_issue());
+        assert_eq!(ui.issue().unwrap().id, waiting);
+        assert_eq!(ui.issue().unwrap().state, State::Waiting);
+        assert!(ui.zoom);
+        assert!(!ui.automation);
+        assert!(ui.group_epics);
+    }
+
+    #[test]
+    fn automation_disabled_down_selection_errors_and_uncertain_launch_are_textual() {
+        let mut w = worker("broken");
+        assert!(worker_state(&w).contains("paused"));
+        assert!(worker_state(&w).contains("no ready match"));
+        w.setting.enabled = true;
+        w.status = "down".into();
+        assert!(worker_state(&w).contains("service down"));
+        w.selection.error = Some(serde_json::json!({"message": "invalid saved view"}));
+        w.attempts.push(serde_json::json!({
+            "issue": "t-owned", "phase": "launching", "state": "claimed",
+            "diagnostic": "Inspect launcher before releasing this claim.",
+        }));
+        w.setting.last_dispatch = Some(serde_json::json!({
+            "decision": "failed",
+            "results": [{"issue": "t-owned", "status": "failed", "error": {"message": "launcher failed"}}],
+        }));
+        w.setting.last_failure = Some(trk_core::queue::QueueFailure {
+            at: "2026-11-20T09:59:55Z".into(),
+            message: "external launch error".into(),
+            exit: Some(3),
+            signal: None,
+            consecutive_failures: 2,
+            next_retry_at: Some("2026-11-20T10:00:10Z".into()),
+        });
+        let state = worker_state(&w);
+        for expected in [
+            "selection error",
+            "uncertain launch (slot retained)",
+            "failed last dispatch",
+        ] {
+            assert!(state.contains(expected), "{state}");
+        }
+        let (_dir, _store, mut ui) = fixture();
+        ui.snap.workers.push(w);
+        ui.automation_focus = AutomationFocus::Detail;
+        let mut seen = String::new();
+        for _ in 0..180 {
+            let text = screen(&mut ui, 38, 20);
+            seen.push_str(
+                &text
+                    .replace('│', " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            seen.push(' ');
+            ui.automation_scroll = ui.automation_scroll.saturating_add(1);
+        }
+        for expected in [
+            "invalid saved view",
+            "Inspect launcher",
+            "launcher failed",
+            "Next action",
+            "external launch error",
+        ] {
+            assert!(seen.contains(expected), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn automation_preview_results_and_errors_survive_worker_navigation() {
+        let (_dir, _store, mut ui) = fixture();
+        ui.snap.workers = vec![worker("first"), worker("second")];
+        ui.previews.insert(
+            "first".into(),
+            Status {
+                text: "{\"results\":[{\"issue\":\"t-selected\",\"status\":\"preview\"}]}".into(),
+                error: false,
+            },
+        );
+        ui.previews.insert(
+            "second".into(),
+            Status {
+                text: "saved view missing".into(),
+                error: true,
+            },
+        );
+        ui.select_worker(1);
+        let text = worker_lines(&ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Preview failed:"));
+        assert!(text.contains("saved view missing"));
+        assert!(!text.contains("t-selected"));
+        ui.select_worker(0);
+        let text = worker_lines(&ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Preview result (no launches):"));
+        assert!(text.contains("t-selected"));
+        assert!(text.contains("\"status\":\"preview\""));
+    }
+
+    #[test]
+    fn automation_pause_confirmation_keeps_worker_name_and_wraps_at_narrow_width() {
+        let (_dir, _store, mut ui) = fixture();
+        ui.snap.workers = vec![worker("alpha"), worker("beta")];
+        ui.mode = Mode::Confirm(Confirm::Worker {
+            name: "alpha".into(),
+            start: false,
+        });
+        ui.select_worker(1);
+        let text = screen(&mut ui, 38, 20);
+        let flattened = text
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(flattened.contains("worker alpha?"), "{text}");
+        assert!(!flattened.contains("worker beta?"), "{text}");
+        assert!(flattened.contains("not cancelled"), "{text}");
+        assert!(flattened.contains("y yes"), "{text}");
     }
 }
