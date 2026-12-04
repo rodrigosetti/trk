@@ -859,6 +859,12 @@ export default class Trk extends View {
     const session = issue.session;
     const notes = (d?.notes ?? []).slice(-6);
     const events = (d?.events ?? []).slice(-8).reverse();
+    const content = d?.content;
+    const legacy = content?.kind === "legacy_description" ? content.text : !content ? d?.description : null;
+    const section = (name, text) => v_flex().id(`content-${issue.id}-${name}`).min_w(0).flex_none().gap(4).pt(2)
+      .child(div().text_size(11).text_color(t.dim).whitespace_normal().child(name))
+      .child(div().min_w(0).text_size(12.5).text_color(t.foreground)
+        .child(TextView.markdown(`section-${issue.id}-${name}`, text).selectable(true)));
     return v_flex().id(`detail-${issue.id}`).gap(9).p(10).rounded(8).bg(t.background).border_1().border_color(t.border)
       .child(h_flex().gap(8).items_start()
         .child(div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(issue.title))
@@ -893,7 +899,9 @@ export default class Trk extends View {
       .when(issue.blocks.length > 0, (el) => el.child(edges("blocks", issue.blocks)))
       .child(this.prompt?.id === issue.id ? this.promptBox(t) : this.actions(t, issue))
       .when(Boolean(d?.failed), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(d.failed)))
-      .when(Boolean(d?.description), (el) => el.child(div().pt(2).text_size(12.5).text_color(t.foreground).child(TextView.markdown(`desc-${issue.id}`, d.description).selectable(true))))
+      .children(content?.kind === "fields"
+        ? content.fields.map((name) => section(name, content.answers[name]))
+        : legacy ? [section("Description", legacy)] : [])
       .when(notes.length > 0, (el) => el.child(v_flex().gap(6)
         .child(div().text_size(11).text_color(t.dim).child("Notes"))
         .children(notes.map((n) => v_flex().gap(1).pl(8).border_l(2).border_color(t.border)
