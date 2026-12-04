@@ -78,6 +78,9 @@ mod listing;
 #[path = "cli/issue_commands.rs"]
 mod issue_commands;
 
+#[path = "cli/filing.rs"]
+mod filing;
+
 #[path = "cli/qualified_show.rs"]
 mod qualified_show;
 

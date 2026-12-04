@@ -16,6 +16,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             id,
             title,
             description,
+            fields,
             priority,
             difficulty,
             clear_difficulty,
@@ -30,6 +31,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             Edit {
                 title,
                 description: description.as_deref().map(read_value).transpose()?,
+                answers: super::fields::parse_answers(fields)?,
                 priority,
                 difficulty: if clear_difficulty {
                     Some(None)
@@ -45,7 +47,6 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 blocker_mode: blocker_mode
                     .as_deref()
                     .map(|mode| BlockerMode::parse(mode).expect("clap validates blocker mode")),
-                ..Default::default()
             },
             dry_run,
         ),
@@ -58,6 +59,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     let mut store = env.store()?;
     let nothing = e.title.is_none()
         && e.description.is_none()
+        && e.answers.is_none()
         && e.priority.is_none()
         && e.difficulty.is_none()
         && e.issue_type.is_none()
@@ -74,7 +76,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     }
     if !editor::is_tty() {
         return Err(bad_args("nothing to change").with_hint(
-            "pass -t TITLE, -d DESCRIPTION, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
+            "pass -t TITLE, -d DESCRIPTION, --field NAME=TEXT, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
         ));
     }
     let cur = store.read(None, |c| {
