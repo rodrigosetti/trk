@@ -197,30 +197,30 @@ impl Schema2 {
     pub fn type_fields(&self) -> BTreeMap<String, FieldList> {
         self.catalog
             .types
-            .iter()
-            .map(|(name, active)| {
-                let definition = &self.catalog.resources.types[&active.selection.value.identity];
-                let fields = definition
-                    .fields
-                    .as_ref()
-                    .expect("resolved active types declare or inherit fields");
-                (
-                    name.clone(),
-                    FieldList {
-                        fields: fields
-                            .value
-                            .iter()
-                            .map(|name| name.as_str().to_owned())
-                            .collect(),
-                        origin: serde_json::json!({
-                            "reference": active.selection.value,
-                            "selection_origins": active.selection.origins,
-                            "origins": fields.origins,
-                            "lineage": definition.lineage,
-                        }),
-                    },
-                )
-            })
+            .keys()
+            .map(|name| (name.clone(), self.type_field(name).expect("active type")))
             .collect()
+    }
+
+    pub fn type_field(&self, name: &str) -> Option<FieldList> {
+        let active = self.catalog.types.get(name)?;
+        let definition = &self.catalog.resources.types[&active.selection.value.identity];
+        let fields = definition
+            .fields
+            .as_ref()
+            .expect("resolved active types declare or inherit fields");
+        Some(FieldList {
+            fields: fields
+                .value
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect(),
+            origin: serde_json::json!({
+                "reference": active.selection.value,
+                "selection_origins": active.selection.origins,
+                "origins": fields.origins,
+                "lineage": definition.lineage,
+            }),
+        })
     }
 }

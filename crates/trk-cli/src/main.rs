@@ -135,6 +135,12 @@ enum Cmd {
         #[arg(long, default_value = "deps,notes")]
         with: String,
     },
+    /// Discover the selected type's required named text fields without filing an issue
+    Fields {
+        /// Active issue type (default: [issues] default_type)
+        #[arg(long = "type")]
+        issue_type: Option<String>,
+    },
     /// Create an issue; opens $EDITOR when there is no title on a TTY
     Create {
         /// The title (same as -t)
@@ -190,6 +196,9 @@ enum Cmd {
         /// Description: text, @file, or @- for stdin
         #[arg(short = 'd', long)]
         description: Option<String>,
+        /// Replace all named answers (repeat once per required field)
+        #[arg(long = "field", value_name = "NAME=TEXT")]
+        fields: Vec<String>,
         /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,

@@ -116,8 +116,9 @@ for all settings and agent, type, and prompt lookup rules.
 In legacy mode only the title is required, and `-d` supplies a description.
 Schema-2 creation instead requires the selected type's named nonblank text answers
 via repeated `--field name=text`. To discover required fields without creating an
-issue, run `trk create "Title" --type TYPE --dry-run --json` and inspect the
-validation error's `allowed`/`missing` fields. Write enough context to start cold.
+issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
+default). The result includes ordered `fields` and their `origin`; an empty list
+requires no answers. Write enough context to start cold.
 
 Use the session's agent actor for all agent-issued commands, including when a
 human asks you to create work. Establish that actor first in unmanaged sessions
@@ -137,6 +138,13 @@ trk create "Fix login timeout" --json --type bug \
   --field how_to_reproduce="Log in after the session expires; the request times out." \
   --field testing_criteria="Expired sessions return to login without timing out."
 ```
+
+`trk edit ID --field name=text ...` replaces the complete answer set. Supply
+`--type TYPE` and every target field together for an atomic type change.
+Titles stay separate; `-d` cannot replace named answers. Field values are literal
+text, including newlines, `@` and further `=` signs. `trk show` uses saved labels
+and order. Unrelated legacy edits preserve descriptions; a complete named-answer
+edit explicitly converts a legacy issue in schema-2 mode.
 
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
 
@@ -162,7 +170,7 @@ skips verification, not merging. GitHub landing waits on a PR without granting
 authority to merge. Non-branch workflows receive neither recipe.
 
 Schema-2 types come from the active composition/catalog, not directory discovery.
-Inspect required text fields with a creation dry run as above. Legacy configs
+Inspect required text fields with `trk fields` as above. Legacy configs
 instead discover `types/*.toml` from project then user by whole filename.
 User-only legacy types need no local copy, including with `--minimal`.
 Removing a definition does not prevent historical reads.

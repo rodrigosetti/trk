@@ -464,12 +464,25 @@ impl Renderer {
                 s.push_str(&format!("  {} {directory}\n", self.dim("prompts")));
             }
         }
-        let description = i["description"].as_str().unwrap_or("");
-        if !description.trim().is_empty() {
-            s.push('\n');
-            s.push_str(&markdown(description, self.color));
-            if !s.ends_with('\n') {
+        if i["content"]["kind"] == "fields" {
+            for name in i["content"]["fields"].as_array().into_iter().flatten() {
+                if let Some(name) = name.as_str() {
+                    s.push_str(&format!("\n{}\n", self.heading(name)));
+                    let text = i["content"]["answers"][name].as_str().unwrap_or("");
+                    s.push_str(&markdown(text, self.color));
+                    if !s.ends_with('\n') {
+                        s.push('\n');
+                    }
+                }
+            }
+        } else {
+            let description = i["description"].as_str().unwrap_or("");
+            if !description.trim().is_empty() {
                 s.push('\n');
+                s.push_str(&markdown(description, self.color));
+                if !s.ends_with('\n') {
+                    s.push('\n');
+                }
             }
         }
         if let Some(w) = i.get("waiting").filter(|w| !w.is_null()) {

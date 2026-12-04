@@ -268,8 +268,12 @@ Each listed field requires nonblank text when creating an issue, including when
 the project default selects the type. The answers replace the generic issue
 description; the title remains separate. The type's own `description` remains its
 catalog explanation. These are plain required text fields, not JSON Schema,
-typed/optional fields, or a JSON-document submission API. Creation enforcement
-belongs to the resolver/CLI slices; legacy issue descriptions remain unchanged.
+typed/optional fields, or a JSON-document submission API. Use `trk fields --type bug`
+to discover fields, then pass repeatable `--field name=text` to `create` or `edit`.
+Omitting `--type` on discovery uses the effective default. An explicit empty list
+requires no answers. Edits replace all answers; changing type and its answers is
+atomic. `trk show` uses saved filing-time labels and order. Existing legacy
+descriptions remain unchanged until an explicit named-answer edit converts them.
 
 A route requires `agent` and `workflow` refs; `type` is an optional explicit type
 ref. Both top-level `[routes.<name>]` and composition routes use this shape:

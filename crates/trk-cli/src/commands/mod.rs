@@ -3,6 +3,7 @@ mod claims;
 mod create;
 mod edit;
 mod epic;
+mod fields;
 mod herdr;
 mod history;
 mod install;
@@ -91,6 +92,7 @@ pub(super) fn dispatch(
         Cmd::Show { .. } => show::run(&env, g, cmd),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
+        Cmd::Fields { issue_type } => fields::run(&env, issue_type.as_deref()),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),

@@ -1,0 +1,408 @@
+use super::*;
+
+const REPRO: &str = "  First line\n\nsecond=value\n尾\n  ";
+
+fn custom_catalog(e: &Env, fields: &str) {
+    let config = include_str!("../../../../examples/config-v2/custom.toml")
+        .replace("[issues]", "[issues]\nprefix = \"orch\"")
+        .replace(
+            "fields = [\"question\", \"scope\"]",
+            &format!("fields = {fields}"),
+        );
+    std::fs::write(e.trk_dir().join("config.toml"), config).unwrap();
+}
+
+fn bug(e: &Env) -> String {
+    e.create(&[
+        "Separate title",
+        "--type",
+        "bug",
+        "--field",
+        &format!("how_to_reproduce={REPRO}"),
+        "--field",
+        "testing_criteria=@literal-not-a-file",
+    ])
+}
+
+#[test]
+fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
+    let e = Env::with_install(false);
+    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    let before = std::fs::read(e.trk_dir().join("trk.db")).unwrap();
+    let fields = e.ok(&["fields", "--type", "bug"]);
+    assert_eq!(e.ok(&["fields"]), fields);
+    assert_eq!(fields["type"], "bug");
+    assert_eq!(
+        fields["fields"],
+        json!(["how_to_reproduce", "testing_criteria"])
+    );
+    assert!(fields["origin"].is_object());
+    let unknown = e.err(&["fields", "--type", "inactive"], 4, "invalid_field");
+    assert!(
+        unknown["allowed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bug"))
+    );
+    assert_eq!(std::fs::read(e.trk_dir().join("trk.db")).unwrap(), before);
+    assert_eq!(e.ok(&["list"]), json!([]));
+    assert_eq!(e.ok(&["log"]), json!([]));
+
+    for explicit in [false, true] {
+        let mut args = vec![
+            "Exact title",
+            "--field",
+            "testing_criteria=@literal-not-a-file",
+            "--field",
+        ];
+        let repro = format!("how_to_reproduce={REPRO}");
+        args.push(&repro);
+        if explicit {
+            args.extend(["--type", "bug"]);
+        }
+        let id = e.create(&args);
+        let issue = e.ok(&["show", &id]);
+        assert_eq!(issue["title"], "Exact title");
+        assert_eq!(issue["type"], "bug");
+        assert_eq!(issue["description"], "");
+        assert_eq!(issue["content"]["fields"], fields["fields"]);
+        assert_eq!(issue["content"]["origin"], fields["origin"]);
+        assert_eq!(issue["content"]["answers"]["how_to_reproduce"], REPRO);
+        assert_eq!(
+            issue["content"]["answers"]["testing_criteria"],
+            "@literal-not-a-file"
+        );
+    }
+}
+
+#[test]
+fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
+    let e = Env::with_install(false);
+    custom_catalog(&e, "[]");
+    assert_eq!(e.ok(&["fields"])["fields"], json!([]));
+    let id = e.create(&["No answers needed"]);
+    assert_eq!(e.ok(&["show", &id])["content"]["kind"], "fields");
+    assert_eq!(e.ok(&["show", &id])["content"]["answers"], json!({}));
+    e.err(
+        &["create", "Extra", "--field", "question=no"],
+        4,
+        "invalid_field",
+    );
+
+    custom_catalog(&e, "[\"question\", \"scope\"]");
+    let id = e.create(&[
+        "Historical headings",
+        "--field",
+        "scope=Second answer",
+        "--field",
+        "question=First answer\nwith another line",
+    ]);
+    let stored = e.ok(&["show", &id])["content"].clone();
+    custom_catalog(&e, "[\"replacement\"]");
+    assert_eq!(e.ok(&["fields"])["fields"], json!(["replacement"]));
+    assert_eq!(e.ok(&["show", &id])["content"], stored);
+    let out = e
+        .cmd()
+        .args(["--no-color", "--format", "pretty", "show", &id])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let question = text.find("\nquestion\n").unwrap();
+    let first = text.find("First answer").unwrap();
+    let scope = text.find("\nscope\n").unwrap();
+    let second = text.find("Second answer").unwrap();
+    assert!(
+        question < first && first < scope && scope < second,
+        "{text}"
+    );
+    assert!(text.contains("with another line"), "{text}");
+    assert!(!text.contains("replacement"), "{text}");
+    let edited = e.ok(&["edit", &id, "-t", "Still historical"]);
+    assert_eq!(edited["content"], stored);
+}
+
+#[test]
+fn filing_rejects_all_invalid_create_answers_without_writes() {
+    let e = Env::with_install(false);
+    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    let cases: Vec<(Vec<&str>, &str, Value)> = vec![
+        (
+            vec![],
+            "missing",
+            json!(["how_to_reproduce", "testing_criteria"]),
+        ),
+        (
+            vec!["--field", "how_to_reproduce=reported"],
+            "missing",
+            json!(["testing_criteria"]),
+        ),
+        (
+            vec![
+                "--field",
+                "how_to_reproduce=",
+                "--field",
+                "testing_criteria=ok",
+            ],
+            "blank",
+            json!(["how_to_reproduce"]),
+        ),
+        (
+            vec![
+                "--field",
+                "how_to_reproduce= \n\t\u{2003}",
+                "--field",
+                "testing_criteria=ok",
+            ],
+            "blank",
+            json!(["how_to_reproduce"]),
+        ),
+        (
+            vec![
+                "--field",
+                "how_to_reproduce=one",
+                "--field",
+                "how_to_reproduce=two",
+                "--field",
+                "testing_criteria=ok",
+            ],
+            "duplicate",
+            json!(["how_to_reproduce"]),
+        ),
+        (
+            vec![
+                "--field",
+                "how_to_reproduce=one",
+                "--field",
+                "testing_criteria=ok",
+                "--field",
+                "other=extra",
+            ],
+            "unknown",
+            json!(["other"]),
+        ),
+        (vec!["--field", "=empty name"], "unknown", json!([""])),
+    ];
+    let before = e.ok(&["log"]);
+    for explicit in [false, true] {
+        for (fields, category, expected) in &cases {
+            let mut args = vec!["create", "Invalid"];
+            if explicit {
+                args.extend(["--type", "bug"]);
+            }
+            args.extend(fields);
+            let error = e.err(&args, 4, "invalid_field");
+            assert_eq!(error[*category], *expected, "{error:#}");
+            assert_eq!(
+                error["allowed"],
+                json!(["how_to_reproduce", "testing_criteria"])
+            );
+        }
+    }
+    for fields in [
+        vec![],
+        vec![
+            "--field",
+            "how_to_reproduce=repro",
+            "--field",
+            "testing_criteria=ok",
+        ],
+    ] {
+        let mut args = vec!["create", "Cannot bypass", "-d", "generic description"];
+        args.extend(fields);
+        e.err(&args, 4, "invalid_field");
+    }
+    e.err(
+        &["create", "Malformed", "--field", "how_to_reproduce"],
+        2,
+        "bad_args",
+    );
+    e.err(
+        &[
+            "create",
+            "",
+            "--field",
+            "how_to_reproduce=not a title",
+            "--field",
+            "testing_criteria=ok",
+        ],
+        4,
+        "invalid_field",
+    );
+    e.err(
+        &["create", "Unknown type", "--type", "inactive"],
+        4,
+        "invalid_field",
+    );
+    assert_eq!(e.ok(&["list"]), json!([]));
+    assert_eq!(e.ok(&["log"]), before);
+}
+
+#[test]
+fn filing_named_edits_and_type_changes_are_atomic_full_replacements() {
+    let e = Env::with_install(false);
+    let id = bug(&e);
+    let original = e.ok(&["show", &id]);
+    let log = e.ok(&["log", &id]);
+    for fields in [
+        vec!["--field", "how_to_reproduce=only one"],
+        vec![
+            "--field",
+            "how_to_reproduce=",
+            "--field",
+            "testing_criteria=ok",
+        ],
+        vec![
+            "--field",
+            "how_to_reproduce= \n\t",
+            "--field",
+            "testing_criteria=ok",
+        ],
+        vec![
+            "--field",
+            "how_to_reproduce=one",
+            "--field",
+            "how_to_reproduce=two",
+            "--field",
+            "testing_criteria=ok",
+        ],
+        vec![
+            "--field",
+            "how_to_reproduce=one",
+            "--field",
+            "testing_criteria=ok",
+            "--field",
+            "other=extra",
+        ],
+        vec!["--field", "=empty name"],
+    ] {
+        let mut args = vec!["edit", &id, "-t", "Must roll back"];
+        args.extend(fields);
+        e.err(&args, 4, "invalid_field");
+        assert_eq!(e.ok(&["show", &id]), original);
+        assert_eq!(e.ok(&["log", &id]), log);
+    }
+    e.err(&["edit", &id, "--field", "missing-equals"], 2, "bad_args");
+    e.err(
+        &["edit", &id, "-d", "cannot overwrite fields"],
+        4,
+        "invalid_field",
+    );
+    for fields in [
+        vec![],
+        vec!["--field", "scope=partial"],
+        vec![
+            "--field",
+            "how_to_reproduce=old",
+            "--field",
+            "testing_criteria=old",
+        ],
+    ] {
+        let mut args = vec!["edit", &id, "--type", "change", "-t", "Must roll back"];
+        args.extend(fields);
+        e.err(&args, 4, "invalid_field");
+        assert_eq!(e.ok(&["show", &id]), original);
+        assert_eq!(e.ok(&["log", &id]), log);
+    }
+    let dry = e.ok(&[
+        "edit",
+        &id,
+        "--dry-run",
+        "--type",
+        "change",
+        "--field",
+        "scope=preview",
+        "--field",
+        "acceptance_criteria=preview",
+    ]);
+    assert_eq!(dry["type"], "change");
+    assert_eq!(e.ok(&["show", &id]), original);
+    assert_eq!(e.ok(&["log", &id]), log);
+
+    let edited = e.ok(&[
+        "edit",
+        &id,
+        "--field",
+        "how_to_reproduce=New\nrepro=value",
+        "--field",
+        "testing_criteria=New criteria",
+    ]);
+    assert_eq!(edited["title"], "Separate title");
+    assert_eq!(
+        edited["content"]["answers"]["how_to_reproduce"],
+        "New\nrepro=value"
+    );
+    let changed = e.ok(&[
+        "edit",
+        &id,
+        "--type",
+        "change",
+        "-t",
+        "New title",
+        "--field",
+        "scope=New scope",
+        "--field",
+        "acceptance_criteria=New acceptance",
+    ]);
+    assert_eq!(changed["title"], "New title");
+    assert_eq!(changed["type"], "change");
+    assert_eq!(
+        changed["content"]["fields"],
+        json!(["scope", "acceptance_criteria"])
+    );
+    assert_eq!(
+        changed["content"]["answers"],
+        json!({"scope":"New scope", "acceptance_criteria":"New acceptance"})
+    );
+    custom_catalog(&e, "[]");
+    let empty = e.ok(&["edit", &id, "--type", "investigation"]);
+    assert_eq!(empty["content"]["fields"], json!([]));
+    assert_eq!(empty["content"]["answers"], json!({}));
+}
+
+#[test]
+fn filing_legacy_mode_and_unrelated_legacy_edits_remain_compatible() {
+    let e = Env::new();
+    let id = e.create(&["Legacy", "--type", "bug", "-d", REPRO]);
+    let edited = e.ok(&["edit", &id, "-d", "Legacy replacement", "--type", "change"]);
+    assert_eq!(edited["description"], "Legacy replacement");
+    assert_eq!(
+        edited["content"],
+        json!({"kind":"legacy_description", "text":"Legacy replacement"})
+    );
+    e.err(&["fields"], 4, "invalid_field");
+    e.err(
+        &["create", "No catalog", "--field", "scope=answer"],
+        4,
+        "invalid_field",
+    );
+    e.err(
+        &["edit", &id, "--field", "scope=answer"],
+        4,
+        "invalid_field",
+    );
+    let config = e.trk_dir().join("config.toml");
+    let legacy = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, "schema = 2\nuse = \"std.compositions.local\"\n[imports]\nstd = \"builtin:standard@1\"\n[issues]\nprefix = \"orch\"\n").unwrap();
+    let updated = e.ok(&["edit", &id, "-t", "Unrelated title", "-p", "P1"]);
+    assert_eq!(updated["content"], edited["content"]);
+    let old_text = e.ok(&["edit", &id, "-d", "Still legacy"]);
+    assert_eq!(
+        old_text["content"],
+        json!({"kind":"legacy_description", "text":"Still legacy"})
+    );
+    let converted = e.ok(&[
+        "edit",
+        &id,
+        "--field",
+        "scope=Explicit conversion",
+        "--field",
+        "acceptance_criteria=Preserve history",
+    ]);
+    assert_eq!(converted["description"], "");
+    assert_eq!(converted["content"]["kind"], "fields");
+    std::fs::write(&config, legacy).unwrap();
+    let preserved = e.ok(&["edit", &id, "-t", "Historical fields in legacy mode"]);
+    assert_eq!(preserved["content"], converted["content"]);
+    assert_eq!(e.ok(&["show", &id])["content"], converted["content"]);
+}

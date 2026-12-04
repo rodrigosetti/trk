@@ -4,7 +4,7 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, a description, notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
+An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
 
 ```
 open → claimed → closed
@@ -25,8 +25,12 @@ Replace `orch-4kq` below with the ID returned by the first `trk create`.
 ```sh
 cd ~/src/orch && trk install               # .trk/ with the database and config; ids are orch-…
 
-trk create "Add claim leases" -d "Claims of crashed agents must expire." -p P1
-trk create "Enable leases in prod" --blocked-by orch-4kq
+trk create "Add claim leases" -p P1 \
+  --field scope="Expire crashed agents' claims." \
+  --field acceptance_criteria="Expired claims become available; live claims stay owned."
+trk create "Enable leases in prod" --blocked-by orch-4kq \
+  --field scope="Enable claim leases in production." \
+  --field acceptance_criteria="Production uses the verified lease policy."
 trk ready                                   # open, with the issue's blocker mode satisfied
 trk claim orch-4kq                          # open → claimed; records the worktree
 trk note orch-4kq "Lease expiry is processed at the start of every write"
@@ -34,7 +38,7 @@ trk close orch-4kq -m "Merged in 9f2c1e0"   # or leave it waiting, below
 trk log orch-4kq
 ```
 
-Use `trk create "Fix the bug" -d "Reproduction details" --run` to create an issue and
+Add `--run` to a valid `trk create` command to create an issue and
 immediately launch its agent, equivalent to `trk run <new-ID>` with default routing
 and launcher settings. It returns the run result (JSON `data.issue` is the new ID).
 `--run` cannot be combined with `--dry-run`. If launching fails, the issue stays saved
@@ -61,6 +65,40 @@ are dimmed; description and note bodies retain their existing rendering. Labels 
 remain present without color. ANSI styling is enabled only for pretty output on a terminal;
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never
 contain ANSI styling.
+
+## Required text fields
+
+Schema-2 projects require one nonblank answer per field of the selected type.
+Discover fields without creating an issue; omit `--type` to inspect the project default:
+
+```sh
+trk fields --type bug
+trk fields --json
+trk create "Fix login timeout" --type bug \
+  --field how_to_reproduce="Log in after the session expires; the request times out." \
+  --field testing_criteria="Expired sessions return to login without timing out."
+```
+
+`--field NAME=TEXT` is repeatable on both `create` and `edit`; quote multiline
+text in the shell. Text is literal, including `@` and any additional `=` signs.
+No JSON document is required. The title is separate; `-d` cannot substitute for
+named answers. Missing, blank, duplicate and unknown answers are rejected.
+An explicitly empty field list needs no answers.
+
+Edits replace the complete answer set. To change type, provide the new type and
+all its answers in the same command; invalid input leaves the whole issue unchanged:
+
+```sh
+trk edit orch-4kq --type bug \
+  --field how_to_reproduce="An expired session hangs at login." \
+  --field testing_criteria="An expired session returns to login immediately."
+```
+
+`trk show` displays answers under their saved filing-time labels, in filing order,
+even if the type definition later changes. Legacy-mode projects still use `-d`
+for free-text descriptions. Existing legacy issues retain their descriptions on
+reads and unrelated edits; passing a complete `--field` set explicitly converts
+one to named answers in a schema-2 project.
 
 ## Showing issues in another local project
 
@@ -106,7 +144,9 @@ it leaves it unset, including for existing issues upgraded from an older databas
 trk never infers an estimate or fills in `standard`.
 
 ```sh
-trk create "Fix a typo" -p P0 --difficulty small
+trk create "Fix a typo" -p P0 --difficulty small \
+  --field scope="Correct the help-text typo." \
+  --field acceptance_criteria="Help displays the corrected spelling."
 trk edit orch-4kq --difficulty hard
 trk edit orch-4kq --clear-difficulty
 ```
