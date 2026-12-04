@@ -165,7 +165,26 @@ send       = ["hc", "send", "{name}", "{text}"]
 
     /// Seed profiles with deterministic preferences, independent of host tools.
     fn named() -> Env {
-        let e = Self::with_install(false);
+        let e = Self::with_install(true);
+        std::fs::remove_dir_all(e.trk_dir()).unwrap();
+        let source = e.dir.path().join("legacy-seed");
+        for (relative, bytes) in trk_core::seed::preset("local").unwrap() {
+            let path = source.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        e.ok(&[
+            "install",
+            "--from",
+            source.to_str().unwrap(),
+            "--prefix",
+            "orch",
+        ]);
+        std::fs::write(
+            e.trk_dir().join("install-source.json"),
+            r#"{"version":1,"source":{"kind":"preset","name":"local"}}"#,
+        )
+        .unwrap();
         let config: toml::Value =
             toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap())
                 .unwrap();

@@ -76,28 +76,30 @@ With no WAL-index file, snapshot locking needs read/write database permission,
 but never writes target bytes. Missing projects, installations and issues report
 errors; never install another project's tracker implicitly.
 
-New built-in configs detect launchers in order (Herdr, `hc`, tmux) and harness commands
-in order (`omp`, `claude`, `codex`, `opencode`, `pi`; `claude` selects `claude-code`).
-Install writes only available profiles into `[launcher] use` and `[harness] prefer`,
-reports detection and warns when either list is empty. Existing configs are kept
-unless `--force` is given; custom sources and `--minimal` shared-config installs are
-not filtered. If no launcher is usable, install one, edit `[launcher] use`, or use
-`trk run --foreground` in the current terminal.
+New normal installs detect launchers (Herdr, `hc`, tmux) and harness commands
+(`omp`, `claude`, `codex`, `opencode`, `pi`) in order. Schema-2 configuration
+stores available launcher profiles and selects `[compute] default` for the first
+detected harness; it does not copy harness adapters or write `[harness] prefer`.
+With no harness detected, the composition's compute default remains and install
+warns to edit `[compute] default`. Legacy/minimal configs retain harness preferences.
+If no launcher is usable, install one, edit `[launcher] use`, or run foreground.
 
-Built-in installs use `--preset local` implicitly; `--preset github` selects PR
-landing and requires installed, authenticated `gh` (install warns when missing).
-Both install implementer/researcher/operator/trk_config agents and
-change/bug/research/ops/trk_config types.
-Local landing needs no review or approval: `[run] verify` is the sole
-verification command, and empty skips verification, not merging. `--minimal` remains
-a shared-config install without project agents, types, or prompts; it uses the user
-layer's resources without needing local copies.
-On upgrade, finish sessions and back up `.trk/`; install adds missing files without
-pruning legacy resources, even with `--force`. After `types/change.toml` is installed,
-manually set `[issues] default_type = "change"` and choose `[run] landing = "merge"`
-or `"pr"` in the preserved config. Keep legacy code-change/review/reviewer
-definitions until issues are migrated with `trk edit <ID> --type change` or a custom
-equivalent, considering blockers. Remove legacy prompts only when unused.
+New `trk install` uses `--bundle local` implicitly; `--bundle github` selects PR
+delivery and requires authenticated `gh`. `--list-bundles` lists choices without
+writes; `--preset` and `--list-presets` remain aliases.
+Normal installs write full project/machine settings plus `schema = 2`,
+`use = "std.compositions.local"` (or `.github`) and `[imports]`
+`std = "builtin:standard@1"`, without copying agents, types or prompts.
+`schema = 2` versions grammar; `@1` versions the public bundle API.
+Imports expose names; `use` activates a composition.
+`--from FILE.toml` imports its canonical absolute path as `custom` and selects
+`custom.compositions.local`. Legacy `--from DIR` retains recursive copying;
+migrate directory seeds to an explicit manifest file. Custom-only and minimal
+installs never implicitly activate standard. Minimal retains identity/base
+settings and shared-user inheritance without local resource copies.
+Finish sessions and back up `.trk/` before upgrades. Ordinary upgrades preserve
+legacy configuration mode, custom data and resources; `--force` is destructive
+explicit reseeding, not migration.
 
 ## Configuration
 
@@ -111,7 +113,11 @@ for all settings and agent, type, and prompt lookup rules.
 
 ## Create
 
-Only the title is required. Write a description that lets someone start cold: what is needed, why, and how to tell it is done.
+In legacy mode only the title is required, and `-d` supplies a description.
+Schema-2 creation instead requires the selected type's named nonblank text answers
+via repeated `--field name=text`. To discover required fields without creating an
+issue, run `trk create "Title" --type TYPE --dry-run --json` and inspect the
+validation error's `allowed`/`missing` fields. Write enough context to start cold.
 
 Use the session's agent actor for all agent-issued commands, including when a
 human asks you to create work. Establish that actor first in unmanaged sessions
@@ -120,15 +126,16 @@ Keep managed `TRK_ACTOR` intact and never substitute `--as human:...`, unset an
 inherited identity or change actors to evade a refusal. Autonomous follow-ups use
 ordinary `trk create` too.
 
-Other creation examples (using the established agent actor):
+Schema-2 creation examples (using the established agent actor):
 
 ```bash
-printf '%s\n' "Crashed agents must not retain claims. Add a lease to agent" \
-  "claims and expire them at the start of every write." |
-  trk create "Add claim leases" --json -p P1 -d @-
+trk create "Add claim leases" --json -p P1 --type change \
+  --field scope="Expire crashed agents' claims before writes." \
+  --field acceptance_criteria="Expired claims become available without stealing live leases."
 
-trk create "Enable leases in prod" --json --blocked-by orch-4kq
-trk create "Investigate lease behavior" --json --type research --blocks orch-9xa
+trk create "Fix login timeout" --json --type bug \
+  --field how_to_reproduce="Log in after the session expires; the request times out." \
+  --field testing_criteria="Expired sessions return to login without timing out."
 ```
 
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
@@ -140,15 +147,21 @@ unchanged on edit. Set it only when justified; never infer or default to
 `standard`. JSON uses null for absence; create and set events retain actor
 attribution. Difficulty does not change ready ordering or launch behavior.
 
-Built-in types route:
-- `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.
-- `research` → `researcher` without a worktree.
-- `ops` → `operator` without a worktree: deploys, rollbacks, migrations, credential rotation and incident investigation on running services. No type guidance or landing recipe; the operator instructions require initial-state notes, notes before every state-changing command, and verification evidence afterwards. Destructive or irreversible actions require asking the user in the session and proceeding only on their authorizing answer, not trk `wait`. Repository fixes become follow-up `change` issues, not edits. The deliverable is the operation plus its record; close with the outcome.
-- `trk_config` → dedicated `trk_config` agent without a worktree, for only the project's `.trk` configuration—not repository source, built-in presets, user settings or other projects. It verifies the primary checkout is on `main` before editing, passes `trk agent check --json` after its final edit, commits only changed already-tracked configuration (ignored local settings need no commit), records validation and any commit, then closes directly without a merge, PR or waiting condition. Source/preset changes use `change`; `trk config` is not a command.
+Standard schema-2 compositions activate `change` (default), `feature`, `bug`,
+`refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
+and `trk_config`. The first seven use implementer/repository-change; research and
+plan use researcher/planner with notes delivery; ops uses operator/service-operation;
+trk_config uses its scoped project-configuration workflow. Only repository changes
+receive landing recipes. Review/reviewer are public exports, not active routes.
+Local landing verifies the combined result before merging; empty `[run] verify`
+skips verification, not merging. GitHub landing waits on a PR without granting
+authority to merge. Non-branch workflows receive neither recipe.
 
-Change a type with `trk edit <ID> --type research --json`; query with `trk list 'type=ops' --json`. Types do not change lifecycle rules.
-
-Create and type edits accept names discovered from `types/*.toml` in the project `.trk/` and resolved user directory. A same-filename project file shadows the user file as a whole; contents do not merge. User-only types are valid, including under `--minimal`; do not duplicate shared definitions locally. Unknown or empty types return `invalid_field` with accepted names in `error.allowed` and a hint to choose one or define it in either layer; do not guess a type. The editor enforces the same rule. Removing a definition does not prevent listing, showing or editing other fields of existing issues. `trk agent check` reports a configured `default_type` missing from both layers.
+Schema-2 types come from the active composition/catalog, not directory discovery.
+Inspect required text fields with a creation dry run as above. Legacy configs
+instead discover `types/*.toml` from project then user by whole filename.
+User-only legacy types need no local copy, including with `--minimal`.
+Removing a definition does not prevent historical reads.
 
 ## Epics
 
@@ -160,7 +173,7 @@ rare: use `trk epic create` only when the user explicitly requests a new epic.
 
 ```bash
 trk epic list --json                         # active epics, descriptions and issue counts
-trk create "Add claim leases" --epic reliability --json -d "..."
+trk create "Add claim leases" --epic reliability --json --type change --field scope="Expire crashed agents' claims." --field acceptance_criteria="Live leases remain claimed."
 trk edit <ID> --epic reliability --json     # assign an existing active epic
 trk edit <ID> --clear-epic --json           # remove membership
 trk epic list --all --json                   # also show archived epics
@@ -534,13 +547,13 @@ Agent preview without `--json` summarizes tool names, required arguments and des
 not their full input schemas.
 
 `trk run --agent NAME` overrides the agent for that run only, retaining the issue type's
-optional guidance. Types can define inline TOML `guidance` as a MiniJinja string,
-including `{% include "prompts/_bug.md.j2" %}`, with the same context as instructions.
+optional guidance. In legacy mode, types define inline TOML `guidance` as a
+MiniJinja string, including `{% include "prompts/_bug.md.j2" %}`.
 The rendered snippet is appended automatically under `## Type guidance`; omitting
-guidance leaves existing prompt output unchanged. Types, agents and prompts resolve
-by whole filename, project `.trk/` before the user configuration directory, without
-merging fields; includes use the same search order. Project files are shared by
-all its worktrees.
+guidance leaves existing prompt output unchanged. Legacy types, agents and prompts
+resolve by whole filename, project then user; includes follow that order.
+Schema-2 resources instead resolve through the explicit catalog, and imported
+templates remain bundle-local. Project files are shared by all its worktrees.
 
 Inspect rendered guidance and source provenance with `trk agent preview <agent> --issue ID`
 or `trk run ID --dry-run --json`. Sources identify inline guidance as

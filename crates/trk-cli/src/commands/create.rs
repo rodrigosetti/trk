@@ -17,6 +17,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             title_arg,
             title,
             description,
+            fields,
             priority,
             difficulty,
             issue_type,
@@ -37,6 +38,21 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     .map(read_value)
                     .transpose()?
                     .unwrap_or_default(),
+                answers: if fields.is_empty() {
+                    None
+                } else {
+                    Some(
+                        fields
+                            .into_iter()
+                            .map(|field| {
+                                let (name, text) = field.split_once('=').ok_or_else(|| {
+                                    trk_core::error::bad_args("--field requires NAME=TEXT")
+                                })?;
+                                Ok((name.to_owned(), text.to_owned()))
+                            })
+                            .collect::<Result<_>>()?,
+                    )
+                },
                 priority,
                 difficulty,
                 issue_type,

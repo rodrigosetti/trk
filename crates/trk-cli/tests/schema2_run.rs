@@ -43,7 +43,13 @@ impl Fixture {
             root,
             id: String::new(),
         };
-        fixture.ok(&["install", "--prefix", "test"]);
+        fixture.ok(&["install", "--minimal", "--prefix", "test"]);
+        std::fs::create_dir(fixture.root.join(".trk/types")).unwrap();
+        std::fs::write(
+            fixture.root.join(".trk/types/change.toml"),
+            "description = \"Legacy change\"\nagent = \"implementer\"\n",
+        )
+        .unwrap();
         fixture.id = fixture.ok(&[
             "create",
             "Original report",

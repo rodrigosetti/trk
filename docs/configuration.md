@@ -1,10 +1,11 @@
 ## Configuration
 
-This chapter describes the installed **legacy** configuration. Explicitly versioned
-projects use the separate [schema-2 configuration](config-schema-2.md) and shared
-run-plan compiler. Installer defaults and unversioned projects remain legacy.
+New normal installs use [schema-2 configuration](config-schema-2.md), explicitly
+importing `builtin:standard@1` and selecting its local or GitHub composition.
+This chapter's filename-based resource rules describe **legacy**, unversioned
+configuration. Ordinary upgrades preserve that mode; they do not migrate it.
 
-Project state stays in `.trk/` at its root, written by `trk install`:
+Project state stays in `.trk/` at its root. A legacy installation can contain:
 
 ```
 .trk/                     (found from the working directory; $TRK_DIR / --dir override it)
@@ -62,13 +63,17 @@ Removing a definition does not invalidate existing issues' reads or unrelated ed
 explicitly setting a missing type is refused. `trk agent check` reports a configured
 `default_type` missing from both layers.
 
-Normal `trk install` still writes complete project settings and all seed files.
-Those project copies override shared settings; remove individual keys/files to inherit.
-For a new project using shared configuration, use `trk install --minimal`: it writes
-only project identity, issue prefix and base branch, plus the database, ignore file and
-CLI skill. Populate the user directory with the shared profiles, agents, types and prompts
-first; user-only types work without local copies. Minimal installation does not
-delete existing project resources.
+New normal `trk install` writes complete project and machine settings, but uses
+schema-2 imports/activation instead of copying standard agents, types and prompts.
+Remove project setting keys to inherit user values. `schema = 2` versions the
+grammar; `builtin:standard@1` versions the standard bundle API independently.
+For shared configuration, `trk install --minimal` writes only project identity,
+issue prefix and base branch, plus database, ignore file and CLI skill. Populate
+the user layer first; minimal does not implicitly import standard or delete
+existing resources. `--from FILE.toml` imports the canonical manifest as `custom`
+and selects `custom.compositions.local`; it also has no implicit standard.
+Legacy `--from DIR` recursively copies files for compatibility. Move directory
+seeds to an explicit bundle manifest to adopt composition.
 
 `[run] base` selects the base branch, for example:
 
@@ -87,11 +92,11 @@ and briefing prompt templates can use `{{ base }}`.
 `[run] landing` selects `prompts/_landing.<value>.md.j2`. The seed provides `"merge"`
 for verified local landing into the base branch in the primary checkout, and `"pr"`
 for opening a GitHub pull request against that branch and waiting on its merge.
-New configs select `"merge"` with the implicit `local` preset or `"pr"` with
-`--preset github`. Existing configs are preserved: switching presets does not change
-their landing setting. Only the implementer includes the selected recipe; researchers
-and operators receive the generic tracker rules, while trk_config has its own
-configuration-only workflow. Local landing needs no review or approval:
+Legacy seeds select `"merge"` for local or `"pr"` for GitHub.
+New schema-2 installs instead bind landing through `--bundle local|github`
+(`--preset` is a compatibility alias). Ordinary reinstalls preserve existing config.
+In legacy mode only the implementer includes the selected recipe; researchers
+and operators receive tracker rules, while trk_config has its own workflow.
 `[run] verify` is the verification command, and an empty value skips verification
 while still merging. GitHub landing requires installed, authenticated `gh`; install
 warns if it is missing.

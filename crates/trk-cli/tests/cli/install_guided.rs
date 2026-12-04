@@ -37,7 +37,17 @@ impl Project {
     }
 
     fn data(&self, args: &[&str]) -> Value {
-        let output = self.command().arg("--json").args(args).output().unwrap();
+        let mut command = self.command();
+        command.arg("--json").args(args);
+        if args.first() == Some(&"create") && self.config().get("schema").is_some() {
+            command.args([
+                "--field",
+                "scope=Installer integration",
+                "--field",
+                "acceptance_criteria=Launch renders the selected route",
+            ]);
+        }
+        let output = command.output().unwrap();
         let envelope: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{args:?}: {error}: {output:?}"));
         assert!(output.status.success(), "{args:?}: {envelope:#}");
@@ -53,7 +63,19 @@ impl Project {
     fn shared_seed(&self) {
         // Produce a real, internally consistent shared setup with only our fake
         // tools detected, instead of depending on a user's home or host PATH.
-        self.data(&["install", "--prefix", "shared"]);
+        let source = self.env.dir.path().join("shared-legacy-seed");
+        for (relative, bytes) in trk_core::seed::preset("local").unwrap() {
+            let path = source.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        self.data(&[
+            "install",
+            "--from",
+            source.to_str().unwrap(),
+            "--prefix",
+            "shared",
+        ]);
         std::fs::create_dir_all(self.env.user_dir()).unwrap();
         for relative in ["config.toml", "agents", "types", "prompts"] {
             std::fs::rename(
@@ -287,9 +309,6 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
     for target in [
         "config.toml",
         "trk.db",
-        "agents",
-        "types",
-        "prompts",
         ".agents/skills/trk",
         "install-source.json",
     ] {
@@ -320,16 +339,13 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
     assert_next_create(&output);
     assert_eq!(
         project.data(&["whoami"])["install_source"],
-        json!({"status": "available", "source": {"kind": "preset", "name": "local"}})
+        json!({"status": "available", "source": {"kind": "bundle", "name": "builtin:standard@1", "composition": "local"}})
     );
-    for relative in [
-        "config.toml",
-        "trk.db",
-        "agents/implementer.toml",
-        "types/change.toml",
-        "prompts/briefing.md.j2",
-    ] {
+    for relative in ["config.toml", "trk.db"] {
         assert!(project.env.trk_dir().join(relative).is_file(), "{relative}");
+    }
+    for resource in ["agents", "types", "prompts"] {
+        assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
     }
     assert!(
         project
@@ -366,11 +382,11 @@ fn agents_save_selected_harness_foreground_local_and_literal_verification() {
     assert_next_create(&session.success());
     let config = project.config();
     assert_eq!(
-        config["harness"]["prefer"].as_array().unwrap(),
-        &[toml::Value::from("omp")]
+        config["compute"]["default"].as_str(),
+        Some("std.compute.normal")
     );
     assert!(config["launcher"]["use"].as_array().unwrap().is_empty());
-    assert_eq!(config["run"]["landing"].as_str(), Some("merge"));
+    assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
     assert_eq!(config["run"]["verify"].as_str(), Some(verification));
     assert!(!project.env.repo().join("guided-verify-ran").exists());
     assert!(
@@ -399,26 +415,21 @@ fn github_landing_and_empty_verification_keep_merging_enabled() {
     session.confirm("y\n");
     assert_next_create(&session.success());
     let config = project.config();
-    assert_eq!(config["run"]["landing"].as_str(), Some("pr"));
+    assert_eq!(config["use"].as_str(), Some("std.compositions.github"));
     assert_eq!(config["run"]["verify"].as_str(), Some(""));
     assert_eq!(
         project.data(&["whoami"])["install_source"],
-        json!({"status": "available", "source": {"kind": "preset", "name": "github"}})
+        json!({"status": "available", "source": {"kind": "bundle", "name": "builtin:standard@1", "composition": "github"}})
     );
-    assert!(
-        project
-            .env
-            .trk_dir()
-            .join("prompts/_landing.pr.md.j2")
-            .is_file()
-    );
+    assert!(!project.env.trk_dir().join("prompts").exists());
     let created = project.data(&["create", "Land through review"]);
     let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
+    assert_eq!(spec["landing_kind"], "github_pr");
     assert!(
         spec["instructions"]
             .as_str()
             .unwrap()
-            .contains("pull request"),
+            .contains("gh pr create"),
         "{spec:#}"
     );
 }
@@ -477,6 +488,7 @@ fn cancellation_at_confirmation_quit_and_terminal_eof_never_install() {
 #[test]
 fn rerun_cancellation_preserves_database_config_custom_prompts_and_stale_skill() {
     let project = Project::fresh();
+    std::fs::create_dir_all(project.env.trk_dir().join("prompts")).unwrap();
     project.data(&["install", "--prefix", "orch"]);
     let issue = project.data(&["create", "Keep my database"]);
     std::fs::write(
@@ -530,13 +542,14 @@ fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
     let config_path = project.env.trk_dir().join("config.toml");
     let mut config = project.config();
     config["run"]["verify"] = "echo custom verification".into();
-    config["run"]["landing"] = "pr".into();
+    config["use"] = "std.compositions.github".into();
     let bytes = format!(
         "# user-owned configuration\n{}",
         toml::to_string(&config).unwrap()
     )
     .into_bytes();
     std::fs::write(&config_path, &bytes).unwrap();
+    std::fs::create_dir_all(project.env.trk_dir().join("prompts")).unwrap();
     let prompt_path = project.env.trk_dir().join("prompts/briefing.md.j2");
     std::fs::write(&prompt_path, "My custom briefing {{ issue.id }}\n").unwrap();
     let issue = project.data(&["create", "Survive confirmed setup"]);
@@ -574,10 +587,20 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
         let mut session = Session::start(&project);
         session.answer("Setup mode", "2\n");
         let offered = session.answer("Resource source", source);
-        assert!(offered.contains("Project copy"), "{offered}");
+        assert!(offered.contains("Built-in bundle"), "{offered}");
         assert!(offered.contains("Shared inheritance"), "{offered}");
         selections_to_verification(&mut session, "1\n");
         session.answer("Verification command (empty skips verification):", "\n");
+        if source != "2\n" {
+            let (status, output) = session.finish();
+            assert!(!status.success(), "{output}");
+            assert!(
+                output.contains("unversioned user configuration"),
+                "{output}"
+            );
+            assert_eq!(project.snapshot(), before);
+            continue;
+        }
         let preview = session.until("Apply setup? [y/N]");
         assert!(preview.to_lowercase().contains("shared"), "{preview}");
         assert!(preview.to_lowercase().contains("unchanged"), "{preview}");
@@ -587,7 +610,7 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
         let expected_source = if source == "2\n" {
             json!({"kind": "shared"})
         } else {
-            json!({"kind": "preset", "name": "local"})
+            json!({"kind": "bundle", "name": "builtin:standard@1", "composition": "local"})
         };
         assert_eq!(
             project.data(&["whoami"])["install_source"]["source"],
@@ -600,22 +623,28 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
             .collect();
         assert_eq!(shared_after, shared_before);
         for resource in ["agents", "types", "prompts"] {
-            assert_eq!(
-                project.env.trk_dir().join(resource).exists(),
-                source == "\n",
-                "resource source {source:?} unexpectedly copied or omitted {resource}"
-            );
+            assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
         }
         let config = project.config();
         assert_eq!(config["issues"]["prefix"].as_str(), Some("orch"));
-        assert_eq!(config["harness"]["prefer"][0].as_str(), Some("omp"));
+        if source == "2\n" {
+            assert_eq!(config["harness"]["prefer"][0].as_str(), Some("omp"));
+            assert!(config.get("schema").is_none());
+            assert!(config.get("use").is_none());
+        } else {
+            assert_eq!(
+                config["compute"]["default"].as_str(),
+                Some("std.compute.normal")
+            );
+        }
         assert_eq!(config["run"]["landing"].as_str(), Some("merge"));
         let created = project.data(&["create", "Use selected resource source"]);
         let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
-        let expected_layer = if source == "\n" { "project" } else { "user" };
         assert_eq!(spec["harness"], "omp");
-        assert_eq!(spec["routing"]["agent_layer"], expected_layer, "{spec:#}");
-        assert_eq!(spec["routing"]["type_layer"], expected_layer, "{spec:#}");
+        if source == "2\n" {
+            assert_eq!(spec["routing"]["agent_layer"], "user", "{spec:#}");
+            assert_eq!(spec["routing"]["type_layer"], "user", "{spec:#}");
+        }
         if source == "2\n" {
             assert!(
                 spec["briefing"]
@@ -691,8 +720,12 @@ fn unusable_shared_config_does_not_offer_inheritance() {
         let prompts = agents_to_verification(&mut session, "1\n");
         assert!(!prompts.contains("Resource source"), "{problem}: {prompts}");
         session.answer("Verification command (empty skips verification):", "\n");
-        session.confirm("n\n");
-        session.success();
+        let (status, output) = session.finish();
+        assert!(!status.success(), "{output}");
+        assert!(
+            output.contains("unversioned user configuration"),
+            "{output}"
+        );
         assert_eq!(
             project.snapshot(),
             before,
@@ -784,7 +817,8 @@ fn selected_launcher_is_saved_for_subsequent_runs() {
     );
     let created = project.data(&["create", "Use the selected terminal"]);
     assert_eq!(
-        project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"])["harness"],
+        project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"])["harness"]["reference"]
+            ["identity"]["name"],
         "omp"
     );
 }

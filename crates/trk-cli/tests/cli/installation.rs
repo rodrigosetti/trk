@@ -46,7 +46,14 @@ fn commands_require_an_installed_project() {
     assert_eq!(v["data"]["prefix"], "bare");
     assert_eq!(v["data"]["db_created"], true);
     assert!(bare.join(".trk/trk.db").is_file());
-    let (_, v) = trk(&["create", "First"]);
+    let (_, v) = trk(&[
+        "create",
+        "First",
+        "--field",
+        "scope=Initial issue",
+        "--field",
+        "acceptance_criteria=Saved",
+    ]);
     assert!(v["data"]["id"].as_str().unwrap().starts_with("bare-"));
     // The removed commands and scopes are gone.
     for args in [

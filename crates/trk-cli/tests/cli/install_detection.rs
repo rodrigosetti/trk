@@ -74,10 +74,20 @@ fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() 
                 serde_json::to_value(&config["launcher"]["use"]).unwrap(),
                 json!(launchers)
             );
-            assert_eq!(
-                serde_json::to_value(&config["harness"]["prefer"]).unwrap(),
-                json!(harnesses)
-            );
+            assert!(config.get("harness").is_none());
+            match harnesses.first().copied() {
+                Some(harness) => {
+                    let profile = match harness {
+                        "omp" => "std.compute.normal",
+                        "claude-code" => "std.compute.normal_claude",
+                        "codex" => "std.compute.normal_codex",
+                        "pi" => "std.compute.normal_pi",
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(config["compute"]["default"].as_str(), Some(profile));
+                }
+                None => assert!(config.get("compute").is_none()),
+            }
             let warnings = result["warnings"].as_array().unwrap();
             for (category, missing) in [
                 ("launcher", launchers.is_empty()),
@@ -119,7 +129,10 @@ fn install_keeps_existing_preferences_until_forced() {
     );
     let config: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(config["launcher"]["use"][0].as_str(), Some("hc"));
-    assert_eq!(config["harness"]["prefer"][0].as_str(), Some("omp"));
+    assert_eq!(
+        config["compute"]["default"].as_str(),
+        Some("std.compute.normal")
+    );
 }
 
 #[test]
@@ -143,7 +156,7 @@ fn install_pretty_output_reports_missing_commands_and_recovery() {
         "warning: no launcher detected",
         "warning: no harness detected",
         "[launcher] use",
-        "[harness] prefer",
+        "[compute] default",
         "trk run --foreground",
     ] {
         assert!(text.contains(expected), "{text}");

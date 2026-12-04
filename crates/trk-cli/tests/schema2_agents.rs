@@ -84,7 +84,13 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             id: String::new(),
         };
-        fixture.ok(&["install", "--prefix", "diag"]);
+        fixture.ok(&["install", "--minimal", "--prefix", "diag"]);
+        std::fs::create_dir(fixture.root().join(".trk/types")).unwrap();
+        std::fs::write(
+            fixture.root().join(".trk/types/change.toml"),
+            "description = \"Legacy change\"\nagent = \"implementer\"\n",
+        )
+        .unwrap();
         fixture.id = fixture.ok(&[
             "create",
             "Real preview title",

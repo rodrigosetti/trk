@@ -126,7 +126,8 @@ def smoke(archive, data):
         require((repo / ".agents/skills/trk/SKILL.md").is_file(),
                 "packaged installation did not materialize the embedded skill")
         title = "Packaged release trial"
-        created = cli("create", title)
+        created = cli("create", title, "--field", "scope=Packaged release trial",
+                      "--field", "acceptance_criteria=Issue appears in list")
         listed = cli("list")
         require([(row["id"], row["title"]) for row in listed]
                 == [(created["id"], title)], "created issue not returned by list")

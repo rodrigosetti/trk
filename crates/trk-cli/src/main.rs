@@ -80,14 +80,19 @@ enum Cmd {
         /// Write only project identity and base; use shared user configuration
         #[arg(long, conflicts_with_all = ["preset", "from", "list_presets"])]
         minimal: bool,
-        /// Install shared agents and types with a landing preset (default: local)
-        #[arg(long, value_name = "NAME", conflicts_with = "from")]
+        /// Select a standard bundle composition (default: local); --preset is a legacy alias
+        #[arg(
+            long = "bundle",
+            visible_alias = "preset",
+            value_name = "NAME",
+            conflicts_with = "from"
+        )]
         preset: Option<String>,
-        /// Install files from this directory instead of the built-in seed
-        #[arg(long, value_name = "DIR")]
+        /// Reference a TOML bundle's local composition, or copy a legacy source directory
+        #[arg(long, value_name = "MANIFEST_OR_DIR")]
         from: Option<PathBuf>,
-        /// List built-in presets without installing anything
-        #[arg(long, conflicts_with_all = ["force", "prefix", "preset", "from"])]
+        /// List standard bundle compositions without installing anything
+        #[arg(long = "list-bundles", visible_alias = "list-presets", conflicts_with_all = ["force", "prefix", "preset", "from"])]
         list_presets: bool,
         /// Interactively preview project setup (TTY and pretty output only)
         #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
@@ -141,6 +146,9 @@ enum Cmd {
         /// Description: text, @file, or @- for stdin
         #[arg(short = 'd', long)]
         description: Option<String>,
+        /// Named text answer for schema-2 creation (repeat once per required field)
+        #[arg(long = "field", value_name = "NAME=TEXT")]
+        fields: Vec<String>,
         /// P0 urgent, P1 high, P2 normal (default), P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,

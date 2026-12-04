@@ -1,0 +1,84 @@
+# Explicit bundle selection; resources stay embedded in the installed binary.
+# Configuration reference: https://rodrigosetti.github.io/trk/config-schema-2.html
+schema = 2
+use = "std.compositions.{{COMPOSITION}}"
+
+[imports]
+std = "builtin:standard@1"
+
+[user]
+{{EMAIL_LINE}}
+
+[issues]
+prefix = "{{PREFIX}}"
+
+[claims]
+agent_lease = "30m"
+
+[wait]
+chat_resume = true
+
+[queue]
+interval = "5m"
+timeout = "10m"
+max_wakes = 5
+gc = true
+gc_grace = "1h"
+
+[run]
+# Empty skips verification, not the local merge. Include dependency setup here.
+verify = ""
+worktrees = ".trk/worktrees"
+base = {{BASE}}
+
+[skill]
+path = ".agents/skills/trk"
+links = []
+
+# Install selects available launchers in this order.
+[launcher]
+use = ["herdr", "hc", "tmux"]
+send_delay = 5
+send_retries = 10
+send_retry_delay = 3
+
+[launcher.profiles.herdr]
+driver = "herdr"
+attach = ["hc", "attach", "{name}"]
+send = ["hc", "send", "{name}", "{text}"]
+
+[launcher.profiles.hc]
+name = "trk-{id}"
+name_max = 32
+name_chars = "a-z0-9_-"
+available = ["hc", "ls"]
+start_output = "json"
+start = ["hc", "run", "--json", "--bg", "--no-parent", "--name", "{name}", "--cwd", "{cwd}", "--", "sh", "-c", "{shell_command}"]
+attach = ["hc", "attach", "{name}"]
+send = ["hc", "send", "{name}", "{text}"]
+
+[launcher.profiles.tmux]
+available = ["tmux", "-V"]
+start = ["tmux", "new-session", "-d", "-P", "-F", "#{session_id}", "-s", "{name}", "-c", "{cwd}", "{shell_command}"]
+attach = ["tmux", "attach-session", "-t", "{name}"]
+send = ["tmux", "send-keys", "-t", "{name}", "-l", "{text}", ";", "send-keys", "-t", "{name}", "Enter"]
+exists = ["tmux", "has-session", "-t", "{name}"]
+focus = ["tmux", "switch-client", "-t", "{name}"]
+close = ["tmux", "kill-session", "-t", "{name}"]
+rename = ["tmux", "rename-session", "-t", "{name}", "{title}"]
+
+[views.mine]
+query = "claimed-by=me"
+
+[views.agents]
+query = "claimed-by=agent:*"
+fields = ["id", "state", "claimed-by", "lease", "title"]
+
+[views.open]
+query = "state!=closed"
+sort = "priority,-updated"
+
+[views.waiting]
+query = "state=waiting"
+fields = ["id", "priority", "waiting", "next-run", "title"]
+sort = "next-run"

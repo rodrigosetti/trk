@@ -15,9 +15,9 @@ may change without notice.
 directory and shared configuration before replacing the binary through its installation
 channel. Before reinstalling projects, migrate any legacy `[check]` settings using the
 [upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
-Retain each project's install source: `--preset local`/`github`, `--minimal` for shared
-resources, or the original `--from DIR`. Plain `trk install` selects `local` and adds
-missing project files even without `--force`, potentially shadowing shared definitions.
+Ordinary upgrades preserve existing configuration mode and resources; they do not
+migrate unversioned projects to schema 2. Retain `--minimal` or the original
+`--from` source where applicable. `--force` is destructive reseeding, not migration.
 See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
 the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
 
@@ -52,9 +52,11 @@ systems, checksums, and installation without Rust.
 
 ```sh
 cd /path/to/your/git-repo
-trk install                            # implicit --preset local
+trk install                            # implicit --bundle local for a new project
 # Set [run] verify in .trk/config.toml to your project's test command.
-trk create "Fix the login timeout" --type bug -d "Reproduce the timeout and fix its cause." --run
+trk create "Fix the login timeout" --type bug \
+  --field how_to_reproduce="Log in after the session expires; the request times out." \
+  --field testing_criteria="Expired sessions return to login without timing out." --run
 trk sessions
 trk queue run --watch
 ```
@@ -64,21 +66,25 @@ starts its agent in a dedicated worktree. Leave `trk queue run --watch` running 
 terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
 
-The `local` preset merges into the base branch without review or approval;
-`[run] verify` is its sole verification command, and empty skips verification.
-Use `trk install --preset github` for PR landing; it requires installed,
-authenticated `gh` (installation warns if missing). Both presets provide `change`
-(default) and `bug` through the implementer in worktrees inside Git (session directories
-outside Git), `research` through the researcher, and `ops` through the operator,
-both without worktrees. Bug guidance
-requires reproducing first, recording the root cause, and a regression test.
-Ops covers running-service operations with a before/after record, notes before
-state-changing commands, and direct user approval for destructive or irreversible
-actions. Repository fixes become follow-up `change` issues; ops closes with the
-operation's outcome, without a landing recipe.
-Existing configurations and legacy types are kept; follow the
-[migration procedure](docs/install-upgrade.md#upgrading-existing-projects) to change
-the default type and landing setting manually.
+New normal installs write full project and machine settings plus explicit schema-2
+activation: `use = "std.compositions.local"` and an `[imports]` entry
+`std = "builtin:standard@1"`, without copying standard agents, types or prompts.
+`schema = 2` versions the grammar; `@1` versions the bundle's public API.
+Use `trk install --bundle github` for PR landing (authenticated `gh` required),
+or `--list-bundles` to list choices. `--preset` and `--list-presets` remain aliases.
+Both compositions activate eleven types: `change` (default), `feature`, `bug`,
+`refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
+and `trk_config`. Only repository-change workflows receive landing recipes.
+Local landing verifies the combined result before merging; empty `[run] verify`
+skips verification, not merging.
+
+`--from /path/to/bundle.toml` imports that canonical manifest as `custom` and
+selects `custom.compositions.local`. Legacy `--from DIR` still copies recursively;
+migrate directory seeds to an explicit bundle manifest file. Neither custom-only
+nor `--minimal` installs implicitly activate standard. Minimal installs retain
+identity/base settings and shared-user inheritance. Existing configurations,
+issues and resources survive ordinary upgrades; see the
+[upgrade procedure](docs/install-upgrade.md#upgrading-existing-projects).
 For a conditionless wait on a decision, the same session can continue after reporting an
 actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-chat-resume)
 is enabled by default and can be disabled with `[wait] chat_resume = false`.

@@ -30,7 +30,7 @@ pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
     if list_presets {
         return Ok(Out::Text(
             seed::PRESETS.join("\n"),
-            json!({"presets": seed::PRESETS}),
+            json!({"bundles": seed::PRESETS}),
         ));
     }
     if guided {
@@ -135,6 +135,74 @@ fn detect_seed_profiles(config: &mut String) -> DetectedProfiles {
     detected
 }
 
+/// Keep machine choices local while the adapters and compute profiles stay in the bundle.
+fn select_compute(config: &mut String, harness: &str) {
+    let profile = match harness {
+        "omp" => "std.compute.normal",
+        "claude-code" => "std.compute.normal_claude",
+        "codex" => "std.compute.normal_codex",
+        "pi" => "std.compute.normal_pi",
+        "opencode" => {
+            guided::set(
+                config,
+                "compute.profiles.installed",
+                "harness",
+                &"std.harnesses.opencode".into(),
+            );
+            guided::set(
+                config,
+                "compute.profiles.installed",
+                "model",
+                &"openai/gpt-6.1-sol".into(),
+            );
+            "compute.installed"
+        }
+        _ => unreachable!("detected built-in harness"),
+    };
+    guided::set(config, "compute", "default", &profile.into());
+}
+
+fn detect_bundle_profiles(config: &mut String) -> DetectedProfiles {
+    let mut legacy = seed::CONFIG_TOML
+        .replace("{{EMAIL_LINE}}", "# email not set")
+        .replace("{{BASE}}", "\"main\"")
+        .replace("{{LANDING}}", "\"merge\"");
+    let detected = detect_seed_profiles(&mut legacy);
+    guided::set(
+        config,
+        "launcher",
+        "use",
+        &toml::Value::Array(
+            detected
+                .launchers
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect(),
+        ),
+    );
+    if let Some(harness) = detected.harnesses.first() {
+        select_compute(config, harness);
+    }
+    detected
+}
+
+fn landing_mode(env: &Env) -> &str {
+    if let Some(schema2) = &env.schema2 {
+        use trk_core::config_v2::LandingKind;
+        for landing in schema2.catalog.resources.landings.values() {
+            if let Some(kind) = &landing.kind {
+                return match kind.value {
+                    LandingKind::LocalMerge => "merge",
+                    LandingKind::GithubPr => "pr",
+                };
+            }
+        }
+        ""
+    } else {
+        &env.user.run.landing
+    }
+}
 /// Install the selected source and database, and refresh the agent skill and
 /// installed Herdr mod. Existing config files are kept unless `force`.
 fn install(
@@ -146,30 +214,85 @@ fn install(
     minimal: bool,
     guided: Option<&guided::Setup>,
 ) -> Result<Out> {
+    let loc = env::Location::find(g);
+    let dir = loc.dir.clone();
+    let root = loc.root.clone();
+    let config_path = dir.join("config.toml");
+    let legacy = std::fs::read_to_string(&config_path)
+        .ok()
+        .map(|text| trk_core::config_v2::detect_grammar(&config_path, &text))
+        .transpose()
+        .map_err(|e| bad_args(e.to_string()))?
+        == Some(trk_core::config_v2::Grammar::Legacy);
+    let manifest = from.filter(|path| path.is_file());
+    let shared_v2 = if minimal {
+        trk_core::config::user_dir()
+            .map(|path| path.join("config.toml"))
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let text = std::fs::read_to_string(&path)?;
+                trk_core::config_v2::detect_grammar(&path, &text)
+                    .map(|grammar| grammar == trk_core::config_v2::Grammar::V2)
+                    .map_err(|e| bad_args(e.to_string()))
+            })
+            .transpose()?
+            .unwrap_or(false)
+    } else {
+        false
+    };
     let mut files: InstallFiles = if minimal {
         BTreeMap::from([
             (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
             (
                 PathBuf::from("config.toml"),
-                Cow::Borrowed(
-                    b"[user]\n{{EMAIL_LINE}}\n\n[issues]\nprefix = \"{{PREFIX}}\"\n\n[run]\nbase = {{BASE}}\n"
-                        .as_slice(),
-                ),
+                Cow::Owned(format!(
+                    "{}[user]\n{{{{EMAIL_LINE}}}}\n\n[issues]\nprefix = \"{{{{PREFIX}}}}\"\n\n[run]\nbase = {{{{BASE}}}}\n",
+                    if shared_v2 { "schema = 2\n\n" } else { "" }
+                ).into_bytes()),
+            ),
+        ])
+    } else if let Some(path) = manifest {
+        let path = path.canonicalize()?;
+        let config = format!(
+            "schema = 2\nuse = \"custom.compositions.local\"\n\n[imports]\ncustom = {}\n\n[user]\n{{{{EMAIL_LINE}}}}\n\n[issues]\nprefix = \"{{{{PREFIX}}}}\"\n\n[run]\nbase = {{{{BASE}}}}\n",
+            toml::Value::String(path.to_string_lossy().into_owned()),
+        );
+        BTreeMap::from([
+            (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
+            (
+                PathBuf::from("config.toml"),
+                Cow::Owned(config.into_bytes()),
             ),
         ])
     } else if let Some(root) = from {
         let mut files = BTreeMap::new();
         read_install_files(root, root, &mut files)?;
         files
-    } else {
+    } else if legacy {
         seed::preset(preset)
             .ok_or_else(|| {
-                bad_args(format!("unknown install preset {preset:?}"))
-                    .with_hint("run `trk install --list-presets` to see available presets")
+                bad_args(format!("unknown install bundle {preset:?}"))
+                    .with_hint("run `trk install --list-bundles` to see available compositions")
             })?
             .into_iter()
             .map(|(path, content)| (PathBuf::from(path), Cow::Borrowed(content)))
             .collect()
+    } else {
+        if !seed::PRESETS.contains(&preset) {
+            return Err(bad_args(format!("unknown install bundle {preset:?}"))
+                .with_hint("run `trk install --list-bundles` to see available compositions"));
+        }
+        BTreeMap::from([
+            (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
+            (
+                PathBuf::from("config.toml"),
+                Cow::Owned(
+                    seed::BUNDLE_CONFIG
+                        .replace("{{COMPOSITION}}", preset)
+                        .into_bytes(),
+                ),
+            ),
+        ])
     };
     if files
         .keys()
@@ -183,13 +306,23 @@ fn install(
     }
     let source = if minimal {
         Source::Shared
+    } else if let Some(path) = manifest {
+        Source::Manifest {
+            path: path.canonicalize()?,
+            composition: "local".into(),
+        }
     } else if let Some(path) = from {
         Source::Custom {
             path: path.canonicalize()?,
         }
-    } else {
+    } else if legacy {
         Source::Preset {
             name: preset.to_owned(),
+        }
+    } else {
+        Source::Bundle {
+            name: "builtin:standard@1".into(),
+            composition: preset.to_owned(),
         }
     };
     let landing = if minimal || from.is_some() {
@@ -197,10 +330,6 @@ fn install(
     } else {
         seed::landing(preset).expect("built-in preset has a landing recipe")
     };
-    let loc = env::Location::find(g);
-    let dir = loc.dir.clone();
-    let root = loc.root.clone();
-    let config_path = dir.join("config.toml");
     if let Some(p) = &prefix {
         trk_core::store::check_prefix(p)?;
         if config_path.exists() && !force {
@@ -227,6 +356,7 @@ fn install(
         .or_else(|| env::git(&root, &["config", "user.email"]).filter(|e| !e.is_empty()));
     let prefix = prefix.unwrap_or_else(|| default_prefix(&root));
     let mut detected = None;
+    let mut preview_user = None;
     if let Some(content) = files.get_mut(Path::new("config.toml")) {
         let template = std::str::from_utf8(content)
             .map_err(|e| bad_args(format!("install source config.toml is not UTF-8: {e}")))?;
@@ -249,18 +379,36 @@ fn install(
                 &toml::Value::String(landing.to_owned()).to_string(),
             );
         if !minimal && from.is_none() && (!config_path.exists() || force) && guided.is_none() {
-            detected = Some(detect_seed_profiles(&mut rendered));
+            detected = Some(if legacy {
+                detect_seed_profiles(&mut rendered)
+            } else {
+                detect_bundle_profiles(&mut rendered)
+            });
         }
         if let Some(setup) = guided
             && !config_path.exists()
         {
             setup.apply(&mut rendered);
         }
+        if (!config_path.exists() || force)
+            && ((!minimal && !legacy && from.is_none()) || manifest.is_some() || shared_v2)
+        {
+            // Generated imports are absolute or embedded, never temp-relative.
+            let temp = tempfile::tempdir()?;
+            std::fs::write(temp.path().join("config.toml"), &rendered)?;
+            let config = trk_core::config::ConfigDir::new(temp.path());
+            let schema2 = crate::schema2::Schema2::load(&config)?
+                .expect("generated bundle config is schema 2");
+            let mut user = schema2.user_config()?;
+            if !minimal && from.is_none() {
+                user.run.landing = landing.to_owned();
+            }
+            preview_user = Some(user);
+        }
         *content = Cow::Owned(rendered.into_bytes());
     }
-    if guided.is_some() && config_path.exists() {
-        // A guided rerun must not shadow customized shared resources by adding
-        // new project-local defaults. Refresh only resources already present.
+    if !force && config_path.exists() && from.is_none() {
+        // Never add overrides over existing minimal/shared/custom resource lookup.
         files.retain(|rel, _| {
             rel == Path::new("config.toml")
                 || rel == Path::new(".gitignore")
@@ -270,7 +418,12 @@ fn install(
     if let Some(setup) = guided {
         let config = trk_core::config::ConfigDir::new(&dir);
         let user = if config_path.exists() {
-            config.user_config()?
+            let env = Env::at(env::Location::find(g), g)?;
+            let mut user = env.user.clone();
+            user.run.landing = landing_mode(&env).to_owned();
+            user
+        } else if let Some(user) = preview_user {
+            user
         } else {
             let bytes = &files[Path::new("config.toml")];
             config
@@ -400,7 +553,7 @@ fn install(
     }
     let mut warnings = skill.warnings.clone();
     if !minimal && from.is_none() && guided.is_none_or(|setup| setup.agents) {
-        match env.user.run.landing.as_str() {
+        match landing_mode(&env) {
             "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
                 "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
             ),
@@ -427,7 +580,7 @@ fn install(
         }
         if detected.harnesses.is_empty() {
             warnings.push(
-                "no harness detected: install omp, claude, codex, opencode, or pi and edit [harness] prefer in config.toml".to_owned(),
+                "no harness detected: install omp, claude, codex, opencode, or pi and select [compute] default in schema-2 config ([harness] prefer in legacy config)".to_owned(),
             );
         }
     }
@@ -440,7 +593,23 @@ fn install(
     for w in &warnings {
         text.push_str(&format!("\nwarning: {w}"));
     }
-    if guided.is_some() {
+    if let Some(schema2) = &env.schema2 {
+        text.push_str("\n\nNext: trk create \"First task\"");
+        if let Ok((_, issue_type)) = schema2.catalog.select_type(None) {
+            if let Some(fields) = &issue_type.fields {
+                for field in &fields.value {
+                    text.push_str(&format!(
+                        " --field {}=\"Describe {}\"",
+                        field.as_str(),
+                        field.as_str()
+                    ));
+                }
+            }
+        } else {
+            text.push_str(" --type TYPE --field NAME=\"Text\"");
+        }
+        text.push_str("\n  trk run --dry-run --json");
+    } else if guided.is_some() {
         text.push_str("\n\nNext: trk create \"First task\" -d \"Describe the work\"");
     } else {
         text.push_str(

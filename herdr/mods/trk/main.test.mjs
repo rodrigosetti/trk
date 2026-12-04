@@ -444,7 +444,7 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     };
     delete env.TRK_DIR;
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
-    cli(["--json", "install", "--prefix", "test"]);
+    cli(["--json", "install", "--from", join(repo, "seed"), "--prefix", "test"]);
     const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue"])).data;
     cli(["--json", "note", issue.id, "--", "Ordinary v5 note"]);
     const state = {

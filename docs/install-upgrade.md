@@ -97,79 +97,79 @@ that keeps all of it out of git. To install a project in a monorepo subdirectory
 Commands find the project from its subdirectories and corresponding paths in git worktrees.
 Other project commands fail with `not_installed` until it has been installed.
 
-Choose the configuration seed with these install options:
+Choose explicit bundle activation for a new project:
 
 ```sh
-trk install --list-presets              # local and github; no installation or writes
-trk install --preset local             # implicit default: land locally by verified merge
-trk install --preset github            # open a GitHub PR and wait for its merge
-trk install --from /path/to/team-seed   # use only this directory's files, recursively
-trk install --minimal                  # project settings only; inherit shared user resources
+trk install --list-bundles              # local and github; no writes
+trk install --bundle local              # implicit default: verified local merge
+trk install --bundle github             # GitHub PR delivery
+trk install --from /path/to/bundle.toml  # custom.compositions.local
+trk install --from /path/to/team-seed    # legacy recursive directory copying
+trk install --minimal                   # identity/base; shared-user inheritance
 ```
 
-The built-in `seed/` directory is embedded recursively at build time, so adding or changing
-a seed file is picked up by the next build without maintaining a file list. Common files
-(`config.toml`, `prompts/_rules.md.j2`, and `prompts/briefing.md.j2`) live at the seed root;
-`default_type.txt` supplies the built-in fallback but is not installed.
-Both presets install the same implementer, researcher, operator and trk_config agents
-and the `change`, `bug`, `research`, `ops` and `trk_config` types, plus their shared
-instruction prompts and both landing recipes. `change` is the default and uses an
-implementer worktree inside Git (a session directory outside Git); `bug` uses the same agent/worktree with guidance to reproduce first,
-record the root cause in a note, and add a regression test. `research` uses the
-researcher without a worktree. `ops` uses the operator without a worktree for
-running-service operations; it has no type guidance or landing recipe. Its
-instructions require before/after evidence, notes before state-changing commands,
-and direct in-session approval for destructive or irreversible actions, not `wait`.
-Repository fixes become follow-up `change` issues. The operator has full shell
-access and a commented MCP example for project cloud/observability extensions,
-with none enabled by default. It closes with the operation's outcome and record.
+`--preset` and `--list-presets` remain compatibility aliases. Source options are
+mutually exclusive; listing cannot be combined with install modifiers.
+New normal installs write full ordinary project and machine settings together
+with `schema = 2`, `use = "std.compositions.local"` (or `.github`), and
+`[imports] std = "builtin:standard@1"`. No standard agents, types, prompts or
+harness adapters are copied into the project. The grammar version `schema = 2`
+is independent of the standard bundle's public API version `@1`.
+Imports expose names; only `use` activates a composition.
+Detection persists available `[launcher] use` and profiles, and selects
+`[compute] default` for the first detected harness (`std.compute.normal`,
+`normal_claude`, `normal_codex`, or `normal_pi`; OpenCode uses a local profile
+without reasoning). With no detected harness, the composition default remains
+and installation warns to edit `[compute] default`. Legacy configs retain
+`[harness] prefer`; minimal inherits shared settings.
 
-`trk_config` uses its dedicated full-shell agent without a worktree to update only
-that project's `.trk` configuration. Before editing, it must verify the primary
-checkout is on `main`; it must pass `trk agent check --json` before committing or
-closing as done. It commits only changed, already-tracked configuration, excluding
-ignored files and unrelated changes; ignored local-only settings need no commit.
-It records validation and any commit, then closes directly without a merge, PR or
-waiting condition. Source/preset changes remain `change` issues. Existing project
-customizations and user-level settings are preserved by normal installation.
+A new schema-2 project cannot be combined with a nonempty unversioned user
+`config.toml`. Setup reports that conflict before writing project files. Use
+`--minimal` to keep inheriting legacy shared configuration, or explicitly migrate
+the shared configuration before choosing a bundle; setup never converts it.
 
-The installer also supplies the built-in `.gitignore`.
-Preset `landing.txt` metadata selects `merge` for `local` or `pr` for `github` and
-is not installed. A preset's files replace common files at matching paths.
+Both compositions activate eleven types: `change` (default), `feature`, `bug`,
+`refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
+and `trk_config`. The first seven route to `implementer` with the repository-change
+workflow. Research and plan use researcher and planner with notes delivery;
+ops uses operator with service-operation delivery; trk_config uses its dedicated
+project-configuration workflow. Only repository changes receive local/PR landing.
+`review` and `reviewer` are public building blocks, not automatically activated.
+See [the standard catalog](config-schema-2.md#packaged-standard-compositions).
 
 `local` needs no review or approval: `[run] verify` is its verification
 command, and an empty value skips verification, not the merge. Set it explicitly for
 your project. `github` requires GitHub CLI (`gh`) installed and authenticated;
 installation warns when `gh` is missing. Authenticate with `gh auth login` before use.
 
-`--from DIR` instead copies a fully resolved install layout directly into `.trk/`, including
-nested and binary files, with no built-in fallback or preset selection. Only regular files
-and directories are accepted; symlinks and special entries are rejected. Supply your own
-`.gitignore` if wanted. A `presets/` directory inside a custom source is ordinary content.
-`--from`, `--preset`, and `--minimal` cannot be combined.
-`--minimal` writes no project agents, types, or prompts and relies on the user layer;
-user-only types are valid for create/edit and follow-ups without local copies.
-Same-filename project definitions shadow user files completely.
-`--list-presets` cannot be combined with install modifiers. Listing works outside a project;
-its JSON data is `{"presets":["github","local"]}`.
+`--from FILE.toml` imports the file's canonical absolute path under `custom` and
+selects `custom.compositions.local`; the manifest must export that composition.
+Dependencies, including standard if desired, must be explicit. Nothing implicitly
+activates standard in a custom-only or minimal installation.
 
-Only `config.toml` substitutes install-time markers: `{{EMAIL_LINE}}` becomes the human email
-setting (or a commented example), `{{PREFIX}}` becomes `--prefix` or the detected project
-prefix, `{{DEFAULT_TYPE}}` becomes the built-in default issue type, and `{{BASE}}` becomes
-the TOML-quoted detected base branch. The unquoted `{{LANDING}}` marker becomes the
-TOML-quoted landing value selected by the preset; `--from` defaults it to `"merge"`.
-Other files are copied unchanged, including template markers.
+For compatibility, `--from DIR` still copies a fully resolved layout recursively
+into `.trk/`, including nested and binary files, without built-in fallback.
+Only regular files and directories are accepted; symlinks and special entries
+are rejected. Supply your own `.gitignore` if wanted. A `presets/` directory is
+ordinary content. To adopt bundles, migrate directory seeds to an explicit TOML
+bundle manifest and pass that file, not its directory.
+`--minimal` writes identity, prefix and base settings without project agents,
+types or prompts; populate the shared user layer first. It does not delete
+existing project resources or implicitly activate standard.
 
-After successful setup, `.trk/install-source.json` records the seed separately from
-user-owned configuration: a built-in preset name, the absolute custom source directory,
-or shared `--minimal` mode. `trk whoami` and install results expose `install_source`
-with `available`, `unknown`, or `unavailable` status. Missing custom directories and
-unreadable or unsupported metadata are unavailable; they never resolve to `local`.
-Normal reinstalls preserve the record, including when different source options are used.
-Existing or partially installed projects without metadata remain unknown: trk does not
-infer provenance from their files or overwrite customizations to reconstruct it.
-Only a successful `--force` reseed replaces provenance; do not use it just to fill in
-missing metadata. Custom sources must not contain the reserved `install-source.json` path.
+Legacy copied `config.toml` templates still support install-time email, prefix,
+default-type, base and landing markers; other copied files remain unchanged.
+These markers are not schema-2 import or template syntax.
+
+After successful setup, `.trk/install-source.json` records provenance separately
+from user-owned configuration. New built-in provenance has `kind = "bundle"`,
+`name = "builtin:standard@1"` and `composition = "local"` or `"github"`.
+Old preset provenance remains readable. Custom paths and shared minimal mode
+are also recorded. `trk whoami` and install results expose `install_source` with
+`available`, `unknown`, or `unavailable` status; missing sources never fall back
+to local. Ordinary reinstalls preserve the record. Projects without metadata
+remain unknown; only successful explicit `--force` reseeding replaces provenance.
+Custom directory sources must not contain reserved `install-source.json`.
 
 ### Guided project setup
 
@@ -181,12 +181,12 @@ trk install --guided
 
 Both stdin and stdout must be terminals. Guided setup rejects `--json`,
 `--format json` / `jsonl`, and those values of `TRK_FORMAT`; it cannot be combined
-with `--force`, `--preset`, `--from`, `--minimal`, or `--list-presets`.
+with `--force`, `--bundle` (or `--preset`), `--from`, `--minimal`, or either listing alias.
 `--prefix` is supported for a new configuration. Ordinary `trk install`, including
 scripted and JSON installs, is unchanged and never asks setup questions, even in a terminal.
 
 Choose tracking only (the default) or running agents. Tracking only skips agent
-questions but installs dormant agent/type resources so you can create issues now
+questions but activates the dormant standard catalog so you can create issues now
 and revisit agent setup later. For a new agent setup, trk detects installed harnesses
 and available launchers; choose a detected harness and a launcher, or foreground
 execution without a launcher. If no supported harness is installed, setup stops
@@ -197,7 +197,7 @@ verification command skips verification, **not the local merge**.
 The binary installed by `./install.sh` is separate from optional shared user
 defaults and each project's `.trk/` database and configuration. Guided agent
 setup offers shared resources only when they are usable, including valid agent
-routing and an installed harness; otherwise it uses a project-local copy.
+routing and an installed harness; otherwise it uses explicit standard activation.
 Shared defaults are never rewritten by guided setup.
 
 Before applying anything, trk previews the target files, agent skill, and any
@@ -254,27 +254,27 @@ See [waiting-settings migration](configuration.md#migration-waiting-settings).
 `trk install` loads configuration before opening the database, so an unmigrated
 `[check]` fails with `config_invalid` before database migrations can run.
 
-Then reinstall in each project, retaining its original source:
+Then reinstall in each project, retaining its source where applicable:
 
 ```sh
-trk install --preset local             # projects using the local preset
-trk install --preset github            # projects using the github preset
-trk install --minimal                  # projects inheriting shared user resources
-trk install --from /path/to/team-seed   # projects using this custom source directory
+trk install --bundle local
+trk install --bundle github
+trk install --minimal
+trk install --from /path/to/bundle.toml
+trk install --from /path/to/team-seed
 ```
 
-These are alternatives, not a sequence. The source selected **this invocation**
-controls which files are added; provenance does not select it automatically.
-Plain `trk install` implicitly selects `local`. Even without `--force`, it can add
-project agents, types, and prompts that shadow shared definitions. Do not switch a
-minimal or custom-source project to a preset just to upgrade.
+These are alternatives, not a sequence. Ordinary install/upgrade preserves existing
+unversioned configuration as legacy, custom data and resources; it does not migrate
+to schema 2 or drop old agents, types or prompts. Source selection does not authorize
+rewriting existing config. Do not switch minimal/custom projects to standard just
+to upgrade. Database schema migrations are separate from configuration grammar.
 
-Installation applies schema migrations, refreshes the agent skill and installed Herdr
-mods, adds missing files from the selected source, keeps existing configuration files,
-and lists files that differ from the seed. For `config.toml`, only harness-profile
-differences count as drift, not project identity or formatting.
-**Do not use `--force` for an ordinary upgrade**: it rewrites supplied files but
-still does not prune other files.
+Installation refreshes the skill and installed Herdr mods and preserves existing
+configuration. Legacy directory copying can add missing source files.
+**Do not use `--force` for an ordinary upgrade**: it is destructive, explicit
+reseeding of supplied configuration, not a migration of legacy issues or resources.
+Back up first and plan any configuration/type conversion explicitly.
 
 Check an existing issue with `trk show ID`, review configuration drift, then restart
 harness sessions with the new CLI and migrated profiles below. As the human,
@@ -318,24 +318,17 @@ only if it is no longer a requirement, or select `trk edit ID --blocker-mode any
 when one completed blocker is sufficient. Abandoned blockers never satisfy
 either mode; no blockers leaves either mode unblocked.
 
-To adopt the new built-in types and landing workflow:
+Adopting schema 2 is a separate, explicit configuration change, not an upgrade
+side effect. Plan the active catalog, required filing fields, routes, compute and
+landing before changing `config.toml`; see [schema 2](config-schema-2.md).
+Keep a backup of the old configuration and retain legacy definitions/resources
+until their issues and consumers have been accounted for. Installation does not
+rename issue types, satisfy old review obligations or remove blocker relationships.
+Do not treat `--force` as a conversion tool: reseeding does not migrate authored
+issues or custom definitions.
 
-1. Install the chosen preset to add `types/change.toml` and the other missing resources.
-   Existing `code-change`, `review`, and `reviewer` definitions/prompts and existing
-   issues are preserved; installation does not rename issue types.
-2. After `types/change.toml` exists, manually set `[issues] default_type = "change"`
-   in `.trk/config.toml`. Existing `default_type` is kept until you change it.
-3. Manually choose `[run] landing = "merge"` for local or `"pr"` for GitHub, since
-   the existing config is kept. Set `[run] verify` to the desired local verification
-   command; an empty value skips verification and no local approval is required.
-4. Keep legacy definitions until their issues are migrated with
-   `trk edit <ID> --type change` or an appropriate custom equivalent. Consider blocker
-   relationships and any review obligations before changing types; migration does not
-   remove those blocker relationships. Remove legacy reviewer/review prompts and agents only
-   when no remaining types, issues, or templates use them.
-
-This repository's own `.trk/` is existing, untracked project state: use the same
-procedure locally rather than editing it as part of a source upgrade.
+This repository's own `.trk/` is existing, untracked project state; do not edit
+it as part of a source upgrade.
 `trk --version` prints the package version and build commit, for example
 `trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
 Running agent sessions keep the binary they started with.

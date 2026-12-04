@@ -11,6 +11,8 @@ pub const FILE: &str = "install-source.json";
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
+    Bundle { name: String, composition: String },
+    Manifest { path: PathBuf, composition: String },
     Preset { name: String },
     Custom { path: PathBuf },
     Shared,
@@ -38,6 +40,10 @@ pub enum Status {
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Bundle { name, composition } => write!(f, "bundle {name} ({composition})"),
+            Self::Manifest { path, composition } => {
+                write!(f, "bundle {} ({composition})", path.display())
+            }
             Self::Preset { name } => write!(f, "preset {name}"),
             Self::Custom { path } => write!(f, "custom {}", path.display()),
             Self::Shared => f.write_str("shared (--minimal)"),
@@ -89,6 +95,18 @@ pub fn status(dir: &Path) -> Status {
         ))
     } else {
         match &metadata.source {
+            Source::Bundle { name, composition }
+                if name != "builtin:standard@1"
+                    || !trk_core::seed::PRESETS.contains(&composition.as_str()) =>
+            {
+                Some(format!("unknown bundle composition {name} ({composition})"))
+            }
+            Source::Manifest { path, .. } if !path.is_absolute() => {
+                Some("recorded bundle manifest path is not absolute".to_owned())
+            }
+            Source::Manifest { path, .. } => std::fs::read(path)
+                .err()
+                .map(|e| format!("cannot read bundle manifest {}: {e}", path.display())),
             Source::Preset { name } if !trk_core::seed::PRESETS.contains(&name.as_str()) => {
                 Some(format!("unknown built-in preset {name:?}"))
             }

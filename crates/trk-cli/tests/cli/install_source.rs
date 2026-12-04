@@ -24,8 +24,10 @@ fn successful_setup_records_each_source_without_changing_config_contracts() {
         let expected = match args.as_slice() {
             [_, "--minimal"] => json!({"kind": "shared"}),
             [_, "--from", _] => json!({"kind": "custom", "path": source.canonicalize().unwrap()}),
-            [_, "--preset", name] => json!({"kind": "preset", "name": name}),
-            _ => json!({"kind": "preset", "name": "local"}),
+            [_, "--preset", name] => {
+                json!({"kind": "bundle", "name": "builtin:standard@1", "composition": name})
+            }
+            _ => json!({"kind": "bundle", "name": "builtin:standard@1", "composition": "local"}),
         };
         let installed = e.ok(&args);
         let status = json!({"status": "available", "source": expected});

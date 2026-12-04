@@ -1,8 +1,8 @@
 # Configuration schema 2
 
 Explicit `schema = 2` project configuration activates the catalog and shared
-run-plan compiler. Unversioned projects retain legacy behavior; installation and
-migration remain separate, explicit operations.
+run-plan compiler. New normal installs select this mode. Unversioned projects
+retain legacy behavior through ordinary upgrades; installation is not migration.
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
@@ -38,6 +38,22 @@ use = "std.compositions.local"
 [imports]
 std = "builtin:standard@1"
 ```
+
+New `trk install` writes this activation alongside full ordinary project and
+machine settings; it does not copy standard agents, types or prompts.
+`--bundle github` selects `std.compositions.github`; `--bundle local` is the
+default. `--list-bundles` lists choices without installing. `--preset` and
+`--list-presets` remain compatibility aliases.
+
+`trk install --from /path/to/bundle.toml` records the canonical absolute manifest
+path in `[imports] custom` and selects `custom.compositions.local`. The manifest
+must export that composition. Custom-only installs never implicitly import
+standard; declare any standard dependency explicitly in the custom bundle.
+Legacy `--from DIR` retains recursive copying for compatibility: migrate such
+seeds to an explicit manifest file, not an implicitly discovered directory bundle.
+`--minimal` retains identity/base settings and shared-user inheritance without
+implicitly activating standard. Ordinary upgrades preserve legacy configuration
+and resources; `--force` is destructive explicit reseeding, not schema migration.
 
 `imports` maps aliases to explicit `.toml` paths or `builtin:<name>@<positive API
 version>`. API versions have no leading zero. Paths may be relative or absolute;

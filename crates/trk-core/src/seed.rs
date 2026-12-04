@@ -6,6 +6,9 @@ include!(concat!(env!("OUT_DIR"), "/seed.rs"));
 
 pub const CONFIG_TOML: &str = include_str!("../../../seed/config.toml");
 
+/// New installations select a bundle; legacy seeds remain upgrade inputs only.
+pub const BUNDLE_CONFIG: &str = include_str!("../../../seed/bundle-config.toml");
+
 /// Built-in fallback for projects whose config predates `[issues] default_type`.
 pub const DEFAULT_TYPE: &str = include_str!("../../../seed/default_type.txt").trim_ascii();
 
@@ -34,7 +37,10 @@ pub fn preset(name: &str) -> Option<BTreeMap<&'static str, &'static [u8]>> {
     let mut files: BTreeMap<_, _> = TREE
         .iter()
         .copied()
-        .filter(|(path, _)| !path.starts_with("presets/") && *path != "default_type.txt")
+        .filter(|(path, _)| {
+            !path.starts_with("presets/")
+                && !matches!(*path, "default_type.txt" | "bundle-config.toml")
+        })
         .collect();
     files.insert(".gitignore", GITIGNORE);
     for &(path, content) in TREE {

@@ -189,7 +189,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             let Some(source) = choose(
                 "Resource source",
                 &[
-                    "Project copy".into(),
+                    "Built-in bundle (standard@1)".into(),
                     "Shared inheritance (minimal project config)".into(),
                 ],
             )?
@@ -198,7 +198,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             };
             setup.minimal = source == 1;
         } else {
-            println!("No usable shared agent resources; installing a project copy.");
+            println!("No usable shared agent resources; selecting the built-in bundle.");
         }
         let detected = if setup.minimal {
             inherited.expect("shared choice requires usable resources")
@@ -248,7 +248,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
                 .is_file()
             {
                 println!(
-                    "Shared resources do not supply the {name} landing template. Choose a project copy instead."
+                    "Shared resources do not supply the {name} landing template. Choose the built-in bundle instead."
                 );
                 return Ok(cancelled());
             }
@@ -322,8 +322,19 @@ pub(super) fn cancelled() -> Out {
 
 impl Setup {
     pub(super) fn apply(&self, config: &mut String) {
+        let schema2 = config.starts_with("# Explicit bundle");
         for (section, key, value) in &self.settings {
-            set(config, section, key, value);
+            if schema2 && *section == "harness" && *key == "prefer" {
+                if let Some(harness) = value
+                    .as_array()
+                    .and_then(|names| names.first())
+                    .and_then(toml::Value::as_str)
+                {
+                    super::select_compute(config, harness);
+                }
+            } else if !(schema2 && *section == "run" && *key == "landing") {
+                set(config, section, key, value);
+            }
         }
     }
 
@@ -350,7 +361,7 @@ impl Setup {
             } else if self.minimal {
                 "shared inheritance; shared files unchanged"
             } else {
-                "project copy; existing files preserved"
+                "built-in bundle standard@1; no copied resources"
             }
         );
         println!(
@@ -361,9 +372,12 @@ impl Setup {
         if self.agents {
             println!(
                 "Harness preferences: {}",
-                user.harness
-                    .get("prefer")
-                    .map_or_else(|| "(automatic)".into(), ToString::to_string)
+                self.settings
+                    .iter()
+                    .find(|(section, key, _)| *section == "harness" && *key == "prefer")
+                    .map(|(_, _, value)| value)
+                    .or_else(|| user.harness.get("prefer"))
+                    .map_or_else(|| "(composition default)".into(), ToString::to_string)
             );
             let launchers = user.launcher.as_ref().and_then(|v| v.get("use"));
             println!(
@@ -400,7 +414,7 @@ impl Setup {
 
 // Edit only selected values in a new config, retaining the seeded comments and
 // profile definitions. Existing project configs never reach this function.
-fn set(config: &mut String, section: &str, key: &str, value: &toml::Value) {
+pub(super) fn set(config: &mut String, section: &str, key: &str, value: &toml::Value) {
     let header = format!("[{section}]\n");
     let Some(start) = config.find(&header).map(|pos| pos + header.len()) else {
         config.push_str(&format!("\n{header}{key} = {value}\n"));
