@@ -63,6 +63,7 @@ The type of `data` depends on the command:
 | `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
+| `fields [--type TYPE]` | Object with selected `type`, ordered required `fields` (possibly `[]`), and catalog `origin`; read-only, schema-2 projects only. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |

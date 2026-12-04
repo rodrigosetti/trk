@@ -49,6 +49,8 @@ mod install_guided;
 mod install_guided_modes;
 #[path = "cli/install_source.rs"]
 mod install_source;
+#[path = "cli/upgrade.rs"]
+mod upgrade;
 #[path = "cli/skill.rs"]
 mod skill;
 
@@ -75,6 +77,9 @@ mod listing;
 
 #[path = "cli/issue_commands.rs"]
 mod issue_commands;
+
+#[path = "cli/filing.rs"]
+mod filing;
 
 #[path = "cli/qualified_show.rs"]
 mod qualified_show;

@@ -3,6 +3,7 @@ mod claims;
 mod create;
 mod edit;
 mod epic;
+mod fields;
 mod herdr;
 mod history;
 mod install;
@@ -12,6 +13,7 @@ mod relations;
 mod show;
 pub(crate) mod show_snapshot;
 mod state;
+mod upgrade;
 
 use std::io::Read;
 
@@ -65,6 +67,14 @@ pub(super) fn dispatch(
     if matches!(cmd, Cmd::Install { .. }) {
         return install::run(g, cmd);
     }
+    if let Cmd::Upgrade {
+        bundle,
+        from,
+        minimal,
+    } = &cmd
+    {
+        return upgrade::run(g, bundle.as_deref(), from.as_deref(), *minimal);
+    }
     // The mod is machine-wide: installing and removing it need no project.
     let cmd = match cmd {
         Cmd::Herdr {
@@ -82,7 +92,7 @@ pub(super) fn dispatch(
     };
     let env = Env::new(g)?;
     match cmd {
-        Cmd::Install { .. } => unreachable!(),
+        Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),
@@ -91,6 +101,7 @@ pub(super) fn dispatch(
         Cmd::Show { .. } => show::run(&env, g, cmd),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
+        Cmd::Fields { issue_type } => fields::run(&env, issue_type.as_deref()),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),

@@ -66,7 +66,7 @@ fn default_prefix(root: &std::path::Path) -> String {
     }
 }
 
-type InstallFiles = BTreeMap<PathBuf, Cow<'static, [u8]>>;
+pub(super) type InstallFiles = BTreeMap<PathBuf, Cow<'static, [u8]>>;
 
 fn read_install_files(root: &Path, dir: &Path, files: &mut InstallFiles) -> Result<()> {
     let entries = std::fs::read_dir(dir)
@@ -203,27 +203,13 @@ fn landing_mode(env: &Env) -> &str {
         &env.user.run.landing
     }
 }
-/// Install the selected source and database, and refresh the agent skill and
-/// installed Herdr mod. Existing config files are kept unless `force`.
-fn install(
-    g: &Global,
-    force: bool,
-    prefix: Option<String>,
+/// Select seed files without writing, rendering identity or detecting tools.
+pub(super) fn source_files(
     preset: &str,
     from: Option<&Path>,
     minimal: bool,
-    guided: Option<&guided::Setup>,
-) -> Result<Out> {
-    let loc = env::Location::find(g);
-    let dir = loc.dir.clone();
-    let root = loc.root.clone();
-    let config_path = dir.join("config.toml");
-    let legacy = std::fs::read_to_string(&config_path)
-        .ok()
-        .map(|text| trk_core::config_v2::detect_grammar(&config_path, &text))
-        .transpose()
-        .map_err(|e| bad_args(e.to_string()))?
-        == Some(trk_core::config_v2::Grammar::Legacy);
+    legacy: bool,
+) -> Result<(InstallFiles, bool)> {
     let manifest = from.filter(|path| path.is_file());
     let shared_v2 = if minimal {
         trk_core::config::user_dir()
@@ -240,7 +226,7 @@ fn install(
     } else {
         false
     };
-    let mut files: InstallFiles = if minimal {
+    let files: InstallFiles = if minimal {
         BTreeMap::from([
             (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
             (
@@ -304,6 +290,32 @@ fn install(
         ))
         .with_hint("remove install metadata from the source directory, not from the project"));
     }
+    Ok((files, shared_v2))
+}
+
+/// Install the selected source and database, and refresh the agent skill and
+/// installed Herdr mod. Existing config files are kept unless `force`.
+fn install(
+    g: &Global,
+    force: bool,
+    prefix: Option<String>,
+    preset: &str,
+    from: Option<&Path>,
+    minimal: bool,
+    guided: Option<&guided::Setup>,
+) -> Result<Out> {
+    let loc = env::Location::find(g);
+    let dir = loc.dir.clone();
+    let root = loc.root.clone();
+    let config_path = dir.join("config.toml");
+    let legacy = std::fs::read_to_string(&config_path)
+        .ok()
+        .map(|text| trk_core::config_v2::detect_grammar(&config_path, &text))
+        .transpose()
+        .map_err(|e| bad_args(e.to_string()))?
+        == Some(trk_core::config_v2::Grammar::Legacy);
+    let manifest = from.filter(|path| path.is_file());
+    let (mut files, shared_v2) = source_files(preset, from, minimal, legacy)?;
     let source = if minimal {
         Source::Shared
     } else if let Some(path) = manifest {

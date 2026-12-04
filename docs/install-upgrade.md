@@ -212,6 +212,41 @@ Successful setup ends with one `Next:` command to create an issue
 
 ### Upgrading existing projects
 
+Inspect a project **before opening it with ordinary commands**:
+
+```sh
+trk upgrade                         # read-only preview, not an apply command
+trk upgrade --json                  # the same report in the JSON envelope
+trk upgrade --bundle local          # explicit source for legacy/unknown projects
+trk upgrade --from /path/to/team-seed
+trk upgrade --from /path/to/bundle.toml
+trk upgrade --minimal
+```
+
+Without an override, preview uses `.trk/install-source.json`. Unknown or unavailable
+sources produce an incomplete-resource report and require explicit selection; they
+never fall back to standard. Overrides affect this preview only, not provenance.
+`--preset` aliases `--bundle`; source options are mutually exclusive.
+
+The report separates pending SQLite migrations and automatic-backup implications
+from missing seed files, differing files (local edits **or** newer defaults),
+local-only resources, and recognized shipped prompts that install would upgrade.
+It distinguishes missing files from those ordinary install would actually add:
+existing projects never acquire missing built-in resource overrides, while custom
+directory seeds can add missing files. Minimal mode does not seed standard resources.
+Existing configuration, identity, data and custom resources are preserved by ordinary
+install; legacy configuration is not converted to schema 2. `--force` is not an upgrade.
+
+Preview inspects a locked private copy of the database and WAL/journal. It does not
+use migrate-on-open, create/prune backups, refresh skills or Herdr, or change project
+files. It works before migrating legacy `[check]` configuration. JSON includes
+`database`, `install_source`, `selected_source`, `resources`, `apply`, and `warnings`;
+an incomplete source comparison is reported separately from database readiness.
+An available-source report supplies an install command as an argument array, not
+an instruction to execute automatically. Review configuration errors before applying.
+Finish sessions, stop writers, retain the old binary, back up the entire tracker
+directory and restart processes as described below; preview does none of these.
+
 1. Using the **old binary**, finish active sessions, preserve uncommitted work and
    handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
    Replacing a binary does not replace running processes.

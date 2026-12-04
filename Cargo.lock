@@ -2078,6 +2078,7 @@ dependencies = [
  "libc",
  "owo-colors",
  "ratatui",
+ "rusqlite",
  "serde",
  "serde_json",
  "signal-hook",

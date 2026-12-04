@@ -98,6 +98,18 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
         guided: bool,
     },
+    /// Preview database migrations and resource drift without changing project files
+    Upgrade {
+        /// Compare with this standard composition instead of recorded provenance
+        #[arg(long = "bundle", visible_alias = "preset", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
+        bundle: Option<String>,
+        /// Compare with a bundle manifest or legacy seed directory
+        #[arg(long, value_name = "MANIFEST_OR_DIR", conflicts_with = "minimal")]
+        from: Option<PathBuf>,
+        /// Preview shared-user/minimal installation
+        #[arg(long)]
+        minimal: bool,
+    },
     /// Query issues; `@view` runs a saved view
     List {
         /// Query expression or @saved-view (omit to list all issues)
@@ -134,6 +146,12 @@ enum Cmd {
         /// Extra sections: notes,events,deps,claims (or all)
         #[arg(long, default_value = "deps,notes")]
         with: String,
+    },
+    /// Discover the selected type's required named text fields without filing an issue
+    Fields {
+        /// Active issue type (default: [issues] default_type)
+        #[arg(long = "type")]
+        issue_type: Option<String>,
     },
     /// Create an issue; opens $EDITOR when there is no title on a TTY
     Create {
@@ -190,6 +208,9 @@ enum Cmd {
         /// Description: text, @file, or @- for stdin
         #[arg(short = 'd', long)]
         description: Option<String>,
+        /// Replace all named answers (repeat once per required field)
+        #[arg(long = "field", value_name = "NAME=TEXT")]
+        fields: Vec<String>,
         /// P0 urgent, P1 high, P2 normal, P3 low
         #[arg(short = 'p', long)]
         priority: Option<String>,

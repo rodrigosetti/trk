@@ -347,6 +347,11 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
     Ok(backup)
 }
 
+/// Latest SQLite migration version supported by this binary; opens no database.
+pub fn schema_version() -> u32 {
+    migrations().len() as u32
+}
+
 fn migrations() -> [M<'static>; 19] {
     [
         M::up(include_str!("schema_v1.sql")),
