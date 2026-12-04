@@ -196,7 +196,6 @@ pub(super) fn run(
         config.compiler().compile(CompileInput {
             issue,
             epics: &epics,
-            difficulty: None,
             overrides: overrides.clone(),
             session: SessionContext {
                 project_root: &env.root,

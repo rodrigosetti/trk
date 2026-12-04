@@ -230,6 +230,14 @@ Additional fields depend on context:
   `release_reason` to the claim shape.
 - `show` adds `routing` for a known issue type, including the resolved worktree
   policy. Use `trk show --with notes,deps,claims` for detailed issue context.
+- `show` adds `launches` when schema-2 run plans have been recorded. Each entry has
+  `claim`, `at`, `actor` and the redacted `plan` frozen for that prepared/launched
+  session. `plan.difficulty` is null for an absent estimate, distinct from explicit
+  `"standard"` even when both select normal compute. `plan.provenance.compute_selection`
+  records the mapping/default origin chain; `plan.provenance.overrides` records
+  explicit flags. `compute`, `harness`, `model`, `reasoning` and `execution.argv`
+  describe actual resolved compute. Later issue/config edits affect later runs,
+  not old entries. The timeline retains the same snapshot in `payload.launch_plan`.
 
 Timestamps are RFC 3339 UTC with second precision, such as
 `2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
