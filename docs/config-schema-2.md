@@ -108,9 +108,11 @@ permits scoped, already-tracked configuration commits in the primary checkout on
 the configured base after validation; operations retain prior human authorization
 for destructive or irreversible actions.
 
-Both compositions select `std.compute.normal` without requiring or inventing an
-issue difficulty. `light`, `normal`, `deep` and explicit Codex/Claude/Pi variants
-are public exports; final difficulty bindings are a separate activation step.
+Both compositions share `small` → `std.compute.light`, `standard` →
+`std.compute.normal`, `hard` → `std.compute.deep`, with `std.compute.normal` as
+the default when difficulty is unset. Selecting that default does not persist
+`standard`. `light`, `normal`, `deep` and explicit Codex/Claude/Pi variants
+are public exports.
 The public API also exports all twelve types, six agents, five harnesses, four
 workflows, two landings (`local_merge`, `github_pr`), and reusable prompt fragments.
 Private manifest/template paths are not API names.
@@ -349,8 +351,14 @@ Each prepared or launched session records a redacted, claim-linked plan in the
 append-only timeline. `trk show ID` exposes `launches` and human launch history;
 `trk log ID --json` retains every snapshot. Later configuration or issue edits
 affect future runs, never reconstruct or rewrite these recorded choices.
-Difficulty routing activation is separate; launches currently use declared default
-compute unless explicit harness/model overrides are supplied.
+Plans retain `difficulty` as null for absence or the explicit authored estimate,
+`provenance.compute_selection` with the selected mapping/default's origins and
+replacement chain, `provenance.overrides`, and actual `compute`, `harness`, `model`,
+`reasoning` and `execution.argv`. Issue preview honors that issue's estimate;
+check compiles absent, small, standard and hard inputs for each active type.
+Project default/difficulty bindings and explicit harness/model flags go through
+the same final adapter/model/reasoning/tool-policy validation; incompatible
+overrides fail rather than silently dropping reasoning or broadening authority.
 
 Schema-2 projects require schema-2 user roots too (an absent/empty user config
 is allowed). A nonempty legacy user config receives a migration diagnostic rather

@@ -3,18 +3,19 @@
 [`bundles/standard/compute.toml`](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/compute.toml)
 is the distributable schema-2 submanifest. It exports resources; importing it does
 not activate a composition. The packaged `builtin:standard@1` API re-exports these
-resources; its local/GitHub compositions select `normal` without final difficulty
-bindings. CLI installation cutover is separate. Legacy seeds, harness detection
-order (`omp`, `claude-code`, `codex`, `opencode`, `pi`), launcher preferences,
+resources; both local/GitHub compositions share the difficulty bindings below.
+CLI installation cutover is separate. Legacy seeds, harness detection order
+(`omp`, `claude-code`, `codex`, `opencode`, `pi`), launcher preferences,
 integrations and landing recipes are unchanged.
 
 ## Sizing and concrete bindings
 
 The canonical profiles use OMP: `light` for bounded routine work, `normal` for
 ordinary work, `deep` for complex reasoning/investigation. The declared default is
-`normal`, including when an estimate is absent. Optional difficulty bindings are
-`small` → `light`, `standard` → `normal`, `hard` → `deep`; this manifest neither
-infers nor stores an estimate. Priority, tags, roles, tools and landing do not
+`normal`, including when an estimate is absent. Both standard compositions bind
+`small` → `light`, `standard` → `normal`, `hard` → `deep`. Unset and explicit
+`standard` select the same compute but remain distinct issue/launch inputs; no
+estimate is inferred or stored. Priority, tags, roles, tools and landing do not
 participate. Light is not an operator role or permission downgrade; deep grants
 no extra authority. Operational authorization requirements remain unchanged.
 
@@ -60,6 +61,24 @@ reasoning or broaden tools to make a binding pass. To support another model,
 explicitly extend the adapter and replace the whole `models` map with a verified
 matrix; merely overriding `--model` does not certify reasoning compatibility.
 
+Project `[compute.by_difficulty]` entries replace only the named mappings;
+`[compute] default` replaces the selection for an absent estimate (or an unmapped
+estimate). For example, with `std = "builtin:standard@1"` imported:
+
+```toml
+[compute.by_difficulty]
+hard = "std.compute.deep_codex"
+```
+
+`trk run ID --dry-run`, issue-specific `trk agent preview`, and `trk agent check`
+use the same compiler as launch. Plans expose `difficulty` (null when absent),
+`provenance.compute_selection` (mapping/default origin and replacement chain),
+`provenance.overrides`, and the actual `compute`, `harness`, `model`, `reasoning`
+and `execution.argv`. Compatible `--harness`/`--model` flags use the same final
+capability checks. `trk show ID` launch history and `trk log ID --json` retain
+claim-linked, append-only snapshots. Later issue/config edits select later runs;
+they never retune an existing session or rewrite its recorded selection.
+
 All five adapters declare only `tool_policy.unrestricted`, matching the seeded
 capability limit. `allow`, `deny` and `none` fail; these adapters do not claim to
 implement read-only reviewer restrictions. Unrestricted means no additional tool
@@ -102,6 +121,6 @@ OMP's model catalog confirms low/medium/high/xhigh for the three OpenAI IDs.
 
 Conformance tests resolve inherited profile values, check capabilities, and render
 representative argv, MCP payloads and literal briefings with the existing renderer.
-They do not claim authenticated provider inference or full schema-2 CLI launch
-support. Pi can clamp unsupported thinking levels; the explicit matrix prevents
-requesting undeclared levels before invoking it.
+They do not claim authenticated provider inference. Pi can clamp unsupported
+thinking levels; the explicit matrix prevents requesting undeclared levels before
+invoking it.

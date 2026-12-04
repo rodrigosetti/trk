@@ -271,7 +271,6 @@ fn schema2_plan(
     issue: &Value,
     epics: &[trk_core::model::Epic],
     overrides: trk_agent::plan::Overrides,
-    difficulty: Option<trk_agent::plan::Difficulty>,
 ) -> Result<Value> {
     use trk_agent::plan::{CompileInput, SessionContext};
 
@@ -292,7 +291,6 @@ fn schema2_plan(
     let plan = schema2.compiler().compile(CompileInput {
         issue,
         epics,
-        difficulty,
         overrides,
         session: SessionContext {
             project_root: &env.root,
@@ -412,7 +410,6 @@ fn schema2_agent_cmd(env: &Env, schema2: &crate::schema2::Schema2, cmd: AgentCmd
                     agent: Some(agent),
                     ..Default::default()
                 },
-                None,
             )?
         }
         AgentCmd::List => {
@@ -427,7 +424,6 @@ fn schema2_agent_cmd(env: &Env, schema2: &crate::schema2::Schema2, cmd: AgentCmd
                         &schema2_sample(env, name),
                         &[],
                         Overrides::default(),
-                        None,
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -438,15 +434,15 @@ fn schema2_agent_cmd(env: &Env, schema2: &crate::schema2::Schema2, cmd: AgentCmd
             let exports = schema2_exports(schema2, &mut diagnostics);
             let mut plans = Vec::new();
             for name in schema2.catalog.types.keys() {
-                let issue = schema2_sample(env, name);
+                let mut issue = schema2_sample(env, name);
                 for difficulty in [
                     None,
                     Some(Difficulty::Small),
                     Some(Difficulty::Standard),
                     Some(Difficulty::Hard),
                 ] {
-                    match schema2_plan(env, schema2, &issue, &[], Overrides::default(), difficulty)
-                    {
+                    issue["difficulty"] = json!(difficulty);
+                    match schema2_plan(env, schema2, &issue, &[], Overrides::default()) {
                         Ok(plan) => plans.push(plan),
                         Err(error) => {
                             let mut diagnostic = error.to_json();

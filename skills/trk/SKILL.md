@@ -138,7 +138,11 @@ Difficulty is an optional authored estimate, independent of urgency: use
 --clear-difficulty --json` to remove it. Omission leaves it unset on create and
 unchanged on edit. Set it only when justified; never infer or default to
 `standard`. JSON uses null for absence; create and set events retain actor
-attribution. Difficulty does not change ready ordering or launch behavior.
+attribution. Difficulty does not change ready ordering or authority. In schema-2
+projects it selects launch compute through project/composition bindings; both
+standard compositions use small → light, standard → normal, hard → deep,
+unset → normal without storing an estimate. Legacy launch behavior is unchanged.
+Later issue/config edits affect later runs, never retune an existing session.
 
 Built-in types route:
 - `change` (default) and `bug` → `implementer` with `worktree = true` (issue worktrees inside Git; session directories outside Git). Bug guidance requires reproducing first, recording the root cause in a note, and adding a regression test.

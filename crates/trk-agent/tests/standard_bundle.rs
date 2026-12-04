@@ -65,7 +65,6 @@ fn compile(
     let result = Compiler::new(catalog, None, graph).compile(CompileInput {
         issue,
         epics: &[],
-        difficulty: None,
         overrides: Overrides::default(),
         session: SessionContext {
             project_root: root,
@@ -113,9 +112,25 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
             "change"
         );
         assert!(catalog.select_type(Some("review")).is_err());
-        assert!(catalog.compute.small.is_none());
-        assert!(catalog.compute.standard.is_none());
-        assert!(catalog.compute.hard.is_none());
+        assert_eq!(
+            catalog.compute.small.as_ref().unwrap().value.identity.name,
+            "light"
+        );
+        assert_eq!(
+            catalog
+                .compute
+                .standard
+                .as_ref()
+                .unwrap()
+                .value
+                .identity
+                .name,
+            "normal"
+        );
+        assert_eq!(
+            catalog.compute.hard.as_ref().unwrap().value.identity.name,
+            "deep"
+        );
         for &(name, role, workflow) in ROUTES {
             for legacy in [false, true] {
                 let input = issue(&catalog, name, legacy);
@@ -254,4 +269,175 @@ workflow = "std.workflows.repository_change"
     let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
     let error = Catalog::resolve(None, &graph).unwrap_err();
     assert!(error.to_string().contains("landing"), "{error}");
+}
+
+#[test]
+fn difficulty_sizes_compute_without_changing_task_authority_or_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    for composition in ["local", "github"] {
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, configuration(composition)).unwrap();
+        let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        for (kind, priority, difficulty, profile, model, effort) in [
+            ("bug", "P0", Some("small"), "light", "gpt-6-luna", "low"),
+            (
+                "refactor",
+                "P3",
+                Some("hard"),
+                "deep",
+                "gpt-6-astra",
+                "high",
+            ),
+            ("ops", "P0", Some("small"), "light", "gpt-6-luna", "low"),
+            ("plan", "P3", Some("hard"), "deep", "gpt-6-astra", "high"),
+            ("performance", "P0", None, "normal", "gpt-6.1-sol", "medium"),
+            (
+                "performance",
+                "P3",
+                Some("standard"),
+                "normal",
+                "gpt-6.1-sol",
+                "medium",
+            ),
+        ] {
+            let mut input = issue(&catalog, kind, false);
+            input["difficulty"] = json!(difficulty);
+            let ordinary = compile(dir.path(), &graph, &catalog, &input, true).unwrap();
+            input["priority"] = json!(priority);
+            input["tags"] = json!(["incident", "hard", "small"]);
+            let plan = compile(dir.path(), &graph, &catalog, &input, true).unwrap();
+            let inspected = plan.inspection();
+            assert_eq!(inspected["difficulty"], json!(difficulty));
+            assert_eq!(plan.issue["difficulty"], json!(difficulty));
+            assert_eq!(plan.compute.reference.identity.name, profile);
+            assert_eq!(
+                plan.model.as_deref(),
+                Some(format!("openai-codex/{model}").as_str())
+            );
+            assert_eq!(inspected["reasoning"], effort);
+            assert_eq!(
+                plan.compute.reference.identity,
+                ordinary.compute.reference.identity
+            );
+            assert_eq!(json!(plan.tools), json!(ordinary.tools));
+            assert_eq!(
+                plan.agent.reference.identity,
+                ordinary.agent.reference.identity
+            );
+            assert_eq!(
+                plan.workflow.reference.identity,
+                ordinary.workflow.reference.identity
+            );
+            assert_eq!(json!(plan.landing_kind), json!(ordinary.landing_kind));
+            assert_eq!(plan.fragments.len(), ordinary.fragments.len());
+            for (actual, expected) in plan.fragments.iter().zip(&ordinary.fragments) {
+                assert_eq!(actual.text, expected.text);
+            }
+            assert!(
+                plan.execution
+                    .argv
+                    .windows(2)
+                    .any(|args| args == ["--thinking", effort])
+            );
+            let origin = &plan.provenance.compute_selection.last().unwrap().field;
+            let expected: Vec<&str> = match difficulty {
+                Some(key) => vec!["compositions", "shared", "compute", "by_difficulty", key],
+                None => vec!["compositions", "shared", "compute", "default"],
+            };
+            assert_eq!(origin, &expected);
+            match kind {
+                "bug" => {
+                    assert!(plan.instructions.contains("Reproduce the reported failure"));
+                    assert!(plan.instructions.contains("root cause"));
+                    assert!(plan.instructions.contains("regression coverage"));
+                    assert!(plan.landing.is_some());
+                }
+                "refactor" => {
+                    assert!(plan.instructions.contains("behavior invariants"));
+                    assert!(plan.landing.is_some());
+                }
+                "ops" => {
+                    assert!(
+                        plan.instructions
+                            .contains("Before any destructive or irreversible action")
+                    );
+                    assert!(
+                        plan.instructions
+                            .contains("explicit in-session human answer")
+                    );
+                    assert!(plan.landing.is_none());
+                    assert!(plan.workspace.worktree.is_none());
+                }
+                "plan" => {
+                    assert!(
+                        plan.instructions
+                            .contains("Do not launch sessions or start child work")
+                    );
+                    assert!(plan.instructions.contains("reuse matching issues"));
+                    assert!(plan.landing.is_none());
+                    assert!(plan.workspace.worktree.is_none());
+                    assert!(!plan.instructions.contains("pr_condition="));
+                }
+                "performance" => {
+                    assert!(plan.instructions.contains("latency, throughput"));
+                    assert!(plan.instructions.contains("comparable baseline"));
+                    assert!(matches!(
+                        (composition, plan.landing_kind),
+                        ("local", Some(LandingKind::LocalMerge))
+                            | ("github", Some(LandingKind::GithubPr))
+                    ));
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn project_compute_replacements_preserve_other_shipped_difficulty_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n[compute]\ndefault = \"std.compute.light_pi\"\n[compute.by_difficulty]\nhard = \"std.compute.deep_codex\"\n",
+            configuration("github")
+        ),
+    ).unwrap();
+    let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
+    let catalog = Catalog::resolve(None, &graph).unwrap();
+    for (difficulty, profile, harness, model) in [
+        (None, "light_pi", "pi", "openai-codex/gpt-6-luna"),
+        (Some("small"), "light", "omp", "openai-codex/gpt-6-luna"),
+        (
+            Some("standard"),
+            "normal",
+            "omp",
+            "openai-codex/gpt-6.1-sol",
+        ),
+        (Some("hard"), "deep_codex", "codex", "gpt-6-astra"),
+    ] {
+        let mut input = issue(&catalog, "plan", false);
+        input["difficulty"] = json!(difficulty);
+        let plan = compile(dir.path(), &graph, &catalog, &input, true).unwrap();
+        assert_eq!(plan.compute.reference.identity.name, profile);
+        assert_eq!(plan.harness.reference.identity.name, harness);
+        assert_eq!(plan.model.as_deref(), Some(model));
+        assert_eq!(plan.issue["difficulty"], json!(difficulty));
+        assert!(plan.landing.is_none());
+        let origins = &plan.provenance.compute_selection;
+        if difficulty.is_none() || difficulty == Some("hard") {
+            assert_eq!(origins.last().unwrap().bundle, graph.root);
+            assert!(
+                origins.len() >= 2,
+                "retain the replaced composition binding"
+            );
+        } else {
+            assert!(matches!(
+                origins.last().unwrap().bundle,
+                BundleId::Builtin { .. }
+            ));
+        }
+    }
 }

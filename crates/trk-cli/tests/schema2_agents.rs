@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const CONFIG: &str = r#"
 schema = 2
@@ -50,17 +50,27 @@ deliverable = "notes"
 default = "compute.normal"
 [compute.by_difficulty]
 small = "compute.light"
+standard = "compute.normal"
+hard = "compute.deep"
 [compute.profiles.normal]
 harness = "harnesses.marker"
 model = "normal"
+reasoning = "medium"
 [compute.profiles.light]
 extends = "compute.normal"
 model = "light"
+reasoning = "low"
+[compute.profiles.deep]
+extends = "compute.normal"
+model = "deep"
+reasoning = "high"
 [harnesses.marker]
 command = "sh"
-args = ["-c", "touch MARKER", "--token", "diagnostic-secret-value", "{model_args}"]
+args = ["-c", "touch MARKER", "--token", "diagnostic-secret-value", "{model_args}", "{reasoning_args}"]
 env = { TOKEN = "diagnostic-secret-value" }
 model_args = ["--model", "{{ model }}"]
+reasoning_args = { low = ["--effort", "low"], medium = ["--effort", "medium"], high = ["--effort", "high"] }
+models = { normal = ["medium"], light = ["low"], deep = ["high"] }
 tool_policy = { unrestricted = [] }
 integrations = ["stdio"]
 briefing = "arg"
@@ -197,6 +207,36 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
                     .contains("BUG GUIDANCE bug")
             );
         }
+        let (profile, reasoning, field) = match plan["difficulty"].as_str() {
+            None => ("normal", "medium", json!(["compute", "default"])),
+            Some("standard") => (
+                "normal",
+                "medium",
+                json!(["compute", "by_difficulty", "standard"]),
+            ),
+            Some("small") => ("light", "low", json!(["compute", "by_difficulty", "small"])),
+            Some("hard") => ("deep", "high", json!(["compute", "by_difficulty", "hard"])),
+            difficulty => panic!("unexpected check difficulty: {difficulty:?}"),
+        };
+        assert_eq!(plan["issue"]["difficulty"], plan["difficulty"]);
+        assert_eq!(plan["compute"]["reference"]["identity"]["name"], profile);
+        assert_eq!(plan["model"], profile);
+        assert_eq!(plan["reasoning"], reasoning);
+        assert_eq!(plan["harness"]["reference"]["identity"]["name"], "marker");
+        assert!(
+            plan["provenance"]["compute_selection"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|origin| origin["field"] == field)
+        );
+        assert!(
+            plan["execution"]["argv"]
+                .as_array()
+                .unwrap()
+                .windows(2)
+                .any(|args| args == [json!("--effort"), json!(reasoning)])
+        );
         assert_eq!(plan["tools"]["mode"], "unrestricted");
         assert_eq!(plan["workflow"]["reference"]["identity"]["name"], "notes");
         assert!(
@@ -216,13 +256,25 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
                 .any(|arg| arg == "[redacted]")
         );
     }
-    assert!(
-        checked["plans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|plan| plan["model"] == "light")
-    );
+    for issue_type in ["bug", "change"] {
+        for difficulty in [
+            Value::Null,
+            json!("small"),
+            json!("standard"),
+            json!("hard"),
+        ] {
+            assert!(
+                checked["plans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |plan| plan["issue_type"] == issue_type && plan["difficulty"] == difficulty
+                    ),
+                "missing {issue_type} / {difficulty}"
+            );
+        }
+    }
     for args in [
         vec!["agent", "check"],
         vec!["agent", "list"],
@@ -254,30 +306,63 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
 #[test]
 fn schema2_preview_reads_real_issue_and_keeps_type_when_agent_is_overridden() {
     let fixture = Fixture::new();
-    let database = fixture.root().join(".trk/trk.db");
-    let before = std::fs::read(&database).unwrap();
-    let preview = fixture.ok(&[
-        "agent",
-        "preview",
-        "roles.agents.alt",
-        "--issue",
-        &fixture.id,
-    ]);
-    assert_eq!(preview["issue"]["title"], "Real preview title");
-    assert_eq!(
-        preview["issue"]["content"]["text"],
-        "Real legacy body {{ 7 * 7 }}"
-    );
-    assert_eq!(preview["issue_type"], "change");
-    assert_eq!(
-        preview["agent"]["reference"]["identity"]["name"],
-        "alternate"
-    );
-    let instructions = preview["instructions"].as_str().unwrap();
-    assert!(instructions.contains("ALTERNATE alternate"));
-    assert!(instructions.contains("TYPE change: Real legacy body {{ 7 * 7 }}"));
-    assert!(!instructions.contains("ROLE worker"));
-    assert_eq!(std::fs::read(database).unwrap(), before);
+    for (difficulty, model, reasoning) in [
+        (None, "normal", "medium"),
+        (Some("standard"), "normal", "medium"),
+        (Some("small"), "light", "low"),
+        (Some("hard"), "deep", "high"),
+        (None, "normal", "medium"),
+    ] {
+        if let Some(difficulty) = difficulty {
+            fixture.ok(&["edit", &fixture.id, "--difficulty", difficulty]);
+        } else {
+            fixture.ok(&["edit", &fixture.id, "--clear-difficulty"]);
+        }
+        let database = fixture.root().join(".trk/trk.db");
+        let before = std::fs::read(&database).unwrap();
+        let preview = fixture.ok(&[
+            "agent",
+            "preview",
+            "roles.agents.alt",
+            "--issue",
+            &fixture.id,
+        ]);
+        assert_eq!(preview["issue"]["title"], "Real preview title");
+        assert_eq!(
+            preview["issue"]["content"]["text"],
+            "Real legacy body {{ 7 * 7 }}"
+        );
+        assert_eq!(preview["issue_type"], "change");
+        assert_eq!(preview["difficulty"], json!(difficulty));
+        assert_eq!(preview["issue"]["difficulty"], json!(difficulty));
+        assert_eq!(preview["compute"]["reference"]["identity"]["name"], model);
+        assert_eq!(preview["model"], model);
+        assert_eq!(preview["reasoning"], reasoning);
+        assert_eq!(
+            preview["agent"]["reference"]["identity"]["name"],
+            "alternate"
+        );
+        assert_eq!(
+            preview["provenance"]["overrides"]["agent"],
+            "roles.agents.alt"
+        );
+        let field = match difficulty {
+            Some(difficulty) => json!(["compute", "by_difficulty", difficulty]),
+            None => json!(["compute", "default"]),
+        };
+        assert!(
+            preview["provenance"]["compute_selection"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|origin| origin["field"] == field)
+        );
+        let instructions = preview["instructions"].as_str().unwrap();
+        assert!(instructions.contains("ALTERNATE alternate"));
+        assert!(instructions.contains("TYPE change: Real legacy body {{ 7 * 7 }}"));
+        assert!(!instructions.contains("ROLE worker"));
+        assert_eq!(std::fs::read(database).unwrap(), before);
+    }
     assert!(!fixture.marker().exists());
     assert!(!fixture.root().join(".trk/sessions").exists());
 }
@@ -305,4 +390,37 @@ fn schema2_check_validates_nondefault_active_guidance_and_unused_export_inherita
     assert_eq!(output["error"]["code"], "config_invalid");
     assert!(output["error"]["problems"].to_string().contains("archived"));
     assert!(!fixture.marker().exists());
+}
+
+#[test]
+fn schema2_check_rejects_a_difficulty_only_model_reasoning_mismatch_without_probes() {
+    let fixture = Fixture::new();
+    fixture.config(&CONFIG.replace("deep = [\"high\"]", "deep = [\"low\"]"));
+    let database = fixture.root().join(".trk/trk.db");
+    let before = std::fs::read(&database).unwrap();
+    let (success, output) = fixture.run(&["agent", "check"]);
+    assert!(!success);
+    assert_eq!(output["error"]["code"], "config_invalid");
+    let problems = output["error"]["problems"].as_array().unwrap();
+    for issue_type in ["bug", "change"] {
+        assert!(
+            problems.iter().any(|problem| {
+                problem["type"] == issue_type && problem["difficulty"] == "hard"
+            }),
+            "{output:#}"
+        );
+    }
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem["difficulty"] == "hard")
+    );
+    let plans = output["error"]["plans"].as_array().unwrap();
+    for difficulty in [Value::Null, json!("standard"), json!("small")] {
+        assert!(plans.iter().any(|plan| plan["difficulty"] == difficulty));
+    }
+    assert_eq!(std::fs::read(database).unwrap(), before);
+    assert!(!fixture.marker().exists());
+    assert!(!fixture.root().join(".trk/sessions").exists());
+    assert!(!fixture.root().join(".trk/worktrees").exists());
 }
