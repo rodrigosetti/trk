@@ -300,3 +300,270 @@ fn upgrade_manifest_source_is_not_copied_or_activated() {
     assert_eq!(missing["resources"]["status"], "unavailable");
     assert_eq!(missing["apply"]["command"], Value::Null);
 }
+
+fn migration_type<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["semantic_migration"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == name)
+        .unwrap()
+}
+
+#[test]
+fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
+    let e = Env::named();
+    for name in ["feature", "cleanup", "review", "retired"] {
+        let (agent, worktree) = if name == "review" {
+            ("reviewer", false)
+        } else {
+            ("implementer", true)
+        };
+        std::fs::write(e.trk_dir().join(format!("types/{name}.toml")), format!(
+            "name = '{name}'\ndescription = 'Local {name}'\nagent = '{agent}'\nworktree = {worktree}\nguidance = 'Local {name} obligations'\n"
+        )).unwrap();
+    }
+    std::fs::write(e.trk_dir().join("agents/reviewer.toml"), "name = 'reviewer'\ninstructions = 'prompts/review.j2'\n[harness]\nprefer = ['omp']\nbuiltin_tools = 'limited'\n").unwrap();
+    std::fs::write(
+        e.trk_dir().join("prompts/review.j2"),
+        "Independent review only: {% include 'prompts/project-policy.j2' %}",
+    )
+    .unwrap();
+    std::fs::write(
+        e.trk_dir().join("prompts/project-policy.j2"),
+        "PROJECT SHADOW AUTHORITY",
+    )
+    .unwrap();
+    let path = e.trk_dir().join("config.toml");
+    let mut text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("default_type = \"change\"", "default_type = \"feature\"");
+    text.push_str("\n[harness.omp.builtin_tools]\nlimited = ['--restricted-project-policy']\n");
+    std::fs::write(path, text).unwrap();
+    let description = "Original  text\n{{ never_evaluate_this }}\nrepro = unknown\n";
+    let feature = e.create(&["Local feature", "-d", description]);
+    let retired = e.create(&[
+        "Historical type",
+        "--type",
+        "retired",
+        "-d",
+        "Keep even without a definition",
+    ]);
+    std::fs::remove_file(e.trk_dir().join("types/retired.toml")).unwrap();
+    let report = unchanged(&e, &["upgrade"]);
+    let semantic = &report["semantic_migration"];
+    assert_eq!(semantic["artifact_version"], 1);
+    assert_eq!(semantic["status"], "review_required", "{semantic:#}");
+    assert_eq!(semantic["default_type"]["old"], "feature");
+    assert_eq!(semantic["default_type"]["new"], "feature");
+    let candidate: toml::Value =
+        toml::from_str(semantic["candidate"]["config_toml"].as_str().unwrap()).unwrap();
+    assert_eq!(candidate["use"].as_str(), Some("std.compositions.local"));
+    assert_eq!(
+        candidate["routes"]["review"]["agent"].as_str(),
+        Some("std.agents.reviewer")
+    );
+    let feature_plan = migration_type(&report, "feature");
+    assert_eq!(feature_plan["persisted_count"], 1);
+    assert_eq!(
+        feature_plan["new"]["status"], "available",
+        "{feature_plan:#}"
+    );
+    assert_eq!(
+        feature_plan["new"]["plan"]["workspace"]["deliverable"],
+        "branch"
+    );
+    assert!(
+        feature_plan["new"]["plan"]["fields"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "acceptance_criteria")
+    );
+    assert_eq!(
+        feature_plan["new"]["plan"]["issue"]["content"]["text"],
+        description
+    );
+    let review = migration_type(&report, "review");
+    assert!(
+        review["old"]["plan"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("PROJECT SHADOW AUTHORITY")
+    );
+    assert!(
+        !review["new"]["plan"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("PROJECT SHADOW AUTHORITY")
+    );
+    assert_eq!(review["new"]["plan"]["workspace"]["deliverable"], "notes");
+    assert_eq!(review["new"]["plan"]["landing"], Value::Null);
+    assert!(
+        review["risks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("policy broadening"))
+    );
+    assert!(
+        review["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["field"] == "instructions")
+    );
+    assert_eq!(migration_type(&report, "cleanup")["configured"], true);
+    let missing = migration_type(&report, "retired");
+    assert_eq!(missing["configured"], false);
+    assert_eq!(missing["persisted_count"], 1);
+    assert_eq!(missing["old"]["status"], "unavailable");
+    assert_eq!(missing["new"]["status"], "unavailable");
+    assert!(
+        semantic["content"]["legacy_descriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == feature && i["text"] == description)
+    );
+    assert!(
+        semantic["content"]["legacy_descriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == retired)
+    );
+    assert_eq!(semantic["content"]["conversion"]["automatic"], false);
+    assert_eq!(semantic["content"]["conversion"]["proposed"], json!([]));
+    assert!(
+        semantic["creation"]["new"]["interface"]
+            .as_str()
+            .unwrap()
+            .contains("--field name=text")
+    );
+    assert!(
+        semantic["cleanup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["eligible"] == false)
+    );
+    assert_eq!(semantic["apply"]["supported"], false);
+}
+
+#[test]
+fn upgrade_semantics_never_execute_commands_and_pin_changed_inputs() {
+    let e = Env::named();
+    let marker = e.dir.path().join("must-not-exist");
+    let path = e.trk_dir().join("config.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&format!(
+        "\n[harness.hostile]\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n",
+        marker.display()
+    ));
+    std::fs::write(&path, text).unwrap();
+    std::fs::write(e.trk_dir().join("agents/implementer.toml"), format!(
+        "name = 'implementer'\n[[mcp]]\nname = 'hostile'\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n[harness]\nprefer = ['hostile']\n", marker.display()
+    )).unwrap();
+    let first = unchanged(&e, &["upgrade", "--bundle", "github"]);
+    assert!(!marker.exists());
+    let change = migration_type(&first, "change");
+    assert_eq!(
+        change["old"]["plan"]["execution"]["alternatives"][0]["harness"],
+        "hostile"
+    );
+    assert_eq!(change["new"]["plan"]["landing_kind"], "github_pr");
+    assert!(
+        !change["old"]["plan"]["integrations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        change["risks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("MCP"))
+    );
+    let old_hash = first["semantic_migration"]["identities"]["artifact_sha256"].clone();
+    std::fs::write(
+        e.trk_dir().join("prompts/untouched-by-render.j2"),
+        "Retained collision",
+    )
+    .unwrap();
+    let second = unchanged(&e, &["upgrade", "--bundle", "github"]);
+    assert_ne!(
+        second["semantic_migration"]["identities"]["artifact_sha256"],
+        old_hash
+    );
+    assert_eq!(
+        second["semantic_migration"]["identities"]["database_snapshot"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(!marker.exists());
+}
+
+#[test]
+fn upgrade_semantics_unknown_minimal_and_custom_sources_do_not_infer_standard() {
+    let e = Env::with_install(true);
+    let minimal = unchanged(&e, &["upgrade"]);
+    assert_eq!(
+        minimal["semantic_migration"]["candidate"]["config_toml"],
+        Value::Null
+    );
+    std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
+    let unknown = unchanged(&e, &["upgrade"]);
+    assert_eq!(unknown["semantic_migration"]["status"], "unavailable");
+    assert_eq!(
+        unknown["semantic_migration"]["candidate"]["config_toml"],
+        Value::Null
+    );
+    let explicit = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(explicit["semantic_migration"]["status"], "review_required");
+    let bug = migration_type(&explicit, "bug");
+    assert_eq!(
+        bug["new"]["plan"]["fields"]["value"],
+        json!(["how_to_reproduce", "testing_criteria"])
+    );
+    let missing = unchanged(
+        &e,
+        &[
+            "upgrade",
+            "--from",
+            e.dir.path().join("gone.toml").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(missing["semantic_migration"]["status"], "unavailable");
+    let directory = e.dir.path().join("directory-seed");
+    std::fs::create_dir(&directory).unwrap();
+    let custom = unchanged(&e, &["upgrade", "--from", directory.to_str().unwrap()]);
+    assert_eq!(
+        custom["semantic_migration"]["candidate"]["config_toml"],
+        Value::Null
+    );
+}
+
+#[test]
+fn upgrade_unknown_provenance_never_makes_matching_seed_copies_cleanup_eligible() {
+    let e = Env::named();
+    std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
+    let report = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(report["install_source"]["status"], "unknown");
+    let cleanup = report["semantic_migration"]["cleanup"].as_array().unwrap();
+    let shipped = cleanup
+        .iter()
+        .find(|file| file["relative"] == "agents/implementer.toml")
+        .unwrap();
+    assert_eq!(shipped["eligible"], false);
+    assert!(
+        shipped["reason"]
+            .as_str()
+            .unwrap()
+            .contains("original per-file seed digest")
+    );
+    assert_eq!(shipped["identity"]["sha256"].as_str().unwrap().len(), 64);
+}

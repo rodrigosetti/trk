@@ -12,6 +12,8 @@ use crate::env::{DB_NAME, Location};
 use crate::install_source::{self, Source, Status};
 use crate::render::Out;
 
+mod semantic;
+
 #[derive(Serialize)]
 struct Resources {
     status: &'static str,
@@ -246,6 +248,7 @@ pub(super) fn run(
             _ => Resources::empty("unknown", Some("no recorded install source".into())),
         },
     };
+    let semantic = semantic::preview(&loc, &conn, selected.as_ref(), &provenance);
     let mut warnings = vec![
         "Before applying: finish sessions, stop queue writers and observers, back up the entire tracker directory and retain the old binary; restart processes with the new binary afterward.".to_owned(),
     ];
@@ -295,6 +298,7 @@ pub(super) fn run(
             "backup_required": backup_required, "backup_directory": loc.dir.join("backups"),
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
+        "semantic_migration": semantic,
         "apply": {"command": command, "preserves": preserves, "refreshes": refreshes},
         "warnings": warnings,
     });
@@ -329,6 +333,8 @@ pub(super) fn run(
             text.push_str(&format!("\n\n{label}:\n  {}", paths.join("\n  ")));
         }
     }
+    text.push_str("\n\nSchema-2 semantic migration (review only; no apply):\n");
+    text.push_str(&serde_json::to_string_pretty(&semantic)?);
     text.push_str("\n\nApplying ordinary install preserves:");
     for line in preserves {
         text.push_str(&format!("\n  {line}"));

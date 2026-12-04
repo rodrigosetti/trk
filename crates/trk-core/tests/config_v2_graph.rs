@@ -861,3 +861,62 @@ fn embedded_import_cycles_use_normalized_manifest_identity() {
         "'./unused/../config.toml'",
     );
 }
+
+#[test]
+fn prospective_roots_resolve_imports_and_assets_without_publishing_files() {
+    let fixture = Fixture::new();
+    let dependency = fixture.write(
+        "library/bundle.toml",
+        "schema = 2\n[exports.types]\ntask = 'types.task'\n[types.task]\nfields = []\n",
+    );
+    let asset = fixture.write("message.txt", "root-local content");
+    let path = fixture
+        .dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("proposed.toml");
+    let text = "schema = 2\n[imports]\nlib = './library/bundle.toml'\n[exports.types]\ntask = 'lib.types.task'\n";
+    let graph = ImportGraph::from_text(&path, text, &()).unwrap();
+    assert!(!path.exists());
+    assert_eq!(graph.source(&graph.root), text);
+    let selected = graph
+        .resolve(
+            &graph.root,
+            ResourceKind::Type,
+            "lib.types.task",
+            &["types"],
+        )
+        .unwrap();
+    assert_eq!(selected.identity.bundle, file_id(&dependency));
+    assert_eq!(
+        graph
+            .read_asset(&graph.root, "message.txt", &["prompts"])
+            .unwrap()
+            .identity,
+        AssetIdentity::File(asset)
+    );
+    assert_eq!(
+        fs::read_to_string(dependency).unwrap(),
+        "schema = 2\n[exports.types]\ntask = 'types.task'\n[types.task]\nfields = []\n"
+    );
+}
+
+#[test]
+fn prospective_roots_validate_exports_paths_and_existing_root_cycles() {
+    let fixture = Fixture::new();
+    let path = fixture.write("root.toml", "legacy root bytes");
+    let text = "schema = 2\n[imports]\nself = './root.toml'\n";
+    let error = ImportGraph::from_text(&path, text, &()).unwrap_err();
+    assert!(error.message.contains("cycle"), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "legacy root bytes");
+    let error = ImportGraph::from_text(
+        &path,
+        "schema = 2\n[exports.types]\nmissing = 'types.missing'\n",
+        &(),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("unknown local reference"), "{error}");
+    let error = ImportGraph::from_text(Path::new("relative.toml"), "schema = 2", &()).unwrap_err();
+    assert!(error.message.contains("absolute"), "{error}");
+}

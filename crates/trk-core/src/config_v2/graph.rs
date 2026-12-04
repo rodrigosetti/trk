@@ -189,13 +189,60 @@ impl<'a> ImportGraph<'a> {
             import_chain: vec![],
             message,
         })?;
-        let root = BundleId::File(canonical);
+        Self::load_root(BundleId::File(canonical), None, provider)
+    }
+
+    /// Resolve prospective root bytes without publishing a file. Imports and
+    /// assets retain the root's real declaring directory and normal semantics.
+    pub fn from_text(
+        path: &Path,
+        text: &str,
+        provider: &'a dyn ResourceProvider,
+    ) -> Result<Self, GraphError> {
+        let fail = |message| GraphError {
+            origin: None,
+            import_chain: vec![],
+            message,
+        };
+        if !path.is_absolute() {
+            return Err(fail(format!(
+                "entry manifest must be absolute: {}",
+                path.display()
+            )));
+        }
+        let canonical = if path.exists() {
+            canonical_manifest(path).map_err(fail)?
+        } else {
+            let parent = path
+                .parent()
+                .ok_or_else(|| fail("root manifest has no parent".into()))?;
+            parent
+                .canonicalize()
+                .map_err(|e| {
+                    fail(format!(
+                        "cannot resolve manifest parent {}: {e}",
+                        parent.display()
+                    ))
+                })?
+                .join(
+                    path.file_name()
+                        .ok_or_else(|| fail("root manifest has no filename".into()))?,
+                )
+        };
+        Self::load_root(BundleId::File(canonical), Some(text), provider)
+    }
+
+    fn load_root(
+        root: BundleId,
+        text: Option<&str>,
+        provider: &'a dyn ResourceProvider,
+    ) -> Result<Self, GraphError> {
         let mut graph = Self {
             root: root.clone(),
             provider,
             nodes: BTreeMap::new(),
         };
-        graph.load_bundle(root, &mut Vec::new(), &mut Vec::new())?;
+        graph.load_bundle(root, &mut Vec::new(), &mut Vec::new(), text)?;
         // Validate every explicit public name, including unused re-exports. Other
         // references are checked by catalog/compiler stages in the owner's scope.
         for (id, node) in &graph.nodes {
@@ -410,6 +457,7 @@ impl<'a> ImportGraph<'a> {
         id: BundleId,
         active: &mut Vec<BundleId>,
         chain: &mut Vec<ImportHop>,
+        supplied_text: Option<&str>,
     ) -> Result<(), GraphError> {
         if active.contains(&id) {
             return Err(GraphError {
@@ -430,8 +478,12 @@ impl<'a> ImportGraph<'a> {
         };
         let (text, context, parse_path) = match &id {
             BundleId::File(path) => (
-                std::fs::read_to_string(path)
-                    .map_err(|e| error(format!("cannot read manifest {}: {e}", path.display())))?,
+                match supplied_text {
+                    Some(text) => text.to_owned(),
+                    None => std::fs::read_to_string(path).map_err(|e| {
+                        error(format!("cannot read manifest {}: {e}", path.display()))
+                    })?,
+                },
                 ResourceContext::File {
                     manifest: path.clone(),
                 },
@@ -515,7 +567,7 @@ impl<'a> ImportGraph<'a> {
                 .imports
                 .insert(alias, hop.clone());
             chain.push(hop);
-            self.load_bundle(target, active, chain)?;
+            self.load_bundle(target, active, chain, None)?;
             chain.pop();
         }
         active.pop();

@@ -240,12 +240,38 @@ install; legacy configuration is not converted to schema 2. `--force` is not an 
 Preview inspects a locked private copy of the database and WAL/journal. It does not
 use migrate-on-open, create/prune backups, refresh skills or Herdr, or change project
 files. It works before migrating legacy `[check]` configuration. JSON includes
-`database`, `install_source`, `selected_source`, `resources`, `apply`, and `warnings`;
-an incomplete source comparison is reported separately from database readiness.
+`database`, `install_source`, `selected_source`, `resources`, `semantic_migration`,
+`apply`, and `warnings`; an incomplete source comparison is reported separately
+from database readiness.
 An available-source report supplies an install command as an argument array, not
 an instruction to execute automatically. Review configuration errors before applying.
 Finish sessions, stop writers, retain the old binary, back up the entire tracker
 directory and restart processes as described below; preview does none of these.
+
+The same preview includes a **review-only schema-2 migration artifact**:
+candidate TOML, effective default and required text fields, and old/new plans for
+the union of configured, proposed and persisted types. It shows instructions,
+template origins, static harness alternatives/argv/models, tool and MCP changes,
+workspace, deliverable and landing differences. Legacy deliverable intent and
+custom tool-level equivalence cannot be inferred from their names; unresolved
+mappings and possible authority broadening require explicit review. In particular,
+project-first template shadowing no longer overrides imported bundle templates.
+Opt-in `review` proposes the reviewer/notes route, not implementer authority.
+
+New schema-2 issues use repeated `--field name=text` answers, discoverable with
+`trk fields`; default selection has the same requirements as explicit selection.
+The artifact preserves existing descriptions verbatim and separates conversion:
+only an author's explicit, complete valid answers may convert content. Historical
+issues need not satisfy new filing fields merely to be read or worked.
+
+`semantic_migration.artifact_version` identifies the review format. Source manifests,
+config/resources, database snapshot and binary identities bind the report to its
+inputs; a future apply must reject stale identities and obtain explicit acceptance.
+This command does not apply semantic migrations. Its ordinary-install command is
+not a migration command. Per-file cleanup stays ineligible without original,
+unchanged seed receipts: matching today's seed or recording an install source is
+not that proof. Minimal, unknown-source and directory-seed projects never acquire
+an implicit standard composition; choose an explicit manifest/bundle to propose one.
 
 1. Using the **old binary**, finish active sessions, preserve uncommitted work and
    handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
