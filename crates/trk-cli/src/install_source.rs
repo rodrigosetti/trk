@@ -8,7 +8,7 @@ use trk_core::error::Result;
 
 pub const FILE: &str = "install-source.json";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
     Bundle { name: String, composition: String },

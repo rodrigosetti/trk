@@ -98,6 +98,18 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
         guided: bool,
     },
+    /// Preview database migrations and resource drift without changing project files
+    Upgrade {
+        /// Compare with this standard composition instead of recorded provenance
+        #[arg(long = "bundle", visible_alias = "preset", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
+        bundle: Option<String>,
+        /// Compare with a bundle manifest or legacy seed directory
+        #[arg(long, value_name = "MANIFEST_OR_DIR", conflicts_with = "minimal")]
+        from: Option<PathBuf>,
+        /// Preview shared-user/minimal installation
+        #[arg(long)]
+        minimal: bool,
+    },
     /// Query issues; `@view` runs a saved view
     List {
         /// Query expression or @saved-view (omit to list all issues)

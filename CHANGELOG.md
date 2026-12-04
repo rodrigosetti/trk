@@ -38,6 +38,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Added the `trk_config` type and dedicated full-shell configuration agent to both presets. It verifies the primary checkout on `main`, changes only project-local trk configuration, validates before any tracked-only commit, and closes directly without a merge or PR; existing customizations are preserved by normal installation.
 - Configuration reference links and user-layer guidance in installed config and skill files, plus a manual link in CLI help.
 - Project install provenance stored separately from configuration and reported by `install` and `whoami`; legacy projects remain unknown and missing custom sources are unavailable, without guessing a built-in preset.
+- Read-only `trk upgrade` previews SQLite migrations, backup/restart implications and resource drift from recorded or explicitly selected install sources, with JSON output and no project changes.
 - Native draggable list/details split in the Herdr dashboard, retaining pane sizes while browsing issues.
 - Herdr issue details show labeled, selectable Markdown sections in filing order, preserving historical field names after type changes, with separate notes and readable legacy descriptions.
 - Theme-colored issue-type badges in Herdr dashboard rows and details, with readable labels and stable colors for custom types.

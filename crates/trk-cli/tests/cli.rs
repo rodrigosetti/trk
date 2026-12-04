@@ -49,6 +49,8 @@ mod install_guided;
 mod install_guided_modes;
 #[path = "cli/install_source.rs"]
 mod install_source;
+#[path = "cli/upgrade.rs"]
+mod upgrade;
 #[path = "cli/skill.rs"]
 mod skill;
 

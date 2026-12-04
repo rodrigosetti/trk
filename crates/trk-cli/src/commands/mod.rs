@@ -12,6 +12,7 @@ mod relations;
 mod show;
 pub(crate) mod show_snapshot;
 mod state;
+mod upgrade;
 
 use std::io::Read;
 
@@ -65,6 +66,14 @@ pub(super) fn dispatch(
     if matches!(cmd, Cmd::Install { .. }) {
         return install::run(g, cmd);
     }
+    if let Cmd::Upgrade {
+        bundle,
+        from,
+        minimal,
+    } = &cmd
+    {
+        return upgrade::run(g, bundle.as_deref(), from.as_deref(), *minimal);
+    }
     // The mod is machine-wide: installing and removing it need no project.
     let cmd = match cmd {
         Cmd::Herdr {
@@ -82,7 +91,7 @@ pub(super) fn dispatch(
     };
     let env = Env::new(g)?;
     match cmd {
-        Cmd::Install { .. } => unreachable!(),
+        Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),
