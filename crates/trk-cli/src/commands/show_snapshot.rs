@@ -32,9 +32,9 @@ fn lock(
     // are assigned below. The file descriptor and pointer live through fcntl.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
     lock.l_type = if exclusive {
-        libc::F_WRLCK
+        libc::F_WRLCK as _
     } else {
-        libc::F_RDLCK
+        libc::F_RDLCK as _
     };
     lock.l_whence = libc::SEEK_SET as _;
     lock.l_start = start;

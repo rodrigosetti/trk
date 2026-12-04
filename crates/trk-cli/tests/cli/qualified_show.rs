@@ -342,10 +342,15 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
             .len()
             > 0
     );
+    store
+        .conn()
+        .execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;")
+        .unwrap();
     let before = snapshot(&target);
     let shown = e.ok(&["show", "../api:4kq"]);
     assert_eq!(shown["notes"][1]["body"], "Committed WAL note");
     assert_eq!(snapshot(&target), before);
+    store.conn().execute_batch("ROLLBACK").unwrap();
 
     store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = snapshot(&target);
@@ -371,6 +376,26 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
         e.ok(&["show", "../api:4kq"])["notes"][1]["body"],
         "Committed WAL note"
     );
+    assert_eq!(snapshot(&target), before);
+}
+
+#[test]
+fn qualified_show_without_wal_index_requires_exclusive_database_lock() {
+    let e = Env::new();
+    let target = api(&e);
+    let database = target.join(".trk/trk.db");
+    let store = trk_core::Store::open(&database, Default::default()).unwrap();
+    store
+        .conn()
+        .execute_batch("PRAGMA journal_mode=DELETE; BEGIN; SELECT count(*) FROM sqlite_schema;")
+        .unwrap();
+    assert!(!target.join(".trk/trk.db-shm").exists());
+    let before = snapshot(&target);
+    let error = e.err(&["show", "../api:4kq"], 5, "busy");
+    assert!(error["hint"].as_str().unwrap().contains("retry"));
+    assert_eq!(snapshot(&target), before);
+    store.conn().execute_batch("ROLLBACK").unwrap();
+    assert_eq!(e.ok(&["show", "../api:4kq"])["title"], "API issue");
     assert_eq!(snapshot(&target), before);
 }
 
