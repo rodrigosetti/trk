@@ -163,11 +163,15 @@ send       = ["hc", "send", "{name}", "{text}"]
         e
     }
 
+    fn legacy_source(&self) -> PathBuf {
+        self.dir.path().join("legacy-seed")
+    }
+
     /// Seed profiles with deterministic preferences, independent of host tools.
     fn named() -> Env {
         let e = Self::with_install(true);
         std::fs::remove_dir_all(e.trk_dir()).unwrap();
-        let source = e.dir.path().join("legacy-seed");
+        let source = e.legacy_source();
         for (relative, bytes) in trk_core::seed::preset("local").unwrap() {
             let path = source.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

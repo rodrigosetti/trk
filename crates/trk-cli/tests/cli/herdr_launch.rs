@@ -423,9 +423,19 @@ fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
             .env("TRK_HERDR_SPACE", "created-space-1");
         resume::success(command, args)
     };
+    let source = ui.e.legacy_source();
     for project in [&api, &web] {
         std::fs::create_dir_all(project.join("src")).unwrap();
-        run(project, &["--dir", ".trk", "install"]);
+        run(
+            project,
+            &[
+                "--dir",
+                ".trk",
+                "install",
+                "--from",
+                source.to_str().unwrap(),
+            ],
+        );
         std::fs::copy(
             ui.e.trk_dir().join("config.toml"),
             project.join(".trk/config.toml"),

@@ -42,7 +42,18 @@ fn project_workflow(relative: &str, external: bool) {
         ],
     );
     // Explicit installation allows a project below an existing root project.
-    success(e.cmd(), &project, &["--dir", ".trk", "install"]);
+    let source = e.legacy_source();
+    success(
+        e.cmd(),
+        &project,
+        &[
+            "--dir",
+            ".trk",
+            "install",
+            "--from",
+            source.to_str().unwrap(),
+        ],
+    );
     let trk = project.join(".trk");
     let config = trk.join("config.toml");
     let mut text = std::fs::read_to_string(&config).unwrap();

@@ -44,7 +44,18 @@ fn api(e: &Env) -> PathBuf {
             "init",
         ],
     );
-    ok(e, &root, &["install", "--prefix", "api"]);
+    let source = e.legacy_source();
+    ok(
+        e,
+        &root,
+        &[
+            "install",
+            "--from",
+            source.to_str().unwrap(),
+            "--prefix",
+            "api",
+        ],
+    );
     ok(e, &root, &["create", "API issue", "--id", "api-4kq"]);
     ok(e, &root, &["note", "api-4kq", "Target project note"]);
     std::fs::canonicalize(root).unwrap()
@@ -240,7 +251,16 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
     std::fs::create_dir_all(&project).unwrap();
     let trk_dir = project.join(".trk");
     let trk_dir = trk_dir.to_str().unwrap();
-    e.ok(&["--dir", trk_dir, "install", "--prefix", "web"]);
+    let source = e.legacy_source();
+    e.ok(&[
+        "--dir",
+        trk_dir,
+        "install",
+        "--from",
+        source.to_str().unwrap(),
+        "--prefix",
+        "web",
+    ]);
     e.ok(&["--dir", trk_dir, "create", "Web issue", "--id", "web-4kq"]);
     let nested = project.join("nested");
     std::fs::create_dir(&nested).unwrap();
@@ -275,7 +295,18 @@ fn qualified_show_outside_git_uses_project_root() {
     let nested = root.join("nested");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::create_dir(&nested).unwrap();
-    ok(&e, &root, &["install", "--prefix", "plain"]);
+    let source = e.legacy_source();
+    ok(
+        &e,
+        &root,
+        &[
+            "install",
+            "--from",
+            source.to_str().unwrap(),
+            "--prefix",
+            "plain",
+        ],
+    );
     ok(&e, &root, &["create", "Plain issue", "--id", "plain-4kq"]);
     let dir = target.join(".trk");
     ok(
@@ -285,6 +316,8 @@ fn qualified_show_outside_git_uses_project_root() {
             "--dir",
             dir.to_str().unwrap(),
             "install",
+            "--from",
+            source.to_str().unwrap(),
             "--prefix",
             "other",
         ],
