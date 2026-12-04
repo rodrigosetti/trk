@@ -125,6 +125,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
         return run::run(
             env,
             run::RunArgs {
+                note: None,
                 id: Some(id.to_string()),
                 query: None,
                 limit: None,

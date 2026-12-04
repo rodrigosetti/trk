@@ -55,6 +55,7 @@ fn send_with_retry(
 
 pub struct RunArgs {
     pub id: Option<String>,
+    pub note: Option<String>,
     pub query: Option<String>,
     pub limit: Option<usize>,
     pub agent: Option<String>,
@@ -662,6 +663,10 @@ pub(crate) fn run_one(
                 user_dir.to_string_lossy().into_owned(),
             );
         }
+        let mut briefing = prompts.briefing;
+        if let Some(note) = a.note.as_deref() {
+            briefing.push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
+        }
         let spec = harness::build(LaunchInput {
             issue: &id,
             agent: &agent,
@@ -676,7 +681,7 @@ pub(crate) fn run_one(
             session_dir: &session_dir.to_string_lossy(),
             trk_bin: &trk_bin(),
             trk_env,
-            briefing: prompts.briefing,
+            briefing,
             instructions: prompts.instructions,
         })?;
         let mut spec_json = serde_json::to_value(&spec)?;

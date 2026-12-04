@@ -408,6 +408,9 @@ enum Cmd {
     Run {
         /// Issue ID or unique ID prefix (default: first ready issue)
         id: Option<String>,
+        /// One-time note appended to this issue's initial prompt
+        #[arg(requires = "id")]
+        note: Option<String>,
         /// Query expression or @saved-view to narrow ready issues
         #[arg(long, conflicts_with = "id")]
         query: Option<String>,

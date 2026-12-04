@@ -436,6 +436,39 @@ fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
 }
 
 #[test]
+fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
+    let fixture = Fixture::new();
+    let note = "First line: {{ issue.title }}\nSecond line: {% include \"missing.j2\" %}";
+    let preview = fixture.ok(&["run", &fixture.id, note, "--dry-run"]);
+    let expected = format!("\n\n## One-time prompt note\n\n{note}");
+    assert!(preview["briefing"].as_str().unwrap().ends_with(&expected));
+    let printed = fixture.ok(&["run", &fixture.id, note, "--print"]);
+    assert!(printed["briefing"].as_str().unwrap().ends_with(&expected));
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["notes"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn one_time_prompt_note_reaches_schema2_launch_literally() {
+    let fixture = Fixture::new();
+    let note = "Launch {{ issue.title }}\nLiteral {% include \"missing.j2\" %}";
+    let launched = fixture.ok(&["run", &fixture.id, note, "--foreground"]);
+    let expected = format!("\n\n## One-time prompt note\n\n{note}");
+    let briefing = launched["plan"]["briefing"].as_str().unwrap();
+    assert!(briefing.ends_with(&expected));
+    assert_eq!(briefing.matches("One-time prompt note").count(), 1);
+    assert_eq!(fixture.ok(&["show", &fixture.id])["notes"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn run_without_one_time_note_keeps_briefing_unchanged() {
+    let fixture = Fixture::new();
+    let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    assert!(!plan["briefing"].as_str().unwrap().contains("One-time prompt note"));
+}
+#[test]
 fn difficulty_selection_is_independent_of_priority_and_preview_surface() {
     let fixture = Fixture::new();
     for (difficulty, profile, model, reasoning) in [

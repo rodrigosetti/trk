@@ -261,6 +261,19 @@ fn agent_preview_and_run_dry_run() {
 }
 
 #[test]
+fn run_appends_literal_one_time_note_to_legacy_briefing() {
+    let e = Env::new();
+    let id = e.create(&["Briefing note"]);
+    let note = "First line {{ issue.id }}\nSecond line {% include \"missing.j2\" %}";
+    let preview = e.ok(&["run", &id, note, "--harness", "omp", "--dry-run"]);
+    let expected = format!("\n\n## One-time prompt note\n\n{note}");
+    assert!(preview["briefing"].as_str().unwrap().ends_with(&expected));
+    let printed = e.ok(&["run", &id, note, "--harness", "omp", "--print"]);
+    assert_eq!(printed["briefing"], preview["briefing"]);
+    assert_eq!(e.ok(&["show", &id])["notes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn run_refuses_harnesses_without_the_agents_builtin_level_before_claiming() {
     let e = Env::new();
     std::fs::write(

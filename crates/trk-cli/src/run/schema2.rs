@@ -236,6 +236,10 @@ pub(super) fn run(
     issue["state"] = json!("claimed");
     issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref())});
     let mut plan = compile(&issue, &actor, &terminal)?;
+    if let Some(note) = args.note.as_deref() {
+        plan.briefing
+            .push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
+    }
     plan.availability = decisions.availability;
     for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
         target.availability = source.availability;

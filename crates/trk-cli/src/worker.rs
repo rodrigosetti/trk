@@ -86,6 +86,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
         Ok((occupied, issues))
     })?;
     let args = RunArgs {
+        note: None,
         id: None,
         query: None,
         limit: None,

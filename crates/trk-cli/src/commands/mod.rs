@@ -180,6 +180,7 @@ pub(super) fn dispatch(
             legacy_hc,
         ),
         Cmd::Run {
+            note,
             id,
             query,
             limit,
@@ -200,6 +201,7 @@ pub(super) fn dispatch(
                 model,
                 foreground,
                 print,
+                note,
                 dry_run,
             },
         ),

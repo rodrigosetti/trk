@@ -3,6 +3,7 @@
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
+trk run orch-4kq "Focus on the parser edge case" # one-time note appended to this launch's prompt
 trk run --query 'type=bug priority<=P1' # start one matching ready issue
 trk run --query '@backend' --dry-run   # preview a saved view's first ready match
 trk run --limit 3                     # start up to three ready sessions once
