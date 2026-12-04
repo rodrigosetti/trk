@@ -39,7 +39,10 @@ pub fn issue_context(issue: &Value) -> Value {
     let Some(object) = issue.as_object_mut() else {
         return issue;
     };
-    match object.get("content").and_then(|content| content["kind"].as_str()) {
+    match object
+        .get("content")
+        .and_then(|content| content["kind"].as_str())
+    {
         Some("fields") => {
             object.remove("description");
         }
@@ -49,8 +52,14 @@ pub fn issue_context(issue: &Value) -> Value {
             }
         }
         None => {
-            let text = object.get("description").and_then(Value::as_str).unwrap_or("");
-            object.insert("content".into(), json!({"kind": "legacy_description", "text": text}));
+            let text = object
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            object.insert(
+                "content".into(),
+                json!({"kind": "legacy_description", "text": text}),
+            );
         }
         _ => {}
     }
@@ -75,7 +84,10 @@ pub fn issue_text(issue: &Value) -> String {
             let Some(answers) = content["answers"].as_object() else {
                 return String::new();
             };
-            let fields = content["fields"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let fields = content["fields"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let mut text = String::new();
             let mut append = |name: &str, answer: &str| {
                 if !text.is_empty() {
@@ -93,7 +105,9 @@ pub fn issue_text(issue: &Value) -> String {
             }
             // Preserve historical answers even if their snapshot omitted the name.
             for (name, answer) in answers {
-                if !fields.iter().any(|field| field.as_str() == Some(name.as_str()))
+                if !fields
+                    .iter()
+                    .any(|field| field.as_str() == Some(name.as_str()))
                     && let Some(answer) = answer.as_str()
                 {
                     append(name, answer);
@@ -107,37 +121,40 @@ pub fn issue_text(issue: &Value) -> String {
 
 impl PromptInput<'_> {
     fn context(&self, instructions: Option<&str>) -> Value {
-        rendering_context(self.issue, json!({
-            "epics": self.epics,
-            "project": {
-                "name": self.project_root.file_name().unwrap_or_default().to_string_lossy(),
-                "root": self.project_root,
-                "prefix": self.config.issues.prefix,
-            },
-            "type": {"name": self.issue_type, "description": self.type_description},
-            "config": {
-                "queue": {
-                    "interval": self.config.check.interval,
-                    "timeout": self.config.check.timeout,
-                    "max_wakes": self.config.check.max_wakes,
+        rendering_context(
+            self.issue,
+            json!({
+                "epics": self.epics,
+                "project": {
+                    "name": self.project_root.file_name().unwrap_or_default().to_string_lossy(),
+                    "root": self.project_root,
+                    "prefix": self.config.issues.prefix,
                 },
-                "wait": {"chat_resume": self.config.wait.chat_resume},
-                "claims": {"agent_lease": self.config.claims.agent_lease},
-                "run": {
-                    "worktrees": self.config.run.worktrees,
-                    "landing": self.config.run.landing,
-                    "verify": self.config.run.verify,
+                "type": {"name": self.issue_type, "description": self.type_description},
+                "config": {
+                    "queue": {
+                        "interval": self.config.check.interval,
+                        "timeout": self.config.check.timeout,
+                        "max_wakes": self.config.check.max_wakes,
+                    },
+                    "wait": {"chat_resume": self.config.wait.chat_resume},
+                    "claims": {"agent_lease": self.config.claims.agent_lease},
+                    "run": {
+                        "worktrees": self.config.run.worktrees,
+                        "landing": self.config.run.landing,
+                        "verify": self.config.run.verify,
+                    },
                 },
-            },
-            "agent": {"name": self.agent.name, "description": self.agent.description},
-            "worktree": self.worktree,
-            "base": self.base,
-            "verify": self.verify,
-            "actor": self.actor,
-            "harness": self.harness,
-            "fold_instructions": instructions.is_some(),
-            "instructions": instructions,
-        }))
+                "agent": {"name": self.agent.name, "description": self.agent.description},
+                "worktree": self.worktree,
+                "base": self.base,
+                "verify": self.verify,
+                "actor": self.actor,
+                "harness": self.harness,
+                "fold_instructions": instructions.is_some(),
+                "instructions": instructions,
+            }),
+        )
     }
 }
 

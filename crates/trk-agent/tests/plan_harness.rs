@@ -453,7 +453,10 @@ fn lowering_never_runs_commands_or_materializes_files() {
     adapter.command = Some("sh".into());
     adapter.args = Some(vec!["-c".into(), format!("touch {}", marker.display())]);
     adapter.env = Some(BTreeMap::from([("PATH".into(), "${env:PATH}".into())]));
-    adapter.files = Some(BTreeMap::from([("written".into(), "{{ briefing }}".into())]));
+    adapter.files = Some(BTreeMap::from([(
+        "written".into(),
+        "{{ briefing }}".into(),
+    )]));
     let mut context = context();
     context["cwd"] = json!(dir.path());
     context["session_dir"] = json!(dir.path().join("session"));
