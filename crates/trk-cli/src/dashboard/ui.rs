@@ -1857,16 +1857,16 @@ fn hints(ui: &Ui) -> String {
                 " j/k workers · Enter details · s start · x pause · p preview"
             }
             AutomationFocus::Detail => " j/k scroll · ←/→ slot · Enter issue · p preview",
-            AutomationFocus::Checks => " j/k scroll · S start queue · X stop queue · L log",
+            AutomationFocus::Checks => " j/k scroll · S start queue · X stop queue · L queue log",
         }
         .into();
     }
     let mut keys = vec!["w Automation", "j/k move"];
     keys.push(if ui.zoom { "⏎ list" } else { "⏎ details" });
     keys.push(if ui.group_epics {
-        "E epics:on"
+        "E group: epic"
     } else {
-        "E epics:off"
+        "E group: off"
     });
     keys.extend(["S start queue", "X stop queue", "L queue log"]);
     if let Some(i) = ui.issue() {
@@ -1874,11 +1874,11 @@ fn hints(ui: &Ui) -> String {
             keys.push("r run");
         }
         if i.session.as_ref().is_some_and(|s| s.terminal.is_some()) {
-            keys.push("a session");
+            keys.push("a attach");
             keys.push("s send");
         }
         if !i.links.is_empty() {
-            keys.push("l link");
+            keys.push("l open link");
         }
         keys.push("m note");
         keys.push("x close");
@@ -1892,7 +1892,7 @@ fn hints(ui: &Ui) -> String {
         keys.push("p priority");
         keys.push("e edit");
     }
-    keys.extend(["c new", "/ filter", "? help", "q quit"]);
+    keys.extend(["c create", "/ filter", "? help", "q quit"]);
     format!(" {}", keys.join("  "))
 }
 
@@ -2013,27 +2013,30 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "E",
-        "toggle epic grouping inside every state group (off by default)",
+        "group: epic/off; toggle epic grouping inside every state group",
     ),
     ("", ""),
     ("r", "run: start an agent session on a ready issue"),
-    ("a", "go to the session's terminal (Herdr pane, or attach)"),
+    (
+        "a",
+        "attach: go to the existing session terminal (focus or attach)",
+    ),
     ("s", "send text only; does not restore a waiting claim"),
     (
         "v",
         "resume waiting: restore original claim + send instructions",
     ),
-    ("l", "open the issue's first link in the browser"),
+    ("l", "open link: open the issue's first link in the browser"),
     ("m", "add a note"),
     ("x", "close as done or abandoned"),
     ("o", "reopen a waiting issue"),
     ("u", "release: return the claimed issue to open"),
     ("R", "reap: end claims whose session has ended"),
     ("p", "set the priority"),
-    ("e  c", "edit this issue, create one ($EDITOR)"),
+    ("e edit / c create", " ($EDITOR)"),
     ("S", "start the queue in the background"),
     ("X", "stop the queue (confirm); disables automatic restarts"),
-    ("L", "follow the queue log; Ctrl-C then Enter returns here"),
+    ("L", "queue log: follow; Ctrl-C then Enter returns here"),
     ("", ""),
     ("?", "this help"),
     ("q  Ctrl-C", "quit"),
