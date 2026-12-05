@@ -20,7 +20,7 @@ use crate::schema2::Schema2;
 type ReviewResult<T> = std::result::Result<T, String>;
 static PROVIDER: BuiltinResources = BuiltinResources;
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -471,6 +471,7 @@ pub(super) fn preview(
     conn: &rusqlite::Connection,
     selected: Option<&Source>,
     provenance: &Status,
+    candidate_path: Option<&Path>,
 ) -> Value {
     let config = ConfigDir::new(&loc.dir);
     let text = std::fs::read_to_string(loc.dir.join("config.toml"));
@@ -508,10 +509,23 @@ pub(super) fn preview(
     if let Some(name) = &old_default {
         names.insert(name.clone());
     }
-    let candidate = text
-        .as_ref()
-        .map_err(|e| e.to_string())
-        .and_then(|text| candidate(&config, selected, text, &names, old_default.as_deref()));
+    let candidate_input = candidate_path.map(|path| {
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(path)
+        };
+        identity(&path)
+    });
+    let candidate = if let Some(path) = candidate_path {
+        std::fs::read_to_string(path)
+            .map(|text| (text, vec![]))
+            .map_err(|e| e.to_string())
+    } else {
+        text.as_ref()
+            .map_err(|e| e.to_string())
+            .and_then(|text| candidate(&config, selected, text, &names, old_default.as_deref()))
+    };
     let mut identities = BTreeMap::new();
     if let Some(Source::Manifest { path, .. } | Source::Custom { path }) = selected {
         identities.insert(path.to_string_lossy().into_owned(), identity(path));
@@ -676,7 +690,7 @@ pub(super) fn preview(
         "artifact_version":1,"status":if proposed.is_ok() {"review_required"} else {"unavailable"},
         "read_only":true,"install_source":provenance,"selected_source":selected,
         "comparison_scope":"one representative persisted issue per type, or an empty legacy inspection context; static alternatives only, no executable availability probes; issue content is never invented or validated against new filing fields",
-        "candidate":{"config_toml":candidate.as_ref().ok().map(|c| &c.0),"mappings":candidate.as_ref().ok().map(|c| &c.1),"diagnostics":diagnostics},
+        "candidate":{"input":candidate_input,"config_toml":candidate.as_ref().ok().map(|c| &c.0),"mappings":candidate.as_ref().ok().map(|c| &c.1),"diagnostics":diagnostics},
         "default_type":{"old":old_default,"new":new_default.map(|f| &f.value),"origin":new_default.map(|f| &f.origins),"scope":"new issues only; persisted type strings unchanged"},
         "types":types,"cleanup":cleanup,"identities":{"files":identities,"issues_sha256":digest(&serde_json::to_vec(&persisted).expect("issue JSON")),"database_snapshot":conn.path().map(|path| {
             ["", "-wal", "-journal"].into_iter().map(|suffix| {
@@ -688,7 +702,7 @@ pub(super) fn preview(
         "content":{"legacy_descriptions":legacy_descriptions,"preserve":"verbatim descriptions and historical answers remain readable and runnable; no retroactive required-field validation; no issue type rewrite or active-session retuning",
             "reader_template_differences":"schema-2 readers retain filing-time labels/order/origin; templates use issue.content.kind, issue.answers and issue.fields; issue.description remains original legacy text, not answers or template source",
             "conversion":{"automatic":false,"proposed":[],"requires":"explicit author-supplied valid complete named answers and acceptance; retain original description in history"}},
-        "apply":{"supported":false,"review_required":true,"requirements":["review and accept candidate configuration and every type/workflow/authority change", "resolve all diagnostics, missing definitions and retained-resource collisions; migrate legacy user settings explicitly", "recompute this artifact and reject any changed source, config, binary or database identity; hash is content identity, not authorization", "remove only files with original unchanged seed receipts; current metadata supplies none", "ordinary install apply above is NOT semantic migration"]}
+        "apply":{"supported":true,"review_required":true,"requirements":["review and accept candidate configuration and every type/workflow/authority change", "resolve all diagnostics, missing definitions and retained-resource collisions; migrate legacy user settings explicitly", "recompute this artifact and reject any changed source, config, binary or database identity; hash is content identity, not authorization", "remove only files with original unchanged seed receipts; current metadata supplies none", "ordinary install apply above is NOT semantic migration"]}
     });
     artifact["identities"]["artifact_sha256"] = json!(digest(
         &serde_json::to_vec(&artifact).expect("review artifact JSON")

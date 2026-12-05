@@ -147,6 +147,24 @@ selects `custom.compositions.local`; the manifest must export that composition.
 Dependencies, including standard if desired, must be explicit. Nothing implicitly
 activates standard in a custom-only or minimal installation.
 
+Built-in `builtin:standard@1` follows the installed binary; `@1` is an API version,
+not an immutable content pin. To vendor the exact bundle, obtain the reviewed source
+revision matching the binary's build commit (recorded in the release's `RELEASE.json`).
+Copy the complete bundle and all of its referenced resources, preserving relative
+paths, into a location you control. Record the source commit, provenance and content
+hashes of the manifest and resources, then import the copied manifest by path with
+`--from /path/to/vendor/bundle.toml`. Review its dependencies too: a dependency on
+`builtin:standard@1` still follows the binary. A path import is mutable, not an
+immutable pin; preserve and verify the recorded contents before approving upgrades.
+
+In a source checkout, the packaged entry point is
+`bundles/standard/bundle.toml`; copy its complete directory rather
+than only that manifest. Keep the reviewed source revision and checksums alongside
+the vendored directory. In an existing schema-2 configuration, replace the
+`std = "builtin:standard@1"` import with the vendored manifest's path, keeping the
+same exported composition selection. Relative imports remain anchored at each
+declaring manifest, not the invocation directory.
+
 For compatibility, `--from DIR` still copies a fully resolved layout recursively
 into `.trk/`, including nested and binary files, without built-in fallback.
 Only regular files and directories are accepted; symlinks and special entries
@@ -215,12 +233,12 @@ Successful setup ends with one `Next:` command to create an issue
 Inspect a project **before opening it with ordinary commands**:
 
 ```sh
-trk upgrade                         # read-only preview, not an apply command
+trk upgrade                         # read-only preview
 trk upgrade --json                  # the same report in the JSON envelope
 trk upgrade --bundle local          # explicit source for legacy/unknown projects
-trk upgrade --from /path/to/team-seed
 trk upgrade --from /path/to/bundle.toml
 trk upgrade --minimal
+trk upgrade --bundle github --candidate /path/to/proposed.toml --json > review.json
 ```
 
 Without an override, preview uses `.trk/install-source.json`. Unknown or unavailable
@@ -248,7 +266,7 @@ an instruction to execute automatically. Review configuration errors before appl
 Finish sessions, stop writers, retain the old binary, back up the entire tracker
 directory and restart processes as described below; preview does none of these.
 
-The same preview includes a **review-only schema-2 migration artifact**:
+The same preview includes a **schema-2 migration artifact**:
 candidate TOML, effective default and required text fields, and old/new plans for
 the union of configured, proposed and persisted types. It shows instructions,
 template origins, static harness alternatives/argv/models, tool and MCP changes,
@@ -264,14 +282,51 @@ The artifact preserves existing descriptions verbatim and separates conversion:
 only an author's explicit, complete valid answers may convert content. Historical
 issues need not satisfy new filing fields merely to be read or worked.
 
-`semantic_migration.artifact_version` identifies the review format. Source manifests,
-config/resources, database snapshot and binary identities bind the report to its
-inputs; a future apply must reject stale identities and obtain explicit acceptance.
-This command does not apply semantic migrations. Its ordinary-install command is
-not a migration command. Per-file cleanup stays ineligible without original,
-unchanged seed receipts: matching today's seed or recording an install source is
-not that proof. Minimal, unknown-source and directory-seed projects never acquire
-an implicit standard composition; choose an explicit manifest/bundle to propose one.
+`semantic_migration.artifact_version` remains `1`; `apply.supported` indicates
+semantic apply support. Source manifests, config/resources, database snapshot,
+candidate input and binary identities bind the report to its inputs.
+
+For custom mappings or edits, supply `--candidate FILE`: a **complete proposed TOML
+configuration**, not a patch. It is rendered with `.trk/config.toml` as its anchor,
+not the candidate file's directory. Preview the candidate, edit it if necessary,
+then **rerun preview after every edit before approving**. Missing old per-type
+plans require an explicit candidate mapping and an available proposed plan.
+Candidate diagnostics or unavailable proposed per-type plans prevent apply.
+`--minimal` preserves shared-user inheritance without implicitly activating standard;
+unknown-source and directory-seed projects also never acquire implicit standard.
+Choose an explicit bundle or manifest when that activation is intended.
+
+Save the **whole JSON envelope** from preview, review every displayed type,
+workflow and authority change, then apply that exact report:
+
+```sh
+trk upgrade --bundle local --candidate /path/to/proposed.toml --json > review.json
+# Read review.json and copy semantic_migration.identities.artifact_sha256.
+trk upgrade --apply review.json --accept SHA256 --accept-retained-resources
+```
+
+Replace `SHA256` with the exact artifact hash. `--accept` explicitly approves
+**all displayed type, workflow and authority changes**, not merely the TOML bytes.
+`--accept-retained-resources` acknowledges all retained legacy files whose collisions
+are now ignored by bundle resolution. Every resource file is kept: no original
+per-file seed receipts exist to authorize cleanup. Matching today's seed or having
+install-source metadata does not prove that a file is safe to remove.
+
+Apply infers the selected source and candidate path from the saved artifact;
+source flags (`--bundle`, `--from`, `--minimal`) cannot accompany `--apply`.
+It refuses missing or incorrect acceptance, tampered reports and stale inputs.
+If any reviewed input changes, generate and review a fresh preview rather than
+reusing the old approval hash.
+
+Semantic apply writes only `.trk/config.toml`, atomically and with synced backup
+and recovery journal under `.trk/migrations/<artifact-sha256>/`. It does not migrate
+the database or rewrite issues, history, existing session plans, resource files or
+install-source metadata. This directory is not a replacement for a full backup.
+Retry the same apply command after interruption: before the config rename,
+recovery rechecks freshness; after the rename, retry succeeds if the config still
+matches the candidate. Reapplying the same artifact also succeeds while that
+candidate remains installed. Do not overwrite subsequent config edits to force
+recovery; preview and review the current state instead.
 
 1. Using the **old binary**, finish active sessions, preserve uncommitted work and
    handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
@@ -325,11 +380,12 @@ trk install --from /path/to/bundle.toml
 trk install --from /path/to/team-seed
 ```
 
-These are alternatives, not a sequence. Ordinary install/upgrade preserves existing
+These are alternatives, not a sequence. Ordinary install preserves existing
 unversioned configuration as legacy, custom data and resources; it does not migrate
-to schema 2 or drop old agents, types or prompts. Source selection does not authorize
-rewriting existing config. Do not switch minimal/custom projects to standard just
-to upgrade. Database schema migrations are separate from configuration grammar.
+to schema 2 or drop old agents, types or prompts. Source selection alone does not
+authorize rewriting existing config; use the reviewed semantic apply above for that.
+Do not switch minimal/custom projects to standard just to upgrade. Database schema
+migrations are separate from configuration grammar and semantic apply.
 
 Installation refreshes the skill and installed Herdr mods and preserves existing
 configuration. Legacy directory copying can add missing source files.

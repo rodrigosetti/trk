@@ -12,7 +12,9 @@ use crate::env::{DB_NAME, Location};
 use crate::install_source::{self, Source, Status};
 use crate::render::Out;
 
+mod application;
 mod semantic;
+pub(super) use application::apply;
 
 #[derive(Serialize)]
 struct Resources {
@@ -176,6 +178,7 @@ pub(super) fn run(
     bundle: Option<&str>,
     from: Option<&Path>,
     minimal: bool,
+    candidate: Option<&Path>,
 ) -> Result<Out> {
     let loc = Location::find(g);
     if !loc.installed() {
@@ -215,6 +218,11 @@ pub(super) fn run(
             _ => None,
         }
     };
+    inspect(&loc, selected, candidate)
+}
+
+fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -> Result<Out> {
+    let provenance = install_source::status(&loc.dir);
 
     // Copy DB + WAL/journal under source locks. SQLite recovery, if needed,
     // touches only this disposable copy. Never call Store::open/install here.
@@ -248,7 +256,7 @@ pub(super) fn run(
             _ => Resources::empty("unknown", Some("no recorded install source".into())),
         },
     };
-    let semantic = semantic::preview(&loc, &conn, selected.as_ref(), &provenance);
+    let semantic = semantic::preview(&loc, &conn, selected.as_ref(), &provenance, candidate);
     let mut warnings = vec![
         "Before applying: finish sessions, stop queue writers and observers, back up the entire tracker directory and retain the old binary; restart processes with the new binary afterward.".to_owned(),
     ];
@@ -299,7 +307,7 @@ pub(super) fn run(
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
         "semantic_migration": semantic,
-        "apply": {"command": command, "preserves": preserves, "refreshes": refreshes},
+        "apply": {"supported":true, "command": command, "preserves": preserves, "refreshes": refreshes},
         "warnings": warnings,
     });
     let mut text = format!(
@@ -333,7 +341,7 @@ pub(super) fn run(
             text.push_str(&format!("\n\n{label}:\n  {}", paths.join("\n  ")));
         }
     }
-    text.push_str("\n\nSchema-2 semantic migration (review only; no apply):\n");
+    text.push_str("\n\nSchema-2 semantic migration (explicit hash approval required):\n");
     text.push_str(&serde_json::to_string_pretty(&semantic)?);
     text.push_str("\n\nApplying ordinary install preserves:");
     for line in preserves {

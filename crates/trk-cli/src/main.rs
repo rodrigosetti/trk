@@ -109,6 +109,18 @@ enum Cmd {
         /// Preview shared-user/minimal installation
         #[arg(long)]
         minimal: bool,
+        /// Complete proposed configuration, anchored at the project config
+        #[arg(long, conflicts_with = "apply")]
+        candidate: Option<PathBuf>,
+        /// Apply a saved, explicitly reviewed JSON preview
+        #[arg(long, conflicts_with_all = ["bundle", "from", "minimal"])]
+        apply: Option<PathBuf>,
+        /// Accept every semantic and authority change identified by this artifact hash
+        #[arg(long, requires = "apply")]
+        accept: Option<String>,
+        /// Acknowledge retained legacy resources and their changed resolution
+        #[arg(long, requires = "apply")]
+        accept_retained_resources: bool,
     },
     /// Query issues; `@view` runs a saved view
     List {

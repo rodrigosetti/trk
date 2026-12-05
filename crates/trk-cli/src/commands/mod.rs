@@ -71,9 +71,22 @@ pub(super) fn dispatch(
         bundle,
         from,
         minimal,
+        candidate,
+        apply,
+        accept,
+        accept_retained_resources,
     } = &cmd
     {
-        return upgrade::run(g, bundle.as_deref(), from.as_deref(), *minimal);
+        if let Some(path) = apply {
+            return upgrade::apply(g, path, accept.as_deref(), *accept_retained_resources);
+        }
+        return upgrade::run(
+            g,
+            bundle.as_deref(),
+            from.as_deref(),
+            *minimal,
+            candidate.as_deref(),
+        );
     }
     // The mod is machine-wide: installing and removing it need no project.
     let cmd = match cmd {

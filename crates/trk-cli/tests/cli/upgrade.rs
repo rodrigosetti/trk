@@ -448,7 +448,7 @@ fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
             .iter()
             .all(|file| file["eligible"] == false)
     );
-    assert_eq!(semantic["apply"]["supported"], false);
+    assert_eq!(semantic["apply"]["supported"], true);
 }
 
 #[test]
@@ -566,4 +566,620 @@ fn upgrade_unknown_provenance_never_makes_matching_seed_copies_cleanup_eligible(
             .contains("original per-file seed digest")
     );
     assert_eq!(shipped["identity"]["sha256"].as_str().unwrap().len(), 64);
+}
+
+// Apply consumes the whole CLI envelope, not just its data or semantic artifact.
+fn migration_report(e: &Env, args: &[&str]) -> (PathBuf, Value) {
+    let before = snapshot(&e.trk_dir());
+    let (code, envelope) = e.run(args);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["ok"], true, "{envelope:#}");
+    assert_eq!(snapshot(&e.trk_dir()), before);
+    let path = e.dir.path().join("reviewed-upgrade.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
+    (path, envelope)
+}
+
+fn migration_acceptance(report: &Value) -> &str {
+    report["data"]["semantic_migration"]["identities"]["artifact_sha256"]
+        .as_str()
+        .unwrap()
+}
+
+fn apply_migration(e: &Env, path: &Path, report: &Value) -> Value {
+    e.ok(&[
+        "upgrade",
+        "--apply",
+        path.to_str().unwrap(),
+        "--accept",
+        migration_acceptance(report),
+        "--accept-retained-resources",
+    ])
+}
+
+fn refuse_migration(e: &Env, args: &[&str]) {
+    let before = snapshot(&e.trk_dir());
+    let (code, envelope) = e.run(args);
+    assert_ne!(code, 0, "{args:?}: {envelope:#}");
+    assert_eq!(envelope["ok"], false, "{args:?}: {envelope:#}");
+    assert_eq!(snapshot(&e.trk_dir()), before, "{args:?}");
+}
+
+#[test]
+fn upgrade_apply_requires_exact_review_and_retained_resource_acknowledgement() {
+    let e = Env::named();
+    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    assert!(
+        !report["data"]["semantic_migration"]["cleanup"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let path = path.to_str().unwrap();
+    refuse_migration(&e, &["upgrade", "--apply", path]);
+    refuse_migration(
+        &e,
+        &[
+            "upgrade",
+            "--apply",
+            path,
+            "--accept",
+            migration_acceptance(&report),
+        ],
+    );
+    refuse_migration(
+        &e,
+        &[
+            "upgrade",
+            "--apply",
+            path,
+            "--accept",
+            &"0".repeat(64),
+            "--accept-retained-resources",
+        ],
+    );
+    apply_migration(&e, Path::new(path), &report);
+}
+
+#[test]
+fn upgrade_apply_rejects_changed_resources_database_config_and_candidate() {
+    for changed in ["resource", "database", "config", "candidate", "source"] {
+        let e = Env::named();
+        let generated = e.ok(&["upgrade", "--bundle", "local"]);
+        let candidate = e.dir.path().join("candidate.toml");
+        std::fs::write(
+            &candidate,
+            generated["semantic_migration"]["candidate"]["config_toml"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let (path, report) = migration_report(
+            &e,
+            &[
+                "upgrade",
+                "--bundle",
+                "local",
+                "--candidate",
+                candidate.to_str().unwrap(),
+            ],
+        );
+        match changed {
+            "resource" => {
+                std::fs::write(e.trk_dir().join("prompts/local-only.j2"), "new authority").unwrap();
+            }
+            "database" => {
+                e.create(&["Created after review"]);
+            }
+            "config" => {
+                let config = e.trk_dir().join("config.toml");
+                let text = std::fs::read_to_string(&config).unwrap();
+                std::fs::write(config, format!("{text}\n# edited since review\n")).unwrap();
+            }
+            "candidate" => {
+                let text = std::fs::read_to_string(&candidate).unwrap();
+                std::fs::write(&candidate, format!("{text}\n# edited since review\n")).unwrap();
+            }
+            "source" => {
+                std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        refuse_migration(
+            &e,
+            &[
+                "upgrade",
+                "--apply",
+                path.to_str().unwrap(),
+                "--accept",
+                migration_acceptance(&report),
+                "--accept-retained-resources",
+            ],
+        );
+    }
+}
+
+#[test]
+fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
+    use sha2::{Digest, Sha256};
+
+    for change in [
+        "instructions",
+        "workflow",
+        "diagnostics",
+        "missing_type",
+        "candidate",
+    ] {
+        let e = Env::named();
+        let (path, mut report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+        let semantic = &mut report["data"]["semantic_migration"];
+        match change {
+            "instructions" => {
+                semantic["types"][0]["new"]["plan"]["instructions"] = json!("approved fiction")
+            }
+            "workflow" => {
+                semantic["types"][0]["new"]["plan"]["workspace"]["deliverable"] = json!("notes")
+            }
+            "diagnostics" => {
+                semantic["candidate"]["diagnostics"] = json!(["unreviewed diagnostic"])
+            }
+            "missing_type" => {
+                semantic["types"].as_array_mut().unwrap().pop();
+            }
+            "candidate" => {
+                let text = semantic["candidate"]["config_toml"].as_str().unwrap();
+                semantic["candidate"]["config_toml"] = json!(format!("{text}\n# tampered\n"));
+            }
+            _ => unreachable!(),
+        }
+        // Even a self-consistent newly accepted hash cannot authorize a fabricated preview.
+        semantic["identities"]
+            .as_object_mut()
+            .unwrap()
+            .remove("artifact_sha256");
+        let hash: String = Sha256::digest(serde_json::to_vec(semantic).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        semantic["identities"]["artifact_sha256"] = json!(hash);
+        std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        refuse_migration(
+            &e,
+            &[
+                "upgrade",
+                "--apply",
+                path.to_str().unwrap(),
+                "--accept",
+                migration_acceptance(&report),
+                "--accept-retained-resources",
+            ],
+        );
+    }
+}
+
+#[test]
+fn upgrade_apply_preserves_legacy_data_resources_sessions_and_effective_plans() {
+    let e = Env::named();
+    let description = " Original  bytes\n{{ not_a_template }}\nrepro = unknown\n";
+    let id = e.create(&["Legacy issue", "-d", description]);
+    e.ok(&["note", &id, "Original history\n{{ literal }}"]);
+    // Exercise real generated session data as well as the database history.
+    e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    let mut issue = e.ok(&["show", &id, "--with", "all"]);
+    issue.as_object_mut().unwrap().remove("routing");
+    let history = e.ok(&["log", &id]);
+    let before = snapshot(&e.trk_dir());
+    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    let semantic = &report["data"]["semantic_migration"];
+    let hash = migration_acceptance(&report);
+    let candidate = semantic["candidate"]["config_toml"].as_str().unwrap();
+    apply_migration(&e, &path, &report);
+    let after = snapshot(&e.trk_dir());
+    for (relative, value) in &before {
+        if relative != Path::new("config.toml") {
+            assert_eq!(after.get(relative), Some(value), "{}", relative.display());
+        }
+    }
+    for relative in after.keys().filter(|path| !before.contains_key(*path)) {
+        assert!(relative.starts_with("migrations"), "{}", relative.display());
+    }
+    let backup = e.trk_dir().join("migrations").join(hash);
+    assert_eq!(
+        std::fs::read(backup.join("config.before")).unwrap(),
+        before[Path::new("config.toml")].1
+    );
+    assert_eq!(
+        std::fs::read(backup.join("config.after")).unwrap(),
+        candidate.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        candidate.as_bytes()
+    );
+    let journal: Value =
+        serde_json::from_slice(&std::fs::read(backup.join("journal.json")).unwrap()).unwrap();
+    assert!(journal.is_object());
+    let installed = snapshot(&e.trk_dir());
+    apply_migration(&e, &path, &report);
+    assert_eq!(snapshot(&e.trk_dir()), installed);
+    let mut migrated_issue = e.ok(&["show", &id, "--with", "all"]);
+    // Current routing is derived from the new config, not persisted session state.
+    migrated_issue.as_object_mut().unwrap().remove("routing");
+    assert_eq!(migrated_issue, issue);
+    assert_eq!(e.ok(&["log", &id]), history);
+    assert_eq!(e.ok(&["show", &id])["description"], description);
+    assert_eq!(e.ok(&["show", &id])["type"], "change");
+    let effective = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    for proposed in semantic["types"].as_array().unwrap() {
+        let name = proposed["type"].as_str().unwrap();
+        assert_eq!(
+            migration_type(&effective, name)["old"]["plan"],
+            proposed["new"]["plan"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn upgrade_apply_unknown_source_and_minimal_never_activate_standard_implicitly() {
+    for minimal in [false, true] {
+        let e = Env::with_install(true);
+        std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
+        let args = if minimal {
+            vec!["upgrade", "--minimal"]
+        } else {
+            vec!["upgrade"]
+        };
+        let (path, report) = migration_report(&e, &args);
+        assert_eq!(
+            report["data"]["semantic_migration"]["candidate"]["config_toml"],
+            Value::Null
+        );
+        refuse_migration(
+            &e,
+            &[
+                "upgrade",
+                "--apply",
+                path.to_str().unwrap(),
+                "--accept",
+                migration_acceptance(&report),
+                "--accept-retained-resources",
+            ],
+        );
+        assert!(!e.trk_dir().join("agents").exists());
+    }
+}
+
+#[test]
+fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan() {
+    let e = Env::named();
+    std::fs::write(
+        e.trk_dir().join("types/review.toml"),
+        "name = 'review'\ndescription = 'Local custom review'\nagent = 'implementer'\nworktree = false\n",
+    )
+    .unwrap();
+    let id = e.create(&[
+        "Historical review",
+        "--type",
+        "review",
+        "-d",
+        "literal review",
+    ]);
+    std::fs::remove_file(e.trk_dir().join("types/review.toml")).unwrap();
+    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(
+        migration_type(&report["data"], "review")["old"]["status"],
+        "unavailable"
+    );
+    assert_eq!(
+        migration_type(&report["data"], "review")["new"]["status"],
+        "available"
+    );
+    refuse_migration(
+        &e,
+        &[
+            "upgrade",
+            "--apply",
+            path.to_str().unwrap(),
+            "--accept",
+            migration_acceptance(&report),
+            "--accept-retained-resources",
+        ],
+    );
+    let candidate = e.dir.path().join("review-mapping.toml");
+    let text = report["data"]["semantic_migration"]["candidate"]["config_toml"]
+        .as_str()
+        .unwrap();
+    let mut config: toml::Value = toml::from_str(text).unwrap();
+    config["routes"]["review"]["agent"] = "std.agents.reviewer".into();
+    config["routes"]["review"]["workflow"] = "std.workflows.notes".into();
+    std::fs::write(&candidate, toml::to_string_pretty(&config).unwrap()).unwrap();
+    let (path, explicit) = migration_report(
+        &e,
+        &[
+            "upgrade",
+            "--bundle",
+            "local",
+            "--candidate",
+            candidate.to_str().unwrap(),
+        ],
+    );
+    let input = &explicit["data"]["semantic_migration"]["candidate"]["input"];
+    assert_eq!(input["path"], candidate.to_str().unwrap());
+    assert_eq!(input["sha256"].as_str().unwrap().len(), 64);
+    let plan = migration_type(&explicit["data"], "review")["new"]["plan"].clone();
+    assert_eq!(plan["workspace"]["deliverable"], "notes");
+    assert_eq!(plan["landing"], Value::Null);
+    apply_migration(&e, &path, &explicit);
+    assert_eq!(e.ok(&["show", &id])["type"], "review");
+    assert_eq!(e.ok(&["show", &id])["description"], "literal review");
+    let effective = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(migration_type(&effective, "review")["old"]["plan"], plan);
+}
+
+#[test]
+fn upgrade_apply_resumes_prepared_journal_and_refuses_stale_interrupted_review() {
+    for changed_database in [false, true] {
+        let e = Env::named();
+        let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+        let first = apply_migration(&e, &path, &report);
+        assert_eq!(first["applied"], true);
+        assert_eq!(first["repeated"], false);
+        let recovery = e
+            .trk_dir()
+            .join("migrations")
+            .join(migration_acceptance(&report));
+        // The durable preparation is identical on either side of the atomic rename.
+        // Restore the original config to model interruption immediately before rename.
+        std::fs::copy(
+            recovery.join("config.before"),
+            e.trk_dir().join("config.toml"),
+        )
+        .unwrap();
+        if changed_database {
+            e.create(&["Filed while migration was interrupted"]);
+            refuse_migration(
+                &e,
+                &[
+                    "upgrade",
+                    "--apply",
+                    path.to_str().unwrap(),
+                    "--accept",
+                    migration_acceptance(&report),
+                    "--accept-retained-resources",
+                ],
+            );
+        } else {
+            let preparation = snapshot(&recovery);
+            let resumed = apply_migration(&e, &path, &report);
+            assert_eq!(resumed["applied"], true);
+            assert_eq!(snapshot(&recovery), preparation);
+            assert_eq!(
+                std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+                std::fs::read(recovery.join("config.after")).unwrap()
+            );
+            let repeated = apply_migration(&e, &path, &report);
+            assert_eq!(repeated["applied"], true);
+            assert_eq!(repeated["repeated"], true);
+        }
+    }
+}
+
+#[test]
+fn upgrade_apply_refuses_corrupted_recovery_and_changed_installed_candidate() {
+    for changed in [
+        "config.before",
+        "config.after",
+        "journal.json",
+        "config.toml",
+    ] {
+        let e = Env::named();
+        let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+        apply_migration(&e, &path, &report);
+        let recovery = e
+            .trk_dir()
+            .join("migrations")
+            .join(migration_acceptance(&report));
+        let target = if changed == "config.toml" {
+            e.trk_dir().join(changed)
+        } else {
+            recovery.join(changed)
+        };
+        let bytes = if changed == "journal.json" {
+            b"{}\n".to_vec()
+        } else {
+            let mut bytes = std::fs::read(&target).unwrap();
+            bytes.extend_from_slice(b"\n# changed after application\n");
+            bytes
+        };
+        std::fs::write(target, bytes).unwrap();
+        refuse_migration(
+            &e,
+            &[
+                "upgrade",
+                "--apply",
+                path.to_str().unwrap(),
+                "--accept",
+                migration_acceptance(&report),
+                "--accept-retained-resources",
+            ],
+        );
+    }
+}
+
+#[test]
+fn upgrade_apply_explicitly_maps_local_custom_review_without_renaming_history() {
+    let e = Env::named();
+    std::fs::write(
+        e.trk_dir().join("types/local-review.toml"),
+        "name = 'local-review'\ndescription = 'Independent local review'\nagent = 'implementer'\nworktree = false\nguidance = 'Review only; do not implement'\n",
+    )
+    .unwrap();
+    let description = "  Review original bytes\n{{ literal }}\n";
+    let id = e.create(&["Custom review", "--type", "local-review", "-d", description]);
+    e.ok(&["note", &id, "Keep the original local type"]);
+    let history = e.ok(&["log", &id]);
+    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(
+        migration_type(&report["data"], "local-review")["old"]["status"],
+        "available"
+    );
+    assert_eq!(
+        migration_type(&report["data"], "local-review")["new"]["status"],
+        "unavailable"
+    );
+    refuse_migration(
+        &e,
+        &[
+            "upgrade",
+            "--apply",
+            path.to_str().unwrap(),
+            "--accept",
+            migration_acceptance(&report),
+            "--accept-retained-resources",
+        ],
+    );
+    let mut candidate: toml::Table = toml::from_str(
+        report["data"]["semantic_migration"]["candidate"]["config_toml"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let route: toml::Value = toml::from_str(
+        "type = 'std.types.review'\nagent = 'std.agents.reviewer'\nworkflow = 'std.workflows.notes'\n",
+    )
+    .unwrap();
+    candidate
+        .entry("routes")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .unwrap()
+        .insert("local-review".into(), route);
+    let candidate_path = e.dir.path().join("local-review.toml");
+    std::fs::write(&candidate_path, toml::to_string_pretty(&candidate).unwrap()).unwrap();
+    let resources = snapshot(&e.trk_dir().join("types"));
+    let (path, report) = migration_report(
+        &e,
+        &[
+            "upgrade",
+            "--bundle",
+            "local",
+            "--candidate",
+            candidate_path.to_str().unwrap(),
+        ],
+    );
+    let proposed = migration_type(&report["data"], "local-review")["new"]["plan"].clone();
+    assert_eq!(proposed["workspace"]["deliverable"], "notes");
+    assert_eq!(proposed["landing"], Value::Null);
+    apply_migration(&e, &path, &report);
+    assert_eq!(snapshot(&e.trk_dir().join("types")), resources);
+    assert_eq!(e.ok(&["show", &id])["type"], "local-review");
+    assert_eq!(e.ok(&["show", &id])["description"], description);
+    assert_eq!(e.ok(&["log", &id]), history);
+    let effective = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(
+        migration_type(&effective, "local-review")["old"]["plan"],
+        proposed
+    );
+}
+
+#[test]
+fn upgrade_apply_explicit_candidate_does_not_substitute_for_source_selection() {
+    let e = Env::named();
+    let generated = e.ok(&["upgrade", "--bundle", "local"]);
+    let candidate = e.dir.path().join("candidate.toml");
+    std::fs::write(
+        &candidate,
+        generated["semantic_migration"]["candidate"]["config_toml"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
+    let (path, report) =
+        migration_report(&e, &["upgrade", "--candidate", candidate.to_str().unwrap()]);
+    assert_eq!(report["data"]["selected_source"], Value::Null);
+    refuse_migration(
+        &e,
+        &[
+            "upgrade",
+            "--apply",
+            path.to_str().unwrap(),
+            "--accept",
+            migration_acceptance(&report),
+            "--accept-retained-resources",
+        ],
+    );
+}
+
+#[test]
+fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields() {
+    let e = Env::with_install(true);
+    std::fs::create_dir_all(e.user_dir()).unwrap();
+    let shared =
+        "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n";
+    std::fs::write(e.user_dir().join("config.toml"), shared).unwrap();
+    let (_, initial) = migration_report(&e, &["upgrade", "--minimal"]);
+    let candidate_path = e.dir.path().join("shared-mapping.toml");
+    std::fs::write(
+        &candidate_path,
+        initial["data"]["semantic_migration"]["candidate"]["config_toml"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    // The old minimal project has no type definitions; explicitly accept its
+    // mapping to the user's selected schema-2 composition, not implicit standard.
+    let (path, report) = migration_report(
+        &e,
+        &[
+            "upgrade",
+            "--minimal",
+            "--candidate",
+            candidate_path.to_str().unwrap(),
+        ],
+    );
+    let candidate: toml::Table = toml::from_str(
+        report["data"]["semantic_migration"]["candidate"]["config_toml"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!candidate.contains_key("use"));
+    assert!(!candidate.contains_key("imports"));
+    apply_migration(&e, &path, &report);
+    assert_eq!(
+        std::fs::read_to_string(e.user_dir().join("config.toml")).unwrap(),
+        shared
+    );
+    for resource in ["agents", "types", "prompts"] {
+        assert!(!e.trk_dir().join(resource).exists());
+    }
+    let (code, failure) = e.run(&["create", "Missing answers"]);
+    assert_ne!(code, 0, "{failure:#}");
+    assert_eq!(failure["ok"], false);
+    let id = e.create(&[
+        "New issue",
+        "--field",
+        "scope=Authored scope",
+        "--field",
+        "acceptance_criteria=Authored criteria",
+    ]);
+    let issue = e.ok(&["show", &id]);
+    assert_ne!(issue["content"]["kind"], "legacy_description");
+    assert!(
+        serde_json::to_string(&issue["content"])
+            .unwrap()
+            .contains("Authored scope")
+    );
+    let effective = unchanged(&e, &["upgrade", "--minimal"]);
+    for proposed in report["data"]["semantic_migration"]["types"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(
+            migration_type(&effective, proposed["type"].as_str().unwrap())["old"]["plan"]["workspace"],
+            proposed["new"]["plan"]["workspace"]
+        );
+    }
 }
