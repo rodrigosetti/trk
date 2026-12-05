@@ -130,6 +130,14 @@ restored claim's lease also opens it with that pending-work note. No replacement
 session is launched. Until closed as done, this issue does not count as a done blocker.
 A dependent using `mode=any` may still be ready through another done blocker.
 
+When a restored claim expires or wake delivery fails, tracker history retains that
+claim's immediate condition result, pending reason and failure output, or its
+specific resume instructions. A previous passed wait is not the current result.
+Use `trk show ID --json` and `trk log ID --json` to recover this handoff without
+the old terminal, then `trk run ID --json` to start a tracked replacement on the
+open issue. Inspect and repair the recorded failure before choosing a new wait;
+recovery does not automatically rerun the old condition.
+
 Human-readable condition output, including `--watch`, uses cyan issue IDs and activity/waiting
 labels, green successes, yellow warnings/skips, and red failures. Status text and glyphs
 remain visible without color. Styling follows the CLI's terminal detection: `NO_COLOR`

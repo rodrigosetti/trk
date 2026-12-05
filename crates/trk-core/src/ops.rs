@@ -1252,7 +1252,7 @@ impl Ctx<'_> {
             .ok_or_else(|| {
                 self.invalid_state(&issue, "original waiting session changed or is absent")
             })?;
-        self.note(
+        let authorization = self.note(
             id,
             &format!(
                 "Human authorized resuming the original waiting session:\n\n{}",
@@ -1260,10 +1260,16 @@ impl Ctx<'_> {
             ),
             None,
         )?;
+        let pending_reason = issue.waiting_reason.clone();
+        let pending_condition = issue.waiting_check.clone();
         issue.state = State::Claimed;
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
-        self.restore_waiting_claim(id, &previous, false, None)?;
+        let cause = json!({
+            "kind": "human_resume", "event": authorization, "wait_revision": revision,
+            "message": message, "reason": pending_reason, "condition": pending_condition,
+        });
+        self.restore_waiting_claim(id, &previous, false, &cause)?;
         self.active_claim(id)?
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
@@ -1333,15 +1339,20 @@ impl Ctx<'_> {
                 "marked trk deliveries are not eligible human chat replies",
             ));
         }
-        self.note(
+        let authorization = self.note(
             &id,
             &format!("Session reported a human reply in chat:\n\n{message}"),
             None,
         )?;
+        let cause = json!({
+            "kind": "chat_resume", "event": authorization,
+            "wait_revision": self.issue_revision(&id)?,
+            "message": message, "reason": issue.waiting_reason, "condition": issue.waiting_check,
+        });
         issue.state = State::Claimed;
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
-        let claim = self.restore_waiting_claim(&id, &previous, false, None)?;
+        let claim = self.restore_waiting_claim(&id, &previous, false, &cause)?;
         self.event(
             Some(&id),
             "resume_chat",
@@ -1375,8 +1386,16 @@ impl Ctx<'_> {
     /// Compensate only the exact claim restored by this authorization.
     pub fn resume_failed(&self, id: &str, claim: i64, error: &str) -> Result<bool> {
         self.resume_human_gate(id)?;
-        let reopened =
-            self.restoration_failed(id, claim, None, json!({"resume_delivery_failed": true}))?;
+        let cause = self.restoration_cause(id, claim)?;
+        let note = cause.as_ref().map(|cause| {
+            Self::restoration_note(id, cause, "delivery of the resume instructions failed")
+        });
+        let reopened = self.restoration_failed(
+            id,
+            claim,
+            note.as_deref(),
+            json!({"resume_delivery_failed": true, "restoration_cause": cause}),
+        )?;
         self.event(
             Some(id),
             "note",
@@ -1407,7 +1426,7 @@ impl Ctx<'_> {
         id: &str,
         previous: &Claim,
         by_check: bool,
-        pass_woken: Option<&Value>,
+        cause: &Value,
     ) -> Result<i64> {
         let generation = self.restore_run_generation(previous)?;
         let lease_until = fmt_ts(self.now + self.opts.agent_lease);
@@ -1443,15 +1462,92 @@ impl Ctx<'_> {
             "terminal": previous.terminal, "from": "waiting", "by_condition": by_check,
             "resumed_from": previous.id,
             "run_id": previous.run_id, "authority_generation": generation,
+            "restoration_cause": cause,
         });
         if let Some(launcher) = &previous.launcher {
             payload["launcher"] = json!(launcher);
         }
-        if let Some(pending) = pass_woken {
-            payload["pass_woken"] = pending.clone();
+        if cause["result"] == "pass_woken" {
+            payload["pass_woken"] = cause.clone();
         }
         self.event(Some(id), "claim", payload)?;
         Ok(claim)
+    }
+
+    /// The immediate restoration cause, never an ancestral session policy marker.
+    pub(crate) fn restoration_cause(&self, id: &str, claim: i64) -> Result<Option<Value>> {
+        let payload: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM event WHERE issue_id = ?1 AND op = 'claim'
+             AND json_extract(payload, '$.claim') = ?2 ORDER BY seq DESC LIMIT 1",
+                params![id, claim],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        let payload: Value = serde_json::from_str(&payload)
+            .map_err(|e| Error::new(Code::Internal, format!("invalid claim metadata: {e}")))?;
+        if payload["restoration_cause"].is_object() {
+            return Ok(Some(payload["restoration_cause"].clone()));
+        }
+        // Older direct pass wakes still have exact-claim evidence.
+        if payload["pass_woken"].is_object() {
+            let mut cause = payload["pass_woken"].clone();
+            cause["result"] = json!("pass_woken");
+            return Ok(Some(cause));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn restoration_note(id: &str, cause: &Value, why: &str) -> String {
+        let mut body = if cause["result"] == "pass_woken" {
+            Self::pass_pending_note(cause, why)
+        } else {
+            let mut body = if cause["result"] == "failed" {
+                format!(
+                    "The failed waiting condition could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
+                )
+            } else {
+                format!(
+                    "The resumed session could not complete: {why}; the issue is open again. Follow-up work is still pending.\n"
+                )
+            };
+            if let Some(reason) = cause["reason"].as_str() {
+                body.push_str(&format!("\nPending wait reason: {reason}\n"));
+            }
+            if let Some(condition) = cause["condition"].as_str() {
+                body.push_str(&format!(
+                    "\nCondition (not rerun):\n\n```sh\n{condition}\n```\n"
+                ));
+            }
+            if cause["result"] == "failed" {
+                body.push_str(&format!(
+                    "\nFailure evidence: exit={}, timed_out={}\n",
+                    cause["exit"], cause["timed_out"]
+                ));
+                let output = cause["output"].as_str().unwrap_or("");
+                if output.is_empty() {
+                    body.push_str("\nIt printed nothing.\n");
+                } else {
+                    body.push_str(&format!("\nOutput:\n\n```\n{output}\n```\n"));
+                }
+            }
+            if let Some(message) = cause["message"].as_str() {
+                body.push_str(&format!("\nResume instructions:\n\n{message}\n"));
+            }
+            body
+        };
+        if let Some(event) = cause["event"].as_i64() {
+            body.push_str(&format!("\nRestoration evidence: history event {event}.\n"));
+        }
+        if let Some(cwd) = cause["cwd"].as_str() {
+            body.push_str(&format!("\nDirectory: `{cwd}`\n"));
+        }
+        body.push_str(&format!("\nReplacement: inspect `trk show {id} --json` and `trk log {id} --json`, then use `trk run {id} --json` to start a tracked replacement. Inspect and repair the evidence before explicitly choosing a new wait; the old condition is not automatically run.\n"));
+        body
     }
 
     /// Claim events carry the durable pass marker; restorations retain their
@@ -1889,7 +1985,11 @@ impl Ctx<'_> {
                     Some(claim) if self.run_claim_current(&claim)? => Some(claim),
                     _ => None,
                 };
-                let pending = json!({"reason": reason, "condition": check});
+                let mut pending = json!({
+                    "kind": "condition", "wait_revision": revision, "result": "pass_woken",
+                    "reason": reason, "condition": check, "exit": 0, "timed_out": false,
+                    "output": tail(run.output.trim_end(), CHECK_OUTPUT_TAIL), "cwd": issue.wait_cwd,
+                });
                 issue.state = if previous.is_some() {
                     State::Claimed
                 } else {
@@ -1897,7 +1997,7 @@ impl Ctx<'_> {
                 };
                 Self::clear_waiting(&mut issue);
                 self.save_issue(&issue)?;
-                self.event(
+                let result_event = self.event(
                     Some(id),
                     "check",
                     json!({
@@ -1905,8 +2005,9 @@ impl Ctx<'_> {
                         "exit": 0, "condition": check, "reason": reason, "on_pass": "wake",
                     }),
                 )?;
+                pending["event"] = json!(result_event);
                 if let Some(previous) = previous {
-                    let claim = self.restore_waiting_claim(id, &previous, true, Some(&pending))?;
+                    let claim = self.restore_waiting_claim(id, &previous, true, &pending)?;
                     self.note(
                         id,
                         "The waiting condition passed; the original session has been resumed for follow-up work.",
@@ -2002,9 +2103,14 @@ impl Ctx<'_> {
         if resume.is_some() {
             issue.wake_count += 1;
         }
+        let mut cause = json!({
+            "kind": "condition", "wait_revision": revision, "result": "failed",
+            "reason": reason, "condition": check, "exit": run.exit, "timed_out": run.timed_out,
+            "output": out, "cwd": issue.wait_cwd,
+        });
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
-        self.event(
+        let result_event = self.event(
             Some(id),
             "check",
             json!({
@@ -2012,8 +2118,9 @@ impl Ctx<'_> {
                 "condition": check, "reason": reason,
             }),
         )?;
+        cause["event"] = json!(result_event);
         if let Some(previous) = resume {
-            let claim = self.restore_waiting_claim(id, &previous, true, None)?;
+            let claim = self.restore_waiting_claim(id, &previous, true, &cause)?;
             return Ok(CheckResult::Woken { claim });
         }
         self.event(
@@ -2027,9 +2134,9 @@ impl Ctx<'_> {
     /// Reopen after delivery to a restored session failed, but only while that
     /// exact claim is still active. A session that moved on must not be changed.
     pub fn check_wake_failed(&self, id: &str, claim_id: i64) -> Result<bool> {
-        let pending = self.pass_woken_pending(id, claim_id)?;
-        let note = pending.as_ref().map(|pending| {
-            Self::pass_pending_note(pending, "delivery to the resumed session failed")
+        let cause = self.restoration_cause(id, claim_id)?;
+        let note = cause.as_ref().map(|cause| {
+            Self::restoration_note(id, cause, "delivery to the resumed session failed")
         });
         self.restoration_failed(
             id,
@@ -2037,7 +2144,9 @@ impl Ctx<'_> {
             Some(note.as_deref().unwrap_or(
                 "The failed waiting condition could not be delivered to the resumed session; the issue is open again.",
             )),
-            json!({"condition_wake_failed": true, "passed": pending.is_some()}),
+            json!({"condition_wake_failed": true,
+                "passed": cause.as_ref().is_some_and(|c| c["result"] == "pass_woken"),
+                "restoration_cause": cause}),
         )
     }
 
