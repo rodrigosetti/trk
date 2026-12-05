@@ -28,6 +28,67 @@ use crate::launcher::{self, Launcher, run_template};
 
 mod schema2;
 
+/// Release only the exact admission proven not to have reached creation.
+fn herdr_launch_error(
+    store: &mut trk_core::Store,
+    actor: &str,
+    run: &trk_core::run::RunRecord,
+    failure: crate::herdr::LaunchFailure,
+) -> Result<Error> {
+    let (not_launched, reason) = match failure {
+        crate::herdr::LaunchFailure::NotLaunched(reason) => (true, reason),
+        crate::herdr::LaunchFailure::Unconfirmed(reason) => (false, reason),
+    };
+    let classification = if not_launched {
+        "not launched"
+    } else {
+        "unconfirmed"
+    };
+    let message = format!("Herdr launch {classification} (run {}): {reason}", run.id);
+    let released = store.write(actor, false, |c| {
+        c.run_launch_failed(&run.id, &message)?;
+        let current = c.run_record(&run.id)?;
+        if not_launched
+            && current.ended_at.is_none()
+            && current.authority_generation == run.authority_generation
+            && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+                claim.actor == run.actor
+                    && claim.run_id.as_deref() == Some(run.id.as_str())
+                    && claim.authority_generation == Some(run.authority_generation)
+            })
+        {
+            c.release_claim(&run.issue_id, false, Some(&message))?;
+            return Ok(true);
+        }
+        Ok(false)
+    })?;
+    let hint = if released {
+        format!(
+            "no creation request was sent; this run's claim and worker reservation were released. Fix the preflight error, then retry trk run {}",
+            run.issue_id
+        )
+    } else if not_launched {
+        "no creation request was sent; this admission no longer owns the current claim; newer authority was preserved".into()
+    } else {
+        format!(
+            "claim and any worker slot retained to prevent duplicate launch; do not retry. Inspect trk show {} --with runs,claims --json, trk sessions --json, herdr-app ls and hc ls --json; reconcile the recorded run {} with the launcher before asking its current owner to release only if no session started",
+            run.issue_id, run.id
+        )
+    };
+    Ok(Error::new(Code::Internal, message)
+        .with_issue(&run.issue_id)
+        .with_detail("run_id", run.id.as_str())
+        .with_detail(
+            "launch_outcome",
+            if not_launched {
+                "not_launched"
+            } else {
+                "unconfirmed"
+            },
+        )
+        .with_hint(hint))
+}
+
 /// Terminal deliveries are machine-originated even when a human invokes the CLI.
 fn delivery(source: &str, actor: &str, text: &str) -> String {
     format!("[trk-delivery source={source} actor={actor:?}]\n{text}\n[/trk-delivery]")
@@ -828,15 +889,16 @@ pub(crate) fn run_one(
         );
     }
     let (output, placement) = if l.is_herdr() {
-        let (address, placement) = crate::herdr::start(
-            title, &cwd_s, &spec.shell_command, !routing.worktree, &session_dir,
-        )
-            .map_err(|reason| {
-                let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
-                Error::new(Code::Internal, format!("Herdr launch unconfirmed: {reason}"))
-                    .with_issue(&id)
-                    .with_hint("claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim")
-            })?;
+        let (address, placement) = match crate::herdr::start(
+            title,
+            &cwd_s,
+            &spec.shell_command,
+            !routing.worktree,
+            &session_dir,
+        ) {
+            Ok(launched) => launched,
+            Err(failure) => return Err(herdr_launch_error(&mut store, &actor, run, failure)?),
+        };
         store.write(&actor, false, |c| {
             if c.active_claim(&id)?
                 .is_some_and(|claim| claim.actor == actor)

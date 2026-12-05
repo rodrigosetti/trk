@@ -120,6 +120,10 @@ do)
             mv "$target" spaces/misplaced/tabs/
             ;;
         esac
+        if [ -f lose-creation-response ]; then
+            printf 'lost creation response\n' >&2
+            exit 1
+        fi
         printf '{"space":"%s","tab":"%s","pane":"%s","terminal":"%s"}' "$space" "$tab" "$pane" "$terminal"
         ;;
     space.select|tab.select|pane.focus) ;;
@@ -149,6 +153,15 @@ esac
                 "hc",
                 r#"case "$1" in
 ls)
+    if [ -f pause-preflight ]; then
+        touch preflight-ready
+        attempt=0
+        while [ ! -f preflight-continue ]; do
+            attempt=$((attempt + 1))
+            [ "$attempt" -lt 500 ] || exit 1
+            sleep 0.01
+        done
+    fi
     printf '{"terminals":['
     separator=''
     for pane in spaces/*/tabs/*/panes/*; do
@@ -240,6 +253,48 @@ esac
 
     fn issue(&self, title: &str) -> String {
         self.e.create(&[title, "--type", "research"])
+    }
+
+    fn schema2(&self) {
+        std::fs::write(
+            self.e.trk_dir().join("config.toml"),
+            r#"
+schema = 2
+[issues]
+prefix = "orch"
+default_type = "research"
+[types.research]
+fields = []
+[routes.research]
+agent = "agents.worker"
+workflow = "workflows.work"
+[agents.worker]
+instructions = ["prompts.role"]
+tools = { mode = "unrestricted" }
+[prompts.role]
+source = "inline"
+text = "Research the issue."
+[workflows.work]
+workspace = "project_root"
+deliverable = "notes"
+[compute]
+default = "compute.normal"
+[compute.profiles.normal]
+harness = "harnesses.omp"
+[harnesses.omp]
+command = "sh"
+args = ["-c", "exit 0", "{{ instructions }}", "{{ briefing }}"]
+tool_policy = { unrestricted = [] }
+briefing = "arg"
+[launcher]
+use = ["herdr"]
+send_delay = 0
+[launcher.profiles.herdr]
+driver = "herdr"
+send = ["hc", "send-text", "--name", "{{name}}", "{{text}}"]
+"#,
+        )
+        .unwrap();
     }
 
     fn launch(&self, id: &str) -> Value {
@@ -633,6 +688,186 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
         assert_eq!(response["error"]["code"], "internal");
         assert!(ui.creations().is_empty());
         assert!(ui.calls("hc").iter().all(|args| args == &["ls", "--json"]));
+    }
+}
+
+#[test]
+fn herdr_failure_evidence_releases_only_proven_preflight_admissions() {
+    for schema2 in [false, true] {
+        for worker in [false, true] {
+            // Schema-2 catalogs do not admit worker definitions in this transition.
+            if schema2 && worker {
+                continue;
+            }
+            for uncertain in [false, true] {
+                let ui = Herdr::new();
+                if schema2 {
+                    ui.schema2();
+                }
+                if worker {
+                    let config = ui.e.trk_dir().join("config.toml");
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(config)
+                        .unwrap();
+                    writeln!(
+                        file,
+                        "\n[workers.research]\nquery = 'type=research'\nslots = 1"
+                    )
+                    .unwrap();
+                }
+                ui.space("first", "First", &ui.root(), None);
+                ui.space("second", "Second", &ui.root(), None);
+                let id = ui.issue("Launch failure evidence");
+                let mut command = ui.cmd();
+                if uncertain {
+                    command.env("TRK_HERDR_SPACE", "first");
+                    std::fs::write(ui.e.dir.path().join("lose-creation-response"), "").unwrap();
+                }
+                let args = if worker {
+                    vec!["worker", "tick", "research"]
+                } else {
+                    vec![
+                        "run",
+                        id.as_str(),
+                        "--harness",
+                        if schema2 { "harnesses.omp" } else { "omp" },
+                    ]
+                };
+                let output = command.args(["--json"]).args(&args).output().unwrap();
+                assert!(
+                    !output.status.success(),
+                    "schema2={schema2} worker={worker} uncertain={uncertain}: {output:?}"
+                );
+                let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+                let run = &issue["runs"][0];
+                let log = ui.e.ok(&["log", &id]);
+                assert!(
+                    log.to_string().contains("launch_failure"),
+                    "{response:#}\n{log:#}"
+                );
+                assert_eq!(ui.creations().len(), usize::from(uncertain));
+                assert_eq!(
+                    issue["state"],
+                    if uncertain { "claimed" } else { "open" },
+                    "{response:#}\n{issue:#}"
+                );
+                assert_eq!(run["phase"], if uncertain { "launching" } else { "ended" });
+                assert_eq!(issue["claim"].is_null(), !uncertain);
+                assert_eq!(issue["claims"][0]["released_at"].is_string(), !uncertain);
+                let response_text = response.to_string();
+                assert!(
+                    response_text.contains(run["id"].as_str().unwrap()),
+                    "{response:#}"
+                );
+                if uncertain {
+                    assert!(response_text.contains("unconfirmed"));
+                    assert!(response_text.contains("trk sessions"));
+                    assert!(response_text.contains("do not retry"));
+                    // A second invocation must not create a duplicate.
+                    let retry = ui.cmd().args(["--json"]).args(&args).output().unwrap();
+                    if !worker {
+                        assert!(!retry.status.success());
+                    }
+                    assert_eq!(ui.creations().len(), 1);
+                } else {
+                    assert!(response_text.contains("not launched"));
+                    assert_eq!(issue["derived"]["ready"], true);
+                }
+                if worker {
+                    let preview = ui.ok(&["worker", "tick", "research", "--dry-run"]);
+                    assert_eq!(preview["occupied"], u64::from(uncertain), "{preview:#}");
+                    if !uncertain {
+                        assert_eq!(preview["attempts"], json!([]));
+                    }
+                }
+                if !uncertain {
+                    // Fix only the dashboard origin: retry needs no manual release or reap.
+                    let mut retry = ui.cmd();
+                    retry.env("TRK_HERDR_SPACE", "first");
+                    let launched = resume::success(retry, &args);
+                    assert_eq!(ui.creations().len(), 1, "{launched:#}");
+                    let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+                    assert_eq!(issue["state"], "claimed");
+                    assert_eq!(issue["runs"][1]["phase"], "started");
+                    ui.assert_claim(&id, "worker/terminal-1");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn herdr_preflight_failure_preserves_newer_claims_even_for_same_actor() {
+    for schema2 in [false, true] {
+        for same_actor in [false, true] {
+            let ui = Herdr::new();
+            if schema2 {
+                ui.schema2();
+            }
+            ui.space("first", "First", &ui.root(), None);
+            ui.space("second", "Second", &ui.root(), None);
+            let id = ui.issue("Concurrent launch authority");
+            std::fs::write(ui.e.dir.path().join("pause-preflight"), "").unwrap();
+            let mut command = ui.cmd();
+            command.args([
+                "--json",
+                "run",
+                &id,
+                "--harness",
+                if schema2 { "harnesses.omp" } else { "omp" },
+            ]);
+            let launch = std::thread::spawn(move || command.output().unwrap());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ui.e.dir.path().join("preflight-ready").exists() {
+                if std::time::Instant::now() >= deadline {
+                    panic!("preflight did not pause: {:?}", launch.join().unwrap());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let original = ui.e.ok(&["show", &id]);
+            let actor = original["claim"]["actor"].as_str().unwrap();
+            if same_actor {
+                let mut wait = ui.e.cmd();
+                wait.env("TRK_ACTOR", actor);
+                resume::success(wait, &["wait", &id, "--reason", "Test newer generation"]);
+                let mut resume = ui.e.cmd();
+                resume.env("TRK_ACTOR", actor);
+                resume::success(
+                    resume,
+                    &[
+                        "resume",
+                        &id,
+                        "--chat-reply",
+                        "--message",
+                        "Continue the test",
+                    ],
+                );
+            } else {
+                let mut release = ui.e.cmd();
+                release.env("TRK_ACTOR", actor);
+                resume::success(release, &["release", &id]);
+                let mut claim = ui.e.cmd();
+                claim.env("TRK_ACTOR", "agent:omp:newer-session");
+                resume::success(claim, &["claim", &id]);
+            }
+            let before = ui.e.ok(&["show", &id])["claim"].clone();
+            std::fs::write(ui.e.dir.path().join("preflight-continue"), "").unwrap();
+            let output = launch.join().unwrap();
+            assert!(!output.status.success());
+            let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+            assert_eq!(issue["state"], "claimed");
+            assert_eq!(issue["claim"], before);
+            assert_eq!(
+                issue["runs"][0]["phase"],
+                if same_actor { "started" } else { "ended" }
+            );
+            if same_actor {
+                assert_eq!(issue["claim"]["authority_generation"], 2);
+            }
+            assert!(ui.creations().is_empty());
+        }
     }
 }
 

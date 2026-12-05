@@ -44,6 +44,10 @@ and launcher settings. It returns the run result (JSON `data.issue` is the new I
 `--run` cannot be combined with `--dry-run`. If launching fails, the issue stays saved
 and the error identifies it. Fix the cause, then inspect `trk show <ID> --json`
 (`state`, `derived.ready`, and the claim's `host`, `launcher` and `terminal`).
+Herdr preflight failures proven to precede any creation request (including ambiguous
+project spaces) report `not_launched`, record the failed run, and release that run's
+claim and any worker slot. Fix the preflight cause and retry; no reap or manual
+release is needed. Concurrent replacement claims and newer run generations are preserved.
 An unconfirmed Herdr creation or invalid `start_output = "json"` address retains the
 claim because a session may already be running. The recorded terminal may still be
 the generated name rather than the actual address: inspect the launcher on the
@@ -52,6 +56,11 @@ If the session exists, continue there instead of launching another. Release a re
 claim only after confirming no session is running. Retry with `trk run <ID>` only
 after the issue is open and ready (`derived.ready` is true); force/reopen is not
 unconditional recovery for an uncertain launch.
+Herdr launch errors include `run_id` and `launch_outcome` (`not_launched` or
+`unconfirmed`). For an uncertain creation, inspect `trk show <ID> --with runs,claims --json`,
+`trk sessions --json`, `herdr-app ls`, and `hc ls --json` on the recorded host before
+reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a completed
+managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
 JSON output is the versioned API (`schema_version: 6`), and errors use the same envelope with a
