@@ -932,7 +932,7 @@ impl App<'_> {
     fn go_to_session(&mut self, terminal: &mut DefaultTerminal, id: &str) -> Result<()> {
         let attached = self.suspended(terminal, |app| run::attach(app.env, id))?;
         match attached {
-            Ok(_) => self.say(format!("detached from {id}")),
+            Ok(_) => self.say(format!("returned from session action for {id}")),
             Err(e) => self.fail(error_text(&e)),
         }
         self.refresh();
@@ -1746,7 +1746,7 @@ mod tests {
             "Activity",
             "waiting on a condition: the merge into main",
             "omp:012345",
-            "a session",
+            "a attach",
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
@@ -1949,7 +1949,7 @@ mod tests {
             .iter()
             .position(|i| ui.snap.issues[*i].id == id)
             .unwrap();
-        assert!(screen(&mut ui, 140, 40).contains("l link"));
+        assert!(screen(&mut ui, 140, 40).contains("l open link"));
         ui.zoom = true;
         let text = screen(&mut ui, 140, 40);
         for want in [
@@ -2080,7 +2080,7 @@ mod tests {
         for hint in [
             "start the queue",
             "stop the queue (confirm)",
-            "follow the queue log",
+            "queue log: follow",
         ] {
             assert!(help.contains(hint), "{help}");
         }
