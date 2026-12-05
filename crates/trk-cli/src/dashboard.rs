@@ -285,11 +285,22 @@ impl App<'_> {
         self.refreshed = Instant::now();
         match snapshot(&self.store, self.env) {
             Ok(snap) => {
-                let keep = self.ui.issue().map(|i| i.id.clone());
+                let keep = self.ui.focus();
+                let zoom = self.ui.zoom;
                 let worker = self.ui.worker().map(|w| w.worker.clone());
                 let slot = self.ui.slot_issue().map(str::to_owned);
                 self.ui.snap = snap;
-                self.ui.refilter(keep.as_deref());
+                self.ui.refilter(None);
+                self.ui.restore_focus(keep.clone());
+                self.ui.zoom = zoom && self.ui.issue().is_some();
+                if self.ui.focus() != keep
+                    && matches!(
+                        self.ui.mode,
+                        Mode::Input { .. } | Mode::Confirm(_) | Mode::CloseReason | Mode::Priority
+                    )
+                {
+                    self.ui.mode = Mode::Normal;
+                }
                 if let Some(worker) = worker {
                     self.ui.worker_selected = self
                         .ui
@@ -454,13 +465,12 @@ impl App<'_> {
     }
 
     fn refilter(&mut self) {
-        let keep = self.ui.issue().map(|i| i.id.clone());
-        self.ui.refilter(keep.as_deref());
+        self.ui.refilter(None);
         self.load_detail();
     }
 
     fn select(&mut self, to: usize) {
-        let to = to.min(self.ui.rows.len().saturating_sub(1));
+        let to = to.min(self.ui.visible.len().saturating_sub(1));
         if to != self.ui.selected {
             self.ui.selected = to;
             self.load_detail();
@@ -497,13 +507,22 @@ impl App<'_> {
                 self.refilter();
             }
             KeyCode::Esc => self.ui.status = None,
-            KeyCode::Enter => self.ui.zoom = !zoom && issue.is_some(),
+            KeyCode::Enter => {
+                if !zoom && self.ui.toggle_header() {
+                    self.load_detail();
+                } else {
+                    self.ui.zoom = !zoom && issue.is_some();
+                }
+            }
             KeyCode::Char('?') => self.ui.mode = Mode::Help,
             KeyCode::Char('/') => {
                 self.ui.zoom = false;
                 self.ui.mode = Mode::Filter;
             }
-            KeyCode::Char('E') => self.ui.toggle_epics(),
+            KeyCode::Char('E') => {
+                self.ui.toggle_epics();
+                self.load_detail();
+            }
             KeyCode::Char('j') | KeyCode::Down if zoom => self.scroll(1),
             KeyCode::Char('k') | KeyCode::Up if zoom => self.scroll(-1),
             KeyCode::Char('j') | KeyCode::Down => self.select(self.ui.selected + 1),
@@ -960,7 +979,8 @@ mod tests {
     use trk_core::{Store, StoreOpts};
     use unicode_width::UnicodeWidthStr;
 
-    use super::ui::{self, Mode, Ui};
+    use super::ui::{self, Focus, Mode, Node, Ui};
+    use trk_core::dashboard::Group;
 
     const HUMAN: &str = "human:alice@example.com";
     const AGENT: &str = "agent:omp:0123456789";
@@ -1359,6 +1379,409 @@ mod tests {
         ui
     }
 
+    fn focus_on(ui: &mut Ui, focus: Focus) {
+        ui.selected = ui
+            .visible
+            .iter()
+            .position(|node| match (node, &focus) {
+                (Node::Section { group, .. }, Focus::Section(want)) => group == want,
+                (Node::Epic { group, epic, .. }, Focus::Epic(want_group, want_epic)) => {
+                    group == want_group && epic == want_epic
+                }
+                (Node::Issue { index, .. }, Focus::Issue(id)) => ui.snap.issues[*index].id == *id,
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("missing focus {focus:?}"));
+        assert_eq!(ui.focus(), Some(focus));
+    }
+
+    fn visible_issues(ui: &Ui) -> Vec<&str> {
+        ui.visible
+            .iter()
+            .filter_map(|node| match node {
+                Node::Issue { index, .. } => Some(ui.snap.issues[*index].id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_section_and_epic_is_focusable_without_becoming_an_issue() {
+        let mut ui = epic_ui();
+        assert!(matches!(ui.focus(), Some(Focus::Issue(_))));
+        ui.toggle_epics();
+        for group in Group::ALL {
+            focus_on(&mut ui, Focus::Section(group));
+            assert!(ui.issue().is_none(), "{group:?}");
+            assert!(matches!(
+                ui.visible[ui.selected],
+                Node::Section { count: 10, .. }
+            ));
+            let text = screen(&mut ui, 100, 12);
+            let row = text
+                .lines()
+                .find(|line| line.contains(&group.label().to_uppercase()))
+                .unwrap();
+            assert!(row.contains('›') && row.contains('▾'), "{text}");
+            for (epic, count) in [
+                (Some("Zeta"), 3),
+                (Some("Alpha"), 2),
+                (Some("Beta"), 1),
+                (Some("Gamma"), 1),
+                (Some("Aardvark"), 1),
+                (None, 2),
+            ] {
+                focus_on(&mut ui, Focus::Epic(group, epic.map(str::to_owned)));
+                assert!(ui.issue().is_none(), "{group:?} {epic:?}");
+                assert!(matches!(
+                    &ui.visible[ui.selected],
+                    Node::Epic { count: actual, .. } if *actual == count
+                ));
+                let text = screen(&mut ui, 100, 12);
+                let heading = format!("{} · {count}", epic.unwrap_or("No epic"));
+                let row = text.lines().find(|line| line.contains(&heading)).unwrap();
+                assert!(row.contains('›') && row.contains('▾'), "{text}");
+            }
+        }
+        let id = ui.snap.issues[0].id.clone();
+        focus_on(&mut ui, Focus::Issue(id.clone()));
+        assert!(!ui.toggle_header());
+        assert_eq!(ui.focus(), Some(Focus::Issue(id)));
+    }
+
+    #[test]
+    fn epic_folds_are_scoped_to_their_state_including_no_epic() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let rows = ui.rows.clone();
+        let all = visible_issues(&ui)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for group in Group::ALL {
+            for epic in [Some("Zeta"), None] {
+                let focus = Focus::Epic(group, epic.map(str::to_owned));
+                focus_on(&mut ui, focus.clone());
+                assert!(ui.toggle_header());
+                assert_eq!(ui.focus(), Some(focus.clone()));
+                assert_eq!(ui.rows, rows);
+                let shown = visible_issues(&ui);
+                for issue in &ui.snap.issues {
+                    assert_eq!(
+                        shown.contains(&issue.id.as_str()),
+                        !(issue.group == group && issue.epic.as_deref() == epic),
+                        "{group:?} {epic:?}: {}",
+                        issue.id
+                    );
+                }
+                let text = screen(&mut ui, 100, 12);
+                let heading = format!("{} ·", epic.unwrap_or("No epic"));
+                let row = text.lines().find(|line| line.contains(&heading)).unwrap();
+                assert!(row.contains('›') && row.contains('▸'), "{text}");
+                assert!(ui.toggle_header());
+                assert_eq!(ui.focus(), Some(focus));
+                assert_eq!(visible_issues(&ui), all);
+            }
+        }
+    }
+
+    #[test]
+    fn fully_folded_sections_keep_their_counts_without_a_no_matches_message() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let rows = ui.rows.clone();
+        for group in Group::ALL {
+            focus_on(&mut ui, Focus::Section(group));
+            assert!(ui.toggle_header());
+        }
+        assert_eq!(ui.rows, rows);
+        assert_eq!(ui.visible.len(), Group::ALL.len());
+        assert!(
+            ui.visible
+                .iter()
+                .all(|node| matches!(node, Node::Section { count: 10, .. }))
+        );
+        let text = screen(&mut ui, 100, 35);
+        assert!(!text.contains("Nothing matches"), "{text}");
+        assert!(!text.contains("No open issues"), "{text}");
+        assert!(text.contains(&format!("Issues · {}", rows.len())), "{text}");
+        for group in Group::ALL {
+            let row = text
+                .lines()
+                .find(|line| line.contains(&group.label().to_uppercase()))
+                .unwrap();
+            assert!(row.contains('▸') && row.contains("10"), "{text}");
+        }
+    }
+
+    #[test]
+    fn parent_folds_keep_nested_memory_through_refresh_and_grouping_toggles() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let group = Group::Attention;
+        for epic in [Some("Zeta"), None] {
+            focus_on(&mut ui, Focus::Epic(group, epic.map(str::to_owned)));
+            assert!(ui.toggle_header());
+        }
+        focus_on(&mut ui, Focus::Section(group));
+        assert!(ui.toggle_header());
+        let mut added = ui
+            .snap
+            .issues
+            .iter()
+            .find(|issue| issue.group == group && issue.epic.as_deref() == Some("Zeta"))
+            .unwrap()
+            .clone();
+        added.id = "t-refreshed".into();
+        let focus = ui.focus();
+        ui.snap.issues.insert(0, added);
+        ui.restore_focus(focus);
+        assert_eq!(ui.focus(), Some(Focus::Section(group)));
+        ui.toggle_epics();
+        assert_eq!(ui.focus(), Some(Focus::Section(group)));
+        ui.toggle_epics();
+        assert_eq!(ui.focus(), Some(Focus::Section(group)));
+        assert!(!ui.visible.iter().any(|node| matches!(
+            node,
+            Node::Epic { group: actual, .. } if *actual == group
+        )));
+        assert!(matches!(
+            ui.visible[ui.selected],
+            Node::Section { count: 11, .. }
+        ));
+        assert!(ui.toggle_header());
+        for issue in ui.snap.issues.iter().filter(|issue| issue.group == group) {
+            assert_eq!(
+                visible_issues(&ui).contains(&issue.id.as_str()),
+                !matches!(issue.epic.as_deref(), Some("Zeta") | None),
+                "{}",
+                issue.id
+            );
+        }
+        ui.toggle_epics();
+        assert!(visible_issues(&ui).contains(&"t-refreshed"));
+        ui.toggle_epics();
+        assert!(!visible_issues(&ui).contains(&"t-refreshed"));
+        focus_on(&mut ui, Focus::Epic(group, Some("Zeta".into())));
+        assert!(ui.toggle_header());
+        assert!(visible_issues(&ui).contains(&"t-refreshed"));
+        assert!(matches!(
+            ui.visible[ui.selected],
+            Node::Epic { count: 4, .. }
+        ));
+    }
+
+    #[test]
+    fn filtering_reveals_folded_descendants_and_clearing_restores_each_fold() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let group = Group::Attention;
+        for epic in [Some("Zeta"), None] {
+            focus_on(&mut ui, Focus::Epic(group, epic.map(str::to_owned)));
+            assert!(ui.toggle_header());
+        }
+        focus_on(&mut ui, Focus::Section(group));
+        assert!(ui.toggle_header());
+        for epic in [Some("Zeta"), None] {
+            let id = ui
+                .snap
+                .issues
+                .iter()
+                .find(|issue| issue.group == group && issue.epic.as_deref() == epic)
+                .unwrap()
+                .id
+                .clone();
+            ui.filter = id.clone();
+            ui.refilter(Some(&id));
+            assert_eq!(ui.focus(), Some(Focus::Issue(id.clone())));
+            assert_eq!(visible_issues(&ui), [id.as_str()]);
+            assert_eq!(ui.visible.len(), 3);
+            let text = screen(&mut ui, 100, 20);
+            assert!(text.contains(&id), "{text}");
+            assert!(!text.contains("Nothing matches"), "{text}");
+            focus_on(&mut ui, Focus::Epic(group, epic.map(str::to_owned)));
+            assert!(ui.toggle_header());
+            assert!(visible_issues(&ui).is_empty());
+            assert_eq!(ui.rows.len(), 1);
+            focus_on(&mut ui, Focus::Section(group));
+            assert!(ui.toggle_header());
+            assert_eq!(ui.visible.len(), 1);
+            assert!(ui.toggle_header());
+            assert!(
+                visible_issues(&ui).is_empty(),
+                "filtered nested fold survives"
+            );
+            focus_on(&mut ui, Focus::Epic(group, epic.map(str::to_owned)));
+            assert!(ui.toggle_header());
+            assert_eq!(visible_issues(&ui), [id.as_str()]);
+        }
+        ui.filter.clear();
+        ui.refilter(None);
+        assert!(!ui.visible.iter().any(|node| matches!(
+            node,
+            Node::Epic { group: actual, .. } if *actual == group
+        )));
+        focus_on(&mut ui, Focus::Section(group));
+        assert!(ui.toggle_header());
+        for issue in ui.snap.issues.iter().filter(|issue| issue.group == group) {
+            assert_eq!(
+                visible_issues(&ui).contains(&issue.id.as_str()),
+                !matches!(issue.epic.as_deref(), Some("Zeta") | None)
+            );
+        }
+    }
+
+    #[test]
+    fn folding_filtered_headers_does_not_fold_the_expanded_unfiltered_tree() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let all = visible_issues(&ui)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        ui.filter = "zeta-tail".into();
+        ui.refilter(None);
+        focus_on(&mut ui, Focus::Epic(Group::Attention, Some("Zeta".into())));
+        assert!(ui.toggle_header());
+        focus_on(&mut ui, Focus::Section(Group::Attention));
+        assert!(ui.toggle_header());
+        ui.refilter(None);
+        assert_eq!(ui.focus(), Some(Focus::Section(Group::Attention)));
+        assert!(!ui.visible.iter().any(|node| matches!(
+            node,
+            Node::Epic {
+                group: Group::Attention,
+                ..
+            }
+        )));
+        ui.filter.clear();
+        ui.refilter(None);
+        assert_eq!(visible_issues(&ui), all);
+        assert_eq!(ui.focus(), Some(Focus::Section(Group::Attention)));
+    }
+
+    #[test]
+    fn header_and_issue_focus_survive_reordering_refreshes_and_filters() {
+        let mut ui = epic_ui();
+        ui.toggle_epics();
+        let group = Group::Attention;
+        let epic = Focus::Epic(group, Some("Alpha".into()));
+        focus_on(&mut ui, epic.clone());
+        let before = ui.selected;
+        for issue in &mut ui.snap.issues {
+            if issue.group == group && issue.epic.as_deref() == Some("Alpha") {
+                issue.priority = "P0".into();
+            }
+        }
+        ui.snap.issues.sort_by(|a, b| {
+            (&a.group, &a.priority, &a.created_at, &a.id).cmp(&(
+                &b.group,
+                &b.priority,
+                &b.created_at,
+                &b.id,
+            ))
+        });
+        ui.refilter(None);
+        assert_eq!(ui.focus(), Some(epic.clone()));
+        assert_ne!(ui.selected, before);
+        ui.filter = group.label().into();
+        ui.refilter(None);
+        assert_eq!(ui.focus(), Some(epic));
+        focus_on(&mut ui, Focus::Section(group));
+        ui.toggle_epics();
+        assert_eq!(ui.focus(), Some(Focus::Section(group)));
+        ui.toggle_epics();
+        assert_eq!(ui.focus(), Some(Focus::Section(group)));
+        let id = ui
+            .snap
+            .issues
+            .iter()
+            .find(|issue| issue.group == group && issue.title == "alpha-tail")
+            .unwrap()
+            .id
+            .clone();
+        ui.refilter(Some(&id));
+        ui.filter.clear();
+        ui.refilter(None);
+        assert_eq!(ui.focus(), Some(Focus::Issue(id.clone())));
+        ui.toggle_epics();
+        assert_eq!(ui.focus(), Some(Focus::Issue(id)));
+    }
+
+    #[test]
+    fn mixed_epic_rows_and_continuations_indent_two_columns_with_shared_narrow_columns() {
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        let running = ui
+            .snap
+            .issues
+            .iter_mut()
+            .find(|issue| issue.title == "Paint the walls")
+            .unwrap();
+        running.title = "NESTED".into();
+        running.epic = Some("Zeta".into());
+        running.issue_type = "feature".into();
+        let mut other = running.clone();
+        other.id = "t-x".into();
+        other.title = "OTHER".into();
+        other.epic = None;
+        other.issue_type = "bug".into();
+        ui.snap.issues.push(other);
+        let flat = ui
+            .snap
+            .issues
+            .iter_mut()
+            .find(|issue| issue.title == "Lay the foundation")
+            .unwrap();
+        flat.title = "FLAT".into();
+        flat.id = "t-long-id".into();
+        ui.refilter(None);
+        for width in [64, 80, 180] {
+            let flat = screen(&mut ui, width, 60);
+            ui.toggle_epics();
+            let grouped = screen(&mut ui, width, 60);
+            for (title, indent) in [("NESTED", 2), ("OTHER", 2), ("FLAT", 0)] {
+                let column = |text: &str| {
+                    text.lines()
+                        .find_map(|line| line.split_once(title).map(|(prefix, _)| prefix.width()))
+                        .unwrap_or_else(|| panic!("missing {title} at width {width}:\n{text}"))
+                };
+                assert_eq!(column(&grouped), column(&flat) + indent, "{grouped}");
+                let issue = ui
+                    .snap
+                    .issues
+                    .iter()
+                    .find(|issue| issue.title == title)
+                    .unwrap();
+                assert!(ui.visible.iter().any(|node| matches!(
+                    node,
+                    Node::Issue { index, indent: actual }
+                        if ui.snap.issues[*index].id == issue.id && *actual == indent
+                )));
+                if title != "FLAT" {
+                    let mut lines = grouped.lines().skip_while(|line| !line.contains(title));
+                    lines.next().unwrap();
+                    let continuation = lines.next().unwrap();
+                    let (prefix, _) = continuation.split_once("implementer (omp)").unwrap();
+                    assert_eq!(prefix.width(), column(&grouped), "{grouped}");
+                }
+            }
+            let title_column = |title: &str| {
+                grouped
+                    .lines()
+                    .find_map(|line| line.split_once(title).map(|(prefix, _)| prefix.width()))
+                    .unwrap()
+            };
+            assert_eq!(title_column("NESTED"), title_column("OTHER"), "{grouped}");
+            assert_eq!(
+                title_column("NESTED"),
+                title_column("FLAT") + 2,
+                "{grouped}"
+            );
+            ui.toggle_epics();
+        }
+    }
+
     #[test]
     fn epic_buckets_rank_by_priority_age_then_name_in_every_state() {
         let mut ui = epic_ui();
@@ -1432,12 +1855,15 @@ mod tests {
     #[test]
     fn epic_toggles_keep_selection_and_navigation_follows_visible_issues() {
         let mut ui = epic_ui();
-        ui.selected = ui
-            .rows
+        let keep = ui
+            .snap
+            .issues
             .iter()
-            .position(|idx| ui.snap.issues[*idx].title == "alpha-tail")
-            .unwrap();
-        let keep = ui.issue().unwrap().id.clone();
+            .find(|issue| issue.title == "alpha-tail")
+            .unwrap()
+            .id
+            .clone();
+        ui.refilter(Some(&keep));
         ui.detail.as_mut().unwrap().0 = keep.clone();
         ui.zoom = true;
         ui.toggle_epics();
@@ -1445,12 +1871,16 @@ mod tests {
         assert_eq!(ui.detail.as_ref().unwrap().0, keep);
         assert!(ui.zoom);
         ui.zoom = false;
-        for n in 0..ui.rows.len() {
-            ui.selected = n;
-            let keep = ui.issue().unwrap().id.clone();
+        let ids = visible_issues(&ui)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for keep in ids {
+            focus_on(&mut ui, Focus::Issue(keep.clone()));
+            let n = ui.selected;
             let title = ui.issue().unwrap().title.clone();
             let text = screen(&mut ui, 100, 9);
-            let selected = text.lines().find(|line| line.contains("▸ P")).unwrap();
+            let selected = text.lines().find(|line| line.contains("› P")).unwrap();
             assert!(selected.contains(&title), "{text}");
             ui.toggle_epics();
             assert_eq!(ui.issue().unwrap().id, keep);
@@ -1462,7 +1892,10 @@ mod tests {
         ui.filter = "unassigned-tail".into();
         let keep = ui.issue().unwrap().id.clone();
         ui.refilter(Some(&keep));
-        let idx = ui.rows[ui.selected];
+        let idx = match ui.visible[ui.selected] {
+            Node::Issue { index, .. } => index,
+            _ => panic!("expected the filtered issue"),
+        };
         ui.snap.issues[idx].epic = Some("New epic".into());
         ui.refilter(Some(&keep));
         assert_eq!(ui.issue().unwrap().id, keep);
@@ -1606,7 +2039,8 @@ mod tests {
                 .position(|issue| issue.waiting.is_some())
                 .unwrap();
             ui.snap.issues[index].waiting.as_mut().unwrap().on_pass = policy;
-            ui.selected = ui.rows.iter().position(|row| *row == index).unwrap();
+            let id = ui.snap.issues[index].id.clone();
+            ui.refilter(Some(&id));
             let text = screen(&mut ui, 180, 50);
             assert!(text.contains(&format!("pass {action}")), "{text}");
             let id = ui.issue().unwrap().id.clone();
@@ -1660,7 +2094,8 @@ mod tests {
             waiting.started_at = started_at.map(str::to_string);
             waiting.eta_at = eta_at.map(str::to_string);
             waiting.queue_position = position;
-            ui.selected = ui.rows.iter().position(|row| *row == index).unwrap();
+            let id = ui.snap.issues[index].id.clone();
+            ui.refilter(Some(&id));
             assert!(screen(&mut ui, 180, 50).contains(label));
             ui.zoom = true;
             assert!(screen(&mut ui, 180, 50).contains(label));
@@ -1731,10 +2166,10 @@ mod tests {
         let text = screen(&mut ui, 140, 40);
         for want in [
             "house",
-            "▶ IN FLIGHT 1",
-            "◷ WAITING 1",
-            "○ READY 1",
-            "⊘ BLOCKED 1",
+            "▾ IN FLIGHT 1",
+            "▾ WAITING 1",
+            "▾ READY 1",
+            "▾ BLOCKED 1",
             "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
@@ -1750,7 +2185,7 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
-        assert!(text.contains("▸ P2"));
+        assert!(text.contains("› P2"));
         for i in &ui.snap.issues {
             let prefix = format!("{} {} ", i.priority, i.id);
             let row = text.lines().find(|line| line.contains(&prefix)).unwrap();
@@ -1857,13 +2292,22 @@ mod tests {
     fn the_selection_stays_in_view_with_both_of_its_lines() {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
-        ui.selected = ui.rows.len() - 1;
+        let id = ui
+            .snap
+            .issues
+            .iter()
+            .find(|issue| issue.title == "Build the roof")
+            .unwrap()
+            .id
+            .clone();
+        ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
-        assert!(text.contains("▸ P2") && text.contains("Build the roof"));
+        assert!(text.contains("› P2") && text.contains("Build the roof"));
         assert!(text.contains("blocked by t-"), "second line shown:\n{text}");
-        ui.selected = 0;
+        let id = ui.snap.issues[0].id.clone();
+        ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
-        assert!(text.contains("▶ IN FLIGHT 1") && text.contains("Paint the walls"));
+        assert!(text.contains("▾ IN FLIGHT 1") && text.contains("Paint the walls"));
     }
 
     #[test]
@@ -1889,8 +2333,15 @@ mod tests {
     fn filter_keeps_the_selection_and_prompts_are_drawn() {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
-        ui.selected = 2;
-        let keep = ui.issue().unwrap().id.clone();
+        let keep = ui
+            .snap
+            .issues
+            .iter()
+            .find(|issue| issue.title == "Lay the foundation")
+            .unwrap()
+            .id
+            .clone();
+        ui.refilter(Some(&keep));
         ui.filter = "the".into();
         ui.refilter(Some(&keep));
         assert_eq!(ui.issue().unwrap().id, keep);
@@ -1944,11 +2395,7 @@ mod tests {
         let narrow = screen(&mut ui, 60, 40);
         assert!(!narrow.contains('↗'), "{narrow}");
 
-        ui.selected = ui
-            .rows
-            .iter()
-            .position(|i| ui.snap.issues[*i].id == id)
-            .unwrap();
+        ui.refilter(Some(&id));
         assert!(screen(&mut ui, 140, 40).contains("l link"));
         ui.zoom = true;
         let text = screen(&mut ui, 140, 40);
