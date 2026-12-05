@@ -143,7 +143,9 @@ limit = 2
     std::fs::write(e.trk_dir().join("agents/implementer.toml"), "invalid = [").unwrap();
     launcher_argv(&e, "available", &["definitely-not-a-trk-launcher"]);
     let before = e.ok(&["log"]);
+    let bytes = run_launch::tracker_bytes(&e.trk_dir());
     let data = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_eq!(run_launch::tracker_bytes(&e.trk_dir()), bytes);
     assert_tick(&data, "bugs", 3, 0, true);
     assert_results(&data, &[(&newest, "preview"), (&newer, "preview")]);
     assert_eq!(data["decision"], "preview");
@@ -309,7 +311,10 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let first = e.create(&["Repair failure", "--type", "bug", "-p", "P0"]);
     let second = e.create(&["Pending", "--type", "bug", "-p", "P1"]);
-    e.ok(&["worker", "tick", "bugs"]);
+    let launched = e.ok(&["worker", "tick", "bugs"]);
+    let run_id = launched["results"][0]["data"]["run_id"].clone();
+    let original_claim = e.ok(&["show", &first])["claim"].clone();
+    assert_eq!(original_claim["run_id"], run_id);
     let original_actor = actor(&e, &first);
     as_actor(
         &e,
@@ -368,6 +373,24 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     let restored = e.ok(&["show", &first, "--with", "claims"]);
     assert_eq!(restored["claim"]["actor"], original_actor);
     assert_eq!(restored["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(restored["claim"]["run_id"], run_id);
+    assert!(
+        restored["claim"]["authority_generation"].as_i64().unwrap()
+            > original_claim["authority_generation"].as_i64().unwrap()
+    );
+    let stale = e
+        .cmd()
+        .env("TRK_ACTOR", &original_actor)
+        .env("TRK_RUN_ID", run_id.as_str().unwrap())
+        .env(
+            "TRK_AUTHORITY_GENERATION",
+            original_claim["authority_generation"].to_string(),
+        )
+        .args(["--json", "close", &first])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert_eq!(e.ok(&["show", &first])["claim"], restored["claim"]);
     let woken = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&woken, "bugs", 1, 1, false);
     assert_results(&woken, &[]);

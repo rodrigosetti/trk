@@ -2109,6 +2109,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "uuid",
  "winnow",
 ]
 

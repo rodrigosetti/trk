@@ -32,7 +32,7 @@ impl With {
                 "notes" => w.notes = true,
                 "events" => w.events = true,
                 "deps" => w.deps = true,
-                "claims" => w.claims = true,
+                "claims" | "runs" => w.claims = true,
                 "all" => {
                     w.notes = true;
                     w.events = true;
@@ -66,6 +66,10 @@ impl Ctx<'_> {
         });
         if let Some(launcher) = &c.launcher {
             value["launcher"] = json!(launcher);
+        }
+        if let Some(run_id) = &c.run_id {
+            value["run_id"] = json!(run_id);
+            value["authority_generation"] = json!(c.authority_generation);
         }
         value
     }
@@ -180,6 +184,10 @@ impl Ctx<'_> {
                         .collect())
                 })
                 .transpose()?,
+            runs: with
+                .claims
+                .then(|| self.run_history(&issue.id))
+                .transpose()?,
         })
     }
 
@@ -266,9 +274,9 @@ impl Ctx<'_> {
         ))?;
         let rows = st.query_map([], |r| {
             let c = row_to_claim(r)?;
-            let harness: Option<String> = r.get(13)?;
-            let meta: String = r.get(14)?;
-            let title: String = r.get(15)?;
+            let harness: Option<String> = r.get(15)?;
+            let meta: String = r.get(16)?;
+            let title: String = r.get(17)?;
             Ok((c, harness, meta, title))
         })?;
         let mut out = vec![];

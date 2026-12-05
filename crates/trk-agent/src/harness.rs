@@ -542,7 +542,10 @@ pub fn build(input: LaunchInput) -> Result<LaunchSpec> {
         files.insert(abs, render(content)?);
     }
 
-    let mut sh = format!("cd {} && exec env", sh_quote(input.cwd));
+    let mut sh = format!(
+        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION",
+        sh_quote(input.cwd)
+    );
     for (k, v) in &env {
         sh.push_str(&format!(" {}={}", k, sh_quote(v)));
     }

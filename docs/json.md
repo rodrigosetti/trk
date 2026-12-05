@@ -229,6 +229,12 @@ Additional fields depend on context:
   all three). Notes have `seq`, `actor`, `at`, `body`, `amends`.
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
+  These options also include `runs`, the durable execution history; `--with runs`
+  selects both run and claim history. Managed claims add `run_id` and
+  `authority_generation`; manual claims omit them. Run records survive claim
+  release and terminal loss, and expose optional worker ownership, launch intent,
+  workspace and terminal outcome without probing a runtime. Wait/wake retains the
+  run ID but rotates the claim and authority generation.
 - `show` adds `routing` for a known issue type, including the resolved worktree
   policy. Use `trk show --with notes,deps,claims` for detailed issue context.
 - `show` adds `launches` when schema-2 run plans have been recorded. Each entry has

@@ -15,6 +15,7 @@ toml.workspace = true
 jiff.workspace = true
 winnow.workspace = true
 rand.workspace = true
+uuid.workspace = true
 thiserror.workspace = true
 libc.workspace = true
 schemars = "1"

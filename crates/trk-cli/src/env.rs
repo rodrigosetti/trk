@@ -265,6 +265,24 @@ impl Env {
 
     pub fn store_opts(&self) -> Result<StoreOpts> {
         Ok(StoreOpts {
+            run_authority: std::env::var("TRK_RUN_ID")
+                .ok()
+                .filter(|id| !id.is_empty())
+                .map(|run_id| -> Result<_> {
+                    let generation = std::env::var("TRK_AUTHORITY_GENERATION")
+                        .ok()
+                        .filter(|value| !value.is_empty())
+                        .map(|value| {
+                            value.parse::<i64>().map_err(|_| {
+                                trk_core::error::bad_args(
+                                    "TRK_AUTHORITY_GENERATION must be an integer",
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    Ok(trk_core::run::RunAuthority { run_id, generation })
+                })
+                .transpose()?,
             now: std::env::var("TRK_NOW").ok().and_then(|s| s.parse().ok()),
             agent_lease: self.agent_lease()?,
             check_interval: parse_duration(&self.user.check.interval)?,

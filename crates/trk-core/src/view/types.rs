@@ -17,6 +17,10 @@ pub struct ClaimView {
     pub terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_generation: Option<i64>,
 }
 
 impl From<Claim> for ClaimView {
@@ -31,6 +35,8 @@ impl From<Claim> for ClaimView {
             agent: claim.agent,
             terminal: claim.terminal,
             launcher: claim.launcher,
+            run_id: claim.run_id,
+            authority_generation: claim.authority_generation,
         }
     }
 }
@@ -150,6 +156,8 @@ pub struct IssueView {
     pub events: Option<Vec<Event>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claims: Option<Vec<ClaimHistory>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<crate::run::RunRecord>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -77,6 +77,8 @@ impl Fixture {
         cmd.current_dir(&self.root)
             .env_remove("TRK_DIR")
             .env_remove("TRK_FORMAT")
+            .env_remove("TRK_RUN_ID")
+            .env_remove("TRK_AUTHORITY_GENERATION")
             .env("TRK_ACTOR", "human:test@example.com")
             .env("TRK_USER_DIR", self.temp.path().join("user"));
         cmd
@@ -265,6 +267,8 @@ fn dry_run_and_check_never_probe_prepare_or_write_tracker_state() {
     let fixture = Fixture::new();
     let before = files(&fixture.root.join(".trk"));
     let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    assert!(plan.get("run_id").is_none());
+    assert!(plan["identity"].get("run_id").is_none());
     fixture.ok(&["agent", "check"]);
     assert_eq!(before, files(&fixture.root.join(".trk")));
     assert!(
@@ -313,6 +317,13 @@ fn real_launch_uses_compiled_argv_reports_fallback_and_retains_redacted_history(
     assert_eq!(historical["launches"][0]["plan"], *plan);
     assert!(!historical.to_string().contains("launch-secret-value"));
     assert_eq!(historical["claims"][0]["actor"], launched["actor"]);
+    assert_eq!(historical["claims"][0]["run_id"], launched["run_id"]);
+    assert_eq!(historical["runs"][0]["id"], launched["run_id"]);
+    assert_eq!(historical["runs"][0]["branch"], Value::Null);
+    assert!(historical["runs"][0]["launch_intent"].as_str().is_some());
+    assert_eq!(plan["identity"]["run_id"], launched["run_id"]);
+    assert_eq!(plan["run_id"], launched["run_id"]);
+    assert_eq!(historical["runs"][0]["outcome"], "session_ended");
     fixture.replace("original-model", "new-model");
     fixture.replace("default_type = \"change\"", "default_type = \"other\"");
     fixture.replace("[types.change]", "[types.other]");
@@ -445,7 +456,10 @@ fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
     let printed = fixture.ok(&["run", &fixture.id, note, "--print"]);
     assert!(printed["briefing"].as_str().unwrap().ends_with(&expected));
     assert_eq!(
-        fixture.ok(&["show", &fixture.id])["notes"].as_array().unwrap().len(),
+        fixture.ok(&["show", &fixture.id])["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -459,14 +473,25 @@ fn one_time_prompt_note_reaches_schema2_launch_literally() {
     let briefing = launched["plan"]["briefing"].as_str().unwrap();
     assert!(briefing.ends_with(&expected));
     assert_eq!(briefing.matches("One-time prompt note").count(), 1);
-    assert_eq!(fixture.ok(&["show", &fixture.id])["notes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
 fn run_without_one_time_note_keeps_briefing_unchanged() {
     let fixture = Fixture::new();
     let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
-    assert!(!plan["briefing"].as_str().unwrap().contains("One-time prompt note"));
+    assert!(
+        !plan["briefing"]
+            .as_str()
+            .unwrap()
+            .contains("One-time prompt note")
+    );
 }
 #[test]
 fn difficulty_selection_is_independent_of_priority_and_preview_surface() {
@@ -718,4 +743,44 @@ fn monorepo_launch_keeps_project_relative_cwd_and_repository_worktree_identity()
     assert!(actual.contains(&format!("\n{}\n", worktree.join("component").display())));
     let history = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
     assert_eq!(history["claims"][0]["worktree"], json!(worktree));
+}
+
+#[test]
+fn schema2_child_receives_its_durable_run_without_parent_generation() {
+    let fixture = Fixture::new();
+    fixture.replace("issue.content.text", "issue.title");
+    let actual = fixture.temp.path().join("run-identity");
+    std::fs::write(
+        fixture.temp.path().join("harness.sh"),
+        format!(
+            "printf '%s\\n%s\\n' \"$TRK_RUN_ID\" \"${{TRK_AUTHORITY_GENERATION-unset}}\" > '{}'\n",
+            actual.display()
+        ),
+    )
+    .unwrap();
+    let parent = fixture.ok(&["run", &fixture.id, "--print"]);
+    let next = fixture.ok(&["create", "Child launch"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let output = fixture
+        .command()
+        .env("TRK_ACTOR", parent["identity"]["actor"].as_str().unwrap())
+        .env("TRK_RUN_ID", parent["run_id"].as_str().unwrap())
+        .env("TRK_AUTHORITY_GENERATION", "1")
+        .args(["--json", "run", &next])
+        .output()
+        .unwrap();
+    let launched: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{launched}");
+    let run_id = launched["data"]["run_id"].as_str().unwrap();
+    assert_ne!(launched["data"]["run_id"], parent["run_id"]);
+    assert_eq!(
+        std::fs::read_to_string(actual).unwrap(),
+        format!("{run_id}\nunset\n")
+    );
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["claim"]["run_id"],
+        parent["run_id"]
+    );
 }

@@ -236,6 +236,26 @@ For an issue in the waiting state, prefer human `trk resume <ID> --message "inst
 reopening: that path validates the original local session and preserves its routing
 and automatic wake budget.
 
+### Durable runs
+
+Every managed execution attempt has a durable `run_id`, separate from its issue,
+claim lease, terminal address and launcher connection. `trk run --print` records
+a prepared run; `--dry-run` records nothing. Ordinary `trk claim` remains valid
+without a run. A manual launch owns no worker slot.
+
+Waiting ends the claim, not the run. An authorized resume or condition wake keeps
+the original run ID and creates a fresh claim with a new authority generation,
+including after tracker restart. A replacement launch gets a new run ID even
+when it reuses the issue's branch and worktree. Ended runs and stale authority
+cannot renew, rebind or change the current claim.
+
+Inspect retained attempts with `trk show <ID> --with runs --json` (also included
+with `--with claims` or `--with all`). Run history records the actor, harness,
+workspace, launch intent, optional worker, authority generation and final outcome.
+Reading it does not contact a launcher or Rex. Legacy upgrades retain recorded
+host and launcher evidence; unknown bindings stay unknown. Plain manual claims
+are not converted into managed runs.
+
 ## Named workers
 
 A named worker fills a durable capacity bound from ready issues matching a query.

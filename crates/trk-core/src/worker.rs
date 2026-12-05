@@ -88,13 +88,14 @@ pub struct WorkerAttempt {
     pub issue: String,
     pub actor: String,
     pub claim: i64,
+    pub run_id: String,
     pub phase: String,
     pub pid: i64,
     pub host: Option<String>,
     pub created_at: String,
 }
 
-const COLS: &str = "id, worker, issue, actor, claim, phase, pid, host, created_at";
+const COLS: &str = "id, worker, issue, actor, claim, phase, pid, host, created_at, run_id";
 
 fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
     Ok(WorkerAttempt {
@@ -107,6 +108,7 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
         pid: row.get(6)?,
         host: row.get(7)?,
         created_at: row.get(8)?,
+        run_id: row.get(9)?,
     })
 }
 
@@ -279,12 +281,18 @@ impl Ctx<'_> {
             );
         }
         let claim = self.claim(&issue, opts)?;
+        let run = self.prepare_run(claim.id, crate::run::RunOpts::default())?;
+        self.conn.execute(
+            "UPDATE run SET worker = ?2 WHERE id = ?1",
+            params![run.id, name],
+        )?;
         let attempt = WorkerAttempt {
             id: claim.id.to_string(),
             worker: name.into(),
             issue,
             actor: claim.actor,
             claim: claim.id,
+            run_id: run.id,
             phase: "reserved".into(),
             pid: i64::from(std::process::id()),
             host: crate::system::hostname().map(str::to_owned),
@@ -292,10 +300,10 @@ impl Ctx<'_> {
             created_at: fmt_ts(jiff::Timestamp::now()),
         };
         self.conn.execute(
-            "INSERT INTO worker_attempt (id, worker, issue, actor, claim, phase, pid, host, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO worker_attempt (id, worker, issue, actor, claim, phase, pid, host, created_at, run_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![attempt.id, attempt.worker, attempt.issue, attempt.actor, attempt.claim,
-                attempt.phase, attempt.pid, attempt.host, attempt.created_at],
+                attempt.phase, attempt.pid, attempt.host, attempt.created_at, attempt.run_id],
         )?;
         Ok(Some(attempt))
     }
@@ -327,6 +335,11 @@ impl Ctx<'_> {
                 ),
             ));
         }
+        if !self.run_phase(&attempt.run_id, phase)?
+            && self.run_record(&attempt.run_id)?.phase != "waiting"
+        {
+            return Ok(false);
+        }
         Ok(self.conn.execute(
             "UPDATE worker_attempt SET phase = ?2 WHERE id = ?1 AND actor = ?3 AND phase = ?4",
             params![id, phase, self.actor_str(), previous],
@@ -335,11 +348,7 @@ impl Ctx<'_> {
 
     /// End this actor's slots when its harness process exits, even if it left work waiting.
     pub fn worker_session_ended(&self) -> Result<()> {
-        self.conn.execute(
-            "UPDATE worker_attempt SET phase = 'ended' WHERE actor = ?1 AND phase <> 'ended'",
-            [self.actor_str()],
-        )?;
-        Ok(())
+        self.run_session_ended()
     }
 
     /// Reap only a never-launched reservation whose exact local owner is proven gone.

@@ -245,6 +245,10 @@ pub struct Claim {
     pub terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_generation: Option<i64>,
     pub released_at: Option<String>,
     pub release_reason: Option<String>,
 }

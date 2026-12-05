@@ -1,0 +1,321 @@
+//! Durable managed executions, independent of claim leases and terminal bindings.
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::error::{Code, Error, Result, bad_args, not_found};
+use crate::model::Claim;
+use crate::store::{CLAIM_COLS, Ctx, row_to_claim};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: String,
+    pub issue_id: String,
+    pub actor: String,
+    pub harness: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub worker: Option<String>,
+    pub launch_intent: Option<String>,
+    pub authority_generation: i64,
+    pub phase: String,
+    pub created_at: String,
+    pub ended_at: Option<String>,
+    pub outcome: Option<String>,
+    pub host: Option<String>,
+    pub launcher: Option<String>,
+    pub terminal: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RunOpts {
+    pub branch: Option<String>,
+    pub launch_intent: Option<String>,
+}
+
+/// Identity inherited by a managed session. An omitted generation follows the
+/// run's current authority, but never bypasses its actor or current-claim fence.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunAuthority {
+    pub run_id: String,
+    pub generation: Option<i64>,
+}
+
+const COLS: &str = "id, issue_id, actor, harness, worktree, branch, worker, launch_intent, \
+    authority_generation, phase, created_at, ended_at, outcome, host, launcher, terminal";
+
+fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
+    Ok(RunRecord {
+        id: row.get(0)?,
+        issue_id: row.get(1)?,
+        actor: row.get(2)?,
+        harness: row.get(3)?,
+        worktree: row.get(4)?,
+        branch: row.get(5)?,
+        worker: row.get(6)?,
+        launch_intent: row.get(7)?,
+        authority_generation: row.get(8)?,
+        phase: row.get(9)?,
+        created_at: row.get(10)?,
+        ended_at: row.get(11)?,
+        outcome: row.get(12)?,
+        host: row.get(13)?,
+        launcher: row.get(14)?,
+        terminal: row.get(15)?,
+    })
+}
+
+impl Ctx<'_> {
+    pub fn run_record(&self, id: &str) -> Result<RunRecord> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLS} FROM run WHERE id = ?1"),
+                [id],
+                row_to_run,
+            )
+            .optional()?
+            .ok_or_else(|| not_found("run", id))
+    }
+
+    pub fn run_history(&self, issue: &str) -> Result<Vec<RunRecord>> {
+        let issue = self.resolve_id(issue)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM run WHERE issue_id = ?1 ORDER BY created_at, rowid"
+        ))?;
+        Ok(stmt
+            .query_map([issue], row_to_run)?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Explicit managed-launch admission; ordinary `claim` never creates a run.
+    /// A worker reservation already has a run, whose launch metadata is filled here.
+    pub fn prepare_run(&self, claim_id: i64, opts: RunOpts) -> Result<RunRecord> {
+        let claim = self.conn.query_row(
+            &format!("SELECT {CLAIM_COLS} FROM claim c LEFT JOIN actor a ON a.id = c.actor WHERE c.id = ?1"),
+            [claim_id], row_to_claim,
+        ).optional()?.ok_or_else(|| not_found("claim", &claim_id.to_string()))?;
+        if claim.released_at.is_some() || claim.actor != self.actor_str() {
+            return Err(Error::new(
+                Code::NotClaimant,
+                "only the active claimant may prepare a run",
+            ));
+        }
+        self.guard_run_claim(&claim)?;
+        if let Some(id) = &claim.run_id {
+            self.conn.execute(
+                "UPDATE run SET branch = coalesce(branch, ?2), launch_intent = coalesce(launch_intent, ?3)
+                 WHERE id = ?1 AND ended_at IS NULL",
+                params![id, opts.branch, opts.launch_intent],
+            )?;
+            return self.run_record(id);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.conn.execute(
+            "INSERT INTO run (id, issue_id, actor, harness, worktree, branch, launch_intent,
+                authority_generation, current_claim, phase, created_at, host, launcher, terminal)
+             SELECT ?1, c.issue_id, c.actor, a.harness, c.worktree, ?3, ?4, 1, c.id,
+                'reserved', c.claimed_at, c.host, c.launcher, c.terminal
+             FROM claim c JOIN actor a ON a.id = c.actor WHERE c.id = ?2",
+            params![id, claim.id, opts.branch, opts.launch_intent],
+        )?;
+        self.conn.execute(
+            "UPDATE claim SET run_id = ?2, authority_generation = 1 WHERE id = ?1",
+            params![claim.id, id],
+        )?;
+        self.run_record(&id)
+    }
+
+    pub fn run_phase(&self, id: &str, phase: &str) -> Result<bool> {
+        let previous = match phase {
+            "launching" => "reserved",
+            "started" => "launching",
+            _ => return Err(bad_args("run phase must be launching or started")),
+        };
+        let run = self.run_record(id)?;
+        if run.actor != self.actor_str() {
+            return Err(Error::new(
+                Code::NotClaimant,
+                "only the run session may advance its launch phase",
+            ));
+        }
+        if run.ended_at.is_some() {
+            return Ok(false);
+        }
+        if run.phase == "waiting" {
+            let claim = self
+                .session_claim(&run.issue_id)?
+                .ok_or_else(|| Error::new(Code::NotPermitted, "run has no waiting claim"))?;
+            self.guard_run_claim(&claim)?;
+            if claim.run_id.as_deref() != Some(id) || !self.run_claim_current(&claim)? {
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    "run no longer owns the waiting claim",
+                ));
+            }
+            return Ok(false);
+        }
+        let claim = self
+            .active_claim(&run.issue_id)?
+            .ok_or_else(|| Error::new(Code::NotPermitted, "run has no active claim"))?;
+        self.guard_run_claim(&claim)?;
+        if claim.run_id.as_deref() != Some(id) || !self.run_claim_current(&claim)? {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "run no longer owns the active claim",
+            ));
+        }
+        if run.phase == phase {
+            return Ok(true);
+        }
+        if run.phase != previous {
+            return Err(Error::new(
+                Code::InvalidState,
+                format!("cannot advance run from {} to {phase}", run.phase),
+            ));
+        }
+        Ok(self.conn.execute(
+            "UPDATE run SET phase = ?2 WHERE id = ?1 AND phase = ?3 AND ended_at IS NULL",
+            params![id, phase, previous],
+        )? != 0)
+    }
+
+    /// Keep uncertain launches owned while retaining the actual failure evidence.
+    pub fn run_launch_failed(&self, id: &str, message: &str) -> Result<()> {
+        let run = self.run_record(id)?;
+        if run.actor != self.actor_str() {
+            return Err(Error::new(
+                Code::NotClaimant,
+                "only the run session may record its launch failure",
+            ));
+        }
+        self.event(
+            Some(&run.issue_id),
+            "note",
+            json!({
+                "body": message, "run": id, "launch_failure": true
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// End ownership before releasing claims so session exit keeps its own outcome.
+    pub fn run_session_ended(&self) -> Result<()> {
+        let authority = self.opts.run_authority.as_ref();
+        if let Some(authority) = authority {
+            let run = self.run_record(&authority.run_id)?;
+            if run.actor != self.actor_str()
+                || authority
+                    .generation
+                    .is_some_and(|g| g != run.authority_generation)
+            {
+                return Err(Error::new(Code::NotPermitted, "stale run authority"));
+            }
+            if run.ended_at.is_none() {
+                let claim = self.session_claim(&run.issue_id)?.ok_or_else(|| {
+                    Error::new(Code::NotPermitted, "run has no current session claim")
+                })?;
+                self.guard_run_claim(&claim)?;
+            }
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, issue_id, current_claim FROM run
+             WHERE actor = ?1 AND ended_at IS NULL AND (?2 IS NULL OR id = ?2)",
+        )?;
+        let runs = stmt
+            .query_map(
+                params![self.actor_str(), authority.map(|a| &a.run_id)],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (id, issue, claim) in runs {
+            self.conn.execute(
+                "UPDATE run SET phase = 'ended', ended_at = ?2, outcome = 'session_ended' WHERE id = ?1",
+                params![id, self.ts()],
+            )?;
+            if self.conn.execute(
+                "UPDATE claim SET released_at = ?2, release_reason = 'unclaimed'
+                 WHERE id = ?1 AND run_id = ?3 AND released_at IS NULL",
+                params![claim, self.ts(), id],
+            )? != 0
+            {
+                self.conn.execute(
+                    "UPDATE issue SET state = 'open', updated_at = ?2 WHERE id = ?1 AND state = 'claimed'",
+                    params![issue, self.ts()],
+                )?;
+                self.event(
+                    Some(&issue),
+                    "release",
+                    json!({
+                        "claim": claim, "claimant": self.actor_str(), "run": id,
+                        "reason": "session_ended", "from": "claimed", "to": "open"
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates the stored claim/run relation even when no generation was supplied.
+    pub(crate) fn run_claim_current(&self, claim: &Claim) -> Result<bool> {
+        match (&claim.run_id, claim.authority_generation) {
+            (None, None) => Ok(true),
+            (Some(id), Some(generation)) => Ok(self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM run WHERE id = ?1 AND current_claim = ?2
+                 AND authority_generation = ?3 AND actor = ?4 AND issue_id = ?5 AND ended_at IS NULL)",
+                params![id, claim.id, generation, claim.actor, claim.issue_id], |r| r.get(0),
+            )?),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn run_authority_matches(&self, claim: &Claim) -> Result<bool> {
+        if !self.run_claim_current(claim)? {
+            return Ok(false);
+        }
+        // Inherited run identity does not invent ownership of collateral manual claims.
+        if claim.run_id.is_none() {
+            return Ok(true);
+        }
+        Ok(self.opts.run_authority.as_ref().is_none_or(|authority| {
+            claim.actor == self.actor_str()
+                && claim.run_id.as_deref() == Some(authority.run_id.as_str())
+                && authority
+                    .generation
+                    .is_none_or(|g| claim.authority_generation == Some(g))
+        }))
+    }
+
+    pub(crate) fn guard_run_claim(&self, claim: &Claim) -> Result<()> {
+        if !self.run_authority_matches(claim)? {
+            return Err(
+                Error::new(Code::NotPermitted, "stale or mismatched run authority")
+                    .with_issue(&claim.issue_id),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_run_generation(&self, previous: &Claim) -> Result<Option<i64>> {
+        if !self.run_claim_current(previous)? {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "ended or superseded run cannot be restored",
+            )
+            .with_issue(&previous.issue_id));
+        }
+        if self.actor_str() == previous.actor {
+            self.guard_run_claim(previous)?;
+        }
+        Ok(previous
+            .authority_generation
+            .map(|generation| generation + 1))
+    }
+}

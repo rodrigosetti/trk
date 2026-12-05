@@ -52,9 +52,12 @@ fn foreground_exit_releases_unfinished_claim_with_status() {
         assert!(issue["claim"].is_null());
         assert_eq!(issue["derived"]["ready"], true);
         let notes = issue["notes"].as_array().unwrap();
-        assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["actor"], result["actor"]);
         assert_eq!(e.ok(&["ready"])[0]["id"], id);
+        let history = e.ok(&["show", &id, "--with", "claims"]);
+        assert_eq!(history["runs"][0]["id"], result["run_id"]);
+        assert_eq!(history["claims"][0]["run_id"], result["run_id"]);
+        assert_eq!(history["runs"][0]["outcome"], "session_ended");
     }
 }
 
@@ -65,7 +68,7 @@ fn foreground_exit_preserves_ended_and_replacement_sessions() {
         ("wait \"$2\" --reason 'needs review'", "waiting"),
         ("release \"$2\" --message 'handed back'", "open"),
         (
-            "release \"$2\" --message 'handed back' >/dev/null; \"$1\" --json --as human:replacement@example.com claim \"$2\"",
+            "release \"$2\" --message 'handed back' >/dev/null; env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION \"$1\" --json --as human:replacement@example.com claim \"$2\"",
             "claimed",
         ),
     ] {
@@ -151,4 +154,46 @@ fn foreground_interrupt_releases_claim_after_harness_stops() {
         let note = issue["notes"][0]["body"].as_str().unwrap();
         assert!(note.starts_with("session exited (signal:"), "{note}");
     }
+}
+
+#[test]
+fn foreground_child_receives_new_run_identity_without_parent_generation() {
+    let e = Env::new();
+    let captured = e.repo().join("run-identity");
+    harness(
+        &e,
+        "sh",
+        &[
+            "-c",
+            "printf '%s\\n%s\\n' \"$TRK_RUN_ID\" \"${TRK_AUTHORITY_GENERATION-unset}\" > \"$1\"",
+            "capture",
+            captured.to_str().unwrap(),
+        ],
+    );
+    let id = e.create(&["Capture managed launch identity"]);
+    let output = e
+        .cmd()
+        .env("TRK_RUN_ID", "invoking-run")
+        .env("TRK_AUTHORITY_GENERATION", "77")
+        .args([
+            "--json",
+            "run",
+            &id,
+            "--harness",
+            "foreground",
+            "--foreground",
+        ])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    assert_eq!(result["data"]["exit_code"], 0);
+    let run_id = result["data"]["run_id"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(captured).unwrap(),
+        format!("{run_id}\nunset\n")
+    );
+    let history = e.ok(&["show", &id, "--with", "claims"]);
+    assert_eq!(history["runs"][0]["id"], run_id);
+    assert_eq!(history["runs"][0]["outcome"], "session_ended");
 }

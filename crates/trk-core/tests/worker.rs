@@ -111,7 +111,7 @@ fn reservation_capacity_persists_across_connections_and_rejects_duplicate_issues
             .conn()
             .execute(
                 "INSERT INTO worker_attempt SELECT id || '-duplicate', 'different', issue, actor,
-            claim, phase, pid, host, created_at FROM worker_attempt WHERE id = ?1",
+            claim, phase, pid, host, created_at, run_id FROM worker_attempt WHERE id = ?1",
                 [&attempt.id],
             )
             .is_err()

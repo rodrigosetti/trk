@@ -1,5 +1,21 @@
 use super::*;
 
+pub(super) fn tracker_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, files);
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    visit(root, &mut files);
+    files
+}
+
 #[test]
 fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     let e = Env::new();
@@ -192,7 +208,11 @@ fn agent_preview_and_run_dry_run() {
     );
     let id = e.create(&["Fix", "-d", "The thing is broken."]);
     e.ok(&["note", &id, "The waiting check exited with 1"]);
+    let bytes = tracker_bytes(&e.trk_dir());
     let spec = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
+    assert_eq!(tracker_bytes(&e.trk_dir()), bytes);
+    assert!(spec.get("run_id").is_none());
+    assert!(spec["env"].get("TRK_RUN_ID").is_none());
     assert_eq!(spec["agent"], "implementer");
     assert_eq!(spec["routing"]["worktree"], true);
     assert_eq!(spec["argv"][0], "omp");
@@ -248,6 +268,13 @@ fn agent_preview_and_run_dry_run() {
     let v = e.ok(&["show", &id]);
     assert_eq!(v["claim"]["agent"], "implementer");
     assert_eq!(v["state"], "claimed");
+    assert_eq!(v["claim"]["run_id"], spec["run_id"]);
+    assert!(spec["run_id"].as_str().is_some());
+    assert_eq!(spec["env"]["TRK_RUN_ID"], spec["run_id"]);
+    let history = e.ok(&["show", &id, "--with", "claims"]);
+    assert_eq!(history["runs"][0]["id"], spec["run_id"]);
+    assert_eq!(history["runs"][0]["branch"], id);
+    assert!(history["runs"][0]["launch_intent"].as_str().is_some());
     assert_eq!(e.ok(&["sessions"])[0]["issue"], json!(id));
     e.err(
         &["run", &id, "--harness", "omp", "--dry-run"],
@@ -674,4 +701,82 @@ fn printed_launches_do_not_record_an_owned_terminal_or_require_a_launcher() {
     assert_eq!(runs[0]["issue"], id);
     assert!(runs[0]["session_alive"].is_null(), "{runs}");
     assert!(e.ok(&["reap"]).as_array().unwrap().is_empty());
+}
+
+#[test]
+fn run_preview_does_not_expire_claims_or_modify_tracker_bytes() {
+    let e = Env::new();
+    let occupied = e.create(&["An expired claim"]);
+    e.ok(&["--as", "agent:omp:existing", "claim", &occupied]);
+    let id = e.create(&["Preview ready work"]);
+    let before = tracker_bytes(&e.trk_dir());
+    let output = e
+        .cmd()
+        .env("TRK_NOW", "2026-11-21T10:00:00Z")
+        .args(["--json", "run", &id, "--harness", "omp", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(tracker_bytes(&e.trk_dir()), before);
+}
+
+#[test]
+fn managed_run_authority_rejects_stale_identity_but_allows_new_launches() {
+    let e = Env::new();
+    let id = e.create(&["Managed run authority"]);
+    let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    let actor = spec["actor"].as_str().unwrap();
+    let run_id = spec["run_id"].as_str().unwrap();
+    let claim = e.ok(&["show", &id])["claim"].clone();
+    let generation = claim["authority_generation"].as_i64().unwrap();
+    let stale = e
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .env("TRK_RUN_ID", run_id)
+        .env("TRK_AUTHORITY_GENERATION", (generation + 1).to_string())
+        .args(["--json", "release", &id])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert_eq!(e.ok(&["show", &id])["claim"], claim);
+
+    let other = e.create(&["A separate managed run"]);
+    let output = e
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .env("TRK_RUN_ID", run_id)
+        .env("TRK_AUTHORITY_GENERATION", generation.to_string())
+        .args(["--json", "run", &other, "--harness", "omp", "--print"])
+        .output()
+        .unwrap();
+    let launched: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{launched}");
+    assert_ne!(launched["data"]["run_id"], spec["run_id"]);
+    assert_eq!(e.ok(&["show", &id])["claim"], claim);
+
+    let wrong_run = e
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .env("TRK_RUN_ID", launched["data"]["run_id"].as_str().unwrap())
+        .args(["--json", "release", &id])
+        .output()
+        .unwrap();
+    assert!(!wrong_run.status.success());
+    assert_eq!(e.ok(&["show", &id])["claim"], claim);
+    let released = e
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .env("TRK_RUN_ID", run_id)
+        .args(["--json", "release", &id])
+        .output()
+        .unwrap();
+    assert!(
+        released.status.success(),
+        "{}",
+        String::from_utf8_lossy(&released.stdout)
+    );
 }

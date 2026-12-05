@@ -724,7 +724,7 @@ impl Ctx<'_> {
         ))?;
         let mut sessions: HashMap<String, Session> = HashMap::new();
         let rows = st.query_map([], |r| {
-            Ok((row_to_claim(r)?, r.get::<_, Option<String>>(13)?))
+            Ok((row_to_claim(r)?, r.get::<_, Option<String>>(15)?))
         })?;
         for row in rows {
             let (c, harness) = row?;

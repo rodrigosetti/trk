@@ -54,10 +54,11 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     let slots = worker.slots.get();
     let actor = env.actor()?;
     let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
-    let mut store = if dry_run {
-        trk_core::Store::open_read_only(&env.db, env.store_opts()?)?
+    let (_snapshot, mut store) = if dry_run {
+        let (snapshot, store) = env.snapshot_store()?;
+        (Some(snapshot), store)
     } else {
-        env.store()?
+        (None, env.store()?)
     };
     if !dry_run {
         // Only the reserved phase proves that no external launch was invoked.

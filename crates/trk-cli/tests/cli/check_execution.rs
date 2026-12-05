@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn queue_conditions_do_not_inherit_invoking_run_authority() {
+    let e = Env::new();
+    let id = e.waiting(
+        "Independent condition authority",
+        "test \"${TRK_RUN_ID+set}\" != set && test \"${TRK_AUTHORITY_GENERATION+set}\" != set",
+    );
+    let output = e
+        .cmd()
+        .env("TRK_RUN_ID", "unrelated-ended-run")
+        .env("TRK_AUTHORITY_GENERATION", "99")
+        .args(["--json", "queue", "run", &id, "--no-gc"])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    assert_eq!(result["data"]["results"][0]["result"], "passed");
+    assert_eq!(e.ok(&["show", &id])["state"], "closed");
+}
+
+#[test]
 fn checks_pass_retry_and_fail() {
     let e = Env::new();
     // Retry: exit 75 keeps it waiting, with no event, and it is not due again

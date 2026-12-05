@@ -100,6 +100,31 @@ CREATE TABLE dep (
 );
 CREATE INDEX dep_by_dst ON dep(dst);
 
+-- Durable executions retain history when claims, leases and terminals change.
+CREATE TABLE run (
+  id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES issue(id),
+  actor TEXT NOT NULL REFERENCES actor(id),
+  harness TEXT,
+  worktree TEXT,
+  branch TEXT,
+  worker TEXT,
+  launch_intent TEXT,
+  authority_generation INTEGER NOT NULL CHECK (authority_generation > 0),
+  current_claim INTEGER NOT NULL REFERENCES claim(id),
+  phase TEXT NOT NULL CHECK (phase IN ('reserved', 'launching', 'started', 'waiting', 'ended')),
+  created_at TEXT NOT NULL,
+  ended_at TEXT,
+  outcome TEXT,
+  host TEXT,
+  launcher TEXT,
+  terminal TEXT,
+  CHECK ((phase = 'ended') = (ended_at IS NOT NULL)),
+  CHECK ((ended_at IS NULL) = (outcome IS NULL))
+);
+CREATE INDEX run_issue ON run(issue_id, created_at);
+CREATE INDEX run_actor_live ON run(actor) WHERE ended_at IS NULL;
+
 CREATE TABLE claim (
   id              INTEGER PRIMARY KEY,
   issue_id        TEXT NOT NULL REFERENCES issue(id),
@@ -114,11 +139,14 @@ CREATE TABLE claim (
   release_reason  TEXT CHECK (release_reason IN
                     ('closed', 'waiting', 'unclaimed', 'expired', 'stolen')),
   launcher        TEXT,
+  run_id          TEXT REFERENCES run(id),
+  authority_generation INTEGER,
   CHECK ((released_at IS NULL) = (release_reason IS NULL))
 );
 CREATE UNIQUE INDEX claim_one_active ON claim(issue_id) WHERE released_at IS NULL;
 CREATE INDEX claim_active_lease ON claim(lease_until) WHERE released_at IS NULL;
 CREATE INDEX claim_by_actor ON claim(actor, released_at);
+CREATE INDEX claim_run ON claim(run_id, authority_generation);
 
 -- Current links only; their history is in `set` events.
 CREATE TABLE link (
@@ -286,7 +314,7 @@ CREATE TABLE queue_supervisor (
 );
 INSERT INTO queue_supervisor (id) VALUES (1);
 
--- Worker slots follow the session through waits and same-actor restorations.
+-- Worker slots follow durable runs through waits and proven restorations.
 CREATE TABLE worker_attempt (
   id         TEXT PRIMARY KEY,
   worker     TEXT NOT NULL,
@@ -296,13 +324,15 @@ CREATE TABLE worker_attempt (
   phase      TEXT NOT NULL CHECK (phase IN ('reserved', 'launching', 'started', 'ended')),
   pid        INTEGER NOT NULL CHECK (pid > 0),
   host       TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  run_id     TEXT REFERENCES run(id)
 );
 CREATE UNIQUE INDEX worker_attempt_outstanding_issue
   ON worker_attempt(issue) WHERE phase <> 'ended';
 CREATE INDEX worker_attempt_outstanding_worker
   ON worker_attempt(worker) WHERE phase <> 'ended';
 CREATE INDEX worker_attempt_by_claim ON worker_attempt(claim);
+CREATE INDEX worker_attempt_run ON worker_attempt(run_id);
 
 CREATE TRIGGER worker_attempt_issue_end AFTER UPDATE OF state ON issue
 WHEN NEW.state IN ('open', 'closed')
@@ -319,9 +349,10 @@ BEGIN
 END;
 
 CREATE TRIGGER worker_attempt_claim_restore AFTER INSERT ON claim
+WHEN NEW.run_id IS NOT NULL
 BEGIN
-  UPDATE worker_attempt SET claim = NEW.id
-  WHERE issue = NEW.issue_id AND actor = NEW.actor AND phase <> 'ended';
+  UPDATE worker_attempt SET claim = NEW.id, phase = 'started'
+  WHERE run_id = NEW.run_id AND phase <> 'ended';
 END;
 
 -- Worker opt-in is independent of queue enablement and survives configuration removal.
@@ -334,3 +365,28 @@ CREATE TABLE worker_setting (
   last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch)),
   CHECK ((set_by IS NULL) = (set_at IS NULL))
 );
+
+CREATE TRIGGER run_claim_release AFTER UPDATE OF released_at ON claim
+WHEN NEW.run_id IS NOT NULL AND NEW.released_at IS NOT NULL
+BEGIN
+  UPDATE run SET
+    phase = CASE WHEN NEW.release_reason = 'waiting' THEN 'waiting' ELSE 'ended' END,
+    ended_at = CASE WHEN NEW.release_reason = 'waiting' THEN NULL ELSE NEW.released_at END,
+    outcome = CASE WHEN NEW.release_reason = 'waiting' THEN NULL
+      WHEN NEW.release_reason = 'unclaimed' THEN 'released'
+      WHEN NEW.release_reason = 'closed' THEN coalesce((SELECT close_reason FROM issue WHERE id = NEW.issue_id), 'closed')
+      ELSE NEW.release_reason END
+  WHERE id = NEW.run_id AND current_claim = NEW.id AND ended_at IS NULL;
+END;
+CREATE TRIGGER run_issue_end AFTER UPDATE OF state ON issue
+WHEN NEW.state = 'closed' OR (OLD.state = 'waiting' AND NEW.state = 'open')
+BEGIN
+  UPDATE run SET phase = 'ended', ended_at = NEW.updated_at,
+    outcome = CASE WHEN NEW.state = 'closed' THEN NEW.close_reason ELSE 'reopened' END
+  WHERE issue_id = NEW.id AND ended_at IS NULL;
+END;
+CREATE TRIGGER run_worker_end AFTER UPDATE OF ended_at ON run
+WHEN NEW.ended_at IS NOT NULL
+BEGIN
+  UPDATE worker_attempt SET phase = 'ended' WHERE run_id = NEW.id AND phase <> 'ended';
+END;

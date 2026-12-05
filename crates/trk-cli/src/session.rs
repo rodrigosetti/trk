@@ -48,9 +48,17 @@ fn renew(store: &mut Store, actor: &str) -> Result<()> {
 fn release(store: &mut Store, actor: &str, reason: &str) -> Result<()> {
     store.write(actor, false, |c| {
         for issue in owned_claims(c, actor)? {
+            if c.active_claim(&issue)?
+                .is_some_and(|claim| claim.run_id.is_some())
+            {
+                c.event(Some(&issue), "note", serde_json::json!({"body": reason}))?;
+            }
+        }
+        c.run_session_ended()?;
+        for issue in owned_claims(c, actor)? {
             c.release_claim(&issue, false, Some(reason))?;
         }
-        c.worker_session_ended()
+        Ok(())
     })
 }
 
@@ -65,16 +73,21 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     global.actor = Some(actor.to_owned());
     let env = Env::new(&global)?;
     let mut store = env.store()?;
-    store.read(Some(actor), |c| {
-        if !c
-            .active_claim(issue)?
-            .is_some_and(|claim| claim.actor == actor)
-        {
+    store.write(actor, false, |c| {
+        let claim = c.active_claim(issue)?;
+        if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
             return Err(Error::new(
                 Code::NotPermitted,
                 "session does not own its assigned issue",
             )
             .with_issue(issue));
+        }
+        c.renew(issue, None)?;
+        if let Some(run_id) = claim.and_then(|claim| claim.run_id) {
+            if c.run_record(&run_id)?.phase == "reserved" {
+                c.run_phase(&run_id, "launching")?;
+            }
+            c.run_phase(&run_id, "started")?;
         }
         Ok(())
     })?;
@@ -91,6 +104,12 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     let mut child = match Command::new(&argv[0]).args(&argv[1..]).spawn() {
         Ok(child) => child,
         Err(error) => {
+            store.write(actor, false, |c| {
+                if let Some(run_id) = c.active_claim(issue)?.and_then(|claim| claim.run_id) {
+                    c.run_launch_failed(&run_id, &format!("session launch failed: {error}"))?;
+                }
+                Ok(())
+            })?;
             release(
                 &mut store,
                 actor,

@@ -234,6 +234,8 @@ pub(crate) fn start_runner(
         .current_dir(&env.root)
         .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
         .env("TRK_DIR", env.dir_env())
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

@@ -382,6 +382,9 @@ impl Ctx<'_> {
 
     /// Lifecycle writes require the acting agent's active claim.
     fn agent_gate(&self, issue_id: &str, claim: &Option<Claim>) -> Result<()> {
+        if let Some(claim) = claim {
+            self.guard_run_claim(claim)?;
+        }
         if self.actor().is_agent() && claim.as_ref().is_none_or(|c| c.actor != self.actor_str()) {
             let mut error = Error::new(
                 Code::NotPermitted,
@@ -402,6 +405,13 @@ impl Ctx<'_> {
 
     /// Any write from the claimant extends its lease.
     pub fn touch_lease(&self, issue_id: &str) -> Result<()> {
+        let Some(claim) = self.active_claim(issue_id)? else {
+            return Ok(());
+        };
+        // Maintenance stays available, but never renews a different authority.
+        if claim.actor != self.actor_str() || !self.run_authority_matches(&claim)? {
+            return Ok(());
+        }
         let until = fmt_ts(self.now + self.opts.agent_lease);
         self.conn.execute(
             "UPDATE claim SET lease_until = max(lease_until, ?3)
@@ -758,6 +768,7 @@ impl Ctx<'_> {
             && c.actor == me
             && !opts.force
         {
+            self.guard_run_claim(c)?;
             return Ok(c.clone());
         }
         // A fresh claim is not session recovery: actor/worktree strings do not
@@ -768,7 +779,7 @@ impl Ctx<'_> {
                 .conn
                 .query_row(
                     "SELECT id FROM claim WHERE issue_id = ?1 AND actor = ?2
-                     AND (agent IS NOT NULL OR terminal IS NOT NULL OR launcher IS NOT NULL)
+                     AND (agent IS NOT NULL OR terminal IS NOT NULL OR launcher IS NOT NULL OR run_id IS NOT NULL)
                      ORDER BY id DESC LIMIT 1",
                     params![id, me],
                     |r| r.get(0),
@@ -873,10 +884,17 @@ impl Ctx<'_> {
             )
             .with_issue(&id));
         }
+        self.guard_run_claim(&claim)?;
         self.conn.execute(
             "UPDATE claim SET terminal = ?2 WHERE id = ?1",
             params![claim.id, terminal],
         )?;
+        if let Some(run_id) = &claim.run_id {
+            self.conn.execute(
+                "UPDATE run SET terminal = ?2 WHERE id = ?1 AND ended_at IS NULL",
+                params![run_id, terminal],
+            )?;
+        }
         self.event(
             Some(&id),
             "set",
@@ -905,7 +923,9 @@ impl Ctx<'_> {
         let Some(c) = claim.clone() else {
             return Err(self.invalid_state(&issue, "it is not claimed"));
         };
-        self.agent_gate(&id, &claim)?;
+        if self.actor().is_agent() || self.opts.run_authority.is_some() {
+            self.agent_gate(&id, &claim)?;
+        }
         let forced = self.claimant_check(&issue, &claim, force, "release")?;
         // The note goes first: it is written while the claim still exists.
         if let Some(n) = note {
@@ -947,6 +967,7 @@ impl Ctx<'_> {
                     .with_issue(&id),
             );
         }
+        self.guard_run_claim(&c)?;
         let lease = lease.or(if c.lease_until.is_some() {
             Some(self.opts.agent_lease)
         } else {
@@ -971,7 +992,9 @@ impl Ctx<'_> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
-        self.agent_gate(&id, &claim)?;
+        if self.actor().is_agent() || self.opts.run_authority.is_some() {
+            self.agent_gate(&id, &claim)?;
+        }
         if issue.is_closed() {
             return Err(self.invalid_state(&issue, "it is already closed"));
         }
@@ -1145,13 +1168,19 @@ impl Ctx<'_> {
     pub fn reopen(&self, id: &str, note: Option<&str>) -> Result<()> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
+        if self.opts.run_authority.is_some()
+            && let Some(claim) = self.latest_claim(&id)?
+        {
+            self.guard_run_claim(&claim)?;
+        }
         if self.actor().is_agent()
             && issue.state == State::Waiting
             && self.session_claim(&id)?.is_some_and(|claim| {
                 claim.actor == self.actor_str()
                     && (claim.agent.is_some()
                         || claim.terminal.is_some()
-                        || claim.launcher.is_some())
+                        || claim.launcher.is_some()
+                        || claim.run_id.is_some())
             })
         {
             return Err(Error::new(
@@ -1380,11 +1409,12 @@ impl Ctx<'_> {
         by_check: bool,
         pass_woken: Option<&Value>,
     ) -> Result<i64> {
+        let generation = self.restore_run_generation(previous)?;
         let lease_until = fmt_ts(self.now + self.opts.agent_lease);
         self.conn.execute(
             "INSERT INTO claim
-             (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher, run_id, authority_generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 previous.actor,
@@ -1394,15 +1424,25 @@ impl Ctx<'_> {
                 previous.host,
                 previous.agent,
                 previous.terminal,
-                previous.launcher
+                previous.launcher,
+                previous.run_id,
+                generation
             ],
         )?;
         let claim = self.conn.last_insert_rowid();
+        if let Some(run_id) = &previous.run_id {
+            self.conn.execute(
+                "UPDATE run SET current_claim = ?2, authority_generation = ?3, phase = 'started'
+                 WHERE id = ?1 AND ended_at IS NULL",
+                params![run_id, claim, generation],
+            )?;
+        }
         let mut payload = json!({
             "claim": claim, "claimant": previous.actor, "lease_until": lease_until,
             "worktree": previous.worktree, "host": previous.host, "agent": previous.agent,
             "terminal": previous.terminal, "from": "waiting", "by_condition": by_check,
             "resumed_from": previous.id,
+            "run_id": previous.run_id, "authority_generation": generation,
         });
         if let Some(launcher) = &previous.launcher {
             payload["launcher"] = json!(launcher);
@@ -1845,6 +1885,10 @@ impl Ctx<'_> {
                     }),
                     None => None,
                 };
+                let previous = match previous {
+                    Some(claim) if self.run_claim_current(&claim)? => Some(claim),
+                    _ => None,
+                };
                 let pending = json!({"reason": reason, "condition": check});
                 issue.state = if previous.is_some() {
                     State::Claimed
@@ -1911,6 +1955,10 @@ impl Ctx<'_> {
             })
         } else {
             None
+        };
+        let resume = match resume {
+            Some(claim) if self.run_claim_current(&claim)? => Some(claim),
+            _ => None,
         };
         let what = if run.timed_out {
             "timed out".to_string()

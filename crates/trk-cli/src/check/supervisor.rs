@@ -117,6 +117,8 @@ fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
             pause,
         ])
         .env("TRK_DIR", env.dir_env())
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .env(
             super::lifecycle::SUPERVISOR_PID,
             std::process::id().to_string(),
@@ -153,6 +155,8 @@ fn admission(env: &Env, name: &str) -> Result<Child> {
             name,
         ])
         .env("TRK_DIR", env.dir_env())
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .stdin(Stdio::null())
         .spawn()?)
 }

@@ -16,6 +16,7 @@ use trk_agent::harness::{self, LaunchInput};
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, Claim, State};
 use trk_core::ops::ClaimOpts;
+use trk_core::run::RunOpts;
 use trk_core::system::hostname;
 use trk_core::view::{ClaimView, IssueView, RunView, With};
 use trk_core::wake::{WakeDisposition, WakeStatus};
@@ -349,6 +350,13 @@ fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
     }
 }
 
+// Launch preparation acts as a newly allocated actor, not the invoking session.
+fn launch_store(env: &Env) -> Result<trk_core::Store> {
+    let mut opts = env.store_opts()?;
+    opts.run_authority = None;
+    trk_core::Store::open(&env.db, opts)
+}
+
 pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let limit = a.limit.unwrap_or(1);
     if limit == 0 {
@@ -500,7 +508,12 @@ pub(crate) fn run_one(
     if env.schema2.is_some() {
         return schema2::run(env, a, &id, &title, worker);
     }
-    let mut store = env.store()?;
+    let (_snapshot, mut store) = if a.dry_run {
+        let (snapshot, store) = env.snapshot_store()?;
+        (Some(snapshot), store)
+    } else {
+        (None, launch_store(env)?)
+    };
     let routing_config = trk_agent::routing::RoutingConfig::new(&env.config);
     let routing = routing_config.resolve(&issue_type, a.agent.as_deref())?;
     let resolved = routing_config.load(&routing)?;
@@ -576,27 +589,9 @@ pub(crate) fn run_one(
         force: false,
         on_behalf_of: Some(human.clone()),
     };
-    // In a dry run the claim is rolled back, but the issue is rendered as the
-    // agent would see it after claiming.
     let mut attempt = None;
-    let issue_now = store.write(&actor, a.dry_run, |c| {
-        if let Some((name, slots, supervised)) = worker {
-            let reservation = if supervised {
-                c.reserve_enabled_worker(name, slots, &id, claim_opts)?
-            } else {
-                c.reserve_worker(name, slots, &id, claim_opts)?
-            };
-            attempt = Some(reservation.ok_or_else(|| {
-                Error::new(
-                    Code::Busy,
-                    format!("worker {name} is disabled or has no free slots"),
-                )
-                .with_detail("worker_full", true)
-            })?);
-        } else {
-            c.claim(&id, claim_opts)?;
-        }
-        // Notes go in the briefing: they are how a returning issue explains itself.
+    let mut run = None;
+    let show = |c: &trk_core::Ctx<'_>| {
         c.show(
             &id,
             With {
@@ -605,11 +600,55 @@ pub(crate) fn run_one(
                 ..Default::default()
             },
         )
-    })?;
+    };
+    let issue_now = if a.dry_run {
+        let mut issue = store.read(Some(&actor), show)?;
+        issue["state"] = json!("claimed");
+        issue["claim"] = json!({
+            "actor": actor, "agent": agent_name, "worktree": wt_str,
+            "host": claim_opts.host, "terminal": claim_opts.terminal,
+            "launcher": claim_opts.launcher,
+        });
+        issue["derived"]["ready"] = json!(false);
+        issue
+    } else {
+        store.write(&actor, false, |c| {
+            if let Some((name, slots, supervised)) = worker {
+                let reservation = if supervised {
+                    c.reserve_enabled_worker(name, slots, &id, claim_opts)?
+                } else {
+                    c.reserve_worker(name, slots, &id, claim_opts)?
+                };
+                attempt = Some(reservation.ok_or_else(|| {
+                    Error::new(
+                        Code::Busy,
+                        format!("worker {name} is disabled or has no free slots"),
+                    )
+                    .with_detail("worker_full", true)
+                })?);
+            } else {
+                c.claim(&id, claim_opts)?;
+            }
+            let claim = c.active_claim(&id)?.expect("new claim");
+            run = Some(c.prepare_run(
+                claim.id,
+                RunOpts {
+                    branch: worktree.as_ref().map(|_| id.clone()),
+                    launch_intent: Some(uuid::Uuid::new_v4().to_string()),
+                },
+            )?);
+            show(c)
+        })?
+    };
 
     let undo = |store: &mut trk_core::Store, why: &str| {
         if !a.dry_run {
-            let _ = store.write(&actor, false, |c| c.release_claim(&id, false, Some(why)));
+            let _ = store.write(&actor, false, |c| {
+                if let Some(run) = &run {
+                    c.run_launch_failed(&run.id, why)?;
+                }
+                c.release_claim(&id, false, Some(why))
+            });
         }
     };
 
@@ -657,6 +696,9 @@ pub(crate) fn run_one(
         let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, true)?;
         let mut trk_env = BTreeMap::new();
         trk_env.insert("TRK_DIR".to_string(), env.dir_env());
+        if let Some(run) = &run {
+            trk_env.insert("TRK_RUN_ID".to_string(), run.id.clone());
+        }
         if let Some(user_dir) = &env.config.user_path {
             trk_env.insert(
                 "TRK_USER_DIR".to_string(),
@@ -685,6 +727,9 @@ pub(crate) fn run_one(
             instructions: prompts.instructions,
         })?;
         let mut spec_json = serde_json::to_value(&spec)?;
+        if let Some(run) = &run {
+            spec_json["run_id"] = json!(run.id);
+        }
         spec_json["type"] = json!(routing.issue_type);
         spec_json["routing"] = json!(routing);
         spec_json["templates"] = serde_json::to_value(prompts.sources)?;
@@ -726,9 +771,12 @@ pub(crate) fn run_one(
 
     // 6. Start.
     if a.foreground {
+        let run = run.as_ref().expect("prepared run");
+        store.write(&actor, false, |c| c.run_phase(&run.id, "launching"))?;
         let st = foreground_status(&spec.shell_command)
             .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
         let released = store.write(&actor, false, |c| {
+            c.run_session_ended()?;
             if c.active_claim(&id)?
                 .is_some_and(|claim| claim.actor == actor)
             {
@@ -749,7 +797,7 @@ pub(crate) fn run_one(
         };
         return Ok(Out::Text(
             format!("{hname} exited ({st}). {message}"),
-            json!({"issue": id, "actor": actor, "exit_code": st.code()}),
+            json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": st.code()}),
         ));
     }
     let l = selected.expect("background launch selects a profile");
@@ -761,17 +809,20 @@ pub(crate) fn run_one(
     vars.insert("title", title.to_owned());
     // This committed boundary precedes every external start. A crash after it is
     // ambiguous even when the launcher returned no address; never retry blindly.
-    if let Some(attempt) = &attempt
-        && !store.write(&actor, false, |c| {
-            if let Some((name, _, true)) = worker
-                && !c.worker_setting(name)?.enabled
-            {
-                c.release_claim(&id, false, Some("worker stopped before launch"))?;
-                return Ok(false);
-            }
+    let run = run.as_ref().expect("prepared run");
+    if !store.write(&actor, false, |c| {
+        if let Some((name, _, true)) = worker
+            && !c.worker_setting(name)?.enabled
+        {
+            c.release_claim(&id, false, Some("worker stopped before launch"))?;
+            return Ok(false);
+        }
+        if let Some(attempt) = &attempt {
             c.worker_phase(&attempt.id, "launching")
-        })?
-    {
+        } else {
+            c.run_phase(&run.id, "launching")
+        }
+    })? {
         return Err(
             Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),
         );
@@ -781,6 +832,7 @@ pub(crate) fn run_one(
             title, &cwd_s, &spec.shell_command, !routing.worktree, &session_dir,
         )
             .map_err(|reason| {
+                let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
                 Error::new(Code::Internal, format!("Herdr launch unconfirmed: {reason}"))
                     .with_issue(&id)
                     .with_hint("claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim")
@@ -807,6 +859,8 @@ pub(crate) fn run_one(
                 };
                 if attempt.is_none() {
                     undo(&mut store, &format!("launch failed: {reason}"));
+                } else {
+                    let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
                 }
                 return Err(
                     Error::new(Code::Internal, format!("launcher start failed: {reason}"))
@@ -820,6 +874,7 @@ pub(crate) fn run_one(
             }
         };
         let address = l.start_address(&out.stdout).map_err(|error| {
+            let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &error.to_string()));
             error.with_issue(&id).with_hint(
                 "claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim",
             )
@@ -838,9 +893,13 @@ pub(crate) fn run_one(
         }
         (out.text, None)
     };
-    if let Some(attempt) = &attempt {
-        store.write(&actor, false, |c| c.worker_phase(&attempt.id, "started"))?;
-    }
+    store.write(&actor, false, |c| {
+        if let Some(attempt) = &attempt {
+            c.worker_phase(&attempt.id, "started")
+        } else {
+            c.run_phase(&run.id, "started")
+        }
+    })?;
     if let Some(warning) = placement.as_ref().and_then(|p| p.warning()) {
         eprintln!("warning: {warning}");
         warnings.push(warning);
@@ -865,7 +924,7 @@ pub(crate) fn run_one(
     }
     Ok(Out::Text(
         text,
-        json!({"issue": id, "agent": agent_name, "harness": hname, "actor": actor, "terminal": terminal,
+        json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": hname, "actor": actor, "terminal": terminal,
                "worktree": wt_str, "session_dir": spec.session_dir, "launcher": l.name, "launcher_output": output, "briefing_sent": sent,
                "placement": placement, "type": routing.issue_type, "routing": routing,
                "warnings": warnings}),

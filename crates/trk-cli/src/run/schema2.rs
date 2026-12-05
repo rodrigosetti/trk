@@ -75,7 +75,7 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
 
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
     let mut shell = format!(
-        "cd {} && exec env",
+        "cd {} && exec env -u TRK_RUN_ID -u TRK_AUTHORITY_GENERATION",
         harness::sh_quote(&plan.workspace.cwd.to_string_lossy())
     );
     for (key, value) in &plan.execution.env {
@@ -192,28 +192,34 @@ pub(super) fn run(
         model: args.model.clone(),
         ..Default::default()
     };
-    let compile = |issue: &Value, actor: &str, terminal: &str| {
-        config.compiler().compile(CompileInput {
-            issue,
-            epics: &epics,
-            overrides: overrides.clone(),
-            session: SessionContext {
-                project_root: &env.root,
-                checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
-                issue_worktree: worktree.as_deref(),
-                session_dir: &session_dir,
-                is_git: checkout.is_some(),
-                base: &base,
-                actor,
-                terminal,
-                trk_bin: &binary,
-                trk_env: &trk_env,
-            },
-        })
-    };
+    let compile =
+        |issue: &Value, actor: &str, terminal: &str, trk_env: &BTreeMap<String, String>| {
+            config.compiler().compile(CompileInput {
+                issue,
+                epics: &epics,
+                overrides: overrides.clone(),
+                session: SessionContext {
+                    project_root: &env.root,
+                    checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
+                    issue_worktree: worktree.as_deref(),
+                    session_dir: &session_dir,
+                    is_git: checkout.is_some(),
+                    base: &base,
+                    actor,
+                    terminal,
+                    trk_bin: &binary,
+                    trk_env,
+                },
+            })
+        };
     // A pure first pass determines identity and launcher candidates. Final rendering uses
     // the same immutable catalog, with the actual prospective actor and terminal.
-    let preliminary = compile(&issue, "agent:preview:prospective", &format!("trk-{id}"))?;
+    let preliminary = compile(
+        &issue,
+        "agent:preview:prospective",
+        &format!("trk-{id}"),
+        &trk_env,
+    )?;
     let harness_name = preliminary.harness.reference.identity.name.clone();
     let agent_name = preliminary.agent.reference.identity.name.clone();
     let actor = format!("agent:{harness_name}:{uuid}");
@@ -235,7 +241,7 @@ pub(super) fn run(
     ]);
     issue["state"] = json!("claimed");
     issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref())});
-    let mut plan = compile(&issue, &actor, &terminal)?;
+    let mut plan = compile(&issue, &actor, &terminal, &trk_env)?;
     if let Some(note) = args.note.as_deref() {
         plan.briefing
             .push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
@@ -270,7 +276,7 @@ pub(super) fn run(
     if args.dry_run {
         return Ok(Out::Text(crate::render::kv(&snapshot, 0), snapshot));
     }
-    let mut store = env.store()?;
+    let mut store = launch_store(env)?;
     let claim_opts = ClaimOpts {
         lease: None,
         worktree: plan
@@ -286,7 +292,7 @@ pub(super) fn run(
         on_behalf_of: Some(human.to_owned()),
     };
     let mut attempt = None;
-    store.write(&actor, false, |c| {
+    let run = store.write(&actor, false, |c| {
         if let Some((name, slots, supervised)) = worker {
             attempt = Some(
                 if supervised {
@@ -306,16 +312,43 @@ pub(super) fn run(
             c.claim(id, claim_opts)?;
         }
         let claim = c.active_claim(id)?.expect("new claim");
+        let run = c.prepare_run(
+            claim.id,
+            RunOpts {
+                branch: plan.workspace.worktree.as_ref().map(|_| id.to_owned()),
+                launch_intent: Some(uuid::Uuid::new_v4().to_string()),
+            },
+        )?;
+        issue["claim"]["run_id"] = json!(run.id);
+        issue["claim"]["authority_generation"] = json!(run.authority_generation);
+        trk_env.insert("TRK_RUN_ID".into(), run.id.clone());
+        let mut prepared = compile(&issue, &actor, &terminal, &trk_env)?;
+        if let Some(note) = args.note.as_deref() {
+            prepared
+                .briefing
+                .push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
+        }
+        prepared.availability = std::mem::take(&mut plan.availability);
+        for (target, source) in prepared.launchers.iter_mut().zip(&plan.launchers) {
+            target.availability = source.availability.clone();
+        }
+        plan = prepared;
+        let identity = snapshot["identity"].take();
+        snapshot = plan.inspection();
+        snapshot["identity"] = identity;
+        snapshot["identity"]["run_id"] = json!(run.id);
+        snapshot["run_id"] = json!(run.id);
         // Append-only, claim-linked snapshot survives later config edits and session GC.
         c.event(
             Some(id),
             "set",
             json!({"claim": claim.id, "launch_plan": snapshot}),
         )?;
-        Ok(())
+        Ok(run)
     })?;
     let undo = |store: &mut trk_core::Store, reason: &str| {
         let _ = store.write(&actor, false, |c| {
+            c.run_launch_failed(&run.id, reason)?;
             if c.active_claim(id)?
                 .is_some_and(|claim| claim.actor == actor)
             {
@@ -331,12 +364,13 @@ pub(super) fn run(
     }
     let shell = shell_command(&plan, &binary, id, &actor);
     if args.foreground {
+        store.write(&actor, false, |c| c.run_phase(&run.id, "launching"))?;
         let status = foreground_status(&shell)
             .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
-        undo(&mut store, &format!("foreground session exited ({status})"));
+        store.write(&actor, false, |c| c.run_session_ended())?;
         return Ok(Out::Text(
             format!("{harness_name} exited ({status})"),
-            json!({"issue": id, "actor": actor, "exit_code": status.code(), "plan": snapshot}),
+            json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": status.code(), "plan": snapshot}),
         ));
     }
     let launcher = selected.expect("background launcher");
@@ -347,17 +381,19 @@ pub(super) fn run(
         ("shell_command", shell),
         ("title", title.to_owned()),
     ]);
-    if let Some(attempt) = &attempt
-        && !store.write(&actor, false, |c| {
-            if let Some((name, _, true)) = worker
-                && !c.worker_setting(name)?.enabled
-            {
-                c.release_claim(id, false, Some("worker stopped before launch"))?;
-                return Ok(false);
-            }
+    if !store.write(&actor, false, |c| {
+        if let Some((name, _, true)) = worker
+            && !c.worker_setting(name)?.enabled
+        {
+            c.release_claim(id, false, Some("worker stopped before launch"))?;
+            return Ok(false);
+        }
+        if let Some(attempt) = &attempt {
             c.worker_phase(&attempt.id, "launching")
-        })?
-    {
+        } else {
+            c.run_phase(&run.id, "launching")
+        }
+    })? {
         return Err(
             Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(id),
         );
@@ -371,6 +407,7 @@ pub(super) fn run(
             &session_dir,
         )
         .map_err(|reason| {
+            let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
             Error::new(
                 Code::Internal,
                 format!("Herdr launch unconfirmed: {reason}"),
@@ -387,11 +424,19 @@ pub(super) fn run(
             .inspect_err(|error| {
                 if attempt.is_none() {
                     undo(&mut store, &format!("launch failed: {error}"));
+                } else {
+                    let _ = store.write(&actor, false, |c| {
+                        c.run_launch_failed(&run.id, &error.to_string())
+                    });
                 }
             })?;
         if !output.success {
             if attempt.is_none() {
                 undo(&mut store, &format!("launch failed: {}", output.text));
+            } else {
+                let _ = store.write(&actor, false, |c| {
+                    c.run_launch_failed(&run.id, &output.text)
+                });
             }
             return Err(Error::new(
                 Code::Internal,
@@ -399,7 +444,14 @@ pub(super) fn run(
             )
             .with_issue(id));
         }
-        if let Some(address) = launcher.start_address(&output.stdout)? {
+        if let Some(address) = launcher
+            .start_address(&output.stdout)
+            .inspect_err(|error| {
+                let _ = store.write(&actor, false, |c| {
+                    c.run_launch_failed(&run.id, &error.to_string())
+                });
+            })?
+        {
             terminal = address;
         }
         (output.text, None)
@@ -412,6 +464,8 @@ pub(super) fn run(
         }
         if let Some(attempt) = &attempt {
             c.worker_phase(&attempt.id, "started")?;
+        } else {
+            c.run_phase(&run.id, "started")?;
         }
         Ok(())
     })?;
@@ -437,6 +491,6 @@ pub(super) fn run(
         format!(
             "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
         ),
-        json!({"issue": id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot}),
+        json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot}),
     ))
 }

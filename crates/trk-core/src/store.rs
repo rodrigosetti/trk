@@ -43,6 +43,8 @@ pub struct StoreOpts {
     /// only active types and their effective field lists/provenance. This is a
     /// write-validation input, never a source for historical reads.
     pub type_fields: Option<std::collections::BTreeMap<String, crate::content::FieldList>>,
+    /// Optional managed-session authority; manual and legacy callers omit it.
+    pub run_authority: Option<crate::run::RunAuthority>,
 }
 
 impl Default for StoreOpts {
@@ -58,6 +60,7 @@ impl Default for StoreOpts {
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
             type_fields: None,
+            run_authority: None,
         }
     }
 }
@@ -352,7 +355,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 19] {
+fn migrations() -> [M<'static>; 20] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -381,6 +384,7 @@ fn migrations() -> [M<'static>; 19] {
         M::up(
             "ALTER TABLE worker_setting ADD COLUMN last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch));",
         ),
+        M::up(include_str!("runs.sql")).foreign_key_check(),
     ]
 }
 
@@ -679,7 +683,7 @@ pub(crate) const SESSION_CLAIM_FILTER: &str = "(c.released_at IS NULL OR (
     ))";
 
 pub const CLAIM_COLS: &str = "c.id, c.issue_id, c.actor, a.on_behalf_of, c.claimed_at, c.lease_until, c.worktree, \
-     c.host, c.agent, c.terminal, c.released_at, c.release_reason, c.launcher";
+     c.host, c.agent, c.terminal, c.released_at, c.release_reason, c.launcher, c.run_id, c.authority_generation";
 
 pub fn row_to_claim(r: &rusqlite::Row) -> rusqlite::Result<Claim> {
     Ok(Claim {
@@ -696,6 +700,8 @@ pub fn row_to_claim(r: &rusqlite::Row) -> rusqlite::Result<Claim> {
         released_at: r.get(10)?,
         release_reason: r.get(11)?,
         launcher: r.get(12)?,
+        run_id: r.get(13)?,
+        authority_generation: r.get(14)?,
     })
 }
 
@@ -1339,6 +1345,114 @@ mod tests {
         assert_eq!(setting.set_at.as_deref(), Some("2026-01-01T00:00:00Z"));
         assert_eq!(serde_json::to_value(setting.last_failure).unwrap(), failure);
         assert!(setting.last_dispatch.is_none());
+    }
+
+    #[test]
+    fn run_migration_preserves_evidence_and_groups_only_proven_managed_lineage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..19])
+            .to_latest(&mut conn)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO harness(name) VALUES ('omp');
+             INSERT INTO actor(id, kind, harness, first_seen)
+               VALUES ('agent:omp:legacy', 'agent', 'omp', '2026-01-01T00:00:00Z');
+             INSERT INTO issue(id, state, title, created_by, created_at, updated_at)
+               VALUES ('trk-manual', 'claimed', 'Manual', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
+                      ('trk-chain', 'waiting', 'Restored', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z'),
+                      ('trk-reused', 'claimed', 'Reused terminal', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
+                      ('trk-worker', 'waiting', 'Worker only', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z'),
+                      ('trk-gone', 'waiting', 'Exited worker', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z');
+             INSERT INTO issue(id, state, title, created_by, created_at, updated_at, closed_at, close_reason)
+               VALUES ('trk-replaced', 'closed', 'Old wait then replacement', 'agent:omp:legacy',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z', '2026-01-01T00:03:00Z', 'done');
+             INSERT INTO claim(id, issue_id, actor, claimed_at, released_at, release_reason, host, launcher, terminal, agent)
+               VALUES (1, 'trk-manual', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
+                      (2, 'trk-manual', 'agent:omp:legacy', '2026-01-01T00:02:00Z', NULL, NULL, NULL, NULL, NULL, NULL),
+                      (10, 'trk-chain', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', 'original-host', 'tmux', 'original-terminal', 'implementer'),
+                      (11, 'trk-chain', 'agent:omp:legacy', '2026-01-01T00:02:00Z', '2026-01-01T00:03:00Z', 'waiting', 'later-host', NULL, 'hc42', 'implementer'),
+                      (20, 'trk-reused', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'unclaimed', NULL, NULL, 'same-terminal', NULL),
+                      (21, 'trk-reused', 'agent:omp:legacy', '2026-01-01T00:02:00Z', NULL, NULL, NULL, NULL, 'same-terminal', NULL),
+                      (30, 'trk-worker', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
+                      (40, 'trk-gone', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
+                      (50, 'trk-replaced', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, 'same-terminal', NULL),
+                      (51, 'trk-replaced', 'agent:omp:legacy', '2026-01-01T00:02:00Z', '2026-01-01T00:03:00Z', 'closed', NULL, NULL, 'same-terminal', NULL);
+             INSERT INTO event(issue_id, actor, at, op, payload)
+               VALUES ('trk-manual', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":2,\"resumed_from\":1}'),
+                      ('trk-chain', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":11,\"resumed_from\":10}'),
+                      ('trk-replaced', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":51}'),
+                      ('trk-replaced', 'agent:omp:legacy', '2026-01-01T00:03:00Z', 'close', '{\"reason\":\"done\"}');
+             INSERT INTO worker_attempt(id, worker, issue, actor, claim, phase, pid, created_at)
+               VALUES ('30', 'bugs', 'trk-worker', 'agent:omp:legacy', 30, 'started', 1, '2026-01-01T00:00:00Z'),
+                      ('40', 'bugs', 'trk-gone', 'agent:omp:legacy', 40, 'ended', 1, '2026-01-01T00:00:00Z');",
+        ).unwrap();
+        let evidence = |conn: &Connection| {
+            conn.prepare(
+                "SELECT json_object('id', id, 'issue', issue_id, 'actor', actor,
+                  'host', host, 'launcher', launcher, 'terminal', terminal, 'agent', agent,
+                  'released_at', released_at, 'release_reason', release_reason) FROM claim ORDER BY id",
+            ).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        let before = evidence(&conn);
+        let old = Store {
+            conn,
+            opts: StoreOpts::default(),
+        };
+        let events = old.read(None, |c| c.all_events()).unwrap();
+        drop(old);
+        assert!(Store::open_read_only(&path, StoreOpts::default()).is_err());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            19
+        );
+        assert_eq!(evidence(&conn), before);
+        drop(conn);
+        let store = Store::open(&path, StoreOpts::default()).unwrap();
+        assert_eq!(evidence(store.conn()), before);
+        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+        store.read(None, |c| {
+            assert!(c.run_history("trk-manual")?.is_empty());
+            assert!(c.claims("trk-manual")?.iter().all(|claim| claim.run_id.is_none() && claim.authority_generation.is_none()));
+            let chain = c.run_history("trk-chain")?;
+            assert_eq!(chain.len(), 1);
+            uuid::Uuid::parse_str(&chain[0].id).unwrap();
+            assert_eq!(chain[0].authority_generation, 2);
+            assert_eq!(chain[0].phase, "waiting");
+            assert_eq!(chain[0].host.as_deref(), Some("original-host"));
+            assert_eq!(chain[0].launcher.as_deref(), Some("tmux"));
+            assert_eq!(chain[0].terminal.as_deref(), Some("hc42"));
+            let claims = c.claims("trk-chain")?;
+            assert!(claims.iter().all(|claim| claim.run_id.as_deref() == Some(chain[0].id.as_str())));
+            assert_eq!(claims[0].authority_generation, Some(1));
+            assert_eq!(claims[1].authority_generation, Some(2));
+            let reused = c.run_history("trk-reused")?;
+            assert_eq!(reused.len(), 2);
+            assert_ne!(reused[0].id, reused[1].id);
+            assert_eq!(reused[0].outcome.as_deref(), Some("released"));
+            assert_eq!(reused[1].phase, "started");
+            assert!(reused.iter().all(|run| run.launcher.is_none()));
+            assert!(reused.iter().all(|run| run.host.is_none()));
+            let replaced = c.run_history("trk-replaced")?;
+            assert_eq!(replaced.len(), 2);
+            assert_eq!(replaced[0].outcome.as_deref(), Some("legacy_unknown"));
+            assert_eq!(replaced[0].ended_at.as_deref(), Some("2026-01-01T00:01:00Z"));
+            assert_eq!(replaced[1].outcome.as_deref(), Some("done"));
+            let worker = c.run_history("trk-worker")?.remove(0);
+            assert_eq!(worker.worker.as_deref(), Some("bugs"));
+            assert_eq!(worker.phase, "waiting");
+            assert_eq!(c.worker_attempts("bugs")?[0].run_id, worker.id);
+            let gone = c.run_history("trk-gone")?.remove(0);
+            assert_eq!(gone.phase, "ended");
+            assert_eq!(gone.outcome.as_deref(), Some("session_ended"));
+            assert!(gone.ended_at.is_some());
+            Ok(())
+        }).unwrap();
     }
 
     #[test]

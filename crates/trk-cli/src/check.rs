@@ -485,6 +485,8 @@ fn run_check(
     .env("TRK_DIR", env.dir_env())
     // The check is not an agent: it must not inherit a session's identity.
     .env_remove("TRK_ACTOR")
+    .env_remove("TRK_RUN_ID")
+    .env_remove("TRK_AUTHORITY_GENERATION")
     .process_group(0);
     match &p.repo {
         Some(r) => cmd.env("TRK_REPO", r),
