@@ -26,6 +26,8 @@ pub struct RunRecord {
     pub host: Option<String>,
     pub launcher: Option<String>,
     pub terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex: Option<crate::rex::RexRun>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -63,19 +65,23 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         host: row.get(13)?,
         launcher: row.get(14)?,
         terminal: row.get(15)?,
+        rex: None,
     })
 }
 
 impl Ctx<'_> {
     pub fn run_record(&self, id: &str) -> Result<RunRecord> {
-        self.conn
+        let mut run = self
+            .conn
             .query_row(
                 &format!("SELECT {COLS} FROM run WHERE id = ?1"),
                 [id],
                 row_to_run,
             )
             .optional()?
-            .ok_or_else(|| not_found("run", id))
+            .ok_or_else(|| not_found("run", id))?;
+        run.rex = self.rex_run(id)?;
+        Ok(run)
     }
 
     pub fn run_history(&self, issue: &str) -> Result<Vec<RunRecord>> {
@@ -83,9 +89,13 @@ impl Ctx<'_> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLS} FROM run WHERE issue_id = ?1 ORDER BY created_at, rowid"
         ))?;
-        Ok(stmt
+        let mut runs = stmt
             .query_map([issue], row_to_run)?
-            .collect::<std::result::Result<_, _>>()?)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for run in &mut runs {
+            run.rex = self.rex_run(&run.id)?;
+        }
+        Ok(runs)
     }
 
     /// Explicit managed-launch admission; ordinary `claim` never creates a run.

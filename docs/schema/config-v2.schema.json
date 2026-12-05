@@ -1539,6 +1539,12 @@
             }
           ]
         },
+        "server": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "available": {
           "type": [
             "array",
@@ -1651,7 +1657,8 @@
     "LauncherDriver": {
       "type": "string",
       "enum": [
-        "herdr"
+        "herdr",
+        "rex"
       ]
     },
     "StartOutput": {

@@ -89,6 +89,92 @@ fn herdr_launch_error(
         .with_hint(hint))
 }
 
+/// Both dispatch paths use the same run-bound argv bootstrap and failure fence.
+fn rex_start(
+    env: &Env,
+    store: &mut trk_core::Store,
+    run: &trk_core::run::RunRecord,
+    launcher: &Launcher,
+    cwd: &Path,
+    argv: &[String],
+    environment: &BTreeMap<String, String>,
+) -> Result<String> {
+    let bootstrap: Vec<String> = [
+        trk_bin(),
+        "session".into(),
+        "supervise".into(),
+        "--issue".into(),
+        run.issue_id.clone(),
+        "--actor".into(),
+        run.actor.clone(),
+        "--".into(),
+    ]
+    .into_iter()
+    .chain(argv.iter().cloned())
+    .collect();
+    match crate::rex::start(
+        env,
+        store,
+        run,
+        launcher.server.as_deref().unwrap_or_default(),
+        cwd,
+        &bootstrap,
+        environment,
+    ) {
+        Ok(block) => Ok(block),
+        Err(failure) => {
+            let message = format!(
+                "Rex launch {} (run {}): {}",
+                if failure.uncertain {
+                    "unconfirmed"
+                } else {
+                    "not launched"
+                },
+                run.id,
+                failure.error
+            );
+            let released = store.write(&run.actor, false, |c| {
+                c.run_launch_failed(&run.id, &message)?;
+                let current = c.run_record(&run.id)?;
+                if !failure.uncertain
+                    && current.ended_at.is_none()
+                    && current.authority_generation == run.authority_generation
+                    && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+                        claim.actor == run.actor
+                            && claim.run_id.as_deref() == Some(run.id.as_str())
+                            && claim.authority_generation == Some(run.authority_generation)
+                    })
+                {
+                    c.release_claim(&run.issue_id, false, Some(&message))?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })?;
+            let hint = if released {
+                "No agent creation was attempted; claim and worker slot released. Correct the Rex configuration or preflight failure before retrying.".to_owned()
+            } else {
+                format!(
+                    "Claim and any worker slot retained; do not retry creation. Inspect trk show {} --with runs,claims --json and the recorded Rex endpoint/session/block. Release only after reconciling that no harness can still start. {}",
+                    run.issue_id, failure.error
+                )
+            };
+            Err(failure
+                .error
+                .with_issue(&run.issue_id)
+                .with_detail("run_id", run.id.as_str())
+                .with_detail(
+                    "launch_outcome",
+                    if failure.uncertain {
+                        "unconfirmed"
+                    } else {
+                        "not_launched"
+                    },
+                )
+                .with_hint(hint))
+        }
+    }
+}
+
 /// Terminal deliveries are machine-originated even when a human invokes the CLI.
 fn delivery(source: &str, actor: &str, text: &str) -> String {
     format!("[trk-delivery source={source} actor={actor:?}]\n{text}\n[/trk-delivery]")
@@ -645,7 +731,10 @@ pub(crate) fn run_one(
         worktree: wt_str.clone(),
         host: hostname().map(str::to_owned),
         agent: Some(agent_name.clone()),
-        terminal: selected.as_ref().map(|_| terminal.clone()),
+        terminal: selected
+            .as_ref()
+            .filter(|l| !l.is_rex())
+            .map(|_| terminal.clone()),
         launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
         force: false,
         on_behalf_of: Some(human.clone()),
@@ -888,7 +977,11 @@ pub(crate) fn run_one(
             Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),
         );
     }
-    let (output, placement) = if l.is_herdr() {
+    let (output, placement) = if l.is_rex() {
+        terminal = rex_start(env, &mut store, run, &l, &cwd, &spec.argv, &spec.env)?;
+        vars.insert("name", terminal.clone());
+        (String::new(), None)
+    } else if l.is_herdr() {
         let (address, placement) = match crate::herdr::start(
             title,
             &cwd_s,
@@ -955,13 +1048,15 @@ pub(crate) fn run_one(
         }
         (out.text, None)
     };
-    store.write(&actor, false, |c| {
-        if let Some(attempt) = &attempt {
-            c.worker_phase(&attempt.id, "started")
-        } else {
-            c.run_phase(&run.id, "started")
-        }
-    })?;
+    if !l.is_rex() {
+        store.write(&actor, false, |c| {
+            if let Some(attempt) = &attempt {
+                c.worker_phase(&attempt.id, "started")
+            } else {
+                c.run_phase(&run.id, "started")
+            }
+        })?;
+    }
     if let Some(warning) = placement.as_ref().and_then(|p| p.warning()) {
         eprintln!("warning: {warning}");
         warnings.push(warning);

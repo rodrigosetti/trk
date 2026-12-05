@@ -29,6 +29,7 @@ pub struct Launcher {
     pub name_max: Option<usize>,
     pub name_chars: Option<String>,
     pub driver: Option<String>,
+    pub server: Option<String>,
     pub available: Option<Vec<String>>,
     pub start: Option<Vec<String>>,
     #[serde(default)]
@@ -132,7 +133,7 @@ fn profile(env: &Env, name: &str) -> Result<Launcher> {
     if profile
         .driver
         .as_deref()
-        .is_some_and(|driver| driver != "herdr")
+        .is_some_and(|driver| !matches!(driver, "herdr" | "rex"))
     {
         return Err(invalid(format!("{key}.driver: unknown launcher driver")));
     }
@@ -153,6 +154,11 @@ pub fn choose(env: &Env) -> Result<Launcher> {
         .map_err(|error| invalid(format!("launcher.use: {error}")))?;
     for name in &names {
         let profile = profile(env, name)?;
+        // Rex is an explicit opt-in, not an availability fallback. Its external
+        // preflight runs only after durable admission has reserved capacity.
+        if profile.is_rex() {
+            return Ok(profile);
+        }
         if profile.is_available() {
             if !profile.is_herdr() && profile.start.as_ref().is_none_or(|start| start.is_empty()) {
                 return Err(invalid(format!(
@@ -219,6 +225,10 @@ impl Launcher {
 
     pub fn is_herdr(&self) -> bool {
         self.driver.as_deref() == Some("herdr")
+    }
+
+    pub fn is_rex(&self) -> bool {
+        self.driver.as_deref() == Some("rex")
     }
 
     pub fn start_address(&self, stdout: &str) -> Result<Option<String>> {
