@@ -2437,6 +2437,181 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
 }
 
 #[test]
+fn failed_wake_handoff_uses_the_immediate_wait_result() {
+    for prior_pass in [true, false] {
+        for expire in [true, false] {
+            for repeat in [false, true] {
+                let (d, mut s) = setup();
+                let id = create(&mut s, "Work");
+                routable_claim(&mut s, &id, AGENT);
+                if prior_pass {
+                    wait_for_pass_wake(&mut s, &id, AGENT);
+                    s.write(HUMAN, false, |c| {
+                        c.check_record(
+                            &id,
+                            "merge",
+                            c.issue_revision(&id)?,
+                            &run(0, "A passed"),
+                            Some(c.session_claim(&id)?.unwrap().id),
+                        )
+                    })
+                    .unwrap();
+                }
+                let mut result_seq = 0;
+                for attempt in 0..if repeat { 2 } else { 1 } {
+                    wait(&mut s, AGENT, &id, Some("check-B"), Some("pending-B"));
+                    let result = s
+                        .write(HUMAN, false, |c| {
+                            c.check_record(
+                                &id,
+                                "check-B",
+                                c.issue_revision(&id)?,
+                                &run(2, &format!("B evidence {attempt}")),
+                                Some(c.session_claim(&id)?.unwrap().id),
+                            )
+                        })
+                        .unwrap();
+                    assert!(matches!(result, CheckResult::Woken { .. }));
+                    result_seq = s
+                        .read(None, |c| c.events(&id))
+                        .unwrap()
+                        .into_iter()
+                        .rev()
+                        .find(|e| e.op == "check")
+                        .unwrap()
+                        .seq;
+                }
+                let claim = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap().id;
+                // Recovery must survive loss of the old process and its terminal.
+                let opts = s.opts.clone();
+                drop(s);
+                let mut s = Store::open(&d.path().join("trk.db"), opts).unwrap();
+                if expire {
+                    s.opts.now = Some(ts("2026-11-20T10:31:00Z"));
+                    s.write(HUMAN, false, |_| Ok(())).unwrap();
+                } else {
+                    assert!(
+                        s.write(HUMAN, false, |c| c.check_wake_failed(&id, claim))
+                            .unwrap()
+                    );
+                }
+                assert_eq!(state(&s, &id), State::Open);
+                let notes = s.read(None, |c| c.notes(&id)).unwrap();
+                let body = notes.last().unwrap()["body"].as_str().unwrap();
+                assert!(body.contains("check-B"), "{body}");
+                assert!(body.contains("pending-B"), "{body}");
+                assert!(
+                    body.contains(if repeat {
+                        "B evidence 1"
+                    } else {
+                        "B evidence 0"
+                    }),
+                    "{body}"
+                );
+                assert!(body.contains("failed"), "{body}");
+                assert!(!body.contains("passed"), "{body}");
+                assert!(!body.contains("merge"), "{body}");
+                assert!(body.contains(&format!("trk run {id}")), "{body}");
+                let events = s.read(None, |c| c.events(&id)).unwrap();
+                let release = events.iter().rev().find(|e| e.op == "release").unwrap();
+                assert_eq!(release.payload["restoration_cause"]["event"], result_seq);
+                assert_ne!(release.payload["passed"], true);
+                assert_eq!(release.payload["restoration_cause"]["condition"], "check-B");
+                assert_eq!(
+                    s.read(None, |c| c.issue(&id)).unwrap().wake_count,
+                    if repeat { 2 } else { 1 }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
+    for delivery_failure in [false, true] {
+        let (_d, mut s) = setup();
+        let id = create(&mut s, "Work");
+        routable_claim(&mut s, &id, AGENT);
+        wait_for_pass_wake(&mut s, &id, AGENT);
+        s.write(HUMAN, false, |c| {
+            c.check_record(
+                &id,
+                "merge",
+                c.issue_revision(&id)?,
+                &run(0, ""),
+                Some(c.session_claim(&id)?.unwrap().id),
+            )
+        })
+        .unwrap();
+        wait(
+            &mut s,
+            AGENT,
+            &id,
+            Some("human-check"),
+            Some("human pending work"),
+        );
+        let restored = s
+            .write(HUMAN, false, |c| {
+                c.resume(
+                    &id,
+                    c.session_claim(&id)?.unwrap().id,
+                    c.issue_revision(&id)?,
+                    "Inspect the new decision",
+                )
+            })
+            .unwrap();
+        let error = s
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &id,
+                    WaitOpts {
+                        check: Some("another".into()),
+                        on_pass: OnPass::Wake,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidState);
+        if delivery_failure {
+            assert!(
+                s.write(HUMAN, false, |c| c.resume_failed(
+                    &id,
+                    restored.id,
+                    "send failed"
+                ))
+                .unwrap()
+            );
+        } else {
+            s.opts.now = Some(ts("2026-11-20T10:31:00Z"));
+            s.write(HUMAN, false, |_| Ok(())).unwrap();
+        }
+        assert_eq!(state(&s, &id), State::Open);
+        let events = s.read(None, |c| c.events(&id)).unwrap();
+        let release = events.iter().rev().find(|e| e.op == "release").unwrap();
+        let cause = &release.payload["restoration_cause"];
+        assert_eq!(cause["kind"], "human_resume");
+        assert_eq!(cause["condition"], "human-check");
+        assert_eq!(cause["reason"], "human pending work");
+        let note = events
+            .iter()
+            .filter(|e| e.op == "note")
+            .find(|e| {
+                e.payload["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Resume instructions:")
+            })
+            .unwrap();
+        let body = note.payload["body"].as_str().unwrap();
+        assert!(body.contains("Inspect the new decision"), "{body}");
+        assert!(!body.contains("passed"), "{body}");
+        assert!(!body.contains("merge"), "{body}");
+        assert_eq!(s.read(None, |c| c.issue(&id)).unwrap().wake_count, 0);
+    }
+}
+
+#[test]
 fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
