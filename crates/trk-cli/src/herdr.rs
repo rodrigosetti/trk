@@ -248,6 +248,24 @@ fn project_space<'a>(
     }
 }
 
+/// Evidence is determined at the creation boundary, never from error wording.
+pub enum LaunchFailure {
+    NotLaunched(String),
+    Unconfirmed(String),
+}
+
+impl From<String> for LaunchFailure {
+    fn from(reason: String) -> Self {
+        Self::NotLaunched(reason)
+    }
+}
+
+impl From<&str> for LaunchFailure {
+    fn from(reason: &str) -> Self {
+        Self::NotLaunched(reason.into())
+    }
+}
+
 /// Never retry creation: an uncertain reply may already have started the session.
 pub fn start(
     title: &str,
@@ -255,7 +273,7 @@ pub fn start(
     shell_command: &str,
     shared: bool,
     session_dir: &std::path::Path,
-) -> Result<(String, Placement), String> {
+) -> Result<(String, Placement), LaunchFailure> {
     let argv = serde_json::to_string(&["sh", "-c", shell_command]).map_err(|e| e.to_string())?;
     let ui;
     let target = if shared {
@@ -284,7 +302,8 @@ pub fn start(
                 "do", "tab.new", "--space", space, "--name", title, "--folder", cwd, "--argv",
                 &argv,
             ],
-        )?
+        )
+        .map_err(LaunchFailure::Unconfirmed)?
     } else if shared {
         json_command(
             "herdr-app",
@@ -302,7 +321,8 @@ pub fn start(
                 "--argv",
                 &argv,
             ],
-        )?
+        )
+        .map_err(LaunchFailure::Unconfirmed)?
     } else {
         json_command(
             "herdr-app",
@@ -318,14 +338,15 @@ pub fn start(
                 "--argv",
                 &argv,
             ],
-        )?
+        )
+        .map_err(LaunchFailure::Unconfirmed)?
     };
-    let terminal = created["terminal"]
-        .as_str()
-        .ok_or("creation omitted the terminal address; session and claim retained")?;
+    let terminal = created["terminal"].as_str().ok_or_else(|| {
+        LaunchFailure::Unconfirmed("creation omitted the terminal address".into())
+    })?;
     let space = target
         .or_else(|| created["space"].as_str())
-        .ok_or("creation omitted the space ID; session and claim retained")?;
+        .ok_or_else(|| LaunchFailure::Unconfirmed("creation omitted the space ID".into()))?;
     let observe = || -> Result<Placement, String> {
         record_session(session_dir, terminal, space, shared)?;
         let shared_tab = if shared {

@@ -493,18 +493,20 @@ impl<'a> Ctx<'a> {
                 "UPDATE issue SET state = 'open', updated_at = ?2 WHERE id = ?1",
                 params![issue_id, self.ts()],
             )?;
-            if let Some(pending) = self.pass_woken_pending(issue_id, *claim_id)? {
+            let cause = self.restoration_cause(issue_id, *claim_id)?;
+            if let Some(cause) = &cause {
                 self.event(
                     Some(issue_id),
                     "note",
-                    json!({"body": Self::pass_pending_note(&pending, "the resumed session's lease expired")}),
+                    json!({"body": Self::restoration_note(issue_id, cause, "the resumed session's lease expired")}),
                 )?;
             }
             self.event(
                 Some(issue_id),
                 "release",
                 json!({"claim": claim_id, "claimant": claimant, "reason": "expired",
-                       "lease_until": lease_until, "from": "claimed", "to": "open"}),
+                       "lease_until": lease_until, "from": "claimed", "to": "open",
+                       "restoration_cause": cause}),
             )?;
         }
         Ok(rows.len())

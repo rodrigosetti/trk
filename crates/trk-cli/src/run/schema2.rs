@@ -399,24 +399,20 @@ pub(super) fn run(
         );
     }
     let (output, placement) = if launcher.is_herdr() {
-        let (address, placement) = crate::herdr::start(
+        let (address, placement) = match crate::herdr::start(
             title,
             &cwd,
             &vars["shell_command"],
             matches!(plan.workspace.kind, Workspace::ProjectRoot),
             &session_dir,
-        )
-        .map_err(|reason| {
-            let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
-            Error::new(
-                Code::Internal,
-                format!("Herdr launch unconfirmed: {reason}"),
-            )
-            .with_issue(id)
-            .with_hint(
-                "claim retained to avoid duplicate launch; inspect the launcher before releasing",
-            )
-        })?;
+        ) {
+            Ok(launched) => launched,
+            Err(failure) => {
+                return Err(super::herdr_launch_error(
+                    &mut store, &actor, &run, failure,
+                )?);
+            }
+        };
         terminal = address;
         (String::new(), Some(placement))
     } else {
