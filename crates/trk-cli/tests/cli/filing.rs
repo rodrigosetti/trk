@@ -76,6 +76,82 @@ fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
 }
 
 #[test]
+fn filing_uses_inherited_replaced_and_cleared_fields_for_explicit_and_default_types() {
+    let e = Env::with_install(false);
+    custom_catalog(&e, "[\"question\", \"scope\"]");
+    let config = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()
+        + r#"
+[types.inherited]
+extends = "types.investigation"
+[types.replaced]
+extends = "types.inherited"
+fields = ["evidence"]
+[types.cleared]
+extends = "types.replaced"
+fields = []
+[routes.inherited]
+type = "types.inherited"
+agent = "agents.researcher"
+workflow = "workflows.notes"
+[routes.replaced]
+type = "types.replaced"
+agent = "agents.researcher"
+workflow = "workflows.notes"
+[routes.cleared]
+type = "types.cleared"
+agent = "agents.researcher"
+workflow = "workflows.notes"
+"#;
+    for (issue_type, fields, answers, expected) in [
+        (
+            "inherited",
+            json!(["question", "scope"]),
+            vec![
+                "--field",
+                "scope=Independent scope",
+                "--field",
+                "question=Independent question",
+            ],
+            json!({"question": "Independent question", "scope": "Independent scope"}),
+        ),
+        (
+            "replaced",
+            json!(["evidence"]),
+            vec!["--field", "evidence=Independent evidence"],
+            json!({"evidence": "Independent evidence"}),
+        ),
+        ("cleared", json!([]), vec![], json!({})),
+    ] {
+        std::fs::write(
+            e.trk_dir().join("config.toml"),
+            config.replace(
+                "default_type = \"investigation\"",
+                &format!("default_type = \"{issue_type}\""),
+            ),
+        )
+        .unwrap();
+        let discovered = e.ok(&["fields", "--type", issue_type]);
+        assert_eq!(e.ok(&["fields"]), discovered);
+        assert_eq!(discovered["fields"], fields);
+        for explicit in [false, true] {
+            let mut args = vec!["Author's title, not catalog metadata"];
+            args.extend_from_slice(&answers);
+            if explicit {
+                args.extend(["--type", issue_type]);
+            }
+            let id = e.create(&args);
+            let issue = e.ok(&["show", &id]);
+            assert_eq!(issue["title"], "Author's title, not catalog metadata");
+            assert_eq!(issue["description"], "");
+            assert_eq!(issue["type"], issue_type);
+            assert_eq!(issue["content"]["fields"], fields);
+            assert_eq!(issue["content"]["answers"], expected);
+            assert_eq!(issue["content"]["origin"], discovered["origin"]);
+        }
+    }
+}
+
+#[test]
 fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
     let e = Env::with_install(false);
     custom_catalog(&e, "[]");

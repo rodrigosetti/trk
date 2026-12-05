@@ -90,7 +90,10 @@ writes; `--preset` and `--list-presets` remain aliases.
 Normal installs write full project/machine settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`
 `std = "builtin:standard@1"`, without copying agents, types or prompts.
-`schema = 2` versions grammar; `@1` versions the public bundle API.
+`schema = 2` versions grammar; `@1` identifies the packaged bundle API, not fixed
+contents or backward compatibility. Bundle exports, required fields, prompt
+inputs, authority and workflow contracts may change between releases without a
+new major. Review the current bundle and discover effective fields with `trk fields`.
 Imports expose names; `use` activates a composition.
 `--from FILE.toml` imports its canonical absolute path as `custom` and selects
 `custom.compositions.local`. Legacy `--from DIR` retains recursive copying;
@@ -100,6 +103,14 @@ settings and shared-user inheritance without local resource copies.
 Finish sessions and back up `.trk/` before upgrades. Ordinary upgrades preserve
 legacy configuration mode, custom data and resources; `--force` is destructive
 explicit reseeding, not migration.
+
+Preserved files can contain unusable removed references: explicitly update the
+owning manifests/templates, routes, defaults and bindings, then inspect agent
+checks/previews and issue dry-runs. Never substitute a different role, workflow,
+landing or bundle version silently. Saved issues, answers/order, legacy text,
+history and custom resources remain intact; do not invent answers or rewrite
+historical content to repair configuration. Vendor a reviewed complete bundle
+when exact contents are needed.
 
 ## Configuration
 

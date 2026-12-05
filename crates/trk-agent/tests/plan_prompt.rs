@@ -408,7 +408,7 @@ fn legacy_text_stays_verbatim_in_tagged_and_description_only_contexts() {
 }
 
 #[test]
-fn named_answers_are_inserted_as_unescaped_data_in_plan_templates() {
+fn issue_content_is_inserted_as_unescaped_data_in_plan_templates() {
     let dir = tempfile::tempdir().unwrap();
     let path = put(
         dir.path(),
@@ -418,24 +418,51 @@ fn named_answers_are_inserted_as_unescaped_data_in_plan_templates() {
     put(
         dir.path(),
         "prompt.html",
-        "{{ issue.content.answers.filing }}|{% if issue.description is defined %}unexpected description{% else %}absent{% endif %}",
+        "{{ issue.title }}|{{ issue.content.kind }}|{% if issue.content.kind == 'fields' %}{% for field in issue.content.fields %}{{ issue.content.answers[field] }}{% endfor %}{% else %}{{ issue.content.text }}{% endif %}|{% if issue.description is defined %}{{ issue.description }}{% else %}absent{% endif %}",
     );
     let original = "  <repro> & {{ undefined }}\n{% include 'never-read.j2' %}\n";
-    let issue = json!({
-        "description": "not a schema-2 prompt input",
-        "content": {
-            "kind": "fields",
-            "fields": ["filing"],
-            "origin": {"manifest": "historical.toml"},
-            "answers": {"filing": original}
-        }
-    });
     let graph = ImportGraph::load(&path, &()).unwrap();
-    let context = rendering_context(&issue, json!({}));
-    let fragments = PlanRenderer::new(None, &graph)
-        .render(&selected(&graph, "prompts.main"), &context)
-        .unwrap();
-    assert_eq!(fragments[0].text, format!("{original}|absent"));
+    for (issue, expected) in [
+        (
+            json!({
+                "title": "Independent title",
+                "description": "not a schema-2 prompt input",
+                "content": {
+                    "kind": "fields",
+                    "fields": ["filing"],
+                    "origin": {"manifest": "historical.toml"},
+                    "answers": {"filing": original}
+                }
+            }),
+            format!("Independent title|fields|{original}|absent"),
+        ),
+        (
+            json!({
+                "title": "No answers",
+                "description": "not an empty-fields fallback",
+                "content": {"kind": "fields", "fields": [], "origin": null, "answers": {}}
+            }),
+            "No answers|fields||absent".into(),
+        ),
+        (
+            json!({
+                "title": "Tagged legacy",
+                "description": "not the authoritative legacy text",
+                "content": {"kind": "legacy_description", "text": original}
+            }),
+            format!("Tagged legacy|legacy_description|{original}|{original}"),
+        ),
+        (
+            json!({"title": "Old reader", "description": original}),
+            format!("Old reader|legacy_description|{original}|{original}"),
+        ),
+    ] {
+        let context = rendering_context(&issue, json!({}));
+        let fragments = PlanRenderer::new(None, &graph)
+            .render(&selected(&graph, "prompts.main"), &context)
+            .unwrap();
+        assert_eq!(fragments[0].text, expected);
+    }
 }
 
 #[test]

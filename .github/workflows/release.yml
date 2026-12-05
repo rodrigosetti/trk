@@ -9,6 +9,8 @@ on:
       - '.github/workflows/release.yml'
       - 'scripts/release.py'
       - 'scripts/test_release.py'
+      - 'scripts/packaged_bundle.py'
+      - 'bundles/standard/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -84,9 +86,14 @@ jobs:
         with:
           name: release-plan
           path: dist
+      - name: Scoped current-bundle API, prompt, answer, and landing contracts
+        run: |
+          cargo test --locked -p trk-core --test config_v2_builtin --test config_v2_catalog --test config_v2_resources --test content
+          cargo test --locked -p trk-agent --test standard_bundle --test standard_catalog --test plan_prompt --test standard_landing --test pr_landing
+          cargo test --locked -p trk-cli --test cli filing::
       - name: Locked native build, archive, and scratch-repo trial
         run: python3 scripts/release.py build --target '${{ matrix.target }}'
-      # A failed version, commit, install, create, or list check cannot upload an archive.
+      # A failed packaged bundle scenario cannot upload an archive.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.target }}

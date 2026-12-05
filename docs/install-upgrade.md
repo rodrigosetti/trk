@@ -5,9 +5,12 @@
 trk is beta. The JSON envelope, identified by `schema_version`, and its error codes
 are intended to be stable, as is the CLI command interface. Treat `schema_version` as
 the JSON API version, not the application version or the SQLite schema version.
-Config keys, seed prompts, the database schema across trk versions, and the Herdr
-mod may change without notice. Keep backups of `.trk/` before upgrading; do not
-assume an older binary can open a database migrated by a newer one.
+Config keys, bundled public exports, required filing fields, prompt inputs,
+authority/workflow contracts, seed prompts, the database schema across trk versions,
+and the Herdr mod may change without notice. Bundle changes do not require a new
+`@` major and need not retain old exports or prompt behavior. Keep backups of
+`.trk/` before upgrading; do not assume an older binary can open a database
+migrated by a newer one.
 
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
 [release steps](development.md#releasing-010) for version and tag details.
@@ -147,8 +150,11 @@ selects `custom.compositions.local`; the manifest must export that composition.
 Dependencies, including standard if desired, must be explicit. Nothing implicitly
 activates standard in a custom-only or minimal installation.
 
-Built-in `builtin:standard@1` follows the installed binary; `@1` is an API version,
-not an immutable content pin. To vendor the exact bundle, obtain the reviewed source
+Built-in `builtin:standard@1` follows the installed binary; `@1` is a bundle API
+identifier, not an immutable content pin or a backward-compatibility promise.
+Breaking changes may ship within `@1`; use the
+[current exports, fields and prompt contract](config-schema-2.md#current-public-exports-and-required-filing-fields)
+when reviewing an upgrade. To vendor the exact bundle, obtain the reviewed source
 revision matching the binary's build commit (recorded in the release's `RELEASE.json`).
 Copy the complete bundle and all of its referenced resources, preserving relative
 paths, into a location you control. Record the source commit, provenance and content
@@ -254,6 +260,19 @@ existing projects never acquire missing built-in resource overrides, while custo
 directory seeds can add missing files. Minimal mode does not seed standard resources.
 Existing configuration, identity, data and custom resources are preserved by ordinary
 install; legacy configuration is not converted to schema 2. `--force` is not an upgrade.
+
+Preserved configuration can still require explicit repair after a bundle or
+grammar change. A removed export, field expectation or prompt input is not kept
+alive by `@1`; trk must diagnose an unusable reference rather than select a
+different role, workflow, landing or bundle version. Update the declaring
+manifest, affected routes/defaults/bindings and custom templates deliberately,
+then inspect required fields, agent checks/previews and issue dry-run plans
+before launching. See
+[reference/configuration migration](config-schema-2.md#upgrading-bundle-references-and-configuration).
+Do not use `--force` to fix stale references: it is destructive reseeding, not
+migration. Saved issues, original named answers and their filing-time order,
+legacy descriptions, history and custom resource files remain preserved; no
+automatic answer conversion or invented evidence repairs a changed contract.
 
 Preview inspects a locked private copy of the database and WAL/journal. It does not
 use migrate-on-open, create/prune backups, refresh skills or Herdr, or change project

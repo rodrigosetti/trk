@@ -135,6 +135,25 @@ fn ordered_original_content_round_trips_through_shared_readers_and_backup() {
         })
         .unwrap();
     assert_eq!(show(&store, &id)["content"], expected);
+    store
+        .read(None, |c| {
+            let issue = c.issue(&id)?;
+            assert_eq!(serde_json::to_value(&issue)?["content"], expected);
+            assert_eq!(
+                serde_json::to_value(c.issue_view(&issue, With::default())?)?["content"],
+                expected
+            );
+            assert_eq!(
+                serde_json::to_value(c.dashboard_detail(&id)?)?["content"],
+                expected
+            );
+            assert_eq!(
+                c.list("state=closed", None, None)?[0].content,
+                issue.content
+            );
+            Ok(())
+        })
+        .unwrap();
     let backup = dir.path().join("export.db");
     store.backup(&backup).unwrap();
     drop(store);
@@ -146,24 +165,24 @@ fn ordered_original_content_round_trips_through_shared_readers_and_backup() {
 #[test]
 fn empty_lists_remain_fields_and_require_no_answers() {
     let (_dir, mut store) = setup();
-    for submitted in [None, Some(Vec::new())] {
-        let id = store
-            .write(HUMAN, false, |c| {
-                c.create(NewIssue {
-                    issue_type: Some("empty".into()),
-                    answers: submitted,
-                    ..NewIssue {
-                        answers: None,
+    store.opts.default_type = "empty".into();
+    for explicit in [false, true] {
+        for submitted in [None, Some(Vec::new())] {
+            let id = store
+                .write(HUMAN, false, |c| {
+                    c.create(NewIssue {
+                        issue_type: explicit.then(|| "empty".into()),
+                        answers: submitted,
                         ..bug()
-                    }
+                    })
                 })
-            })
-            .unwrap();
-        let content = show(&store, &id)["content"].clone();
-        assert_eq!(content["kind"], "fields");
-        assert_eq!(content["fields"], json!([]));
-        assert_eq!(content["answers"], json!({}));
-        assert_eq!(content["origin"], field_list(&[]).origin);
+                .unwrap();
+            let content = show(&store, &id)["content"].clone();
+            assert_eq!(content["kind"], "fields");
+            assert_eq!(content["fields"], json!([]));
+            assert_eq!(content["answers"], json!({}));
+            assert_eq!(content["origin"], field_list(&[]).origin);
+        }
     }
     let before = snapshot(&store);
     assert_eq!(
@@ -189,6 +208,11 @@ fn invalid_create_answers_never_write_any_associated_records() {
         .unwrap();
     let invalid = [
         (None, "missing", json!(["reproduction", "acceptance"])),
+        (
+            answers(&[]),
+            "missing",
+            json!(["reproduction", "acceptance"]),
+        ),
         (
             answers(&[("reproduction", "reported")]),
             "missing",
@@ -556,6 +580,16 @@ fn existing_legacy_database_reads_without_converting_descriptions() {
             .content,
         issue.content
     );
+    store
+        .read(None, |c| {
+            assert_eq!(c.list("", None, None)?[0].content, issue.content);
+            assert_eq!(
+                serde_json::to_value(c.issue_view(&issue, With::default())?)?["content"],
+                json!({"kind": "legacy_description", "text": TEXT})
+            );
+            Ok(())
+        })
+        .unwrap();
     drop(store);
     let reopened = Store::open_read_only(&path, StoreOpts::default()).unwrap();
     assert_eq!(show(&reopened, "trk-old")["content"]["text"], TEXT);

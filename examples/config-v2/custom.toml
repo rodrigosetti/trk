@@ -41,6 +41,7 @@ command = "codex"
 args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { medium = ["-c", 'model_reasoning_effort="medium"'] }
+models = { "gpt-5" = ["medium"] }
 tool_policy = { unrestricted = [] }
 integrations = []
 briefing = "arg"

@@ -14,6 +14,8 @@ import tarfile
 import tempfile
 import tomllib
 
+from packaged_bundle import exercise as exercise_bundle
+
 
 TARGETS = {
     "aarch64-apple-darwin": {
@@ -91,7 +93,7 @@ def read_plan():
 
 def smoke(archive, data):
     # Never run the checkout binary or read project/user configuration.
-    with tempfile.TemporaryDirectory(prefix="trk-release-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="trk-release-", dir=DIST.resolve()) as temporary:
         root = Path(temporary)
         unpacked = root / "unpacked"
         with tarfile.open(archive) as package:
@@ -105,7 +107,8 @@ def smoke(archive, data):
         home.mkdir()
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_DATA_HOME=str(home / ".local/share"), NO_COLOR="1",
-                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   TRK_ACTOR="agent:release:smoke")
         repo = root / "trial"
         repo.mkdir()
         run("git", "init", "--quiet", str(repo), env=env)
@@ -131,6 +134,7 @@ def smoke(archive, data):
         listed = cli("list")
         require([(row["id"], row["title"]) for row in listed]
                 == [(created["id"], title)], "created issue not returned by list")
+        exercise_bundle(binary, root, env, Path.cwd().resolve())
         print(f"PASS {archive.name}: {actual}; scratch install/create/list")
 
 
@@ -147,7 +151,7 @@ def build(target):
                     "--bin", "trk", "--target", target], env=env, check=True)
     name = archive_name(data, target)
     archive = DIST / name
-    with tempfile.TemporaryDirectory(prefix="trk-package-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="trk-package-", dir=DIST.resolve()) as temporary:
         stage = Path(temporary) / name.removesuffix(".tar.gz")
         stage.mkdir()
         shutil.copy2(Path("target") / target / "release/trk", stage / "trk")

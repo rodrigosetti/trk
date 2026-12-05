@@ -620,53 +620,6 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
             std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
             customized
         );
-        for args in [
-            vec!["create", "Missing answers"],
-            vec![
-                "create",
-                "Blank answer",
-                "--field",
-                "scope=  ",
-                "--field",
-                "acceptance_criteria=ok",
-            ],
-            vec![
-                "create",
-                "Unknown answer",
-                "--field",
-                "scope=ok",
-                "--field",
-                "acceptance_criteria=ok",
-                "--field",
-                "unknown=bad",
-            ],
-            vec![
-                "create",
-                "Duplicate answer",
-                "--field",
-                "scope=ok",
-                "--field",
-                "scope=again",
-                "--field",
-                "acceptance_criteria=ok",
-            ],
-        ] {
-            let output = StdCommand::new(e.dir.path().join("packaged-trk"))
-                .current_dir(e.repo())
-                .env("TRK_USER_DIR", e.user_dir())
-                .env("HOME", e.dir.path().join("home"))
-                .env("TRK_ACTOR", "human:alice@example.com")
-                .env_remove("TRK_DIR")
-                .env_remove("TRK_FORMAT")
-                .arg("--json")
-                .args(&args)
-                .output()
-                .unwrap();
-            let code = output.status.code().unwrap();
-            let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_ne!(code, 0, "{error:#}");
-            assert_eq!(error["ok"], false);
-        }
         let listed = packaged(&e, &["list"]);
         assert_eq!(listed.as_array().unwrap().len(), 2, "{listed:#}");
     }

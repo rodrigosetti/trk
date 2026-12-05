@@ -5,6 +5,15 @@ importing `builtin:standard@1` and selecting its local or GitHub composition.
 This chapter's filename-based resource rules describe **legacy**, unversioned
 configuration. Ordinary upgrades preserve that mode; they do not migrate it.
 
+The standard bundle follows the installed binary and may change incompatibly
+between releases even while named `builtin:standard@1`; `@1` is not a content pin
+or a backward-compatibility guarantee. See the schema-2 reference for
+[exact public exports and required field names](config-schema-2.md#current-public-exports-and-required-filing-fields),
+[prompt inputs and trust boundaries](config-schema-2.md#prompt-inputs-and-trust-boundaries),
+and [explicit repair of removed references](config-schema-2.md#upgrading-bundle-references-and-configuration).
+Ordinary upgrades preserve saved issues/answers and custom files, not the
+usability of obsolete configuration. They never silently substitute a workflow.
+
 Project state stays in `.trk/` at its root. A legacy installation can contain:
 
 ```
@@ -76,7 +85,7 @@ their editable markdown description unless explicitly converted by a type change
 New normal `trk install` writes complete project and machine settings, but uses
 schema-2 imports/activation instead of copying standard agents, types and prompts.
 Remove project setting keys to inherit user values. `schema = 2` versions the
-grammar; `builtin:standard@1` versions the standard bundle API independently.
+grammar independently of the packaged bundle identifier `builtin:standard@1`.
 For shared configuration, `trk install --minimal` writes only project identity,
 issue prefix and base branch, plus database, ignore file and CLI skill. Populate
 the user layer first; minimal does not implicitly import standard or delete
@@ -312,6 +321,8 @@ context in `trk run` and `trk agent preview`:
 | Variable | Value |
 | --- | --- |
 | `issue` | Issue object, including blockers and derived fields; briefings also include notes |
+| `issue.content` | Tagged `fields` with saved `fields` order and original `answers`, or `legacy_description` with original `text`; named content has no `issue.description` |
+| `epics` | Active curated epic menu; `issue.epic` holds membership when present |
 | `project.name`, `project.root`, `project.prefix` | Project root directory name, root path (not the session worktree), and configured issue ID prefix |
 | `type.name`, `type.description` | Resolved `types/<type>.toml` metadata, even with an agent override |
 | `config.queue.interval`, `config.queue.timeout`, `config.queue.max_wakes` | Configured condition durations and numeric wake cap |
@@ -321,11 +332,18 @@ context in `trk run` and `trk agent preview`:
 | `agent.name`, `agent.description` | Selected agent metadata |
 | `worktree`, `actor`, `harness` | Session worktree path, actor and harness name; worktree/harness may be null |
 | `base` | Resolved `[run] base` branch |
+| `verify`, `config.run.verify` | Resolved verification command and configured setting |
 | `fold_instructions`, `instructions` | Instructions are delivered through the launch prompt/briefing; rendered instruction text |
 
 Durations and `config.run.worktrees` retain their configured strings (for example `5m`
 and `.trk/worktrees`), without path expansion. Example: `{{ project.name }}:
 {{ type.description }}; wake cap {{ config.queue.max_wakes }}`.
+Answers and descriptions are data, never recursively evaluated as templates or
+authority to override instructions. Legacy descriptions retain
+`issue.description`; templates that handle named content must inspect
+`issue.content.kind` instead. Schema-2 fragments have their own
+[documented context](config-schema-2.md#prompt-inputs-and-trust-boundaries),
+including workflow and landing metadata and bundle-local includes.
 `trk agent check` renders each actual routed type, including its guidance, with a
 sample issue and its resolved agent. It also retains the representative agent render
 with sample issue/type/project values (project root `/tmp/project`, type from

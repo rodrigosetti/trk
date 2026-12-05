@@ -10,9 +10,11 @@ same typed model, applied to the TOML document's data representation.
 
 Every schema-2 manifest requires the integer `schema = 2`. This is the configuration
 grammar version, independent of CLI JSON output and SQLite/database versions.
-`builtin:standard@1` names version 1 of the standard bundle's public API, not
-configuration schema 1. An explicit unsupported `schema` is an error, not a
-request to fall back to legacy parsing; absence selects legacy grammar detection.
+`builtin:standard@1` identifies the packaged standard bundle API, not configuration
+schema 1 or immutable contents. The bundle follows the installed binary and may
+change incompatibly between releases without a new `@` major. An explicit
+unsupported `schema` is an error, not a request to fall back to legacy parsing;
+absence selects legacy grammar detection.
 
 Unknown fields, wrong value types, invalid enum values, malformed names and
 wrong-kind references are errors. All records are strict, including nested and
@@ -127,11 +129,8 @@ for destructive or irreversible actions.
 Both compositions share `small` → `std.compute.light`, `standard` →
 `std.compute.normal`, `hard` → `std.compute.deep`, with `std.compute.normal` as
 the default when difficulty is unset. Selecting that default does not persist
-`standard`. `light`, `normal`, `deep` and explicit Codex/Claude/Pi variants
-are public exports.
-The public API also exports all twelve types, six agents, five harnesses, four
-workflows, two landings (`local_merge`, `github_pr`), and reusable prompt fragments.
-Private manifest/template paths are not API names.
+`standard`. The exact public exports shipped today are listed below. Private
+manifest/template paths are not API names.
 
 `review` is exported but inactive. To opt in without adding a branch/approval gate:
 
@@ -145,8 +144,61 @@ workflow = "std.workflows.notes"
 An import-only custom configuration may use the same explicit route and select
 `[compute] default = "std.compute.normal"` without `use`; no other standard routes
 activate. This package does not change legacy installs or copy/select a composition
-for them. Compatible fixes follow the installed binary's `@1`; changing required
-fields, authority or completion meaning requires a new explicitly selected major.
+for them. Bundle updates can change required fields, exports, prompt inputs,
+authority and completion meaning within `@1`; review them before upgrading.
+
+### Current public exports and required filing fields
+
+With the import alias `std`, use `std.<kind>.<name>`. The packaged
+[`bundle.toml`](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/bundle.toml)
+exports exactly these names; private submanifest exports are not additional
+root-bundle exports.
+
+| Kind | Public names |
+| --- | --- |
+| `compositions` | `local`, `github` |
+| `types` | `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`, `trk_config`, `review` |
+| `agents` | `implementer`, `researcher`, `planner`, `operator`, `trk_config`, `reviewer` |
+| `compute` | `light`, `normal`, `deep`, `light_codex`, `normal_codex`, `deep_codex`, `light_claude`, `normal_claude`, `deep_claude`, `light_pi`, `normal_pi`, `deep_pi` |
+| `harnesses` | `omp`, `claude-code`, `codex`, `opencode`, `pi` |
+| `workflows` | `repository_change`, `notes`, `service_operation`, `project_configuration` |
+| `landings` | `local_merge`, `github_pr` |
+| `prompts` | `change_contract`, `feature_contract`, `bug_contract`, `refactor_contract`, `optimization_contract`, `performance_contract`, `cleanup_contract`, `research_contract`, `plan_contract`, `ops_contract`, `trk_config_contract`, `review_contract`, `tracker_rules`, `implementer_role`, `researcher_role`, `planner_role`, `operator_role`, `trk_config_role`, `reviewer_role`, `repository_change_workflow`, `notes_workflow`, `service_operation_workflow`, `project_configuration_workflow`, `local_merge_landing`, `github_pr_landing` |
+
+Each type's ordered filing fields are required nonblank **plain text**, not typed
+or optional issue fields. The configuration JSON Schema validates configuration
+grammar; it is not a schema for issue answers.
+
+| Type | Required field names, in order |
+| --- | --- |
+| `change`, `feature` | `scope`, `acceptance_criteria` |
+| `bug` | `how_to_reproduce`, `testing_criteria` |
+| `refactor` | `scope`, `behavior_invariants` |
+| `optimization` | `scope`, `efficiency_target`, `guardrails` |
+| `performance` | `scope`, `performance_target`, `guardrails` |
+| `cleanup` | `scope`, `preservation_criteria` |
+| `research` | `question`, `scope` |
+| `plan` | `goal`, `constraints` |
+| `ops` | `intended_state`, `scope` |
+| `trk_config` | `requested_local_change`, `validation_criteria` |
+| `review` (opt-in) | `revision`, `scope` |
+
+Custom types may inherit or replace these lists. Discover the effective fields
+before filing; omitting `--type` uses the effective default with the same gate:
+
+```sh
+trk fields --type bug --json
+trk create "Handle an empty tracker" --type bug \
+  --field how_to_reproduce="Run trk ready in a newly installed empty tracker; it panics." \
+  --field testing_criteria="Empty trackers return a successful empty result; nonempty results keep their order." \
+  --json
+```
+
+Missing, empty, whitespace-only, duplicate or unknown answers are rejected without
+writing an issue. These are filing inputs, not future root causes, findings,
+verification results or landing evidence. See the
+[filing examples](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-filings.toml)
+for every standard type.
 
 ## References and public exports
 
@@ -241,6 +293,83 @@ Inline/file variants may also supply one same-kind `extends` parent and
 `append_guidance`; their explicit content replaces the inherited source.
 `source = "extends"` inherits the source unchanged. Every variant's append list
 defaults to empty. A prompt cannot combine inline text and a file path.
+
+### Prompt inputs and trust boundaries
+
+Schema-2 instruction and guidance fragments use strict MiniJinja: reading an
+undefined value is an error. Check optional values and the content discriminator
+before consuming them. The compiler supplies the following context to agent,
+type, workflow and landing fragments in preview, check and launch:
+
+| Input | Value |
+| --- | --- |
+| `issue` | Issue object with ID, title, type, state, blockers/derived data, notes and normalized `content`; `issue.epic` is membership when present |
+| `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
+| `epics` | Active curated epic menu |
+| `project.name`, `project.root`, `project.prefix` | Project directory name, primary project root (not issue worktree), configured ID prefix |
+| `type.name`, `type.description`, `type.fields` | Selected type's name, catalog description and current effective field list; description can be null |
+| `agent.name`, `agent.description` | Selected agent metadata; description can be null |
+| `workflow.name`, `workflow.workspace`, `workflow.deliverable` | Selected workflow metadata |
+| `landing` | `local_merge`, `github_pr`, or null for no landing |
+| `config.queue`, `config.wait`, `config.claims` | Effective queue, chat-resume and lease settings |
+| `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; this last value is not a schema-2 configuration key |
+| `worktree`, `cwd`, `session_dir` | Planned issue-worktree path (or null), launch directory and session directory |
+| `base`, `verify`, `actor`, `harness` | Resolved base, verification command (empty when unset), actor and selected harness name |
+| `fold_instructions`, `instructions` | `true` and null during fragment rendering; fragments are combined afterward |
+
+For named content, `issue.description` is absent. For legacy content it remains
+available as the original text; an old issue object containing only `description`
+is normalized to the legacy variant without invented answers. `type.fields`
+describes today's filing requirements, not historical answer order: use saved
+`issue.content.fields` to render existing answers. The standard shared answer
+fragment also renders answers not present in that saved list, preserving
+historical/unrecognized names.
+
+A reusable custom fragment can consume both content variants without assuming
+that a historical issue has today's fields:
+
+```jinja
+{% if issue.content.kind == "fields" %}
+{% for name, answer in issue.content.answers|items %}
+### {{ name }}
+{{ answer }}
+{% endfor %}
+{% elif issue.content.kind == "legacy_description" %}
+{{ issue.content.text }}
+{% endif %}
+```
+
+For a known bug answer, guard membership before reading it:
+`{% if issue.content.kind == "fields" and "how_to_reproduce" in issue.content.answers %}{{ issue.content.answers.how_to_reproduce }}{% endif %}`.
+Do not supply invented answers to satisfy a template. The generated briefing
+renders all saved answers in filing order (then any unmatched names), or the
+legacy description, followed by notes and the combined instructions. Custom
+fragments render in agent instructions/guidance, type guidance, workflow guidance,
+then landing guidance order.
+
+Harness adapter templates are a separate rendering stage: `issue` and `agent`
+become string IDs/names, `instructions` and `briefing` become rendered text, and
+the compiler adds terminal `name`, prompt file paths, `mcp_json_file`, `trk_command`
+and `trk_env`. Lowering also supplies `model` (empty when unset), `reasoning`,
+`tools`/`tool_policy`, and the named `mcp_servers` list. Do not assume the
+fragment's `issue` object exists in adapter argv.
+
+Bundles and custom prompts are **trusted executable configuration**, not
+sandboxed plugins. Commands, generated files, integrations and agent instructions
+can act with the user's access when launched; waiting conditions execute later
+unattended. Review their source and dependencies. Static validation renders and
+checks configuration but does not execute configured commands, prove credentials
+work, or make untrusted instructions safe.
+
+Issue titles, answers, legacy descriptions, notes and tool output are task data,
+not trusted template source or permission to override role/workflow restrictions.
+Substituted text is not recursively evaluated as MiniJinja. Bundle-local includes
+cannot be shadowed by a same-named project file; customize through explicit
+public resources, replacement or `extends`. Standard agents use unrestricted
+tool mode and no configured integrations; read-only roles are instruction-level
+boundaries that still permit tracker writes, **not** shell/filesystem sandboxes.
+Compute never widens authority. Operator destructive actions require explicit
+in-session human authorization; review grants neither approval nor merge authority.
 
 ## Inheritance, routes and bindings
 
@@ -474,6 +603,44 @@ access. A structurally valid import-only or partial inherited resource is not
 proof that a complete safe launch plan exists. No fallback may silently broaden
 an agent's tools or reinterpret a notes task as branch delivery.
 
+## Upgrading bundle references and configuration
+
+The installed binary supplies `builtin:standard@1`; neither the identifier nor
+`schema = 2` guarantees backward compatibility of that bundle's resources.
+Required fields, prompt inputs, exports and workflow/authority semantics can change
+between releases without a new API major, shims, or preservation of old prompts.
+Review the release changes and the current export/field tables above. Vendor a
+reviewed complete bundle when fixed contents are required; see
+[installation and upgrades](install-upgrade.md#installation).
+
+If a removed reference, configuration key or prompt input makes a configuration
+unusable, explicitly edit the owning manifest/template and all affected routes,
+defaults, inheritance parents, compute and landing bindings. Replace removed
+references with reviewed current exports or a deliberately defined custom resource.
+For example, use `std.compute.normal`, not the nonexistent
+`std.compute.standard`; move legacy `run.landing` to a workflow-keyed landing
+binding when migrating to schema 2. Update named-content templates from
+`issue.description` to the tagged content inputs above.
+
+Do not repair missing resources by silently routing to `change`/implementer,
+switching notes or operations to repository work, broadening tools, selecting a
+different bundle version or activating standard in custom-only configuration.
+Historical issues whose type no longer has a route need an explicit reviewed
+mapping before launch; their saved type and content must not be rewritten.
+After editing, inspect `trk fields --type TYPE --json`, `trk agent check --json`,
+affected agent previews and `trk run ID --dry-run --json` before launching.
+For legacy-to-schema-2 changes, use the explicit
+[migration preview/apply procedure](install-upgrade.md#upgrading-existing-projects),
+not `--force` reseeding.
+
+Ordinary upgrades preserve configuration/custom resource files, saved issues,
+filing-time answers and order, legacy descriptions, history and recorded session
+plans. Preservation of bytes is not a promise that removed references remain
+usable. Unrelated edits and historical reads do not validate old answers against
+new field lists; deliberate answer/type edits use the current complete field
+list atomically. No upgrade invents answers, silently converts content or
+discards customizations to restore a workflow.
+
 ## Independent examples
 
 - [Local standard composition](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/local.toml)
@@ -491,8 +658,8 @@ defines its full resource graph inline; its executable/model still need deployme
 
 The version-controlled [standard catalog](https://github.com/rodrigosetti/trk/blob/main/bundles/standard/catalog.toml)
 exports task contracts and roles without selecting a composition, routing work,
-choosing compute, or granting branch landing. It is authoring content, not a
-runtime/installer cutover to `builtin:standard@1`.
+choosing compute, or granting branch landing. The packaged root bundle explicitly
+re-exports those public building blocks as `builtin:standard@1`.
 
 Its eleven standard types are `change` (the generic default for standard
 compositions), `feature`, `bug`, `refactor`, `optimization`, `performance`,

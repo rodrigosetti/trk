@@ -69,7 +69,11 @@ Use `trk dashboard` for a live overview.
 New normal installs write full project and machine settings plus explicit schema-2
 activation: `use = "std.compositions.local"` and an `[imports]` entry
 `std = "builtin:standard@1"`, without copying standard agents, types or prompts.
-`schema = 2` versions the grammar; `@1` versions the bundle's public API.
+`schema = 2` versions the grammar; `@1` identifies the packaged bundle API, not
+fixed contents or backward compatibility. Bundle contracts may change between
+releases within `@1`; review the
+[current exports and filing fields](docs/config-schema-2.md#current-public-exports-and-required-filing-fields)
+and explicitly migrate unusable references rather than relying on workflow fallback.
 Use `trk install --bundle github` for PR landing (authenticated `gh` required),
 or `--list-bundles` to list choices. `--preset` and `--list-presets` remain aliases.
 Both compositions activate eleven types: `change` (default), `feature`, `bug`,

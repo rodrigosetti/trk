@@ -95,24 +95,47 @@ directory containing `trk`, `LICENSE`, and `RELEASE.json` (version, full and abb
 commit, target, OS/libc floors). Both builds use
 `cargo build --release --locked --package trk-cli --bin trk --target <target>`.
 
-The gate extracts the actual archive into a temporary directory, isolates `HOME`
-and configuration, initializes a scratch Git repository, and checks:
+Before building, the native release jobs reuse scoped Rust checks for the current
+bundle: core builtin/catalog/resource resolution; agent standard bundle/catalog,
+prompt and local/PR landing contracts; and CLI named-answer filing. These assert
+the shipped package's behavior, not backward parity with a previous `standard@1`.
+Bundle API changes may ship without a new major; see
+[the release policy](config-schema-2.md#upgrading-bundle-references-and-configuration).
 
-- `trk --version` equals the Cargo version and the checkout's abbreviated commit.
-- `trk install --prefix trial` creates a database and materializes the embedded skill.
-- `trk create` persists an issue and `trk list` returns that issue's ID and title.
+The gate extracts the actual archive into a temporary directory and isolates
+`HOME`, configuration and tracker/Git environment. `scripts/release.py` checks
+the extracted binary's version against Cargo and the checkout commit, then
+installs a scratch project, materializes the embedded skill, creates an issue
+with required named answers and reads it back through `list`.
 
-The trial runs without Rust, Node.js, Herdr, or an agent harness being used by `trk`;
-Git is required. Only a successful trial uploads its archive. A separate assembly
-job requires both target manifests to match the planned full commit and version,
-then computes SHA-256 over the compressed archive bytes. Only tag-push events can
-enter the write-permission publish job. A failed target prevents publication.
+It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
+
+- New local and GitHub installations select their expected branch landing without
+  copied standard resources; literal answer text survives rendering.
+- Absolute and declaring-manifest-relative path imports consume a complete
+  vendored standard tree without changing its bytes.
+- The fully custom example has no `use`, imports or implicit standard activation.
+- Opt-in review uses reviewer/notes with no branch landing or approval authority.
+- A hard incident type inherits bug fields/evidence, appends guidance, and selects
+  explicit project role/compute overrides; `--agent` retains type evidence and PR
+  delivery.
+- Explicit legacy migration preview/apply preserves the historical description
+  and a custom prompt, then produces an inspectable current plan.
+
+These consumer scenarios run offline with discovery-only command stubs: no real
+harness or GitHub request executes. Plans are dry-run; branch merging and PR
+conditions are covered by the scoped Rust checks, not live services. Rust and
+Node.js are not invoked by the extracted CLI; Git is required. Only a successful
+trial uploads its archive. A separate assembly job requires both target manifests
+to match the planned full commit and version, then computes SHA-256 over the
+compressed archive bytes. Only tag-push events can enter the write-permission
+publish job. A failed target prevents publication.
 
 ### Exercising releases without publishing
 
-Push an issue branch that changes the release workflow or its Python helpers:
-**Release archives** runs both native packaged trials and uploads the same
-`release-assets` Actions artifact, but skips publishing. No tag is needed.
+Push an issue branch that changes the release workflow, its Python helpers or
+the standard bundle: **Release archives** runs both native packaged trials and
+uploads the same `release-assets` Actions artifact, but skips publishing. No tag is needed.
 After the workflow is on `main`, **Actions → Release archives → Run workflow**
 also supports a dry run on a selected branch. Leave `tag` empty to use Cargo's
 version, or supply a candidate tag to validate it. Even a manual run on an

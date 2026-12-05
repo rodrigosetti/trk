@@ -1,16 +1,17 @@
-# Composable configuration model — design proposal
+# Composable configuration model — design record
 
-**Status: proposal for collaborative review, not a reference for implemented features.**
-This document captures the user-endorsed direction from **trk-500**. The deliverable
-for **trk-1cb** is this document only: no runtime, installer, database, seeded
-configuration, or CLI behavior changes. Examples illustrate the proposed grammar;
-they are not configuration to paste into the current binary.
+This document records the design from **trk-500**, **trk-1cb**, **trk-ttj** and the
+standard catalog work. Proposal language below preserves that design history;
+it is not a claim that schema 2 remains unimplemented. For current grammar,
+exact public exports, required filing fields, prompt inputs and examples, use
+[the schema-2 reference](docs/config-schema-2.md). Section 6 records the current
+release policy: the bundled API can break between releases without a new major.
+Earlier compatibility promises are superseded, not release gates.
 
-Sections 1–8 describe agreed design decisions and their consequences. Section 9
-contains proposed acceptance scenarios for implementation. Section 10 isolates open
-questions; section 11 expands the proposed standard catalog. **trk-ttj** adds the
-schema-2 named text-field contract below; it changes no current CLI/runtime behavior.
-For current behavior, see [the configuration reference](docs/configuration.md).
+The configuration grammar retains its machine-readable schema. Type-owned issue
+fields remain required plain text, never typed/optional fields or per-type JSON
+Schemas. Saved issues, original answers and custom resources remain preserved
+even when configuration needs explicit migration.
 
 ## 1. Separate meaning, authority, compute, and delivery
 
@@ -303,18 +304,15 @@ description = "Reported incorrect behavior requiring reproduction and regression
 fields = ["how_to_reproduce", "testing_criteria"]
 ```
 
-Proposed discovery interfaces: the active type catalog lists selectable names,
-catalog descriptions and the effective default; `trk type show bug --json`
-returns the resolved field list and origin/inheritance chain. With no name, it
-inspects the effective default. Authors and integrations can discover the actual
-required names before filing, rather than reverse-engineering a prompt.
-`agent check` validates the effective declarations without inventing answers.
-
-Proposed CLI spelling, **not available in the current CLI** (`--json` selects
-output formatting, not input format):
+The implemented discovery interface is `trk fields --type bug --json`, or
+`trk fields --json` for the effective default. It returns the ordered required
+field names and their origin. Authors and integrations discover those names
+before filing rather than reverse-engineering a prompt. `trk agent check`
+validates declarations and representative rendering without inventing answers.
+`--json` selects output formatting, not input format:
 
 ```sh
-trk type show bug --json
+trk fields --type bug --json
 trk create "Empty ready query crashes" --type bug \
   --field 'how_to_reproduce=Install an empty tracker in a disposable project, then run trk ready --json. It panics; expected: success with an empty result.' \
   --field 'testing_criteria=An empty tracker returns an empty result without a panic. A tracker with one ready issue still returns that issue.' \
@@ -354,15 +352,20 @@ render labeled text in the declared order, preserving multiline/Markdown content
 machine readers retain the names and original text rather than parsing a summary.
 Historical or unrecognized fields must not be silently discarded.
 
-Prompt templates receive the same tagged `issue.content`. A bug template can read
+Prompt templates receive the same tagged `issue.content`. For named answers,
+`issue.content.fields` retains filing-time order and `issue.content.answers`
+retains the original text, including historical names not in today's declaration.
+After checking the variant and membership, a bug fragment can read
 `issue.content.answers.how_to_reproduce` and
-`issue.content.answers.testing_criteria` after checking the fields variant;
-generic briefings render all labeled answers in filing-time order. For the
-legacy variant they render `issue.content.text` instead. Schema-2 templates must
-not expect a parallel `issue.description` or evaluate answer text as template
-source. Existing legacy-mode templates retain their description context (section
-7). Preview/check/launch share these inputs, including legacy fallback; standard
-fixtures use meaningful filing answers, not fabricated future evidence.
+`issue.content.answers.testing_criteria`. Generic briefings render all saved
+answers, including unmatched names; legacy content renders `issue.content.text`.
+Named content has no parallel `issue.description`; legacy content retains that
+description context. Answer text is data, never evaluated as MiniJinja source or
+authority to override role restrictions. Preview/check/launch normalize these
+inputs identically; check uses representative filing answers, not fabricated
+future evidence. The [current prompt contract](docs/config-schema-2.md#prompt-inputs-and-trust-boundaries)
+documents all supplied variables, a guarded example, strict undefined handling,
+bundle-local includes and the separate harness-adapter context.
 
 ### Fully custom activation
 
@@ -387,7 +390,7 @@ agent = "std.agents.researcher"
 workflow = "std.workflows.notes"
 
 [compute]
-default = "std.compute.standard"
+default = "std.compute.normal"
 ```
 
 This example intentionally has no branch deliverable and no landing policy. A
@@ -486,39 +489,54 @@ an agent. Static validation does not make an untrusted bundle safe, but validati
 itself must never execute those commands. Network credentials or environment used
 by an eventual harness are distinct from forbidden import-time expansion/fetching.
 
-## 6. Two independent version contracts
+## 6. Grammar version and bundled API release policy
 
 `schema = 2` versions the **configuration grammar and resolver semantics**. It is
-not the SQLite/JSON schema number and does not identify a bundle release.
+not the SQLite/JSON schema number and does not identify a bundle release. Keep
+the machine-readable configuration grammar schema; required issue answers remain
+plain text, not typed/optional fields or a separate per-type JSON Schema.
 
-`builtin:standard@1` versions the **public distribution API**. The bundle is
-packaged with the installed trk binary; resolving it downloads nothing. It follows
-binary upgrades within its compatible API line, so `@1` is not a byte-for-byte
-content pin or a promise to retrieve an old binary's bundle.
+`builtin:standard@1` identifies the **public distribution API packaged with the
+installed binary**. Resolving it downloads nothing. It follows binary upgrades;
+`@1` is neither a byte-for-byte content pin nor a backward-compatibility promise.
+Releases may change or remove exports, required filing fields, prompt inputs,
+completion/landing meaning and authority/tool expectations **without a new `@`
+major**. No shims or `standard@1` backward-parity gate are required. Validate the
+current package's intentional behavior, not parity with a previous binary.
+Unsupported API identifiers and removed references must be diagnosed, never
+redirected to another API, role or workflow.
 
-The stable contract covers public export names and kinds, their meaning, required
-creation fields, prompt inputs, workflow/deliverable semantics, and authority/tool-
-policy expectations. Compatible fixes and additive exports are allowed. Internal
-paths and exact prompt wording need not freeze, but a wording change that changes
-obligations or authority is not merely cosmetic. Adding/removing/renaming required
-fields, removing/renaming exports, changing required prompt inputs, changing
-completion/landing meaning or broadening role authority requires an explicit new
-API line such as `builtin:standard@2`; never redirect `@1` to `@2`.
-A binary unable to provide a requested supported API must diagnose that request,
-not silently pick a different one.
+The [current public export and field inventory](docs/config-schema-2.md#current-public-exports-and-required-filing-fields)
+is derived from `bundles/standard/bundle.toml` and `contracts.toml`. It lists all
+twelve exported types (eleven active plus opt-in review), six agents, twelve
+compute profiles, five harnesses, four workflows, two landings, two compositions
+and twenty-five prompt fragments. The supported prompt inputs/examples and
+trust boundaries are documented in that reference, not inferred from private
+paths or old prompt wording.
 
-Vendor a bundle as local TOML/resources, with recorded provenance and content
-identity, when exact reproducibility is needed. Import that vendored manifest by
-path and review updates explicitly. Filesystem imports are not remotely managed
-packages, and an import path alone is not an immutable content pin.
+When removed refs/config make a project unusable, explicitly migrate the owning
+manifests/templates and all affected routes, defaults, parents, compute and
+landing bindings. Review changed meaning and authority; do not silently substitute
+implementer/change, turn notes or operations into branch work, broaden tools or
+activate standard in custom-only configuration. Preserve historical issue type
+strings and content, defining an explicit compatible route before launching a
+type whose route has disappeared. Ordinary upgrades preserve saved issues,
+original answers/order, legacy text, history, session plans and custom files;
+preserved bytes do not guarantee obsolete configuration remains usable.
+
+Vendor a complete reviewed bundle as local TOML/resources, recording provenance
+and content identity, when exact reproducibility is needed. Import that manifest
+by path and review updates explicitly, including dependencies that still reference
+builtins. A path alone is not an immutable content pin. See the
+[upgrade/migration procedure](docs/install-upgrade.md#upgrading-existing-projects).
 
 ## 7. Legacy installs and explicit migration
 
 An unversioned installed configuration stays in legacy mode. Do not add `schema`,
 a standard `use`, new template scoping, or bundle import behavior during an ordinary
 upgrade. Preserve settings precedence, whole-file project-over-user agent/type
-shadowing, and legacy project-first template include semantics. A binary upgrade
-must not quietly make old custom files stop participating in resolution.
+shadowing, and legacy project-first template include semantics. Preserve custom
+files; removed or invalid configuration requires explicit migration, not fallback.
 
 Explicit migration needs a non-mutating preview of the old and proposed effective
 plans, not just a textual diff of config files. Compare all routed and persisted
@@ -584,7 +602,7 @@ project. Proposed acceptance belongs to these tracked slices:
 | `trk-m3r` — run-plan compiler | Tagged answers/legacy prompt context, safe complete rendering, parity across preview/check/launch without fabricated creation evidence. |
 | `trk-2wn` — standard contracts/templates | Define/inherit field lists for all eleven types and opt-in review; every field requires nonblank text; distinguish filing inputs from work evidence; meaningful examples and answer-aware templates. |
 | `trk-gw7` / `trk-yp5` — migration | Preview creation/field/template changes; preserve legacy descriptions/history, explicit author-supplied conversion only. |
-| `trk-hwb` — compatibility/release gate | Packaged explicit/default creation success and missing/empty/blank/duplicate/unknown no-write failures, inherited/replaced lists, reader/template/legacy cases, field API compatibility. |
+| `trk-hwb` — current-package release gate | Packaged explicit/default creation success and missing/empty/blank/duplicate/unknown no-write failures, inherited/replaced lists, reader/template/legacy cases; no previous-release bundle API parity requirement. |
 
 The existing catalog → compiler → CLI chain provides prerequisites; the existing
 bundle, migration and release dependencies still apply. Do not block grammar
@@ -604,7 +622,7 @@ the current CLI implements schema 2.
 | Later edits and history | Answer/type edits validate atomically; unrelated edits/history survive field-list removal or change without losing answers. |
 | Readers and prompts | Named text reaches show/export/dashboard/editor and templates intact; legacy descriptions remain available without invented answers; check/preview/launch agree. |
 | Creation versus evidence | Bug filing needs reproduction instructions and testing criteria, not a root cause or passing test results; completion still requires the separate evidence contract. |
-| Field compatibility | A bundle update changing required fields is breaking, not a compatible `@1` fix; historical content retains its filing-time list. |
+| Field evolution | Required fields may change within `@1`; new filing/answer edits use the current list while historical content retains its saved answers and filing-time list. |
 | Minimal local config | Standard routes activate from `use`; repository changes receive verified merge delivery without project seed copies. |
 | Switch local to GitHub | Same roles/types/workflows; only branch delivery changes to PR. Notes/service operations contain no PR or merge recipe. |
 | Hard incident bug on GitHub | Reproduction, root-cause and regression guidance precede incident evidence; specialist tools stay intact; hard selects team deep compute; worktree change delivers by PR. |
@@ -623,7 +641,7 @@ the current CLI implements schema 2.
 | Incompatible workspace | Branch landing with notes, service operation or a branchless workspace is rejected, not ignored or silently converted. |
 | Ordinary settings layers | Project queue/base/identity scalar overrides user, which overrides built-in; typed resource authority is not recursively merged. |
 | Resolver parity | Check and issue dry-run use the same resolver as real launch, including guidance and policy errors; validation runs none of the configured commands. |
-| Installed bundle upgrade | Compatible `@1` fixes/additions follow the installed binary with no downloads; breaking semantics require explicit `@2`; vendored content stays unchanged. |
+| Installed bundle upgrade | The current package follows the installed binary with no downloads; breaking bundle changes need no new major. Removed refs/config require explicit migration, never workflow fallback; vendored content remains under user control. |
 | Unversioned upgrade | Existing whole-file shadows and project-first includes still resolve as before; no automatic schema/use insertion or seed removal. |
 | Explicit migration preview | Per-type instructions, guidance, tools, argv, worktree and landing differences have origins; feature(default)/cleanup/review and all persisted type names survive accepted mapping. |
 | Seed provenance and minimal | Only explicitly migrated, proven unchanged seed copies are removable; modified/unknown files remain; `--minimal` keeps shared resources without forced activation. |
@@ -651,9 +669,9 @@ alternatives to the decisions above.
 - **Path identity and vendoring:** specify symlink identity/relative-anchor rules
   and portable vendoring layout, while retaining declaring-manifest resolution,
   deterministic cycle detection and no import-time execution or fetching.
-- **Compatibility gate:** define conformance fixtures for the `standard@1` prompt,
-  authority and workflow contract so a purported compatible fix cannot silently
-  broaden privileges or change completion obligations.
+- **Current-package conformance:** validate the shipped exports, required fields,
+  prompt inputs, authority and workflow behavior. Section 6 supersedes any former
+  `standard@1` backward-compatibility gate; no older-release parity is required.
 - **Field interface details:** finalize discovery/create/edit spellings,
   filing-time list/origin storage and presentation widgets. The proposed `fields`
   list and tagged `issue.content` illustrate the contract: every field requires
@@ -671,15 +689,14 @@ runtime, installer, seed, database, or CLI change. Earlier sections and illustra
 configurations remain intact; this appendix supplies the proposed catalog names
 for the catalog question in section 10, not a finalized configuration schema.
 
-Here `std` is the import alias for the standard bundle. The canonical proposed
-compute profiles are `std.compute.light`, `std.compute.normal`, and
-`std.compute.deep`. Earlier illustrative `std.compute.standard` references mean
-`std.compute.normal` in this catalog: `standard` is the difficulty input, **not
-an extra profile or alias export**. Earlier local types named `feature` and
-`cleanup` intentionally retain their local definitions and routes; sharing a
-basename with a proposed standard export does not replace them or migrate stored
-issues. In particular, that local `cleanup` example need not acquire the narrower
-standard cleanup contract below.
+Here `std` is the import alias for the standard bundle. The canonical compute
+profiles are `std.compute.light`, `std.compute.normal`, and `std.compute.deep`.
+`standard` is the difficulty input, **not an extra profile or alias export**.
+The [current exact exports and required field lists](docs/config-schema-2.md#current-public-exports-and-required-filing-fields)
+supersede historical catalog sketches. Earlier local types named `feature` and
+`cleanup` intentionally retain their explicit definitions and routes; sharing a
+basename with a standard export does not replace them or migrate stored issues.
+That local `cleanup` example need not acquire the narrower standard contract.
 
 ### Active catalog and default routes
 
