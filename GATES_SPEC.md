@@ -18,10 +18,12 @@ runner ownership, exit codes, guarded resume and wake budgets. Current definitio
 [landings](bundles/standard/landings.toml) and
 [local binding](bundles/standard/local.toml).
 
-There remains one project waiting runner, default serial execution, one optional
-gate per wait, and the existing open/claimed/waiting/closed issue lifecycle. A gate
-is not a state, queue, workflow, agent or completion policy. No named queues, gate
-chains, expression DSL, plugin service or implicit executable discovery are added.
+There remains one project waiting runner, default serial execution, and the existing
+open/claimed/waiting/closed issue lifecycle. An accepted wait is an explicit
+discriminated union: `manual` or `gated`; a gated wait selects exactly one gate.
+A gate is not a state, queue, workflow, agent or completion policy. Manual is a wait
+kind, not a gate, handler, fifth export or configurable permission. No named queues,
+gate chains, expression DSL, plugin service or implicit executable discovery are added.
 An implementation MAY expose gate filters on the existing queue; filters MUST NOT
 create independent merge lanes or circumvent its project lock.
 
@@ -30,8 +32,14 @@ Three distinct records MUST exist:
 | Record | Identity and contents | Lifetime |
 | --- | --- | --- |
 | Gate definition | Trusted typed resource: description, input contract, handler, capabilities, defaults and origin | Reusable; importing does not activate it |
-| Accepted wait | Unique `wait_id`, lifecycle revision, selected definition fingerprint, validated inputs, trusted context, schedule, pending reason and `on_pass` | Immutable acceptance snapshot; replacement creates a new ID |
-| Result | Unique `result_id`, exact `wait_id`, attempt ID, observed time, outcome and bounded evidence | Immutable observation; a claim references this exact cause |
+| Accepted wait (shared) | Unique `wait_id`, lifecycle `revision`, nonblank `pending_work` reason, acceptance time and original claim/session identity; selected workflow/landing obligations remain bound | Immutable acceptance snapshot; replacement of either kind creates a new ID |
+| Manual wait payload | `kind = manual`; no gate-specific payload or execution state | Waits for explicit human action; never scheduled |
+| Gated wait payload | `kind = gated`; selected definition fingerprint, validated inputs, trusted execution context, schedule and `on_pass` | Exactly one gate pinned at acceptance |
+| Gate result | Unique `result_id`, exact gated `wait_id`, attempt ID, observed time, outcome and bounded evidence | Immutable observation; a gate-restored claim references this exact cause |
+
+These are three record families; the accepted-wait rows describe its shared fields
+and mutually exclusive variants. Human resume/reply events are separate lifecycle
+events, not gate results. A missing gate is not the discriminator: `kind` is required.
 
 `pending`, `satisfied` and `needs_attention` are **handler outcomes**, not issue
 states. `closed`, `pass_woken`, `pass_reopened`, `retry`, `woken`, `failed` and
@@ -97,6 +105,12 @@ The table specifies the proposed standard defaults. Projects can explicitly repl
 optional lists with compatible custom gates. Gate eligibility never broadens role
 or workflow authority. `production-check` is exported but absent from every default
 optional list and disabled until section 7's policy exists.
+
+Manual waiting is always available for every workflow, including every row above
+and configurations with zero eligible gates. Workflow gate lists and executor
+permissions control only gated waits; they cannot remove the manual path. Existing
+human-action and chat-resume safeguards still apply; availability is not permission
+to impersonate a human or continue without a restored claim.
 
 A prerequisite MUST use `on_pass = wake`; a completion gate defaults to `close`
 and MAY use `wake` for specifically recorded work after landing. Reject `close`
@@ -186,10 +200,17 @@ select changed policy. Discovery is read-only: no handlers, credential probes,
 worktrees or commands are run. It reports configured eligibility separately from
 unprobed runtime availability, origin, defaults and disabled/missing prerequisites.
 
-Briefings MUST render every permitted gate's name, description, required parameter
+Briefings MUST always offer the reason-only manual path, even when no gate is
+eligible, alongside every permitted gate's name, description, required parameter
 names/types, continuation restrictions and a concrete CLI example. Show why an
 export is disabled; do not advertise it as runnable. In the worked local `change`
-route the briefing includes:
+route the briefing includes this manual choice (not a gate-table entry):
+
+```sh
+trk wait trk-demo --reason "Which report should I inspect?" --json
+```
+
+The eligible gates are:
 
 | Gate | Required inputs | Example (proposed CLI) |
 | --- | --- | --- |
@@ -210,6 +231,7 @@ bundle/field/span/import/export provenance):
     "issue": "trk-demo",
     "workflow": "workflows.repository_change",
     "landing": "std.landings.local_merge",
+    "manual": {"available": true, "example": "trk wait trk-demo --reason \"Which report should I inspect?\" --json"},
     "gates": [
       {"name": "local-merged", "reference": "std.gates.local-merged", "description": "Verify and land the accepted issue revision", "parameters": {}, "purpose": "completion", "default_on_pass": "close", "availability": "unprobed"},
       {"name": "timer", "reference": "std.gates.timer", "description": "Resume pending work after a deadline", "parameters": {"after": {"type": "duration", "required": false}, "at": {"type": "instant", "required": false}}, "constraints": ["exactly one of after/at", "nonblank wait reason"], "purpose": "prerequisite", "default_on_pass": "wake", "availability": "unprobed"},
@@ -219,17 +241,80 @@ bundle/field/span/import/export provenance):
 }
 ```
 
-Before releasing the active claim, acceptance MUST validate eligibility, unique
-gate, exact typed inputs, nonblank pending reason, permitted continuation, pass-wake
-guard, static wake route for `wake`, execution policy and required bound identities.
-Read scripts into immutable storage before accepting. Snapshot and commit the wait,
-its inputs/context, computed deadline and claim release atomically after rechecking
-claim/lifecycle/config generation. Rejected requests leave the claim intact and
-execute nothing. `--gate` and legacy `--condition` are mutually exclusive; inputs
-without a gate, two gates or unknown parameters are errors. Neither issue prose nor
-pending reasons are template source. Conditionless waits remain conditionless.
+Acceptance selects `manual` for a reason-only request and `gated` for `--gate`.
+Before releasing the active claim, both variants MUST validate the nonblank pending
+reason and current actor/claim authority, allocate a wait ID and snapshot the shared
+revision, original claim/session and workflow/landing obligations. Recheck
+claim/lifecycle/config generation and commit the accepted wait and claim release
+atomically. Replacement, including a kind change, creates a new ID under the same
+authority and in-flight-operation safeguards, never mutates an accepted snapshot.
+
+For `gated`, additionally validate eligibility, exactly one gate, exact typed inputs,
+permitted continuation, pass-wake guard, static wake route for `wake`, execution
+policy and required bound identities. Read scripts into immutable storage before
+accepting; snapshot inputs/context, schedule and any computed deadline atomically.
+`--gate` and legacy `--condition` are mutually exclusive. Two gates and unknown
+parameters are errors. Legacy shell admission remains the separate compatibility
+path in section 10, never a reason-only/manual request.
+
+For `manual`, reject all gate-only inputs, including `--param`, `--script-file`,
+`--every`, `--on-pass` (even `close`), deadline/interval/timeout, continuation,
+handler or execution-context overrides. Do not read a script or resolve a handler
+for a rejected manual request. Manual snapshots MUST NOT contain gate, definition,
+inputs, handler, deadline, interval, schedule, `on_pass`, continuation or result
+fields, even as null/default values. They inherit no execution defaults.
+Rejected requests leave the claim intact and execute nothing. Neither issue prose
+nor pending reasons are template source.
+
+Proposed accepted-wait JSON projections use the same shared fields and explicit
+`waiting.kind` discriminator. Omitted authority/origin details remain in full output:
+
+```json
+{
+  "ok": true,
+  "data": {
+    "issue": "trk-demo",
+    "state": "waiting",
+    "claim": null,
+    "waiting": {
+      "kind": "manual",
+      "wait_id": "wait-16",
+      "revision": 8,
+      "accepted_at": "2026-12-05T20:00:00Z",
+      "pending_work": "Which report should I inspect?"
+    }
+  }
+}
+```
+
+```json
+{
+  "ok": true,
+  "data": {
+    "issue": "trk-demo",
+    "state": "waiting",
+    "claim": null,
+    "waiting": {
+      "kind": "gated",
+      "wait_id": "wait-17",
+      "revision": 9,
+      "accepted_at": "2026-12-05T20:05:00Z",
+      "pending_work": "read report and finish analysis",
+      "gate": "team.gates.report-ready",
+      "definition_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "inputs": {"report": "rpt-42"},
+      "context": {"workflow": "workflows.repository_change", "report_service": "approved-reports"},
+      "schedule": {"interval": "5m", "timeout": "30s", "next_check_at": "2026-12-05T20:05:00Z"},
+      "on_pass": "wake"
+    }
+  }
+}
+```
 
 ## 4. Handler data, pinning and runner contract
+
+This section applies only to `kind = gated`. A manual wait never constructs a
+handler request, attempt or gate result.
 
 A handler receives a versioned request with separate `inputs` and trusted `context`
 objects. All agent-controlled strings are literal data, never templated into argv,
@@ -587,7 +672,7 @@ changing reason/duration, switching gates, reopening or renewing a claim MUST NO
 launder the session's consumed guard.
 
 Repeated timer-driven work is supported only through explicit human continuation:
-the agent may enter a conditionless decision wait explaining the spent allowance;
+the agent may enter a manual decision wait explaining the spent allowance;
 a guarded human CLI resume can explicitly authorize **one** further pass-wake for
 that session, recorded as a separate authorization event and consumed atomically.
 An ordinary human resume without that explicit authorization does not replenish it;
@@ -603,15 +688,73 @@ report after cooldown remains pending,” not done and not a rescheduled relativ
 
 ## 9. Exact wake provenance and lifecycle disposition
 
-When applying a result, atomically record that exact result and the restored claim's
-immediate `cause = {kind: gate_result, wait_id, result_id}` alongside fresh claim/lease
-and counters. Human resume records its own exact authorization/resume event as the
-cause instead. Persist delivery attempts separately, tied to the exact claim and
-cause. Never identify a wake by gate name, input equality, condition string, latest
-history entry, recursive claim ancestry or any earlier pass marker.
+For a gated wait, when applying a result, atomically record that exact result and
+the restored claim's immediate `cause = {kind: gate_result, wait_id, result_id}`
+alongside fresh claim/lease and counters. Persist delivery attempts separately,
+tied to the exact claim and cause. Never identify a wake by gate name, input
+equality, condition string, latest history entry, recursive claim ancestry or any
+earlier pass marker.
 
-A result snapshot sufficient for replacement work MUST survive normal short-lived
-execution-history pruning: definition/handler identity, bound nonsecret inputs and
+### Manual lifecycle and human restoration
+
+Accepting a manual wait ends the claim, not the session. It has no due time, polling,
+attempts, handler outcomes, automatic wake or automatic close, including during
+queue dry-run, forced runs, restart or clock advance. Apart from an authorized wait
+replacement, only explicit human-directed lifecycle actions end it: authorized human
+close (done or abandoned under existing policy), reopen for new work, guarded human
+CLI resume, or an eligible same-session chat-reply report. A note, send, notification
+or mere receipt of text restores nothing.
+
+Human CLI resume remains human-authorized, requires an actual nonblank message and
+the existing original-session liveness/launcher/delivery checks, and may resume
+either wait kind subject to in-flight-operation guards. Agents MUST NOT invoke that
+authorization path autonomously. For manual waits only, when `[wait] chat_resume`
+permits it, the same original waiting agent may report an actual unmarked human
+reply received in that chat, verbatim. This is an agent-attributed report, not human
+CLI authorization; it retains existing same-agent/no-active-claim safeguards and
+performs no launcher delivery or liveness probe. Gated waits always reject chat
+resume. With chat resume disabled, present the exact human command
+`trk resume trk-demo --message "<your decision>" --json` (substitute the real ID);
+if the person replies only in chat, repeat that command, do not resume.
+
+All `[trk-delivery source=<source> actor=<actor>]` wrappers, even those quoting
+humans, plus notes, tool results, handler output and agent-generated text are
+ineligible as chat replies. Never manufacture, paraphrase or relay a supposed reply.
+Restore and verify the exact original claim with a fresh lease before continuing.
+Keep CLI human authorization and agent chat-report attribution distinct in history;
+both preserve failure counters and do not replenish the pass-wake guard.
+
+Each successful restoration atomically references its exact event as its immediate
+cause: `{kind: human_resume, wait_id, event_id}` or
+`{kind: chat_reply, wait_id, event_id}`. The durable event preserves the exact human
+message, reporting/authorizing actor and original wait/session identity. Neither
+cause has a `result_id` or synthesizes a gate result. Expiry or failed delivery
+reports that event's unfinished continuation, not an earlier gate's outcome.
+Failed restoration authorizes no work; inspect current state before recovery.
+Late delivery failure may end only its exact restored claim, never a later one.
+
+For example, a restored manual claim after an eligible chat report projects:
+
+```json
+{
+  "ok": true,
+  "data": {
+    "issue": "trk-demo",
+    "state": "claimed",
+    "claim": {"cause": {"kind": "chat_reply", "wait_id": "wait-16", "event_id": "event-23"}},
+    "event": {"event_id": "event-23", "actor": "agent:omp:demo-session", "message": "Inspect rpt-42.", "attribution": "agent_reported_human_reply"}
+  }
+}
+```
+
+Manual waiting/resumption never discharges a required landing or fabricates a
+completion receipt. Authorized human close retains its existing policy boundary;
+an agent resuming pending repository work still owes the selected verified landing.
+
+### Gated recovery and disposition
+
+For gated waits, a result snapshot sufficient for replacement work MUST survive
+normal short-lived execution-history pruning: definition/handler identity, bound nonsecret inputs and
 context, outcome, failure class, evidence/truncation, pending reason, intended
 continuation, actual disposition, wake diagnostic and supported next action. Script
 contents use their access-controlled immutable artifact/digest, not secrets in notes.
@@ -663,24 +806,32 @@ A satisfied completion gate can close only when its receipt fulfills the selecte
 landing and no recorded post-landing work remains. Prerequisite satisfaction wakes
 or reopens; issue completion still requires the deliverable/evidence and explicit
 close after pending work. Waiting never satisfies blocker edges: only closed-as-done
-counts under existing all/any rules. Guarded human resume, conditionless manual waits
-and chat-resume boundaries are retained; sends, notes and handler output authorize
-no continuation. Automatic failure recovery cannot reset either guard/budget.
+counts under existing all/any rules. Guarded human resume, explicit manual waits
+and chat-resume boundaries above are retained; sends, notes and handler output
+authorize no continuation. Automatic failure recovery cannot reset either guard/budget.
 
 ## 10. Catalog rationale and legacy migration
 
 The standard bundle exports **exactly four initial gates**: `pr-merged`,
-`local-merged`, `timer`, `production-check`. Human input is a conditionless wait,
-not a fifth gate. Another issue's completion belongs to blocker edges. PR review,
-CI and mergeability are states of the PR handler, not separate chained gates.
+`local-merged`, `timer`, `production-check`. Human input uses the explicit `manual`
+wait kind, not a fifth gate. Another issue's completion belongs to blocker edges.
+PR review, CI and mergeability are states of the PR handler, not separate chained gates.
 A separate CI/build-complete gate for non-PR jobs is the strongest future candidate
 when a real workflow needs it; it is not a built-in in this proposal. Small custom
 gates use the explicit executable contract in section 2 without extending trk.
 
-Existing shell waits MUST NOT be parsed into inferred gates, interpolated as new
-config, automatically re-executed by migration, or treated as authorization for
-production scripts. A future rollout MUST inventory active shell waits and expose
-full command, declaring claim/worktree, schedule, on-pass policy, counters and known
+Legacy conditionless waits migrate to `kind = manual`, preserving reason, original
+claim/session, history and attribution. Retain an existing stable wait identity or
+allocate one with an explicit legacy-record link and lifecycle revision; do not
+invent a handler, gate result or human reply. Drop obsolete execution defaults from
+the new manual payload without scheduling, waking or closing it. Existing chat-resume
+policy stays effective; manual availability is not a new configurable permission.
+
+Existing shell waits MUST NEVER map to manual, even if empty-looking, disabled,
+stopped or held for decision. They MUST NOT be parsed into inferred gates,
+interpolated as new config, automatically re-executed by migration, or treated as
+authorization for production scripts. A future rollout MUST inventory active shell
+waits and expose full command, declaring claim/worktree, schedule, on-pass policy, counters and known
 execution state for **manual inspection**. Preserve original IDs/history/evidence.
 
 Choose explicitly per wait:
@@ -694,8 +845,9 @@ Choose explicitly per wait:
    old ID; preserve counters/guard. Do not extract executable code from prose.
 3. **Hold for decision:** disable further execution for that legacy wait through an
    explicit audited migration action, retain pending work and evidence, and use the
-   normal human/replacement lifecycle. Do not silently drop the condition into an
-   apparently satisfied manual wait.
+   normal human/replacement lifecycle. Keep it labelled held legacy shell execution,
+   not manual or satisfied. A later authorized reason-only submission is a new manual
+   wait linked to the legacy wait, never a reclassification of the shell snapshot.
 
 Unknown live legacy executions retain runner ownership until conservative recovery
 or existing human stale-lock procedure proves them stopped. Inspect possible local
@@ -714,7 +866,7 @@ Document review validates examples and consistency only.
 | --- | --- |
 | Import without activation | Importing all four exports adds no eligible gates, routes, privileges or executions |
 | Workflow eligibility | Local change exposes local completion plus optional timer; GitHub change exposes PR completion; notes/ops get no landing; no actual worktree refuses local merge |
-| Shared discovery | Briefing and `gates --issue` show same descriptions, typed required inputs, origin and concrete commands; wait uses exactly that resolver |
+| Shared discovery | Briefing and `gates --issue` show the same always-available manual path plus eligible gates with descriptions, typed inputs, origin and commands; zero eligible gates still shows reason-only manual admission |
 | Bad requests | Wrong gate, two gates, gate plus shell condition, unknown/wrong/duplicate inputs, path to local merge, timer both/neither forms and prerequisite close all fail with original claim intact |
 | PR pass/pending | Correct PR merged to intended base satisfies; review/CI pending, unknown mergeability or approved-but-open retries without claim/close |
 | PR failures | Closed-unmerged, wrong repo/base/head, conflict and failing current-head CI need attention; old-head failure ignored; auth fails immediately, three transient lookups exhaust to attention |
@@ -729,10 +881,16 @@ Document review validates examples and consistency only.
 | Custom executable | Fixed origin/argv receives separate inputs/context; shell metacharacters in report ID never execute; 75/0/error mapping, missing/changed handler and bounded output behave as specified |
 | Crash/ownership | Two runners cannot execute same attempt; unknown/live previous process group prevents takeover; stale lifecycle result is skipped without touching later claim |
 | Same-gate causality | A passes and wakes; B with identical gate/inputs fails and wakes; B lease expiry or delivery failure names B/result B, never ancestral A; repeated B waits have distinct IDs |
-| Human-resume causality | Human resume between gate wakes records its own cause; expiry identifies that continuation; chat/notes/send cannot replenish guard or bypass condition authorization |
+| Human-resume causality | Human CLI resume between gate wakes records exact human authorization/event/message; eligible manual chat resume records the agent's verbatim report as a distinct cause; expiry/delivery failure identifies that event, never an ancestral gate result; neither bypasses the guard |
 | Independent counters | Failure wake increments budget; pass wake does not; replacement waits preserve both; cap/unavailable delivery reopens with exact evidence/pending work, not successful completion |
 | Headless recovery | Read failure, outcome, disposition, pending reason and supported next action without old terminal; never run code to reconstruct the handoff |
-| Manual and migration | Conditionless wait stays manual; legacy shell inventory requires explicit inspect/drain/replace/hold decision; no inferred command or production authority |
+| Manual acceptance and JSON | Reason-only CLI atomically releases claim into `waiting.kind = manual` with shared ID/revision/reason; gated CLI emits `kind = gated` and its required payload; absent/unknown kind or mixed payload is rejected |
+| Manual invalid inputs | Each gate-only input (`--param`, `--script-file`, `--every`, `--on-pass close`/`wake`, deadline, interval, timeout, continuation, handler/context) rejects with original claim intact, no file read or execution; no gate defaults leak into manual JSON |
+| Manual inactivity | Advance clock, restart, force queue run and dry-run: no attempts, polling, gate result, automatic wake/close, deadline or next check for manual; unavailable gates/runner cannot disable manual admission |
+| Manual human actions | Authorized human close/reopen and guarded CLI resume work; eligible same-agent unmarked chat reply restores only when enabled; disabled chat reports, different agents, marked deliveries, notes/send/tool/handler text and every gated chat resume are refused without restoration |
+| Manual restoration and landing | Claim references exact human-resume/chat-reply event with verbatim message and distinct attribution, never `result_id`; restoration failure grants no claim; expired restoration names pending human work; required branch landing remains owed |
+| Manual replacement | Authorized manual→gated and gated→manual replacements get new IDs/revisions and preserve prior snapshots/counters/guard; in-flight mutating attempt blocks replacement until reconciled |
+| Legacy migration | Conditionless waits become explicit manual snapshots with original identity/history and no execution defaults; shell waits (including stopped/held/empty-looking) never do; inspect/drain/replace/hold preserves legacy execution label and requires explicit authority |
 
 Implementation must add tests at the resolver, acceptance transaction, runner and
 claim-recovery boundaries, including controlled clocks and fault injection around
