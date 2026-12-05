@@ -39,7 +39,8 @@ fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     for index in 0..plan.launchers.len() {
         let profile = launcher_profile(&plan.launchers[index], env)?;
-        let available = profile.is_available();
+        // Rex preflight must follow the durable run/worker reservation.
+        let available = profile.is_rex() || profile.is_available();
         let decision = if available {
             Availability::Available
         } else {
@@ -54,7 +55,10 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
             }
         }
         if available {
-            if !profile.is_herdr() && profile.start.as_ref().is_none_or(|argv| argv.is_empty()) {
+            if !profile.is_herdr()
+                && !profile.is_rex()
+                && profile.start.as_ref().is_none_or(|argv| argv.is_empty())
+            {
                 return Err(Error::new(
                     Code::ConfigInvalid,
                     format!(
@@ -286,7 +290,10 @@ pub(super) fn run(
             .map(|path| path.to_string_lossy().into_owned()),
         host: hostname().map(str::to_owned),
         agent: Some(agent_name.clone()),
-        terminal: selected.as_ref().map(|_| terminal.clone()),
+        terminal: selected
+            .as_ref()
+            .filter(|l| !l.is_rex())
+            .map(|_| terminal.clone()),
         launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
         force: false,
         on_behalf_of: Some(human.to_owned()),
@@ -398,7 +405,18 @@ pub(super) fn run(
             Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(id),
         );
     }
-    let (output, placement) = if launcher.is_herdr() {
+    let (output, placement) = if launcher.is_rex() {
+        terminal = super::rex_start(
+            env,
+            &mut store,
+            &run,
+            &launcher,
+            &plan.workspace.cwd,
+            &plan.execution.argv,
+            &plan.execution.env,
+        )?;
+        (String::new(), None)
+    } else if launcher.is_herdr() {
         let (address, placement) = match crate::herdr::start(
             title,
             &cwd,
@@ -452,19 +470,21 @@ pub(super) fn run(
         }
         (output.text, None)
     };
-    store.write(&actor, false, |c| {
-        if c.active_claim(id)?
-            .is_some_and(|claim| claim.actor == actor)
-        {
-            c.bind_terminal(id, &terminal)?;
-        }
-        if let Some(attempt) = &attempt {
-            c.worker_phase(&attempt.id, "started")?;
-        } else {
-            c.run_phase(&run.id, "started")?;
-        }
-        Ok(())
-    })?;
+    if !launcher.is_rex() {
+        store.write(&actor, false, |c| {
+            if c.active_claim(id)?
+                .is_some_and(|claim| claim.actor == actor)
+            {
+                c.bind_terminal(id, &terminal)?;
+            }
+            if let Some(attempt) = &attempt {
+                c.worker_phase(&attempt.id, "started")?;
+            } else {
+                c.run_phase(&run.id, "started")?;
+            }
+            Ok(())
+        })?;
+    }
     vars.insert("name", terminal.clone());
     let mut sent = false;
     if plan.execution.send_briefing

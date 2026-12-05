@@ -164,6 +164,7 @@ impl EffectiveSettings {
                 name_chars,
                 name_max,
                 driver,
+                server,
                 available,
                 start,
                 start_output,

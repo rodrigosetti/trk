@@ -355,7 +355,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 20] {
+fn migrations() -> [M<'static>; 21] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -385,6 +385,7 @@ fn migrations() -> [M<'static>; 20] {
             "ALTER TABLE worker_setting ADD COLUMN last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch));",
         ),
         M::up(include_str!("runs.sql")).foreign_key_check(),
+        M::up(include_str!("rex.sql")).foreign_key_check(),
     ]
 }
 
@@ -470,7 +471,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// End claims whose lease has expired, returning their issues to open.
-    /// Pending worker launches cannot be retried safely on lease expiry; confirmed
+    /// Pending launches cannot be retried safely on lease expiry; confirmed
     /// sessions retain ordinary lease semantics, including expiry after a wake.
     pub fn sweep_leases(&self) -> Result<usize> {
         let mut st = self.conn.prepare(
@@ -479,6 +480,11 @@ impl<'a> Ctx<'a> {
                AND NOT EXISTS (
                    SELECT 1 FROM worker_attempt w WHERE w.claim = claim.id
                      AND w.phase IN ('reserved', 'launching')
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM run r WHERE r.id = claim.run_id
+                     AND r.current_claim = claim.id AND r.phase = 'launching'
+                     AND r.ended_at IS NULL
                )
              RETURNING id, issue_id, actor, lease_until",
         )?;

@@ -98,6 +98,8 @@ pub struct LauncherProfile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver: Option<LauncherDriver>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub available: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<Vec<String>>,
@@ -127,6 +129,7 @@ pub struct LauncherProfile {
 #[serde(rename_all = "snake_case")]
 pub enum LauncherDriver {
     Herdr,
+    Rex,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]

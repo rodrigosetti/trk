@@ -66,3 +66,50 @@ Observation timeout warns without ending the session. An uncertain creation
 response retains the claim and never starts a duplicate session. When Herdr is
 unavailable, selection tries the next profile in `[launcher] use`.
 
+#### Opt-in local Rex
+
+Rex is not selected or installed by default. To opt manual runs and worker dispatch
+into Rex, choose a profile with `driver = "rex"` and an explicit local Unix endpoint:
+
+```toml
+[launcher]
+use = ["local-rex"]
+
+[launcher.profiles.local-rex]
+driver = "rex"
+server = "unix:///absolute/path/to/rex/server.sock"
+```
+
+Legacy configs use `[launcher.local-rex]` instead of `[launcher.profiles.local-rex]`.
+Copy the endpoint from `rex whoami --json`; keep percent-encoding in the URI.
+Rex must already be running and support API revision 31 or later, window
+idempotency keys, background focus, and terminal command/cwd/environment options.
+A missing CLI, unavailable endpoint or unsupported capability is an actionable
+failure, never permission to launch on another server or fall through to another
+profile. `--dry-run` performs no Rex calls and creates no claims, bindings or files.
+
+One durable project binding selects the session by full ID, not its label. Runs
+open background windows in that session, passing argv directly. Both launch
+preflight and the run-bound bootstrap validate the working directory, including
+nested projects and workflows without a worktree. Rex's fallback to a home
+directory is never accepted.
+
+The run ID is the creation idempotency key. Rex's replay cache is short-lived;
+trk does not retry an uncertain creation request. Before starting the harness,
+the bootstrap atomically registers its actual `REX_BLOCK`. A second bootstrap
+for the same run is refused even in the same block after a restart.
+
+Inspect `trk show ID --with runs,claims --json` for the pinned endpoint, server
+identity, session, window and registered block. A lost reply can recover from
+registration. Otherwise the claim and worker capacity remain reserved, including
+after lease expiry, with diagnostics. A crash after registration but before
+starting the harness is also uncertain; absence of harness output is not proof
+that retrying is safe. Confirmed failures before creation release the reservation.
+Never release an uncertain run until its recorded resources are reconciled and
+no delayed bootstrap can start. A pending project-session creation likewise
+requires reconciliation rather than creating a second session by title.
+
+This opt-in supplies admission, not Rex reconnect/resume or resource collection.
+Unconfigured lifecycle operations remain unavailable; unknown liveness is not
+proof that a block is gone.
+
