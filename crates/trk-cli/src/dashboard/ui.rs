@@ -1,7 +1,7 @@
 //! Drawing the dashboard. Everything here is a pure view of `Ui`: no store,
 //! no processes, so a test can render it into a buffer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -59,6 +59,31 @@ pub struct Status {
     pub error: bool,
 }
 
+/// Stable identities survive snapshot replacement and list reconstruction.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Focus {
+    Section(Group),
+    Epic(Group, Option<String>),
+    Issue(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Node {
+    Section {
+        group: Group,
+        count: usize,
+    },
+    Epic {
+        group: Group,
+        epic: Option<String>,
+        count: usize,
+    },
+    Issue {
+        index: usize,
+        indent: usize,
+    },
+}
+
 pub struct Ui {
     pub project: String,
     pub snap: Dashboard,
@@ -66,9 +91,14 @@ pub struct Ui {
     pub filter: String,
     /// Add epic buckets inside each state group; never changes the snapshot.
     pub group_epics: bool,
-    /// Indexes into `snap.issues` that pass the filter, in display order.
+    /// Filtered snapshot indexes, including folded descendants, in display order.
     pub rows: Vec<usize>,
-    /// Index into `rows`.
+    /// The single hierarchy used by both rendering and keyboard navigation.
+    pub visible: Vec<Node>,
+    folded: BTreeSet<Focus>,
+    filtered_folds: BTreeSet<Focus>,
+    last_filter: String,
+    /// Index into `visible`; continuation lines are never focusable.
     pub selected: usize,
     pub detail: Option<(String, Detail)>,
     pub detail_scroll: u16,
@@ -100,6 +130,10 @@ impl Ui {
             filter: String::new(),
             group_epics: false,
             rows: vec![],
+            visible: vec![],
+            folded: BTreeSet::new(),
+            filtered_folds: BTreeSet::new(),
+            last_filter: String::new(),
             selected: 0,
             detail: None,
             detail_scroll: 0,
@@ -122,9 +156,89 @@ impl Ui {
     }
 
     pub fn issue(&self) -> Option<&DashIssue> {
-        self.rows
-            .get(self.selected)
-            .and_then(|i| self.snap.issues.get(*i))
+        match self.visible.get(self.selected)? {
+            Node::Issue { index, .. } => self.snap.issues.get(*index),
+            _ => None,
+        }
+    }
+
+    pub fn focus(&self) -> Option<Focus> {
+        Some(match self.visible.get(self.selected)? {
+            Node::Section { group, .. } => Focus::Section(*group),
+            Node::Epic { group, epic, .. } => Focus::Epic(*group, epic.clone()),
+            Node::Issue { index, .. } => Focus::Issue(self.snap.issues.get(*index)?.id.clone()),
+        })
+    }
+
+    fn node_focus(&self, node: &Node) -> Focus {
+        match node {
+            Node::Section { group, .. } => Focus::Section(*group),
+            Node::Epic { group, epic, .. } => Focus::Epic(*group, epic.clone()),
+            Node::Issue { index, .. } => Focus::Issue(self.snap.issues[*index].id.clone()),
+        }
+    }
+
+    pub fn restore_focus(&mut self, keep: Option<Focus>) {
+        let kept = keep.as_ref().and_then(|key| {
+            self.visible
+                .iter()
+                .position(|node| self.node_focus(node) == *key)
+        });
+        // If a matching issue is now folded, focus its nearest visible ancestor.
+        let ancestor = match keep.as_ref() {
+            Some(Focus::Issue(id)) => self
+                .rows
+                .iter()
+                .map(|idx| &self.snap.issues[*idx])
+                .find(|i| i.id == *id)
+                .and_then(|i| {
+                    self.visible.iter().position(|node| matches!(
+                    node, Node::Epic { group, epic, .. } if *group == i.group && *epic == i.epic
+                )).or_else(|| self.visible.iter().position(|node| matches!(
+                    node, Node::Section { group, .. } if *group == i.group
+                )))
+                }),
+            Some(Focus::Epic(group, _)) => self.visible.iter().position(|node| {
+                matches!(
+                    node, Node::Section { group: g, .. } if g == group
+                )
+            }),
+            _ => None,
+        };
+        self.selected = kept.or(ancestor).unwrap_or_else(|| {
+            self.visible
+                .iter()
+                .position(|node| matches!(node, Node::Issue { .. }))
+                .unwrap_or(0)
+        });
+        if self.issue().is_none() {
+            self.detail = None;
+            self.zoom = false;
+        }
+    }
+
+    fn is_folded(&self, key: &Focus) -> bool {
+        if self.filter.is_empty() {
+            self.folded.contains(key)
+        } else {
+            self.filtered_folds.contains(key)
+        }
+    }
+
+    pub fn toggle_header(&mut self) -> bool {
+        let Some(key @ (Focus::Section(_) | Focus::Epic(..))) = self.focus() else {
+            return false;
+        };
+        let folds = if self.filter.is_empty() {
+            &mut self.folded
+        } else {
+            &mut self.filtered_folds
+        };
+        if !folds.remove(&key) {
+            folds.insert(key);
+        }
+        self.refilter(None);
+        true
     }
 
     pub fn worker(&self) -> Option<&WorkerStatus> {
@@ -156,9 +270,12 @@ impl Ui {
         let Some(id) = self.slot_issue().map(str::to_owned) else {
             return false;
         };
-        if !self.snap.issues.iter().any(|i| i.id == id) {
+        let Some(issue) = self.snap.issues.iter().find(|i| i.id == id) else {
             return false;
-        }
+        };
+        self.folded.remove(&Focus::Section(issue.group));
+        self.folded
+            .remove(&Focus::Epic(issue.group, issue.epic.clone()));
         self.filter.clear();
         self.refilter(Some(&id));
         self.automation = false;
@@ -167,14 +284,20 @@ impl Ui {
     }
 
     pub fn toggle_epics(&mut self) {
-        let keep = self.issue().map(|i| i.id.clone());
         self.group_epics = !self.group_epics;
-        self.refilter(keep.as_deref());
+        self.refilter(None);
     }
 
     /// Recompute the visible rows, keeping the selection on `keep` when it
     /// is still visible.
     pub fn refilter(&mut self, keep: Option<&str>) {
+        let keep = keep
+            .map(|id| Focus::Issue(id.to_owned()))
+            .or_else(|| self.focus());
+        if self.filter != self.last_filter {
+            self.filtered_folds.clear();
+            self.last_filter.clone_from(&self.filter);
+        }
         let needle = self.filter.to_lowercase();
         self.rows = self
             .snap
@@ -222,10 +345,47 @@ impl Ui {
                 self.rows.extend(members);
             }
         }
-        let kept = keep.and_then(|id| self.rows.iter().position(|i| self.snap.issues[*i].id == id));
-        self.selected = kept
-            .unwrap_or(self.selected)
-            .min(self.rows.len().saturating_sub(1));
+        self.visible.clear();
+        for members in self
+            .rows
+            .chunk_by(|a, b| self.snap.issues[*a].group == self.snap.issues[*b].group)
+        {
+            let group = self.snap.issues[members[0]].group;
+            self.visible.push(Node::Section {
+                group,
+                count: members.len(),
+            });
+            if self.is_folded(&Focus::Section(group)) {
+                continue;
+            }
+            let grouped = self.group_epics
+                && self
+                    .snap
+                    .issues
+                    .iter()
+                    .any(|i| i.group == group && i.epic.is_some());
+            for bucket in members
+                .chunk_by(|a, b| !grouped || self.snap.issues[*a].epic == self.snap.issues[*b].epic)
+            {
+                if grouped {
+                    let epic = self.snap.issues[bucket[0]].epic.clone();
+                    let folded = self.is_folded(&Focus::Epic(group, epic.clone()));
+                    self.visible.push(Node::Epic {
+                        group,
+                        epic,
+                        count: bucket.len(),
+                    });
+                    if folded {
+                        continue;
+                    }
+                }
+                self.visible.extend(bucket.iter().map(|index| Node::Issue {
+                    index: *index,
+                    indent: if grouped { 2 } else { 0 },
+                }));
+            }
+        }
+        self.restore_focus(keep);
     }
 }
 
@@ -751,11 +911,47 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
 }
 
 enum Row {
-    Group(Group, usize),
-    Epic(usize, usize),
-    Issue(usize),
-    /// The second line of an issue.
-    More(String),
+    Node(usize),
+    /// The second line of an issue, with its hierarchy gutter.
+    More(String, usize),
+}
+
+fn disclosure(
+    ui: &Ui,
+    key: Focus,
+    label: &str,
+    count: usize,
+    indent: usize,
+    width: usize,
+) -> Line<'static> {
+    let selected = ui.focus().as_ref() == Some(&key);
+    let arrow = if ui.is_folded(&key) { "▸" } else { "▾" };
+    let prefix = format!(
+        "{}{} {arrow} ",
+        " ".repeat(indent),
+        if selected { "›" } else { " " }
+    );
+    let count = match key {
+        Focus::Section(_) => format!(" {count}"),
+        _ => format!(" · {count}"),
+    };
+    let style = match key {
+        Focus::Section(group) => bold().fg(group_color(group)),
+        _ => dim(),
+    };
+    let line = Line::from(vec![
+        Span::styled(prefix, style),
+        Span::styled(
+            fit(label, width.saturating_sub(indent + 4 + count.width())),
+            style,
+        ),
+        Span::styled(count, dim()),
+    ]);
+    if selected {
+        line.style(Style::new().add_modifier(Modifier::REVERSED))
+    } else {
+        line
+    }
 }
 
 fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
@@ -772,7 +968,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
     let block = Block::bordered().title(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if ui.rows.is_empty() {
+    if ui.visible.is_empty() {
         let text = if ui.snap.issues.is_empty() {
             "No open issues. Press c to create one."
         } else {
@@ -784,33 +980,15 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
 
     let mut rows = vec![];
     let mut selected_line = 0;
-    let mut n = 0;
-    for members in ui
-        .rows
-        .chunk_by(|a, b| ui.snap.issues[*a].group == ui.snap.issues[*b].group)
-    {
-        let g = ui.snap.issues[members[0]].group;
-        rows.push(Row::Group(g, members.len()));
-        let grouped = ui.group_epics
-            && members
-                .iter()
-                .any(|idx| ui.snap.issues[*idx].epic.is_some());
-        for bucket in
-            members.chunk_by(|a, b| !grouped || ui.snap.issues[*a].epic == ui.snap.issues[*b].epic)
-        {
-            if grouped {
-                rows.push(Row::Epic(bucket[0], bucket.len()));
-            }
-            for idx in bucket {
-                if n == ui.selected {
-                    selected_line = rows.len();
-                }
-                rows.push(Row::Issue(n));
-                let more = row_more(&ui.snap.issues[*idx], ui);
-                if !more.is_empty() {
-                    rows.push(Row::More(more));
-                }
-                n += 1;
+    for (n, node) in ui.visible.iter().enumerate() {
+        if n == ui.selected {
+            selected_line = rows.len();
+        }
+        rows.push(Row::Node(n));
+        if let Node::Issue { index, indent } = node {
+            let more = row_more(&ui.snap.issues[*index], ui);
+            if !more.is_empty() {
+                rows.push(Row::More(more, *indent));
             }
         }
     }
@@ -818,11 +996,16 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
     // Keep both issue lines in view, plus its headings when they fit.
     let height = inner.height as usize;
     let mut first_wanted = selected_line;
-    while first_wanted > 0 && matches!(rows[first_wanted - 1], Row::Group(..) | Row::Epic(..)) {
+    while first_wanted > 0
+        && matches!(
+            &rows[first_wanted - 1],
+            Row::Node(n) if !matches!(ui.visible[*n], Node::Issue { .. })
+        )
+    {
         first_wanted -= 1;
     }
     let last_wanted = match rows.get(selected_line + 1) {
-        Some(Row::More(_)) => selected_line + 1,
+        Some(Row::More(..)) => selected_line + 1,
         _ => selected_line,
     };
     first_wanted = first_wanted.max((last_wanted + 1).saturating_sub(height));
@@ -842,88 +1025,103 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
             type_width.max(i.issue_type.width()),
         )
     });
+    // Use the same columns in every bucket and reserve the hierarchy gutter
+    // before assigning room to columns, title, and right-hand status.
+    let gutter = ui
+        .visible
+        .iter()
+        .map(|node| match node {
+            Node::Issue { indent, .. } => *indent,
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let id_width = id_width.min(width.saturating_sub(gutter + 20));
+    let type_width = type_width.min(width.saturating_sub(gutter + id_width + 18));
     let title_indent = 2 + 2 + 1 + id_width + 2 + type_width + 2;
     let lines: Vec<Line> = rows
         .iter()
         .skip(ui.list_top)
         .take(height)
         .map(|row| match row {
-            Row::Group(g, count) => Line::from(vec![
-                Span::styled(
-                    format!("{} {} ", group_glyph(*g), g.label().to_uppercase()),
-                    Style::new()
-                        .fg(group_color(*g))
-                        .add_modifier(Modifier::BOLD),
+            Row::Node(n) => match &ui.visible[*n] {
+                Node::Section { group, count } => disclosure(
+                    ui,
+                    Focus::Section(*group),
+                    &group.label().to_uppercase(),
+                    *count,
+                    0,
+                    width,
                 ),
-                Span::styled(format!("{count}"), dim()),
-            ]),
-            Row::Epic(idx, count) => {
-                let count = format!(" · {count}");
-                Line::from(vec![
-                    Span::styled(
-                        fit(
-                            &format!(
-                                "  {}",
-                                ui.snap.issues[*idx].epic.as_deref().unwrap_or("No epic")
-                            ),
-                            width.saturating_sub(count.width()),
+                Node::Epic { group, epic, count } => disclosure(
+                    ui,
+                    Focus::Epic(*group, epic.clone()),
+                    epic.as_deref().unwrap_or("No epic"),
+                    *count,
+                    2,
+                    width,
+                ),
+                Node::Issue { index, indent } => {
+                    let i = &ui.snap.issues[*index];
+                    let selected = *n == ui.selected;
+                    // A reversed row carries no colours of its own.
+                    let st = |s: Style| if selected { Style::new() } else { s };
+                    let info = fit(
+                        &row_info(i, ui.now),
+                        (width * 2 / 5)
+                            .min(36)
+                            .min(width.saturating_sub(title_indent + gutter + 9)),
+                    );
+                    let room = width.saturating_sub(title_indent + indent + info.width() + 1);
+                    // The link chip gives way before the title does.
+                    let chip = link_chip(i)
+                        .map(|c| format!("  {c}"))
+                        .filter(|c| room >= c.width() + 16)
+                        .unwrap_or_default();
+                    // Epic tags use only spare room: drop them before clipping
+                    // the title, link chip, or right-hand status.
+                    let tag_room = room.saturating_sub(i.title.width() + chip.width());
+                    let tag = i
+                        .epic
+                        .as_deref()
+                        .filter(|_| !ui.group_epics && tag_room > 4)
+                        .map(|epic| format!("  [{}]", fit(epic, tag_room - 4)))
+                        .unwrap_or_default();
+                    let title = fit(&i.title, room - chip.width() - tag.width());
+                    let pad = room.saturating_sub(title.width() + chip.width() + tag.width()) + 1;
+                    let info_style = if i.group == Group::Attention {
+                        Style::new().fg(Color::Red)
+                    } else {
+                        dim()
+                    };
+                    let line = Line::from(vec![
+                        Span::raw(" ".repeat(*indent)),
+                        Span::raw(if selected { "› " } else { "  " }),
+                        Span::styled(i.priority.clone(), st(priority_style(&i.priority))),
+                        Span::raw(" "),
+                        Span::styled(format!("{:<id_width$}", fit(&i.id, id_width)), st(dim())),
+                        Span::raw("  "),
+                        Span::styled(
+                            format!("{:<type_width$}", fit(&i.issue_type, type_width)),
+                            st(dim()),
                         ),
-                        dim(),
-                    ),
-                    Span::styled(count, dim()),
-                ])
-            }
-            Row::Issue(n) => {
-                let i = &ui.snap.issues[ui.rows[*n]];
-                let selected = *n == ui.selected;
-                // A reversed row carries no colours of its own.
-                let st = |s: Style| if selected { Style::new() } else { s };
-                let info = fit(&row_info(i, ui.now), (width * 2 / 5).min(36));
-                let room = width.saturating_sub(title_indent + info.width() + 1);
-                // The link chip gives way before the title does.
-                let chip = link_chip(i)
-                    .map(|c| format!("  {c}"))
-                    .filter(|c| room >= c.width() + 16)
-                    .unwrap_or_default();
-                // Epic tags use only spare room: drop them before clipping
-                // the title, link chip, or right-hand status.
-                let tag_room = room.saturating_sub(i.title.width() + chip.width());
-                let tag = i
-                    .epic
-                    .as_deref()
-                    .filter(|_| !ui.group_epics && tag_room > 4)
-                    .map(|epic| format!("  [{}]", fit(epic, tag_room - 4)))
-                    .unwrap_or_default();
-                let title = fit(&i.title, room - chip.width() - tag.width());
-                let pad = room.saturating_sub(title.width() + chip.width() + tag.width()) + 1;
-                let info_style = if i.group == Group::Attention {
-                    Style::new().fg(Color::Red)
-                } else {
-                    dim()
-                };
-                let line = Line::from(vec![
-                    Span::raw(if selected { "▸ " } else { "  " }),
-                    Span::styled(i.priority.clone(), st(priority_style(&i.priority))),
-                    Span::raw(" "),
-                    Span::styled(format!("{:<id_width$}", i.id), st(dim())),
-                    Span::raw("  "),
-                    Span::styled(format!("{:<type_width$}", i.issue_type), st(dim())),
-                    Span::raw("  "),
-                    Span::raw(title),
-                    Span::styled(chip, st(Style::new().fg(Color::Cyan))),
-                    Span::styled(tag, st(dim())),
-                    Span::raw(" ".repeat(pad)),
-                    Span::styled(info, st(info_style)),
-                ]);
-                if selected {
-                    line.style(Style::new().add_modifier(Modifier::REVERSED))
-                } else {
-                    line
+                        Span::raw("  "),
+                        Span::raw(title),
+                        Span::styled(chip, st(Style::new().fg(Color::Cyan))),
+                        Span::styled(tag, st(dim())),
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(info, st(info_style)),
+                    ]);
+                    if selected {
+                        line.style(Style::new().add_modifier(Modifier::REVERSED))
+                    } else {
+                        line
+                    }
                 }
-            }
-            Row::More(more) => {
-                // Under the title.
-                let indent = title_indent;
+            },
+            Row::More(more, gutter) => {
+                // Under the title, including the grouped issue's gutter.
+                let indent = (title_indent + gutter).min(width);
                 Line::from(vec![
                     Span::raw(" ".repeat(indent)),
                     Span::styled(fit(more, width.saturating_sub(indent)), dim()),
@@ -1794,14 +1992,25 @@ const HELP: &[(&str, &str)] = &[
         "← → / Enter",
         "Automation details: select occupied slot / open owned issue",
     ),
-    ("j k ↑ ↓", "move the selection"),
-    ("g G", "first, last issue"),
+    (
+        "j k ↑ ↓",
+        "move through visible section headers, epic headers and issues",
+    ),
+    ("g G", "first, last visible header or issue"),
     (
         "Enter",
-        "open the details: description, notes, history; again to go back",
+        "fold/unfold a header; on an issue open details, again returns",
     ),
     ("j k  PgDn PgUp", "scroll the details when they are open"),
     ("/", "filter by id, title, priority or group; Esc clears"),
+    (
+        "",
+        "Filtering reveals folded matches; Esc restores remembered folds",
+    ),
+    (
+        "",
+        "Folds start expanded and persist until this dashboard exits",
+    ),
     (
         "E",
         "group: epic/off; toggle epic grouping inside every state group",
@@ -2143,6 +2352,25 @@ mod automation_tests {
         ui.snap = store
             .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
+        ui.snap
+            .issues
+            .iter_mut()
+            .find(|i| i.id == waiting)
+            .unwrap()
+            .epic = Some("Owned".into());
+        ui.group_epics = true;
+        ui.refilter(None);
+        let group = ui
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.id == waiting)
+            .unwrap()
+            .group;
+        ui.restore_focus(Some(Focus::Epic(group, Some("Owned".into()))));
+        assert!(ui.toggle_header());
+        ui.restore_focus(Some(Focus::Section(group)));
+        assert!(ui.toggle_header());
         let mut w = worker("owned");
         w.occupied = 2;
         w.available = 0;

@@ -36,9 +36,18 @@ With grouping on, dim epic sub-headers show each epic's name and issue count in 
 state group. Issues retain the fixed priority (P0 first), oldest creation time, then
 ID order; there is no selectable sort in the TUI. Buckets rank by their top issue's
 priority, then creation time, with epic-name ties. **No epic** is always last.
-An entirely unassigned state group stays flat, without a **No epic** sub-header.
-Epic sub-headers are not foldable or selectable: `j`/`k` and `g`/`G` navigate issues
-in displayed order. Toggling grouping keeps the selected issue and its details.
+Issues and their continuation lines indent two columns under epic sub-headers,
+including **No epic**. An entirely unassigned state group stays flat.
+`j`/`k` or Up/Down traverse visible section headers, epic headers and issues;
+`g`/`G` select the first/last visible item. `Enter` folds or unfolds a header,
+or opens an issue's details (press again to return). Both header types use
+`▾`/`▸` disclosures and retain their counts when folded; `›` marks the selection.
+Folds start expanded and remain in memory through refresh, grouping toggles and
+parent folds. Each epic, including **No epic**, folds independently in each state.
+Filtering temporarily reveals matches beneath folded headers; clearing it restores
+the unfiltered folds. Folding within a filtered view does not change those folds.
+Toggling grouping preserves visible issue/header focus. Opening an owned issue from
+Automation clears the filter and expands its ancestors to reach the requested issue.
 The `blocked by` hint names a blocker's epic when different from the blocked issue's,
 including **No epic** for an unassigned blocker. `?` and the footer show the toggle.
 
