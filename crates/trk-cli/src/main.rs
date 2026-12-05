@@ -13,6 +13,7 @@ mod install_source;
 mod launcher;
 mod query;
 mod render;
+mod rex;
 mod run;
 mod schema2;
 mod session;

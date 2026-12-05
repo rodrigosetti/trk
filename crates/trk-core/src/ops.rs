@@ -942,8 +942,10 @@ impl Ctx<'_> {
             .ok_or_else(|| not_found("active claim on", id))?;
         let pending: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM worker_attempt
-             WHERE claim = ?1 AND phase IN ('reserved', 'launching'))",
-            [claim.id],
+             WHERE claim = ?1 AND phase IN ('reserved', 'launching'))
+             OR EXISTS(SELECT 1 FROM run WHERE id = ?2 AND current_claim = ?1
+                 AND phase = 'launching' AND ended_at IS NULL)",
+            params![claim.id, claim.run_id],
             |row| row.get(0),
         )?;
         if pending {

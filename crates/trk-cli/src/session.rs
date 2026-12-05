@@ -73,7 +73,17 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     global.actor = Some(actor.to_owned());
     let env = Env::new(&global)?;
     let mut store = env.store()?;
-    store.write(actor, false, |c| {
+    let bootstrap = store.read(Some(actor), |c| {
+        c.active_claim(issue)?
+            .and_then(|claim| claim.run_id)
+            .map(|run_id| c.rex_run(&run_id))
+            .transpose()
+            .map(Option::flatten)
+    })?;
+    if let Some(rex) = &bootstrap {
+        crate::rex::verify_bootstrap(rex)?;
+    }
+    let rex_run = store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
         if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
             return Err(Error::new(
@@ -82,14 +92,52 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             )
             .with_issue(issue));
         }
-        c.renew(issue, None)?;
-        if let Some(run_id) = claim.and_then(|claim| claim.run_id) {
-            if c.run_record(&run_id)?.phase == "reserved" {
-                c.run_phase(&run_id, "launching")?;
+        let run_id = claim.and_then(|claim| claim.run_id);
+        let rex_run = run_id
+            .as_deref()
+            .map(|id| c.rex_run(id))
+            .transpose()?
+            .flatten();
+        if let Some(rex) = &rex_run {
+            if bootstrap.as_ref().map(|bound| &bound.run_id) != Some(&rex.run_id) {
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    "Rex bootstrap identity changed during preflight",
+                ));
             }
-            c.run_phase(&run_id, "started")?;
+            if std::env::var("TRK_RUN_ID").ok().as_deref() != Some(rex.run_id.as_str()) {
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    "Rex bootstrap requires its bound TRK_RUN_ID",
+                ));
+            }
+            let cwd = std::fs::canonicalize(std::env::current_dir()?)?;
+            if cwd != std::path::Path::new(&rex.cwd) {
+                return Err(Error::new(
+                    Code::NotPermitted,
+                    format!(
+                        "Rex bootstrap cwd mismatch: expected {}; refusing fallback cwd",
+                        rex.cwd
+                    ),
+                ));
+            }
+            let block = std::env::var("REX_BLOCK").map_err(|_| {
+                Error::new(
+                    Code::NotPermitted,
+                    "Rex bootstrap requires actual REX_BLOCK",
+                )
+            })?;
+            // A repeated bootstrap, including one in the same restored block,
+            // must never start another harness after registration.
+            c.rex_register(&rex.run_id, &block)?;
+        } else if let Some(run_id) = &run_id {
+            if c.run_record(run_id)?.phase == "reserved" {
+                c.run_phase(run_id, "launching")?;
+            }
+            c.run_phase(run_id, "started")?;
         }
-        Ok(())
+        c.renew(issue, None)?;
+        Ok(rex_run)
     })?;
 
     let signal = Arc::new(AtomicUsize::new(0));
@@ -119,6 +167,15 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             return Ok(127);
         }
     };
+    if let Some(rex) = &rex_run {
+        // Registration without a successful spawn stays uncertain. If this
+        // commit fails, stop our child rather than running without supervision.
+        if let Err(error) = store.write(actor, false, |c| c.rex_started(&rex.run_id)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
     let interval = Duration::from_secs_f64(env.agent_lease()?.as_secs_f64() / 3.0)
         .clamp(Duration::from_millis(50), Duration::from_secs(300));
     let mut next_renewal = Instant::now();
