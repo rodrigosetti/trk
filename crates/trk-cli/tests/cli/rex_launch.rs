@@ -1130,7 +1130,33 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
             assert_eq!(reaped, json!([]));
             assert_eq!(after, shown);
             assert_eq!(worker["occupied"], 1);
-            assert_eq!(worker["attempts"], occupied["attempts"]);
+            // Ownership is durable; reachability is a fresh observation.
+            let ownership = |attempts: &Value| {
+                attempts
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|attempt| {
+                        let mut fields = attempt.as_object().unwrap().clone();
+                        fields.remove("diagnostic");
+                        fields.remove("diagnostics");
+                        fields
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                ownership(&worker["attempts"]),
+                ownership(&occupied["attempts"])
+            );
+            assert_eq!(
+                occupied["attempts"][0]["diagnostics"]["terminal_presence"],
+                true
+            );
+            assert_eq!(
+                worker["attempts"][0]["diagnostics"]["terminal_presence"],
+                false
+            );
+            assert_ne!(worker["attempts"][0]["diagnostics"]["harness_ready"], true);
             let tick = rex.ok(&["worker", "tick", "research"]);
             assert_eq!(tick["occupied"], 1);
             assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);

@@ -133,7 +133,8 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     for (id, state) in [(&waiting, "waiting"), (&active, "claimed")] {
         let row = table.lines().find(|line| line.contains(id)).unwrap();
         assert!(row.contains(state), "{table}");
-        assert!(row.contains("present"), "{table}");
+        assert!(row.contains("terminal restored"), "{table}");
+        assert!(row.contains("agent unverified"), "{table}");
     }
     let mut expired = ui.cmd();
     expired.env("TRK_NOW", "2026-11-21T10:00:00Z");

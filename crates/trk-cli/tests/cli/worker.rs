@@ -955,6 +955,7 @@ fn worker_preparation_failure_reports_issue_and_continues_later_selected_work() 
                 "issue": result["issue"],
                 "status": result["status"],
                 "error": result["error"],
+                "run_id": result["data"]["run_id"],
             })
         })
         .collect();
