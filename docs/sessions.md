@@ -265,6 +265,43 @@ Reading it does not contact a launcher or Rex. Legacy upgrades retain recorded
 host and launcher evidence; unknown bindings stay unknown. Plain manual claims
 are not converted into managed runs.
 
+### omp reconnect and restore
+
+The opt-in Rex driver supports native `omp` through an in-process extension.
+The executable must be `omp`, not a wrapper. The run binds one canonical project,
+assigned actor, working directory, conversation and owned Rex block. On native
+restore the extension verifies that same conversation and session file and
+registers a new instance; the prior instance cannot write or renew leases.
+The bootstrap is single-use and is not a resume command.
+
+A client disconnect changes neither the run nor its claim. A server restart
+requires Rex to trust the exact native restore command, including the generated
+extension. trk does not install or broaden trust rules. Missing trust, shell
+fallback, a different conversation or server host, unavailable server access,
+expired claims and replaced runs never confer authority.
+
+Use the extension's **trk tool** for tracker commands. It passes the bound project,
+actor and current instance explicitly and verifies them before every invocation.
+Plain bash/eval tracker mutations are unsupported, even when an actor environment
+variable happens to be present. From shell or eval, call the verified trk tool
+rather than invoking an unbound CLI or copying identity from another session.
+An absent actor, wrong project or stale instance stops the managed command before
+it writes. Human/manual CLI defaults remain unchanged.
+
+`trk sessions --json` reports `terminal_presence`, `harness_ready` and
+`claim_authority` separately. Boolean `null` is unknown, not gone; a visible
+terminal is not proof of a ready harness, and readiness is not an active claim.
+`trk attach` can focus a verified block for inspection even without harness
+readiness. Raw terminal sends and wakes are refused for Rex; an acknowledged
+run-inbox integration is required, not a configured terminal `send` command.
+
+For unknown state, restore access to the pinned server and inspect its trust rules
+and owned block. Do not replay bootstrap, inject a wake into a shell, or reacquire
+a launched actor's claim. If the original conversation cannot be recovered, ask
+a human to release/reopen the issue and use `trk run ID --json` for a tracked
+replacement. Restoring a waiting conversation does not restore its claim.
+
+
 ## Named workers
 
 A named worker fills a durable capacity bound from ready issues matching a query.

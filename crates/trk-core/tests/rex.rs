@@ -733,11 +733,11 @@ fn migration_preserves_existing_runs_without_inventing_rex_bindings() {
     let claim = store
         .read(None, |ctx| ctx.active_claim(&run.issue_id))
         .unwrap();
-    // These are the only additions to migration 20. Reconstruct that schema
-    // with a real durable run so reopening exercises the upgrade transaction.
+    // Reconstruct migration 20 with a real durable run so reopening exercises
+    // the upgrade transaction without inventing launch or harness bindings.
     store
         .conn()
-        .execute_batch("DROP TABLE rex_run; DROP TABLE rex_binding; PRAGMA user_version = 20;")
+        .execute_batch("DROP TABLE omp_instance; DROP TABLE omp_run; DROP TABLE rex_run; DROP TABLE rex_binding; PRAGMA user_version = 20;")
         .unwrap();
     let opts = store.opts.clone();
     drop(store);

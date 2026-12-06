@@ -28,6 +28,8 @@ pub struct RunRecord {
     pub terminal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rex: Option<crate::rex::RexRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omp: Option<crate::omp::OmpBinding>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,6 +68,7 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         launcher: row.get(14)?,
         terminal: row.get(15)?,
         rex: None,
+        omp: None,
     })
 }
 
@@ -81,6 +84,7 @@ impl Ctx<'_> {
             .optional()?
             .ok_or_else(|| not_found("run", id))?;
         run.rex = self.rex_run(id)?;
+        run.omp = self.omp_binding(id)?;
         Ok(run)
     }
 
@@ -94,6 +98,7 @@ impl Ctx<'_> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for run in &mut runs {
             run.rex = self.rex_run(&run.id)?;
+            run.omp = self.omp_binding(&run.id)?;
         }
         Ok(runs)
     }

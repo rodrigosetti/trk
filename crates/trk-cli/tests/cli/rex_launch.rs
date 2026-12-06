@@ -70,8 +70,8 @@ deliverable = "notes"
 [compute]
 default = "compute.normal"
 [compute.profiles.normal]
-harness = "harnesses.omp"
-[harnesses.omp]
+harness = "harnesses.codex"
+[harnesses.codex]
 command = "sh"
 args = []
 tool_policy = { unrestricted = [] }
@@ -99,7 +99,7 @@ server = "unix:///fixture/rex.sock"
             "{{ briefing }}"
         ]);
         if schema2 {
-            config["harnesses"]["omp"]["args"] = toml::Value::try_from(argv).unwrap();
+            config["harnesses"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
             if worktree {
                 config["workflows"]["work"]["workspace"] = "issue_worktree".into();
                 config["workflows"]["work"]["deliverable"] = "branch".into();
@@ -111,9 +111,10 @@ server = "unix:///fixture/rex.sock"
                 "fallback": {"start": ["sh", "-c", "exit 99"]}
             }))
             .unwrap();
-            config["harness"]["omp"]["command"] = "sh".into();
-            config["harness"]["omp"]["args"] = toml::Value::try_from(argv).unwrap();
-            config["harness"]["omp"]["model_args"] = toml::Value::Array(vec![]);
+            config["harness"]["prefer"] = toml::Value::try_from(vec!["codex"]).unwrap();
+            config["harness"]["codex"]["command"] = "sh".into();
+            config["harness"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
+            config["harness"]["codex"]["model_args"] = toml::Value::Array(vec![]);
             let type_path = project.join(".trk/types/research.toml");
             let mut typ: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&type_path).unwrap()).unwrap();
@@ -454,4 +455,29 @@ fn rex_lost_project_creation_response_never_creates_a_replacement() {
     assert_eq!(rex.state()["sessions"].as_array().unwrap().len(), 1);
     assert!(rex.state()["windows"].as_array().unwrap().is_empty());
     assert!(rex.executions().is_empty());
+}
+
+#[test]
+fn rex_omp_wrapper_is_refused_before_launch_or_lease_handoff() {
+    let rex = Rex::new(true, false, false);
+    let path = rex.project.join(".trk/config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("codex", "omp");
+    std::fs::write(path, config).unwrap();
+    let issue = rex.issue();
+    let (success, response) = rex.response(&["run", &issue]);
+    assert!(!success, "{response}");
+    assert_eq!(response["error"]["code"], "config_invalid");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("native omp")
+    );
+    assert!(rex.executions().is_empty());
+    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+    let view = rex.ok(&["show", &issue]);
+    assert_eq!(view["state"], "open");
+    assert!(view["claim"].is_null());
 }

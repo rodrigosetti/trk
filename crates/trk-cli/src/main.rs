@@ -11,6 +11,7 @@ mod herdr;
 mod herdr_ui;
 mod install_source;
 mod launcher;
+mod omp;
 mod query;
 mod render;
 mod rex;
@@ -56,6 +57,12 @@ pub struct Global {
     /// The project's .trk directory (default: found from the working directory)
     #[arg(long, global = true, env = "TRK_DIR", value_name = "DIR")]
     pub dir: Option<PathBuf>,
+    /// Bound context for supported managed omp commands
+    #[arg(long, global = true, hide = true)]
+    pub omp_context: Option<PathBuf>,
+    /// Current in-process omp instance; never inferred from actor or terminal
+    #[arg(long, global = true, hide = true)]
+    pub omp_instance: Option<String>,
     /// Disable color
     #[arg(long, global = true)]
     no_color: bool,
@@ -709,6 +716,7 @@ enum WorkerCmd {
 
 #[derive(Subcommand)]
 enum SessionCmd {
+    OmpRegister(omp::RegisterArgs),
     Supervise {
         #[arg(long)]
         issue: String,
@@ -764,6 +772,39 @@ fn main() {
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::stdout().is_terminal();
     let r = Renderer { format, color };
+    let managed = match (&g.omp_context, &g.omp_instance) {
+        (None, None) => Ok(()),
+        (Some(context), Some(instance)) => match (&g.dir, &g.actor) {
+            (Some(dir), Some(actor)) => {
+                omp::validate_context(context, dir, actor, instance).map(|_| ())
+            }
+            _ => Err(trk_core::error::Error::new(
+                trk_core::error::Code::NotPermitted,
+                "managed omp commands require explicit --dir and --as",
+            ).with_hint("use the verified trk tool in the original omp conversation; plain shell/eval mutations are unsupported")),
+        },
+        _ => Err(trk_core::error::Error::new(
+            trk_core::error::Code::NotPermitted,
+            "managed omp commands require both context and current instance",
+        ).with_hint("use the verified trk tool in the original omp conversation")),
+    };
+    if let Err(error) = managed {
+        r.error(&error);
+        std::process::exit(error.exit_code());
+    }
+    if let Cmd::Session {
+        cmd: SessionCmd::OmpRegister(args),
+    } = &cli.cmd
+    {
+        match omp::register(&g, args) {
+            Ok(out) => r.emit(out),
+            Err(error) => {
+                r.error(&error);
+                std::process::exit(error.exit_code());
+            }
+        }
+        return;
+    }
     if let Cmd::Session {
         cmd: SessionCmd::Supervise { issue, actor, argv },
     } = &cli.cmd

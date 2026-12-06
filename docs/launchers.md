@@ -109,7 +109,8 @@ Never release an uncertain run until its recorded resources are reconciled and
 no delayed bootstrap can start. A pending project-session creation likewise
 requires reconciliation rather than creating a second session by title.
 
-This opt-in supplies admission, not Rex reconnect/resume or resource collection.
-Unconfigured lifecycle operations remain unavailable; unknown liveness is not
-proof that a block is gone.
+Native `omp` launches also bind the original conversation and project context.
+See [omp reconnect and restore](sessions.md#omp-reconnect-and-restore).
+Resource collection and run-inbox delivery are separate capabilities; a terminal
+send command does not enable omp wakes. Unknown liveness is not proof of absence.
 

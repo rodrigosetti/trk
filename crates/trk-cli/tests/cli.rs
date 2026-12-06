@@ -29,6 +29,9 @@ mod herdr_launch;
 #[path = "cli/rex_launch.rs"]
 mod rex_launch;
 
+#[path = "cli/omp.rs"]
+mod omp;
+
 #[path = "cli/type_install.rs"]
 mod type_install;
 
@@ -52,10 +55,10 @@ mod install_guided;
 mod install_guided_modes;
 #[path = "cli/install_source.rs"]
 mod install_source;
-#[path = "cli/upgrade.rs"]
-mod upgrade;
 #[path = "cli/skill.rs"]
 mod skill;
+#[path = "cli/upgrade.rs"]
+mod upgrade;
 
 #[path = "cli/monorepo.rs"]
 mod monorepo;
