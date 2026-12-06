@@ -463,6 +463,6 @@ export async function main(argv = process.argv.slice(2)) {
 }
 if (['--qualify', '--qualify-runtime'].includes(process.argv[1])) {
   main(process.argv.slice(1)).catch(error => { console.error(error.message); process.exitCode = 1; });
-} else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+} else if (import.meta.main) {
   main().catch(error => { console.error(error.message); if (process.exitCode !== 75) process.exitCode = 1; });
 }

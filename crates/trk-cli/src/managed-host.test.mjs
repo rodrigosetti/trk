@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, test as nativeTest } from 'node:test';
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { createManagedSession, main, qualify } from './managed-host.mjs';
 
 const test = (name, fn) => nativeTest(name, { timeout: 2000 }, fn);
@@ -33,6 +34,19 @@ async function withEnvironment(values, operation) {
     }
   }
 }
+
+test('direct execution through a directory alias still enforces route admission', async () => {
+  const alias = join(directory, 'source-link');
+  await symlink(new URL('.', import.meta.url), alias, 'dir');
+  const result = spawnSync(process.execPath, [
+    join(alias, 'managed-host.mjs'), '--qualify', '--model', 'anthropic/claude-sonnet-4',
+  ], {
+    env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /supported route/);
+});
 
 for (const [name, env, args, expected] of [
   ['missing model', {}, [], /explicit provider and model/],

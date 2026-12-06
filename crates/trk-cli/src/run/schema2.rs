@@ -180,6 +180,8 @@ pub(super) fn run(
     let uuid = uuid::Uuid::new_v4().to_string();
     let session_dir = env.sessions_dir().join(&uuid);
     let checkout = env.checkout();
+    // Git discovery returns physical roots; use the same identity for explicit TRK_DIR aliases.
+    let project_root = std::fs::canonicalize(&env.root)?;
     let worktree = checkout.as_ref().map(|_| env.worktrees_dir().join(id));
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
@@ -203,7 +205,7 @@ pub(super) fn run(
                 epics: &epics,
                 overrides: overrides.clone(),
                 session: SessionContext {
-                    project_root: &env.root,
+                    project_root: &project_root,
                     checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
                     issue_worktree: worktree.as_deref(),
                     session_dir: &session_dir,

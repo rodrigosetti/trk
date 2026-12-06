@@ -77,11 +77,9 @@ impl Managed {
         while !ready() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "{description}: bootstrap={} provider={}",
-                std::fs::read_to_string(self.rex.e.dir.path().join("bootstrap.log"))
-                    .unwrap_or_default(),
+                "{description}: bootstrap={:?} provider={:?}",
+                std::fs::read_to_string(self.rex.e.dir.path().join("bootstrap.log")),
                 std::fs::read_to_string(self.rex.e.dir.path().join("provider.log"))
-                    .unwrap_or_default()
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
