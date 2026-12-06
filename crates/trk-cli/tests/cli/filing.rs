@@ -61,7 +61,7 @@ fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
             args.extend(["--type", "bug"]);
         }
         let id = e.create(&args);
-        let issue = e.ok(&["show", &id]);
+        let issue = e.ok(&["show", &id, "--verbose"]);
         assert_eq!(issue["title"], "Exact title");
         assert_eq!(issue["type"], "bug");
         assert_eq!(issue["description"], "");
@@ -140,7 +140,7 @@ workflow = "workflows.notes"
                 args.extend(["--type", issue_type]);
             }
             let id = e.create(&args);
-            let issue = e.ok(&["show", &id]);
+            let issue = e.ok(&["show", &id, "--verbose"]);
             assert_eq!(issue["title"], "Author's title, not catalog metadata");
             assert_eq!(issue["description"], "");
             assert_eq!(issue["type"], issue_type);
@@ -173,10 +173,10 @@ fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
         "--field",
         "question=First answer\nwith another line",
     ]);
-    let stored = e.ok(&["show", &id])["content"].clone();
+    let stored = e.ok(&["show", &id, "--verbose"])["content"].clone();
     custom_catalog(&e, "[\"replacement\"]");
     assert_eq!(e.ok(&["fields"])["fields"], json!(["replacement"]));
-    assert_eq!(e.ok(&["show", &id])["content"], stored);
+    assert_eq!(e.ok(&["show", &id, "--verbose"])["content"], stored);
     let out = e
         .cmd()
         .args(["--no-color", "--format", "pretty", "show", &id])
@@ -480,5 +480,8 @@ fn filing_legacy_mode_and_unrelated_legacy_edits_remain_compatible() {
     std::fs::write(&config, legacy).unwrap();
     let preserved = e.ok(&["edit", &id, "-t", "Historical fields in legacy mode"]);
     assert_eq!(preserved["content"], converted["content"]);
-    assert_eq!(e.ok(&["show", &id])["content"], converted["content"]);
+    assert_eq!(
+        e.ok(&["show", &id, "--verbose"])["content"],
+        converted["content"]
+    );
 }

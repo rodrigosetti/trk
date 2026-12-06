@@ -297,7 +297,7 @@ fn minimal_install_accepts_user_only_types_on_create_and_edit() {
         "description = \"Personal task\"\nagent = \"shared\"\nworktree = false\n",
     );
     let id = e.create(&["User-only type", "--type", "personal"]);
-    let shown = e.ok(&["show", &id]);
+    let shown = e.ok(&["show", &id, "--verbose"]);
     assert_eq!(shown["type"], "personal");
     assert_eq!(shown["routing"]["type_layer"], "user");
     let default = e.create(&["Shared default"]);
@@ -351,8 +351,8 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
         for (key, value) in spec["env"].as_object().unwrap() {
             command.env(key, value.as_str().unwrap());
         }
-        let task = command_data(command, &["show", &id]);
-        let shown = command_data(cli(), &["show", &id]);
+        let task = command_data(command, &["show", &id, "--verbose"]);
+        let shown = command_data(cli(), &["show", &id, "--verbose"]);
         for field in [
             "type",
             "agent",

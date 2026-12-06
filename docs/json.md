@@ -26,7 +26,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 6,
+  "schema_version": 7,
   "data": [
     {"id": "orch-4kq", "state": "open", "type": "code-change"}
   ]
@@ -35,14 +35,17 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**6**, independent of the installed binary's version or the SQLite migration
+**7**, independent of the installed binary's version or the SQLite migration
 version. Within an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
 field with required `type`; version 4 removed issue `project` and `repo` because a
 database contains one project. Version 5 simplifies note objects to the fields
 listed below. Version 6 renames waiting and queue fields; see the
-[migration reference](#schema-6-migration). Consumers should tolerate additional
-keys, test `ok`, and handle optional fields rather than infer success from the data shape.
+[migration reference](#schema-6-migration). Version 7 makes `show` concise by
+default; use `trk show ID --verbose --json` for the previous detailed issue
+representation, including content origins, routing provenance and recorded plans.
+Consumers should tolerate additional keys, test `ok`, and handle optional fields
+rather than infer success from the data shape.
 
 Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
@@ -180,7 +183,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":6,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":7,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -210,7 +213,7 @@ The normal issue representation contains:
 | Fields | Meaning |
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
-| `content` | Tagged original content: `{"kind":"legacy_description","text":"..."}` for legacy issues, or `{"kind":"fields","fields":["name", "..."],"origin":{...},"answers":{"name":"original text"}}` for named answers. `fields` is the filing-time order; `origin` preserves the catalog's field-list provenance. Empty lists and historical names survive later type changes/removal. `description` remains unchanged for legacy issues and is empty for fields content. |
+| `content` | Tagged original content: `{"kind":"legacy_description","text":"..."}` for legacy issues, or `{"kind":"fields","fields":["name", "..."],"answers":{"name":"original text"}}` for named answers. `fields` is the filing-time order; `show --verbose` also includes `origin`, the catalog's field-list provenance. Empty lists and historical names survive later type changes/removal. `description` remains unchanged for legacy issues and is empty for fields content. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
 | `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
@@ -235,16 +238,22 @@ Additional fields depend on context:
   release and terminal loss, and expose optional worker ownership, launch intent,
   workspace and terminal outcome without probing a runtime. Wait/wake retains the
   run ID but rotates the claim and authority generation.
-- `show` adds `routing` for a known issue type, including the resolved worktree
-  policy. Use `trk show --with notes,deps,claims` for detailed issue context.
-- `show` adds `launches` when schema-2 run plans have been recorded. Each entry has
-  `claim`, `at`, `actor` and the redacted `plan` frozen for that prepared/launched
-  session. `plan.difficulty` is null for an absent estimate, distinct from explicit
-  `"standard"` even when both select normal compute. `plan.provenance.compute_selection`
-  records the mapping/default origin chain; `plan.provenance.overrides` records
-  explicit flags. `compute`, `harness`, `model`, `reasoning` and `execution.argv`
-  describe actual resolved compute. Later issue/config edits affect later runs,
-  not old entries. The timeline retains the same snapshot in `payload.launch_plan`.
+- `show` adds `routing` for a known issue type, including useful scalar routing
+  decisions and the resolved worktree policy. Detailed source and provenance
+  fields require `--verbose`. Use `trk show --with notes,deps,claims` for
+  additional issue context.
+- `show` adds `launches` when schema-2 run plans have been recorded. Default
+  entries contain `claim`, `at`, `actor`, `status`, `agent`, `model` and `run_id`
+  when recorded. `trk show ID --verbose --json` instead retains the previous
+  detailed entries: `claim`, `at`, `actor` and the redacted `plan` frozen for that
+  prepared/launched session. `plan.difficulty` is null for an absent estimate,
+  distinct from explicit `"standard"` even when both select normal compute.
+  `plan.provenance.compute_selection` records the mapping/default origin chain;
+  `plan.provenance.overrides` records explicit flags. `compute`, `harness`,
+  `model`, `reasoning` and `execution.argv` describe actual resolved compute.
+  Later issue/config edits affect later runs, not old entries.
+  `--with events` is unchanged: the timeline retains the same snapshot in
+  `payload.launch_plan`.
 
 Timestamps are RFC 3339 UTC with second precision, such as
 `2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
@@ -485,7 +494,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 6,
+  "schema_version": 7,
   "error": {
     "code": "blocked",
     "message": "orch-9xa is blocked by orch-4kq",

@@ -118,6 +118,7 @@ fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
                 &cwd,
                 &[
                     "show",
+                    "--verbose",
                     "../api:api-4kq",
                     "../api:4kq",
                     ".:4kq",

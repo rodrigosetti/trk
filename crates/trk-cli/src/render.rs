@@ -451,18 +451,7 @@ impl Renderer {
         }
         if let Some(routing) = i.get("routing").filter(|r| !r.is_null()) {
             s.push_str(&format!("\n{}\n", self.heading("Routing")));
-            if let Some(agent) = routing["agent"].as_str() {
-                s.push_str(&format!("  {}   {agent}\n", self.dim("agent")));
-            }
-            if let Some(source) = routing["type_source"].as_str() {
-                s.push_str(&format!("  {}    {source}\n", self.dim("type")));
-            }
-            if let Some(source) = routing["agent_source"].as_str() {
-                s.push_str(&format!("  {}  {source}\n", self.dim("source")));
-            }
-            if let Some(directory) = routing["prompt_directory"].as_str() {
-                s.push_str(&format!("  {} {directory}\n", self.dim("prompts")));
-            }
+            s.push_str(&kv(routing, 2));
         }
         if i["content"]["kind"] == "fields" {
             for name in i["content"]["fields"].as_array().into_iter().flatten() {
@@ -484,6 +473,10 @@ impl Renderer {
                     s.push('\n');
                 }
             }
+        }
+        if let Some(origin) = i["content"].get("origin") {
+            s.push_str(&format!("\n{}\n", self.heading("Issue field provenance")));
+            s.push_str(&kv(origin, 2));
         }
         if let Some(w) = i.get("waiting").filter(|w| !w.is_null()) {
             s.push_str(&format!("\n{}\n", self.heading("Waiting")));
@@ -668,7 +661,21 @@ impl Renderer {
                 self.heading("Launch history (recorded at launch)")
             ));
             for launch in launches {
-                s.push_str(&kv(launch, 2));
+                if launch.get("plan").is_some() {
+                    s.push_str(&kv(launch, 2));
+                } else {
+                    s.push_str(&format!(
+                        "  {} · {} · agent {} · model {}{}\n",
+                        launch["at"].as_str().unwrap_or(""),
+                        launch["status"].as_str().unwrap_or("prepared"),
+                        launch["agent"].as_str().unwrap_or("unrecorded"),
+                        launch["model"].as_str().unwrap_or("unrecorded"),
+                        launch["run_id"]
+                            .as_str()
+                            .map(|id| format!(" · run {id}"))
+                            .unwrap_or_default()
+                    ));
+                }
             }
         }
         s

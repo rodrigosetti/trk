@@ -63,8 +63,13 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 6`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 7`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
+
+`trk show ID` is concise by default in both pretty and JSON output. Use
+`trk show ID --verbose --json` for detailed content origins, routing provenance
+and frozen launch plans. Ordinary routing decisions remain in the default view;
+`--with events` still returns the unchanged event timeline.
 
 Pretty output colors priorities consistently (P0 red, P1 yellow, P2 cyan, P3 dim) and states
 (open green, claimed yellow, waiting cyan, closed dim green). Full issue details (`trk show` and

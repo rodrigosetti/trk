@@ -84,7 +84,7 @@ fn queue_ok(e: &Env, args: &[&str]) -> Value {
     );
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["ok"], true, "{args:?}: {envelope:#}");
-    assert_eq!(envelope["schema_version"], 6);
+    assert_eq!(envelope["schema_version"], 7);
     envelope["data"].clone()
 }
 
@@ -101,7 +101,7 @@ fn assert_queue_surfaces(e: &Env, expected: &Value) {
             let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert!(output.status.success(), "{args:?}: {envelope:#}");
             assert_eq!(envelope["ok"], true, "{args:?}: {envelope:#}");
-            assert_eq!(envelope["schema_version"], 6);
+            assert_eq!(envelope["schema_version"], 7);
             assert_eq!(&envelope["data"]["queue"], expected, "{args:?}");
             if args[0] == "whoami" {
                 assert_eq!(envelope["data"]["queue_running"], Value::Null);

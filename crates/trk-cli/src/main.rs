@@ -166,6 +166,9 @@ enum Cmd {
         /// Extra sections: notes,events,deps,claims (or all)
         #[arg(long, default_value = "deps,notes")]
         with: String,
+        /// Include retained launch plans and detailed routing/content provenance
+        #[arg(long)]
+        verbose: bool,
     },
     /// Discover the selected type's required named text fields without filing an issue
     Fields {

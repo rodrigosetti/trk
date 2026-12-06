@@ -78,7 +78,7 @@ fn data(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(envelope["schema_version"], 6);
+    assert_eq!(envelope["schema_version"], 7);
     assert_eq!(envelope["ok"], true, "{envelope:#}");
     envelope["data"].clone()
 }
@@ -260,7 +260,7 @@ fn assert_bad_args(output: Output) {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    assert_eq!(envelope["schema_version"], 6);
+    assert_eq!(envelope["schema_version"], 7);
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "bad_args");
 }

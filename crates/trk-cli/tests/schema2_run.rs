@@ -313,7 +313,7 @@ fn real_launch_uses_compiled_argv_reports_fallback_and_retains_redacted_history(
     assert!(actual.contains("Literal {{ 7 * 7 }} report"));
     assert!(actual.contains("Returning-session context"));
     assert!(!fixture.temp.path().join("never").exists());
-    let historical = fixture.ok(&["show", &fixture.id, "--with", "claims,events"]);
+    let historical = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims,events"]);
     assert_eq!(historical["launches"][0]["plan"], *plan);
     assert!(!historical.to_string().contains("launch-secret-value"));
     assert_eq!(historical["claims"][0]["actor"], launched["actor"]);
@@ -334,7 +334,7 @@ fn real_launch_uses_compiled_argv_reports_fallback_and_retains_redacted_history(
         "--title",
         "Unrelated edit after orphaning",
     ]);
-    let after = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
+    let after = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims"]);
     assert_eq!(after["launches"], historical["launches"]);
     assert_eq!(after["content"], historical["content"]);
     assert_eq!(after["title"], "Unrelated edit after orphaning");
@@ -409,14 +409,17 @@ fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
         } else {
             json!(launches)
         };
-        assert_eq!(fixture.ok(&["show", &fixture.id])["launches"], expected);
+        assert_eq!(
+            fixture.ok(&["show", &fixture.id, "--verbose"])["launches"],
+            expected
+        );
         let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
         assert_compute(&preview, difficulty, profile, model, reasoning);
         let launched = fixture.ok(&["run", &fixture.id, "--foreground"]);
         assert_compute(&launched["plan"], difficulty, profile, model, reasoning);
         let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
         assert!(actual.ends_with(&format!("--effort\n{reasoning}\n{model}\n")));
-        let history = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
+        let history = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims"]);
         let snapshots = history["launches"].as_array().unwrap();
         assert_eq!(&snapshots[..launches.len()], launches.as_slice());
         let latest = snapshots.last().unwrap();
@@ -444,6 +447,123 @@ fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
         Value::Null
     );
     assert!(!fixture.temp.path().join("probes").exists());
+}
+
+#[test]
+fn show_concise_and_verbose_preserve_content_and_distinguish_prepared_from_started() {
+    let fixture = Fixture::new();
+    fixture.replace("fields = []", "fields = [\"scope\"]");
+    fixture.replace("issue.content.text", "issue.content.answers.scope");
+    let id = fixture.ok(&[
+        "create",
+        "Named report",
+        "--field",
+        "scope=Literal {{ answer }}",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture.ok(&["note", &id, "Operational context"]);
+    let pretty = |verbose: bool| {
+        let mut command = fixture.command();
+        command.args(["--format", "pretty", "show", &id]);
+        if verbose {
+            command.arg("--verbose");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let check = |count: usize| {
+        let concise = fixture.ok(&["show", &id]);
+        let verbose = fixture.ok(&["show", &id, "--verbose"]);
+        assert_eq!(concise["content"]["answers"], verbose["content"]["answers"]);
+        assert_eq!(concise["content"]["fields"], json!(["scope"]));
+        assert_eq!(
+            concise["content"]["answers"]["scope"],
+            "Literal {{ answer }}"
+        );
+        assert_eq!(concise["state"], verbose["state"]);
+        assert_eq!(concise["notes"][0]["body"], "Operational context");
+        assert_eq!(concise["claim"], verbose["claim"]);
+        assert_eq!(concise["deps"], verbose["deps"]);
+        assert!(concise["content"].get("origin").is_none());
+        assert!(verbose["content"]["origin"].is_object());
+        assert!(concise["routing"].get("selection").is_none());
+        assert!(verbose["routing"]["selection"].is_object());
+        assert_eq!(concise["routing"]["route"]["agent"], "worker");
+        assert_eq!(concise["routing"]["route"]["workflow"], "work");
+        assert!(!concise["routing"].to_string().contains("import_chain"));
+        assert!(!concise["routing"].to_string().contains("origin"));
+        let text = pretty(false);
+        let full_text = pretty(true);
+        assert!(text.contains("Literal {{ answer }}"));
+        assert!(!text.contains("Issue field provenance"));
+        assert!(!text.contains("import_chain:"));
+        assert!(full_text.contains("Issue field provenance"));
+        assert!(!text.contains("launch-secret-value"));
+        assert!(!full_text.contains("launch-secret-value"));
+        if count == 0 {
+            assert!(concise.get("launches").is_none());
+            assert!(verbose.get("launches").is_none());
+            assert!(!text.contains("Launch history"));
+            return;
+        }
+        let launches = concise["launches"].as_array().unwrap();
+        assert_eq!(launches.len(), count);
+        assert_eq!(verbose["launches"].as_array().unwrap().len(), count);
+        assert_eq!(launches[0]["status"], "prepared");
+        for (index, launch) in launches.iter().enumerate() {
+            assert!(launch.get("plan").is_none());
+            assert!(launch["at"].as_str().is_some());
+            assert_eq!(launch["agent"], "worker");
+            assert_eq!(launch["model"], "original-model");
+            assert_eq!(
+                launch["run_id"],
+                verbose["launches"][index]["plan"]["run_id"]
+            );
+            assert!(text.contains(launch["run_id"].as_str().unwrap()));
+        }
+        assert!(text.contains("prepared · agent worker · model original-model"));
+        assert!(!text.contains("execution:"));
+        assert!(full_text.contains("execution:"));
+        if count > 1 {
+            assert_eq!(launches[1]["status"], "started");
+            assert!(text.contains("started · agent worker · model original-model"));
+        }
+    };
+    check(0);
+    let prepared = fixture.ok(&["run", &id, "--print"]);
+    check(1);
+    let released = fixture
+        .command()
+        .env("TRK_ACTOR", prepared["identity"]["actor"].as_str().unwrap())
+        .env("TRK_RUN_ID", prepared["run_id"].as_str().unwrap())
+        .args(["--json", "release", &id])
+        .output()
+        .unwrap();
+    assert!(
+        released.status.success(),
+        "{}",
+        String::from_utf8_lossy(&released.stdout)
+    );
+    fixture.ok(&["run", &id]);
+    check(2);
+    let retained = fixture.ok(&["show", &id, "--verbose"])["launches"].clone();
+    fixture.replace("original-model", "changed-model");
+    assert_eq!(
+        fixture.ok(&["show", &id])["launches"][1]["model"],
+        "original-model"
+    );
+    assert_eq!(
+        fixture.ok(&["show", &id, "--verbose"])["launches"],
+        retained
+    );
+    assert!(!retained.to_string().contains("launch-secret-value"));
 }
 
 #[test]
@@ -586,7 +706,7 @@ fn compatible_compute_overrides_are_executed_and_retained_with_authored_difficul
         );
         let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
         assert!(actual.ends_with("--effort\nhigh\nexplicit-model\n"));
-        let history = fixture.ok(&["show", &fixture.id]);
+        let history = fixture.ok(&["show", &fixture.id, "--verbose"]);
         assert_eq!(
             history["launches"].as_array().unwrap().last().unwrap()["plan"],
             launched["plan"]

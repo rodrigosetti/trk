@@ -497,9 +497,14 @@ candidates as available/unavailable; unprobed candidates, integrations and landi
 authentication remain unresolved, not presumed usable.
 
 Each prepared or launched session records a redacted, claim-linked plan in the
-append-only timeline. `trk show ID` exposes `launches` and human launch history;
-`trk log ID --json` retains every snapshot. Later configuration or issue edits
-affect future runs, never reconstruct or rewrite these recorded choices.
+append-only timeline. With JSON output schema 7, `trk show ID` exposes concise
+`launches` entries (`claim`, `at`, `actor`, `status`, `agent`, `model`, and `run_id`
+when recorded). Use `trk show ID --verbose --json` for the previous detailed
+`claim`, `at`, `actor`, `plan` entries, content origins and routing provenance.
+Default show retains ordinary scalar routing decisions but omits detailed sources.
+`trk log ID --json` and `show --with events` retain every timeline snapshot
+unchanged. Later configuration or issue edits affect future runs, never
+reconstruct or rewrite these recorded choices.
 Plans retain `difficulty` as null for absence or the explicit authored estimate,
 `provenance.compute_selection` with the selected mapping/default's origins and
 replacement chain, `provenance.overrides`, and actual `compute`, `harness`, `model`,
