@@ -203,6 +203,92 @@ pub(crate) fn verify_bootstrap(record: &RexRun) -> Result<()> {
     Ok(())
 }
 
+/// Resolve only a durable full block ID on its attested local server. No context
+/// or scope: a moved tab must remain discoverable outside its original session.
+fn locate(record: &RexRun) -> Result<Option<String>> {
+    let block = record
+        .block_id
+        .as_deref()
+        .filter(|id| full_id(id, "block"))
+        .ok_or_else(|| invalid("Rex run has no proven full block identity"))?;
+    verify_bootstrap(record)?;
+    let reply = Rex {
+        server: &record.endpoint,
+    }
+    .call(
+        "target.resolve",
+        &json!({"kinds": ["block"], "queries": [block]}),
+    )?;
+    let results = reply["results"]
+        .as_array()
+        .filter(|results| results.len() == 1)
+        .ok_or_else(|| invalid("Rex returned uncertain block resolution"))?;
+    let result = &results[0];
+    if result["query"].as_str() != Some(block) {
+        return Err(invalid("Rex resolved a different block query"));
+    }
+    match result["status"].as_str() {
+        Some("not_found") => Ok(None),
+        Some("resolved")
+            if result["target"]["kind"] == "block"
+                && result["target"]["block_id"].as_str() == Some(block) =>
+        {
+            Ok(Some(
+                required_id(&result["target"], "session_id", "session")?.to_owned(),
+            ))
+        }
+        _ => Err(invalid("Rex block resolution is uncertain")),
+    }
+}
+
+pub(crate) fn alive(record: &RexRun) -> Option<bool> {
+    locate(record).ok().map(|session| session.is_some())
+}
+
+pub(crate) fn close(
+    record: &RexRun,
+    protected: &[String],
+    dry_run: bool,
+) -> Result<crate::gc::Resource> {
+    use crate::gc::Resource;
+    let Some(block) = record.block_id.as_deref() else {
+        return Ok(Resource::new(
+            "skipped",
+            "Rex run has no proven block identity",
+        ));
+    };
+    if std::env::var("REX_BLOCK").ok().as_deref() == Some(block)
+        || protected.iter().any(|id| id == block)
+    {
+        return Ok(Resource::new(
+            "skipped",
+            "Rex block belongs to the caller or a protected session",
+        ));
+    }
+    let Some(session) = locate(record)? else {
+        return Ok(Resource::new("absent", "Rex owned block is already gone"));
+    };
+    if !dry_run {
+        let reply = Rex {
+            server: &record.endpoint,
+        }
+        .call(
+            "block.close",
+            &json!({"session_id": session, "block_id": block}),
+        )?;
+        if reply["block_id"].as_str() != Some(block) {
+            return Err(invalid("Rex did not confirm closing the owned block"));
+        }
+    }
+    Ok(Resource::new(
+        "removed",
+        format!(
+            "{} Rex block {block}",
+            if dry_run { "would remove" } else { "removed" },
+        ),
+    ))
+}
+
 fn accepts_type(schema: &Value, expected: &str) -> bool {
     schema["type"].as_str() == Some(expected)
         || schema["type"]

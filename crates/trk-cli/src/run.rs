@@ -1103,6 +1103,17 @@ pub fn session_alive(
 }
 
 fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
+    if let Some(run_id) = claim.run_id.as_deref()
+        && let Some(record) = env.store()?.read(None, |c| c.rex_run(run_id))?
+    {
+        return Ok(
+            if hostname() == claim.host.as_deref() && claim.host.is_some() {
+                crate::rex::alive(&record)
+            } else {
+                None
+            },
+        );
+    }
     let Some(terminal) = claim
         .terminal
         .as_deref()
@@ -1113,6 +1124,9 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
     let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
         return Ok(None);
     };
+    if launcher.is_rex() {
+        return Ok(None);
+    }
     Ok(session_alive(
         &launcher,
         claim.host.as_deref(),
@@ -1567,7 +1581,21 @@ pub fn reap(env: &Env) -> Result<Out> {
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
-        if store.write(&actor, false, |c| c.reap(&id, &why))? {
+        if store.write(&actor, false, |c| {
+            let Some(current) = c.active_claim(&id)? else {
+                return Ok(false);
+            };
+            if current.actor != r.claim.actor
+                || current.claimed_at != r.claim.claimed_at
+                || current.run_id != r.claim.run_id
+                || current.authority_generation != r.claim.authority_generation
+                || current.host != r.claim.host
+                || current.terminal != r.claim.terminal
+            {
+                return Ok(false);
+            }
+            c.reap(&id, &why)
+        })? {
             reaped.push((id, r.claim.actor, why));
         }
     }
