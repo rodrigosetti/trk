@@ -32,6 +32,12 @@ mod herdr_launch;
 #[path = "cli/rex_launch.rs"]
 mod rex_launch;
 
+#[path = "cli/inbox.rs"]
+mod inbox;
+
+#[path = "cli/managed_fixture.rs"]
+mod managed_fixture;
+
 #[path = "cli/omp.rs"]
 mod omp;
 

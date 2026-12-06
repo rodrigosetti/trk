@@ -79,7 +79,15 @@ The type of `data` depends on the command:
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
+| Rex pi-host `send` | `{issue, run_id, message_id, delivery: "queued", acknowledged: false, completed: false}`. Durable intent only; not an acknowledgement or completed turn. Waiting claims are not restored. |
+| Rex pi-host human `resume` | Restored claim and resume context, with the same inbox receipt fields and `delivered: false`. Restoration and enqueue are atomic. Legacy launcher resume retains `delivered: true`. |
+| `inbox ID` | Read-only `{issue, run_id, messages}` history. Each row retains IDs, generation, source, actor, text, state, timestamps and reason; a staged row can have a null grant. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
+
+Pi-host receipts report durable delivery state, not continuing claim authority.
+Queued or acknowledged input may expire before work; it cannot authorize a stale
+mutation. Unqualified or unavailable hosts fail closed. Legacy launcher delivery
+remains unchanged.
 
 `--fields` changes object keys as well as pretty table columns. Saved views can
 also supply fields. For example, `--fields id,claimed-by,ready` emits exactly
@@ -238,6 +246,9 @@ Additional fields depend on context:
   release and terminal loss, and expose optional worker ownership, launch intent,
   workspace and terminal outcome without probing a runtime. Wait/wake retains the
   run ID but rotates the claim and authority generation.
+  Inbox receipts do not promise exactly-once effects. Queued work can be revoked
+  before consumption; acknowledged but unsettled work is uncertain and is not
+  automatically replayed after restore or replacement.
 - `show` adds `routing` for a known issue type, including useful scalar routing
   decisions and the resolved worktree policy. Detailed source and provenance
   fields require `--verbose`. Use `trk show --with notes,deps,claims` for
@@ -434,11 +445,11 @@ A normal single `trk queue run --json` pass returns data shaped like:
 | `result` | Outcome |
 | --- | --- |
 | `passed` | The condition exited 0 without timing out; the issue closed as done. |
-| `pass_woken` | The condition passed with `on_pass: "wake"`; the same live session's claim and lease were restored and the wake message delivered. The issue remains claimed for pending work, not closed. |
+| `pass_woken` | The condition passed with `on_pass: "wake"`; the original claim was restored and legacy delivery succeeded (experimental inbox: intent queued). The issue remains claimed, not closed. |
 | `pass_reopened` | The condition passed with `on_pass: "wake"`, but restoration or delivery was unavailable; the issue reopened with the passed result and pending wait reason recorded in a note. |
 | `retry` | The condition exited 75 without timing out; the issue stays waiting and another condition is scheduled. |
 | `failed` | The condition failed, timed out or could not run, and the issue reopened rather than waking its previous session. |
-| `woken` | A failed condition restored the waiting session's claim and delivered the wake message. |
+| `woken` | A failed condition restored the waiting claim and delivered the wake through a legacy launcher (experimental inbox: intent queued). |
 | `skipped` | Concurrent changes made the result inapplicable, so trk did not apply it; this can also occur during wake recovery. |
 
 Each normal result includes `issue`, `title`, `result`, `exit`, `timed_out`,
@@ -477,10 +488,12 @@ final delivery/recovery outcome, not just the initial lifecycle transition.
 
 Condition results may also include `wake`; recorded executions always expose nullable
 `wake` (older records are null). It is independent of `result` and contains `status`,
-`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`,
+`detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`, `queued`,
 `missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
 `launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
 `delivery_failed`, and `stale`. Existing result values are unchanged.
+`queued` is durable inbox intent, never acknowledgement or completion. Inspect
+`inbox ID` for later consumption and settlement; the restored claim still expires.
 Dashboard issues expose nullable `wake` from the latest diagnostic applicable to
 their lifecycle revision. Non-stale attempted wakes also append a structured note
 with `payload.wake`, a human-readable body, and `payload.revision`; stale outcomes

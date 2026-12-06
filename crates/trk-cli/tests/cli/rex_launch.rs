@@ -1,14 +1,15 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
-struct Rex {
-    e: Env,
-    project: PathBuf,
+pub(super) struct Rex {
+    pub(super) e: Env,
+    pub(super) project: PathBuf,
     bin: PathBuf,
+    endpoint: Option<String>,
 }
 
 impl Rex {
-    fn new(schema2: bool, nested: bool, worktree: bool) -> Self {
+    pub(super) fn new(schema2: bool, nested: bool, worktree: bool) -> Self {
         let e = Env::named();
         let project = if nested {
             let project = e.repo().join("services/api");
@@ -70,12 +71,12 @@ deliverable = "notes"
 [compute]
 default = "compute.normal"
 [compute.profiles.normal]
-harness = "harnesses.codex"
-[harnesses.codex]
-command = "sh"
+harness = "harnesses.pi-host"
+[harnesses.pi-host]
+command = "node"
 args = []
 tool_policy = { unrestricted = [] }
-briefing = "arg"
+briefing = "send"
 [launcher]
 use = ["local-rex"]
 [launcher.profiles.local-rex]
@@ -87,22 +88,19 @@ server = "unix:///fixture/rex.sock"
         } else {
             toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap()
         };
-        let shell = format!(
-            "printf '%s\\n' \"$PWD|$1\" >> {}; sleep 0.1",
-            trk_agent::harness::sh_quote(&e.dir.path().join("executions").to_string_lossy())
-        );
-        let argv = json!([
-            "-c",
-            shell,
-            "fixture",
-            "literal ; $(not-a-command) with spaces",
-            "{{ briefing }}"
-        ]);
         if schema2 {
-            config["harnesses"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
             if worktree {
                 config["workflows"]["work"]["workspace"] = "issue_worktree".into();
                 config["workflows"]["work"]["deliverable"] = "branch".into();
+                config.as_table_mut().unwrap().insert(
+                    "landings".into(),
+                    toml::Value::try_from(json!({"local": {"kind": "local_merge"}})).unwrap(),
+                );
+                config.as_table_mut().unwrap().insert(
+                    "bindings".into(),
+                    toml::Value::try_from(json!({"landing": {"workflows.work": "landings.local"}}))
+                        .unwrap(),
+                );
             }
         } else {
             config["launcher"] = toml::Value::try_from(json!({
@@ -111,10 +109,14 @@ server = "unix:///fixture/rex.sock"
                 "fallback": {"start": ["sh", "-c", "exit 99"]}
             }))
             .unwrap();
-            config["harness"]["prefer"] = toml::Value::try_from(vec!["codex"]).unwrap();
-            config["harness"]["codex"]["command"] = "sh".into();
-            config["harness"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
-            config["harness"]["codex"]["model_args"] = toml::Value::Array(vec![]);
+            config["harness"]["prefer"] = toml::Value::try_from(vec!["pi-host"]).unwrap();
+            config["harness"].as_table_mut().unwrap().insert(
+                "pi-host".into(),
+                toml::Value::try_from(json!({
+                    "command": "node", "args": [], "model_args": [], "briefing": "send"
+                }))
+                .unwrap(),
+            );
             let type_path = project.join(".trk/types/research.toml");
             let mut typ: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&type_path).unwrap()).unwrap();
@@ -122,21 +124,63 @@ server = "unix:///fixture/rex.sock"
             std::fs::write(type_path, toml::to_string(&typ).unwrap()).unwrap();
         }
         std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
-        Self { e, project, bin }
+        Self {
+            e,
+            project,
+            bin,
+            endpoint: None,
+        }
     }
 
-    fn cmd(&self) -> StdCommand {
+    pub(super) fn enable_runtime(&mut self, endpoint: &str) {
+        self.endpoint = Some(endpoint.to_owned());
+        std::fs::write(
+            self.e.dir.path().join("provider-auth.json"),
+            r#"{"openai":{"type":"api_key","key":"fixture-non-secret"}}"#,
+        )
+        .unwrap();
+    }
+
+    pub(super) fn cmd(&self) -> StdCommand {
         let mut command = self.e.std_cmd();
         command
             .current_dir(&self.project)
             .env("TRK_DIR", self.project.join(".trk"))
             .env_remove("TRK_NOW")
             .env_remove("REX_BLOCK")
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_PATH")
             .env("TRK_TEST_REX", self.e.dir.path())
             .env(
                 "PATH",
                 format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
             );
+        if let Some(endpoint) = &self.endpoint {
+            command
+                .env(
+                    "TRK_PI_HOST_NODE",
+                    std::env::var("TRK_TEST_PI_HOST_NODE")
+                        .unwrap_or_else(|_| "/opt/homebrew/bin/node".into()),
+                )
+                .env(
+                    "TRK_PI_HOST_MODULES",
+                    std::env::var("TRK_TEST_PI_HOST_MODULES").unwrap_or_else(|_| {
+                        "/Users/rodrigosetti/.pi/agent/install/releases/1.5.2/node_modules".into()
+                    }),
+                )
+                .env("TRK_PI_HOST_PROVIDER", "openai")
+                .env("TRK_PI_HOST_MODEL", "gpt-4.1")
+                .env("TRK_PI_HOST_BASE_URL", endpoint)
+                .env(
+                    "TRK_PI_HOST_AUTH",
+                    self.e.dir.path().join("provider-auth.json"),
+                )
+                .env_remove("OPENAI_API_KEY");
+        } else {
+            command
+                .env_remove("TRK_PI_HOST_NODE")
+                .env_remove("TRK_PI_HOST_MODULES");
+        }
         command
     }
 
@@ -147,24 +191,24 @@ server = "unix:///fixture/rex.sock"
         (output.status.success(), value)
     }
 
-    fn ok(&self, args: &[&str]) -> Value {
+    pub(super) fn ok(&self, args: &[&str]) -> Value {
         let (success, value) = self.response(args);
         assert!(success, "{args:?}: {value:#}");
         value["data"].clone()
     }
 
-    fn issue(&self) -> String {
+    pub(super) fn issue(&self) -> String {
         self.ok(&["create", "Same title", "--type", "research"])["id"]
             .as_str()
             .unwrap()
             .into()
     }
 
-    fn mode(&self, mode: &str) {
+    pub(super) fn mode(&self, mode: &str) {
         std::fs::write(self.e.dir.path().join("mode"), mode).unwrap();
     }
 
-    fn state(&self) -> Value {
+    pub(super) fn state(&self) -> Value {
         std::fs::read(self.e.dir.path().join("state"))
             .ok()
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
@@ -179,16 +223,7 @@ server = "unix:///fixture/rex.sock"
             .collect()
     }
 
-    fn replay(&self, interval: &str) {
-        let output = StdCommand::new(self.bin.join("rex"))
-            .env("TRK_TEST_REX", self.e.dir.path())
-            .args(["fixture-replay", interval])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
-
-    fn worker(&self) {
+    pub(super) fn worker(&self) {
         let mut config = std::fs::OpenOptions::new()
             .append(true)
             .open(self.project.join(".trk/config.toml"))
@@ -218,41 +253,84 @@ server = "unix:///fixture/rex.sock"
             .collect()
     }
 
-    fn history(&self, id: &str) -> Value {
+    pub(super) fn history(&self, id: &str) -> Value {
         self.ok(&["show", id, "--with", "claims,runs,notes,events"])
     }
 
-    fn store(&self) -> trk_core::Store {
+    pub(super) fn store(&self) -> trk_core::Store {
         trk_core::Store::open(&self.project.join(".trk/trk.db"), Default::default()).unwrap()
     }
 
-    fn launch_claim(&self, worker: bool, phase: &str) -> String {
-        // The ordinary harness exits and releases its claim. Stop before bootstrap
-        // and model durable registration/spawn instead, without a live subprocess.
-        self.mode("before-registration");
+    pub(super) fn launch_claim(&self, worker: bool, phase: &str) -> String {
+        // Lifecycle tests start at the persisted Rex boundary. They do not
+        // pretend a shell fixture is a qualified managed host.
         let id = self.issue();
-        if worker {
-            self.ok(&["worker", "tick", "research"]);
-        } else {
-            self.ok(&["run", &id]);
-        }
-        let shown = self.history(&id);
-        let run = &shown["runs"][0];
-        if phase != "pending" {
-            self.store()
-                .write(run["actor"].as_str().unwrap(), false, |c| {
-                    c.rex_register(
-                        run["id"].as_str().unwrap(),
-                        run["rex"]["block_id"].as_str().unwrap(),
-                    )?;
-                    if phase == "started" {
-                        c.rex_started(run["id"].as_str().unwrap())?;
+        let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
+        std::fs::create_dir_all(
+            self.project
+                .join(".trk/sessions")
+                .join(actor.rsplit(':').next().unwrap()),
+        )
+        .unwrap();
+        let session = "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let window = format!("window:{}", uuid::Uuid::new_v4());
+        let block = format!("block:{}", uuid::Uuid::new_v4());
+        let cwd = self.project.canonicalize().unwrap();
+        self.store()
+            .write(&actor, false, |c| {
+                let opts = trk_core::ops::ClaimOpts {
+                    launcher: Some("local-rex".into()),
+                    host: Some(local_host()),
+                    ..Default::default()
+                };
+                let claim = if worker {
+                    c.reserve_worker("research", 1, &id, opts)?;
+                    c.active_claim(&id)?.unwrap()
+                } else {
+                    c.claim(&id, opts)?
+                };
+                let run = c.prepare_run(claim.id, Default::default())?;
+                c.run_phase(&run.id, "launching")?;
+                if worker {
+                    let attempt = c.worker_attempts("research")?.remove(0);
+                    c.worker_phase(&attempt.id, "launching")?;
+                }
+                if c.rex_reserve_binding(
+                    "unix:///fixture/rex.sock",
+                    "11111111-1111-4111-8111-111111111111",
+                    "22222222-2222-4222-8222-222222222222",
+                    &run.id,
+                )? {
+                    c.rex_bind_session(&run.id, session)?;
+                }
+                c.rex_prepare(&run.id, &c.rex_binding()?.unwrap(), cwd.to_str().unwrap())?;
+                if phase != "unidentified" {
+                    c.rex_record_reply(&run.id, &window, &block)?;
+                    if phase == "pending" {
+                        c.bind_terminal(&id, &block)?;
+                    } else {
+                        c.rex_register(&run.id, &block)?;
+                        if phase == "started" {
+                            c.rex_started(&run.id)?;
+                        }
                     }
-                    Ok(())
-                })
-                .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+        let mut state = self.state();
+        if state["sessions"].as_array().unwrap().is_empty() {
+            state["sessions"] = json!([{"id": session, "payload": {"label": "Project"}}]);
         }
-        self.mode("");
+        state["windows"].as_array_mut().unwrap().push(json!({
+            "block_id": block, "reply": {"window_id": window},
+            "payload": {"session_id": session, "label": "Same title"}
+        }));
+        state["blocks"].as_array_mut().unwrap().push(json!({
+            "kind": "block", "block_id": block, "session_id": session,
+            "window_id": window, "label": "Same title"
+        }));
+        self.save_state(&state);
         id
     }
 
@@ -356,169 +434,149 @@ server = "unix:///fixture/rex.sock"
     }
 }
 
+// Durable admission component checks complement real managed-process acceptance.
 #[test]
-fn rex_concurrent_first_starts_share_binding_without_title_identity() {
+fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
     let rex = Rex::new(false, false, false);
-    let first = rex.issue();
-    let second = rex.issue();
-    let a = rex
-        .cmd()
-        .args(["--json", "run", &first])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let b = rex
-        .cmd()
-        .args(["--json", "run", &second])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    for child in [a, b] {
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
-    let state = rex.state();
-    assert_eq!(state["sessions"].as_array().unwrap().len(), 1);
-    let windows = state["windows"].as_array().unwrap();
-    assert_eq!(windows.len(), 2);
-    assert_eq!(
-        windows[0]["payload"]["session_id"],
-        windows[1]["payload"]["session_id"]
-    );
-    assert_ne!(windows[0]["block_id"], windows[1]["block_id"]);
-    assert_eq!(rex.executions().len(), 2);
+    let ids = [rex.issue(), rex.issue()];
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let threads: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let id = id.clone();
+            let database = rex.project.join(".trk/trk.db");
+            let cwd = rex.project.canonicalize().unwrap();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
+                let mut store = trk_core::Store::open(&database, Default::default()).unwrap();
+                barrier.wait();
+                store
+                    .write(&actor, false, |c| {
+                        let claim = c.claim(
+                            &id,
+                            trk_core::ops::ClaimOpts {
+                                launcher: Some("local-rex".into()),
+                                host: Some(local_host()),
+                                ..Default::default()
+                            },
+                        )?;
+                        let run = c.prepare_run(claim.id, Default::default())?;
+                        c.run_phase(&run.id, "launching")?;
+                        let first = c.rex_reserve_binding(
+                            "unix:///fixture/rex.sock",
+                            "host",
+                            "server",
+                            &run.id,
+                        )?;
+                        if first {
+                            c.rex_bind_session(
+                                &run.id,
+                                "session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                            )?;
+                        }
+                        let binding = c.rex_binding()?.unwrap();
+                        c.rex_prepare(&run.id, &binding, cwd.to_str().unwrap())?;
+                        let block = format!("block:{}", uuid::Uuid::new_v4());
+                        c.rex_register(&run.id, &block)?;
+                        Ok((first, run.id, binding.session_id, block))
+                    })
+                    .unwrap()
+            })
+        })
+        .collect();
+    let results: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_ne!(results[0].0, results[1].0);
+    assert_eq!(results[0].2, results[1].2);
+    assert_ne!(results[0].1, results[1].1);
+    assert_ne!(results[0].3, results[1].3);
 }
 
 #[test]
-fn rex_lost_success_reply_and_expired_replay_execute_one_harness() {
-    for schema2 in [false, true] {
-        for mode in ["lost-reply", "reordered-reply"] {
-            let rex = Rex::new(schema2, false, false);
-            rex.mode(mode);
-            let id = rex.issue();
-            let started = rex.ok(&["run", &id]);
-            let run = &rex.ok(&["show", &id, "--with", "runs"])["runs"][0];
-            assert_eq!(run["rex"]["registered"], true);
-            assert_eq!(started["terminal"], run["rex"]["block_id"]);
-            rex.replay("inside");
-            rex.replay("outside");
-            rex.replay("same");
-            assert_eq!(rex.executions().len(), 1);
-            assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
-        }
+fn rex_core_duplicate_bootstrap_refuses_same_and_replacement_blocks() {
+    let rex = Rex::new(false, false, false);
+    let id = rex.launch_claim(false, "registered");
+    let before = rex.history(&id);
+    let run = &before["runs"][0];
+    for block in [
+        run["rex"]["block_id"].as_str().unwrap().to_owned(),
+        format!("block:{}", uuid::Uuid::new_v4()),
+    ] {
+        assert!(
+            rex.store()
+                .write(run["actor"].as_str().unwrap(), false, |c| c
+                    .rex_register(run["id"].as_str().unwrap(), &block))
+                .is_err()
+        );
+        assert_eq!(rex.history(&id), before);
     }
 }
 
 #[test]
-fn rex_crashes_preserve_claim_and_worker_capacity_without_blind_retry() {
+fn rex_uncertain_admissions_preserve_claim_and_worker_capacity_after_expiry() {
     for worker in [false, true] {
-        for registered in [false, true] {
+        for phase in ["unidentified", "pending", "registered"] {
             let rex = Rex::new(false, false, false);
             if worker {
                 rex.worker();
             }
-            rex.mode(if registered {
-                "after-registration"
-            } else {
-                "lost-before-registration"
-            });
-            let id = rex.issue();
-            let args = if worker {
-                vec!["worker", "tick", "research"]
-            } else {
-                vec!["run", &id]
-            };
-            let (success, result) = rex.response(&args);
-            assert_eq!(success, registered, "{result:#}");
-            let shown = rex.ok(&["show", &id, "--with", "runs"]);
-            let run = &shown["runs"][0];
-            if registered {
-                // Model a process killed after its durable registration but before exec.
-                let mut store =
-                    trk_core::Store::open(&rex.project.join(".trk/trk.db"), Default::default())
-                        .unwrap();
-                store
-                    .write(run["actor"].as_str().unwrap(), false, |c| {
-                        c.rex_register(
-                            run["id"].as_str().unwrap(),
-                            rex.state()["windows"][0]["block_id"].as_str().unwrap(),
-                        )
-                    })
-                    .unwrap();
-                rex.replay("same");
-                rex.replay("outside");
-            }
-            assert!(rex.executions().is_empty());
-            // Both immediate and post-lease CLI retries retain the same intent.
-            let retry = rex.response(&args);
-            if !worker {
-                assert!(!retry.0);
-            }
+            let id = rex.launch_claim(worker, phase);
+            let before = rex.history(&id);
             let output = rex
                 .cmd()
                 .env("TRK_NOW", "2099-01-01T00:00:00Z")
-                .args([
-                    "--json",
-                    "note",
-                    &id,
-                    "lease expiry must not duplicate launch",
-                ])
+                .args(["--json", "note", &id, "Do not duplicate uncertain launch"])
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
-            let shown = rex.ok(&["show", &id, "--with", "runs"]);
-            assert_eq!(shown["state"], "claimed");
-            assert_eq!(shown["runs"][0]["phase"], "launching");
-            assert_eq!(shown["claim"]["run_id"], run["id"]);
-            assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+            let after = rex.history(&id);
+            assert_eq!(after["state"], "claimed");
+            assert_eq!(after["claim"], before["claim"]);
+            assert_eq!(after["runs"], before["runs"]);
             if worker {
                 assert_eq!(
                     rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
                     1
                 );
             }
-            if !registered {
-                rex.replay("inside");
-                assert!(rex.executions().is_empty());
-                rex.replay("outside");
-                rex.replay("same");
-                assert_eq!(rex.executions().len(), 1);
-            }
+            assert!(!rex.response(&["run", &id]).0);
+            assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
         }
     }
 }
 
 #[test]
-fn rex_preflight_releases_admission_and_never_uses_fallback() {
-    for mode in [
-        "old-api",
-        "wrong-server",
-        "unavailable",
-        "missing-capability",
-    ] {
-        for worker in [false, true] {
-            let rex = Rex::new(false, false, false);
-            if worker {
+fn rex_missing_explicit_runtime_refuses_before_claim_or_spawn() {
+    for schema2 in [false, true] {
+        // Worker settings are a legacy configuration surface; schema-2 has no
+        // top-level workers table. Exercise its manual launch separately.
+        for worker in if schema2 {
+            &[false][..]
+        } else {
+            &[false, true][..]
+        } {
+            let rex = Rex::new(schema2, false, false);
+            if *worker {
                 rex.worker();
             }
-            rex.mode(mode);
             let id = rex.issue();
-            let args = if worker {
+            let args = if *worker {
                 vec!["worker", "tick", "research"]
             } else {
                 vec!["run", &id]
             };
             let (success, response) = rex.response(&args);
             assert!(!success, "{response:#}");
-            assert!(
-                response.to_string().contains("not_launched"),
-                "{response:#}"
-            );
-            assert_eq!(rex.ok(&["show", &id])["state"], "open");
+            assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
+            let shown = rex.history(&id);
+            assert_eq!(shown["state"], "open");
+            assert!(shown["claim"].is_null());
             assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-            if worker {
+            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+            if *worker {
                 assert_eq!(
                     rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
                     0
@@ -529,113 +587,104 @@ fn rex_preflight_releases_admission_and_never_uses_fallback() {
 }
 
 #[test]
-fn rex_dry_run_and_missing_cli_are_safe_and_actionable() {
-    for schema2 in [false, true] {
-        let rex = Rex::new(schema2, false, false);
-        let id = rex.issue();
-        let database = rex.project.join(".trk/trk.db");
-        let before = std::fs::read(&database).unwrap();
-        rex.ok(&["run", &id, "--dry-run"]);
-        if !schema2 {
-            rex.worker();
-            rex.ok(&["worker", "tick", "research", "--dry-run"]);
-        }
-        assert_eq!(before, std::fs::read(&database).unwrap());
-        assert!(rex.state()["calls"].as_array().unwrap().is_empty());
-        let output = rex
-            .cmd()
-            .env("PATH", "/usr/bin:/bin")
-            .args(["--json", "run", &id])
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(response.to_string().contains("Rex"), "{response:#}");
-        assert_eq!(rex.ok(&["show", &id])["state"], "open");
-    }
-}
-
-#[test]
-fn rex_validates_nested_and_worktreeless_cwd_and_preserves_argv() {
+fn rex_unqualified_runtime_cannot_create_nested_worktrees_or_session_artifacts() {
     for nested in [false, true] {
         for worktree in [false, true] {
             let rex = Rex::new(false, nested, worktree);
             let id = rex.issue();
-            let started = rex.ok(&["run", &id]);
-            let cwd = if worktree {
-                let root = PathBuf::from(started["worktree"].as_str().unwrap());
-                if nested {
-                    root.join("services/api")
-                } else {
-                    root
-                }
-            } else {
-                rex.project.clone()
-            }
-            .canonicalize()
-            .unwrap();
-            assert_eq!(
-                rex.executions(),
-                vec![format!(
-                    "{}|literal ; $(not-a-command) with spaces",
-                    cwd.display()
-                )]
-            );
-            let state = rex.state();
-            assert_eq!(
-                state["windows"][0]["payload"]["layout"]["block"]["options"]["cwd"],
-                cwd.to_string_lossy().as_ref()
-            );
+            let before = rex.history(&id);
+            let (success, response) = rex.response(&["run", &id]);
+            assert!(!success, "{response:#}");
+            assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
+            assert_eq!(rex.history(&id), before);
+            assert!(!rex.project.join(".trk/worktrees").join(&id).exists());
+            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
         }
     }
-    for mode in ["wrong-cwd", "server-restart"] {
-        let rex = Rex::new(false, false, false);
-        rex.mode(mode);
-        let id = rex.issue();
-        rex.ok(&["run", &id]);
-        assert!(rex.executions().is_empty());
-        let shown = rex.ok(&["show", &id, "--with", "runs"]);
-        assert_eq!(shown["runs"][0]["phase"], "launching");
-        assert_eq!(shown["runs"][0]["rex"]["registered"], false);
-    }
 }
 
 #[test]
-fn rex_lost_project_creation_response_never_creates_a_replacement() {
+fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
     let rex = Rex::new(false, false, false);
-    rex.mode("lost-session");
-    let first = rex.issue();
-    assert!(!rex.response(&["run", &first]).0);
-    let second = rex.issue();
-    assert!(!rex.response(&["run", &second]).0);
-    assert_eq!(rex.state()["sessions"].as_array().unwrap().len(), 1);
-    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-    assert!(rex.executions().is_empty());
+    let ids = [rex.issue(), rex.issue()];
+    let mut runs = Vec::new();
+    for id in ids {
+        let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
+        let run = rex
+            .store()
+            .write(&actor, false, |c| {
+                let claim = c.claim(&id, Default::default())?;
+                let run = c.prepare_run(claim.id, Default::default())?;
+                c.run_phase(&run.id, "launching")?;
+                let reserved =
+                    c.rex_reserve_binding("unix:///fixture/rex.sock", "host", "server", &run.id)?;
+                Ok((run, reserved))
+            })
+            .unwrap();
+        runs.push(run);
+    }
+    assert!(runs[0].1);
+    assert!(!runs[1].1);
+    assert!(
+        rex.store()
+            .write(&runs[1].0.actor, false, |c| c.rex_bind_session(
+                &runs[1].0.id,
+                "session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            ))
+            .is_err()
+    );
+    let binding = rex
+        .store()
+        .read(None, |c| c.rex_binding())
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.owner_run, runs[0].0.id);
+    assert!(binding.session_id.is_none());
 }
 
 #[test]
-fn rex_omp_wrapper_is_refused_before_launch_or_lease_handoff() {
-    let rex = Rex::new(true, false, false);
-    let path = rex.project.join(".trk/config.toml");
-    let config = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("codex", "omp");
-    std::fs::write(path, config).unwrap();
-    let issue = rex.issue();
-    let (success, response) = rex.response(&["run", &issue]);
-    assert!(!success, "{response}");
-    assert_eq!(response["error"]["code"], "config_invalid");
-    assert!(
-        response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("native omp")
-    );
-    assert!(rex.executions().is_empty());
-    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-    let view = rex.ok(&["show", &issue]);
-    assert_eq!(view["state"], "open");
-    assert!(view["claim"].is_null());
+fn rex_unqualified_harnesses_are_refused_before_launch_or_lease_handoff() {
+    for schema2 in [false, true] {
+        for harness in ["omp", "pi", "codex", "arbitrary"] {
+            let rex = Rex::new(schema2, false, false);
+            let path = rex.project.join(".trk/config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if schema2 {
+                config["compute"]["profiles"]["normal"]["harness"] =
+                    format!("harnesses.{harness}").into();
+                let profile = config["harnesses"]
+                    .as_table_mut()
+                    .unwrap()
+                    .remove("pi-host")
+                    .unwrap();
+                config["harnesses"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(harness.into(), profile);
+                config["harnesses"][harness]["command"] = "sh".into();
+            } else {
+                config["harness"]["prefer"] = toml::Value::try_from(vec![harness]).unwrap();
+                let profile = config["harness"]["pi-host"].clone();
+                config["harness"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(harness.into(), profile);
+                config["harness"][harness]["command"] = "sh".into();
+            }
+            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+            let issue = rex.issue();
+            let (success, response) = rex.response(&["run", &issue]);
+            assert!(!success, "{response}");
+            assert_eq!(response["error"]["code"], "not_permitted");
+            assert!(rex.executions().is_empty());
+            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+            let view = rex.history(&issue);
+            assert_eq!(view["state"], "open");
+            assert!(view["claim"].is_null());
+            assert_eq!(view["runs"], json!([]));
+        }
+    }
 }
 
 fn rex_gc_issue<'a>(data: &'a Value, id: &str) -> &'a Value {
@@ -841,6 +890,7 @@ fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
             let id = rex.launch_claim(false, "started");
             let claim = rex.history(&id)["claim"].clone();
             let blocks = rex.state()["blocks"].clone();
+            assert_eq!(rex.ok(&["sessions"])[0]["session_alive"], true);
             rex.mode(mode);
 
             let sessions = rex.ok(&["sessions"]);
@@ -992,9 +1042,7 @@ fn rex_queued_gc_waits_for_closure_grace_before_closing_the_owned_block() {
 #[test]
 fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
     let rex = Rex::new(false, false, false);
-    rex.mode("lost-before-registration");
-    let id = rex.issue();
-    assert!(!rex.response(&["run", &id]).0);
+    let id = rex.launch_claim(false, "unidentified");
     rex.close_claim(&id);
     let before = rex.history(&id);
     assert!(before["runs"][0]["rex"]["block_id"].is_null());
@@ -1007,4 +1055,50 @@ fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
         assert_eq!(rex.state()["blocks"], blocks);
     }
     assert!(rex.requests("block.close").is_empty());
+}
+
+impl Drop for Rex {
+    fn drop(&mut self) {
+        // Each fixture supervisor owns a new process group. Kill only groups
+        // recorded by this fixture, including stopped hosts on assertion failure.
+        if let Some(pids) = self.state()["pids"].as_array() {
+            for pid in pids {
+                if let Some(pid) = pid.as_i64() {
+                    check_signal(-pid, "-KILL");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rex_production_launches_legacy_and_schema2_nested_owned_workspaces() {
+    for (schema2, nested, worktree) in [
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let host = super::managed_fixture::Managed::new(schema2, nested, worktree, false);
+        host.finish_briefing();
+        let history = host.history();
+        let run = &history["runs"][0];
+        assert_eq!(history["claim"]["actor"], host.actor);
+        assert_eq!(run["id"], host.run);
+        assert!(std::path::Path::new(&host.binding().cwd).is_dir());
+        assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(host.ledger()["messages"][0]["state"], "completed");
+    }
+}
+
+#[test]
+fn rex_production_worker_uses_managed_inbox_and_preserves_slot_ownership() {
+    let host = super::managed_fixture::Managed::new(false, false, false, true);
+    host.finish_briefing();
+    assert_eq!(
+        host.rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+        1
+    );
+    assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(host.ledger()["messages"][0]["source"], "briefing");
 }

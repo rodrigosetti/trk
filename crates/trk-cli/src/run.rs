@@ -89,44 +89,30 @@ fn herdr_launch_error(
         .with_hint(hint))
 }
 
-/// Both dispatch paths use the same run-bound argv bootstrap and failure fence.
+/// Rex is a terminal owner, never a prompt transport. Only a qualified host may
+/// consume the durable briefing; a shell fallback receives argv, not prompt bytes.
 fn rex_start(
     env: &Env,
     store: &mut trk_core::Store,
     run: &trk_core::run::RunRecord,
     launcher: &Launcher,
     cwd: &Path,
-    argv: &[String],
-    environment: &BTreeMap<String, String>,
+    input: RexInput<'_>,
 ) -> Result<String> {
-    let prepared = (|| -> Result<Option<crate::omp::Prepared>> {
-        if run.harness.as_deref() != Some("omp") {
-            return Ok(None);
-        }
-        if argv.first().and_then(|arg| Path::new(arg).file_name()) != Some(OsStr::new("omp")) {
-            return Err(Error::new(Code::ConfigInvalid, "Rex-managed omp requires the native omp executable, not a wrapper")
-                .with_hint("configure the omp harness command as omp; shell wrappers cannot attest a restorable conversation"));
-        }
-        let prepared = crate::omp::generate(
-            &env.dir,
-            &run.actor,
-            &run.id,
-            cwd,
-            argv,
-            env.config.user_path.as_deref(),
-        )?;
-        store.write(&run.actor, false, |c| {
-            c.prepare_omp(
-                &run.id,
-                &prepared.manifest.dir.to_string_lossy(),
-                &prepared.manifest.conversation_id,
-                &prepared.manifest.cwd.to_string_lossy(),
-            )
+    if run.harness.as_deref() != Some("pi-host") {
+        return Err(unsupported_rex_harness());
+    }
+    store.opts.host_qualification = Some(crate::inbox::qualification());
+    let argv = (|| -> Result<_> {
+        let mut argv = crate::inbox::launch_argv(input.session_dir, Path::new(&trk_bin()))?;
+        argv.extend_from_slice(&input.argv[1..]);
+        let text = format!("{}\n\n{}", input.instructions, input.briefing);
+        store.write(input.source_actor, false, |c| {
+            c.inbox_stage(&run.id, "briefing", input.source_actor, &text)
         })?;
-        Ok(Some(prepared))
+        Ok(argv)
     })()
     .inspect_err(|error| {
-        // No external creation was attempted; release this exact admission.
         let _ = store.write(&run.actor, false, |c| {
             c.run_launch_failed(&run.id, &error.to_string())?;
             if c.active_claim(&run.issue_id)?.is_some_and(|claim| {
@@ -138,9 +124,19 @@ fn rex_start(
             Ok(())
         });
     })?;
-    let argv = prepared
-        .as_ref()
-        .map_or(argv, |prepared| prepared.argv.as_slice());
+    let mut environment = input.environment.clone();
+    for key in [
+        "TRK_PI_HOST_NODE",
+        "TRK_PI_HOST_MODULES",
+        "TRK_PI_HOST_PROVIDER",
+        "TRK_PI_HOST_MODEL",
+        "TRK_PI_HOST_AUTH",
+        "TRK_PI_HOST_BASE_URL",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            environment.insert(key.to_owned(), value);
+        }
+    }
     let mut bootstrap = vec![
         "env".into(),
         "-u".into(),
@@ -148,21 +144,16 @@ fn rex_start(
         "-u".into(),
         "TRK_AUTHORITY_GENERATION".into(),
         format!("TRK_RUN_ID={}", run.id),
+        trk_bin(),
+        "session".into(),
+        "supervise".into(),
+        "--issue".into(),
+        run.issue_id.clone(),
+        "--actor".into(),
+        run.actor.clone(),
+        "--".into(),
     ];
-    bootstrap.extend(
-        [
-            trk_bin(),
-            "session".into(),
-            "supervise".into(),
-            "--issue".into(),
-            run.issue_id.clone(),
-            "--actor".into(),
-            run.actor.clone(),
-            "--".into(),
-        ]
-        .into_iter()
-        .chain(argv.iter().cloned()),
-    );
+    bootstrap.extend(argv);
     match crate::rex::start(
         env,
         store,
@@ -170,7 +161,7 @@ fn rex_start(
         launcher.server.as_deref().unwrap_or_default(),
         cwd,
         &bootstrap,
-        environment,
+        &environment,
     ) {
         Ok(block) => Ok(block),
         Err(failure) => {
@@ -184,58 +175,59 @@ fn rex_start(
                 run.id,
                 failure.error
             );
-            let released = if prepared.is_some() {
-                store.omp_launch(
-                    &run.actor,
-                    &run.id,
-                    trk_core::omp::OmpLaunch::Failed {
-                        message: &message,
-                        generation: run.authority_generation,
-                        not_launched: !failure.uncertain,
-                    },
-                )
-            } else {
-                store.write(&run.actor, false, |c| {
-                    c.run_launch_failed(&run.id, &message)?;
-                    let current = c.run_record(&run.id)?;
-                    if !failure.uncertain
-                        && current.ended_at.is_none()
-                        && current.authority_generation == run.authority_generation
-                        && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
-                            claim.actor == run.actor
-                                && claim.run_id.as_deref() == Some(run.id.as_str())
-                                && claim.authority_generation == Some(run.authority_generation)
-                        })
-                    {
-                        c.release_claim(&run.issue_id, false, Some(&message))?;
-                        return Ok(true);
-                    }
-                    Ok(false)
-                })
-            }?;
-            let hint = if released {
-                "No agent creation was attempted; claim and worker slot released. Correct the Rex configuration or preflight failure before retrying.".to_owned()
-            } else {
-                format!(
-                    "Claim and any worker slot retained; do not retry creation. Inspect trk show {} --with runs,claims --json and the recorded Rex endpoint/session/block. Release only after reconciling that no harness can still start. {}",
-                    run.issue_id, failure.error
-                )
-            };
-            Err(failure
-                .error
-                .with_issue(&run.issue_id)
+            let released = store.write(&run.actor, false, |c| {
+                c.run_launch_failed(&run.id, &message)?;
+                if !failure.uncertain
+                    && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+                        claim.run_id.as_deref() == Some(run.id.as_str())
+                            && claim.authority_generation == Some(run.authority_generation)
+                    })
+                {
+                    c.release_claim(&run.issue_id, false, Some(&message))?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })?;
+            Err(failure.error.with_issue(&run.issue_id)
                 .with_detail("run_id", run.id.as_str())
-                .with_detail(
-                    "launch_outcome",
-                    if failure.uncertain {
-                        "unconfirmed"
-                    } else {
-                        "not_launched"
-                    },
-                )
-                .with_hint(hint))
+                .with_detail("launch_outcome", if failure.uncertain { "unconfirmed" } else { "not_launched" })
+                .with_hint(if released {
+                    "No harness started; this admission was released. Correct the preflight failure before retrying.".to_owned()
+                } else {
+                    format!("Launch remains uncertain; do not retry. Inspect `trk show {} --with runs,claims --json` and the pinned Rex block before releasing this admission.", run.issue_id)
+                }))
         }
     }
+}
+
+struct RexInput<'a> {
+    argv: &'a [String],
+    environment: &'a BTreeMap<String, String>,
+    session_dir: &'a Path,
+    instructions: &'a str,
+    briefing: &'a str,
+    source_actor: &'a str,
+}
+
+fn unsupported_rex_harness() -> Error {
+    Error::new(Code::NotPermitted, "this harness has no qualified Rex managed ingress and execution boundary")
+        .with_hint("explicitly select the pi-host adapter and configure its pinned embedded SDK runtime; native omp/pi/Claude/Codex and terminal prompt delivery are unsupported. Existing tmux/hc launches are unchanged.")
+}
+
+fn qualify_launch(
+    harness: &str,
+    launcher: Option<&Launcher>,
+    model: Option<&str>,
+    thinking: Option<&str>,
+) -> Result<()> {
+    let rex = launcher.is_some_and(Launcher::is_rex);
+    if rex != (harness == "pi-host") {
+        return Err(unsupported_rex_harness());
+    }
+    if rex {
+        crate::inbox::preflight(model, thinking)?;
+    }
+    Ok(())
 }
 
 /// Terminal deliveries are machine-originated even when a human invokes the CLI.
@@ -751,6 +743,14 @@ pub(crate) fn run_one(
     } else {
         Some(launcher::choose(env)?)
     };
+    if !a.dry_run && !a.print {
+        qualify_launch(
+            &hname,
+            selected.as_ref(),
+            profile.resolve_model(&agent, &hname, a.model.as_deref()),
+            None,
+        )?;
+    }
 
     // 3. Actor.
     let uuid = uuid::Uuid::new_v4().to_string();
@@ -1041,7 +1041,21 @@ pub(crate) fn run_one(
         );
     }
     let (output, placement) = if l.is_rex() {
-        terminal = rex_start(env, &mut store, run, &l, &cwd, &spec.argv, &spec.env)?;
+        terminal = rex_start(
+            env,
+            &mut store,
+            run,
+            &l,
+            &cwd,
+            RexInput {
+                argv: &spec.argv,
+                environment: &spec.env,
+                session_dir: &session_dir,
+                instructions: &spec.instructions,
+                briefing: &spec.briefing,
+                source_actor: &human,
+            },
+        )?;
         vars.insert("name", terminal.clone());
         (String::new(), None)
     } else if l.is_herdr() {
@@ -1125,7 +1139,8 @@ pub(crate) fn run_one(
         warnings.push(warning);
     }
     let mut sent = false;
-    if spec.send_briefing
+    if !l.is_rex()
+        && spec.send_briefing
         && let Some(send) = &l.send
     {
         std::thread::sleep(std::time::Duration::from_secs(l.send_delay.unwrap_or(5)));
@@ -1218,7 +1233,16 @@ pub fn sessions(env: &Env) -> Result<Out> {
             let rex = run.claim.run_id.as_deref()
                 .map(|id| store.read(None, |c| c.rex_run(id)))
                 .transpose()?.flatten();
-            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(rex) = rex
+            let hosted = run.claim.run_id.as_deref()
+                .map(|id| store.read(None, |c| c.host_binding(id)))
+                .transpose()?.flatten();
+            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(host) = hosted {
+                let presence = rex.as_ref().and_then(crate::rex::terminal_presence);
+                let ready = crate::inbox::ready(env, &host.run_id)?;
+                let recovery = (!ready).then(|| format!(
+                    "Managed host is unavailable; terminal text is never a recovery route. Inspect the run inbox for uncertain receipts; a human may start a tracked replacement for {} when open.", run.issue));
+                (presence, Some(ready), recovery, Some(ready))
+            } else if let Some(rex) = rex
                 && let Some(binding) = store.read(None, |c| c.omp_binding(&rex.run_id))?
             {
                 let presence = crate::rex::terminal_presence(&rex);
@@ -1356,12 +1380,84 @@ pub fn attach(env: &Env, id: &str) -> Result<Out> {
     Ok(Out::Silent(json!({"issue": id, "terminal": name})))
 }
 
+pub(crate) fn inbox_messages(env: &Env, id: &str) -> Result<Out> {
+    env.store()?.read(None, |c| {
+        let id = c.resolve_id(id)?;
+        let run = c
+            .latest_claim(&id)?
+            .and_then(|claim| claim.run_id)
+            .ok_or_else(|| Error::new(Code::NotFound, "issue has no latest managed run"))?;
+        Ok(Out::Data(
+            json!({"issue":id,"run_id":run,"messages":c.inbox_messages(&run)?}),
+        ))
+    })
+}
+
+/// Restoration is human-requested cleanup, not another execution grant.
+pub(crate) fn restore_host(env: &Env, id: &str) -> Result<Out> {
+    if ActorId::parse(env.actor()?)?.is_agent() {
+        return Err(Error::new(
+            Code::NotPermitted,
+            "only a human may request a managed host restore",
+        ));
+    }
+    let (id, claim, launcher) = terminal_of(env, id)?;
+    let run = claim
+        .run_id
+        .as_deref()
+        .ok_or_else(unsupported_rex_harness)?;
+    if !launcher.is_rex() || !crate::inbox::ready(env, run)? {
+        return Err(unsupported_rex_harness());
+    }
+    let binding = env.store()?.write(env.actor()?, false, |c| {
+        let binding = c.host_binding(run)?.ok_or_else(unsupported_rex_harness)?;
+        c.inbox_revoke(run, "human-requested host restore")?;
+        Ok(binding)
+    })?;
+    // Revocation has committed. A signal is cleanup only; a failed signal never
+    // restores these grants or claims that an external effect was cancelled.
+    if trk_core::system::process_identity(binding.pid)
+        .is_none_or(|process| process.birth != binding.birth)
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            "host changed after revocation; no restore signal sent",
+        )
+        .with_hint("inspect trk sessions; revoked instructions were not rearmed"));
+    }
+    let pid = i32::try_from(binding.pid)
+        .map_err(|_| Error::new(Code::InvalidState, "invalid host process identity"))?;
+    if unsafe { libc::kill(pid, libc::SIGUSR1) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(Out::Text(
+        "host restore requested; old grants revoked. Wait for a new ready instance, then explicitly send or resume new work.".into(),
+        json!({"issue":id,"run_id":run,"instance_id":binding.instance_id,
+            "restore_requested":true,"grants_revoked":true,"completed":false}),
+    ))
+}
+
 pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
     if l.is_rex() {
-        return Err(Error::new(Code::NotPermitted, "Rex terminal input is not a verified omp delivery route")
-            .with_issue(&id)
-            .with_hint("inspect `trk sessions --json`; use only an acknowledged run-inbox delivery integration, never type a wake into a terminal or shell fallback"));
+        let run_id = claim
+            .run_id
+            .as_deref()
+            .ok_or_else(unsupported_rex_harness)?;
+        if !crate::inbox::ready(env, run_id)? {
+            return Err(unsupported_rex_harness());
+        }
+        let message = env.store()?.write(env.actor()?, false, |c| {
+            c.inbox_enqueue(run_id, "trk-send", env.actor()?, text)
+        })?;
+        return Ok(Out::Text(
+            format!(
+                "queued {} for run {run_id}; not acknowledged or completed",
+                message.grant.message_id
+            ),
+            json!({"issue":id,"run_id":run_id,"message_id":message.grant.message_id,
+                "delivery":"queued","acknowledged":false,"completed":false}),
+        ));
     }
     let name = claim.terminal.expect("filtered terminal");
     let Some(tmpl) = l.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
@@ -1429,15 +1525,26 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
         }
         let launcher =
             launcher::for_claim(env, previous.launcher.as_deref())?.ok_or_else(unavailable)?;
-        let session = live_waiting_session(&previous, launcher).ok_or_else(unavailable)?;
-        let claim = store.write(&actor, false, |c| {
-            c.resume(&id, previous.id, revision, message)
-        })?;
+        let session = live_waiting_session(env, &previous, launcher).ok_or_else(unavailable)?;
         let instructions = format!(
             "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
              This manual resume does not consume or reset the automatic failed-condition wake budget.\n\n{message}"
         );
+        let (claim, queued) = store.write(&actor, false, |c| {
+            let claim = c.resume(&id, previous.id, revision, message)?;
+            let queued = session.enqueue(c, "human-resume", &actor, &instructions)?;
+            Ok((claim, queued))
+        })?;
+        if let Some(queued) = queued {
+            return Ok(Out::Text(
+                format!("resumed {id}; instructions queued, not acknowledged or completed"),
+                json!({"issue":id,"actor":claim.actor,"terminal":claim.terminal,
+                    "claim":claim.id,"resumed_from":previous.id,"message":message,
+                    "run_id":queued.grant.run_id,"message_id":queued.grant.message_id,
+                    "delivery":"queued","delivered":false,"acknowledged":false,"completed":false}),
+            ));
+        }
         if let Err(error) = session.send("human-resume", &actor, &instructions) {
             let reopened = store.write(&actor, false, |c| {
                 c.resume_failed(&id, claim.id, &error.to_string())
@@ -1466,10 +1573,40 @@ pub struct WaitingSession {
     pub claim: i64,
     terminal: String,
     launcher: Launcher,
+    inbox: Option<(String, String)>,
 }
 
 impl WaitingSession {
+    /// Called in the SAME transaction as claim restoration. An instance change
+    /// must not redirect a wake selected for the old live consumer.
+    pub(crate) fn enqueue(
+        &self,
+        c: &trk_core::Ctx<'_>,
+        source: &str,
+        actor: &str,
+        text: &str,
+    ) -> Result<Option<trk_core::inbox::InboxMessage>> {
+        let Some((run, instance)) = &self.inbox else {
+            return Ok(None);
+        };
+        if c.host_binding(run)?
+            .is_none_or(|host| host.instance_id != *instance)
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "waiting run's harness instance changed before enqueue",
+            ));
+        }
+        c.inbox_enqueue(run, source, actor, text).map(Some)
+    }
+
     pub fn send(&self, source: &str, actor: &str, text: &str) -> Result<()> {
+        if self.inbox.is_some() {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "Rex delivery requires an atomic inbox intent; terminal send is forbidden",
+            ));
+        }
         let mut vars = BTreeMap::new();
         vars.insert("name", self.terminal.clone());
         vars.insert("text", delivery(source, actor, text));
@@ -1585,17 +1722,32 @@ fn session_terminal(claim: &Claim) -> std::result::Result<&str, WakeDisposition>
 }
 
 fn routed_session(
+    env: &Env,
     claim: &Claim,
     launcher: Launcher,
     name: &str,
 ) -> std::result::Result<WaitingSession, WakeDisposition> {
     let issue = &claim.issue_id;
     if launcher.is_rex() {
-        return Err(wake_problem(
-            issue,
-            WakeStatus::SendUnavailable,
-            "Rex terminal presence is not harness readiness. A verified run-inbox delivery route is required; terminal text cannot restore a claim.",
-        ));
+        let binding = (|| -> Result<_> {
+            let run = claim
+                .run_id
+                .as_deref()
+                .ok_or_else(unsupported_rex_harness)?;
+            if !crate::inbox::ready(env, run)? {
+                return Err(unsupported_rex_harness());
+            }
+            env.store()?
+                .read(None, |c| c.host_binding(run))?
+                .ok_or_else(unsupported_rex_harness)
+        })()
+        .map_err(|error| wake_problem(issue, WakeStatus::SendUnavailable, error.to_string()))?;
+        return Ok(WaitingSession {
+            claim: claim.id,
+            terminal: name.to_owned(),
+            launcher,
+            inbox: Some((binding.run_id, binding.instance_id)),
+        });
     }
     if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
         return Err(wake_problem(
@@ -1609,11 +1761,12 @@ fn routed_session(
         claim: claim.id,
         terminal: name.to_owned(),
         launcher,
+        inbox: None,
     })
 }
 
-fn live_waiting_session(claim: &Claim, launcher: Launcher) -> Option<WaitingSession> {
-    routed_session(claim, launcher, session_terminal(claim).ok()?).ok()
+fn live_waiting_session(env: &Env, claim: &Claim, launcher: Launcher) -> Option<WaitingSession> {
+    routed_session(env, claim, launcher, session_terminal(claim).ok()?).ok()
 }
 
 pub fn waiting_session(
@@ -1650,7 +1803,7 @@ pub fn waiting_session(
             )));
         }
     };
-    Ok(routed_session(&claim, launcher, name))
+    Ok(routed_session(env, &claim, launcher, name))
 }
 
 /// Best-effort Herdr marker after a direct CLI close.
@@ -1699,7 +1852,11 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
         let title = env.store()?.read(None, |c| Ok(c.issue(issue)?.title))?;
         let _ = launcher.rename(env, &claim, name, &format!("[closed] {title}"));
     }
-    if let Some(session) = live_waiting_session(&claim, launcher) {
+    // Closing does not authorize another provider turn. Rex consumers observe
+    // revoked authority through the ledger; no informational prompt is injected.
+    if !launcher.is_rex()
+        && let Some(session) = live_waiting_session(env, &claim, launcher)
+    {
         session.send("condition-notification", env.actor()?, text)?;
     }
     Ok(())

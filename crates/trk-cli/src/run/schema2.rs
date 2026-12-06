@@ -180,6 +180,8 @@ pub(super) fn run(
     let uuid = uuid::Uuid::new_v4().to_string();
     let session_dir = env.sessions_dir().join(&uuid);
     let checkout = env.checkout();
+    // Git discovery returns physical roots; use the same identity for explicit TRK_DIR aliases.
+    let project_root = std::fs::canonicalize(&env.root)?;
     let worktree = checkout.as_ref().map(|_| env.worktrees_dir().join(id));
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
@@ -203,7 +205,7 @@ pub(super) fn run(
                 epics: &epics,
                 overrides: overrides.clone(),
                 session: SessionContext {
-                    project_root: &env.root,
+                    project_root: &project_root,
                     checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
                     issue_worktree: worktree.as_deref(),
                     session_dir: &session_dir,
@@ -253,6 +255,23 @@ pub(super) fn run(
     plan.availability = decisions.availability;
     for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
         target.availability = source.availability;
+    }
+    if !args.dry_run && !args.print {
+        use trk_core::config_v2::Reasoning;
+        let thinking = plan.reasoning.map(|reasoning| match reasoning {
+            Reasoning::None => "off",
+            Reasoning::Minimal => "minimal",
+            Reasoning::Low => "low",
+            Reasoning::Medium => "medium",
+            Reasoning::High => "high",
+            Reasoning::Xhigh => "xhigh",
+        });
+        qualify_launch(
+            &harness_name,
+            selected.as_ref(),
+            plan.model.as_deref(),
+            thinking,
+        )?;
     }
     if !args.dry_run && !args.print {
         let available = executable(&plan.execution.argv[0], &plan);
@@ -412,8 +431,14 @@ pub(super) fn run(
             &run,
             &launcher,
             &plan.workspace.cwd,
-            &plan.execution.argv,
-            &plan.execution.env,
+            RexInput {
+                argv: &plan.execution.argv,
+                environment: &plan.execution.env,
+                session_dir: &session_dir,
+                instructions: &plan.instructions,
+                briefing: &plan.briefing,
+                source_actor: human,
+            },
         )?;
         (String::new(), None)
     } else if launcher.is_herdr() {
@@ -487,7 +512,8 @@ pub(super) fn run(
     }
     vars.insert("name", terminal.clone());
     let mut sent = false;
-    if plan.execution.send_briefing
+    if !launcher.is_rex()
+        && plan.execution.send_briefing
         && let Some(send) = &launcher.send
     {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));

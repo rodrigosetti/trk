@@ -685,7 +685,13 @@ fn migration_preserves_existing_rex_run_without_inventing_harness_authority() {
     f.store
         .conn()
         .execute_batch(
-            "DROP TRIGGER run_session_end;
+            "DROP TRIGGER run_inbox_claim_end;
+             DROP TRIGGER run_inbox_generation;
+             DROP TRIGGER run_inbox_replacement;
+             DROP TABLE run_inbox;
+             DROP TABLE run_host;
+             DROP TABLE run_host_preparation;
+             DROP TRIGGER run_session_end;
              DROP TRIGGER run_session_replacement;
              DROP TRIGGER run_session_issue_end;
              DROP TABLE run_session;

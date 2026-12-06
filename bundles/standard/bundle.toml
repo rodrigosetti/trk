@@ -55,6 +55,7 @@ claude-code = "compute.harnesses.claude-code"
 codex = "compute.harnesses.codex"
 opencode = "compute.harnesses.opencode"
 pi = "compute.harnesses.pi"
+pi-host = "compute.harnesses.pi-host"
 
 [exports.workflows]
 repository_change = "workflows.workflows.repository_change"

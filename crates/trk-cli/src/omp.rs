@@ -1,9 +1,8 @@
-//! The durable launch context and live, in-process admission for Rex-hosted omp.
+//! Historical Rex-hosted omp contexts and live, in-process restoration admission.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,7 +20,6 @@ use crate::Global;
 use crate::env::{Env, Location};
 use crate::render::Out;
 
-const EXTENSION: &str = include_str!("omp-extension.ts");
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_JSON: usize = 16 * 1024;
 const RECOVERY: &str = "Restore the original omp conversation in its original Rex block with its generated --extension asset. Use the dedicated trk tool for managed commands; restored bash/plain eval is unsupported. Do not override the actor or fall back to a human identity.";
@@ -36,11 +34,6 @@ pub(crate) struct Manifest {
     pub cwd: PathBuf,
     pub trk_binary: PathBuf,
     pub user_dir: Option<PathBuf>,
-}
-
-pub(crate) struct Prepared {
-    pub manifest: Manifest,
-    pub argv: Vec<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -145,135 +138,6 @@ pub(crate) fn load(path: &Path) -> Result<Manifest> {
         ));
     }
     Ok(manifest)
-}
-
-fn write_once(path: &Path, contents: &[u8]) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o400))?;
-    file.write_all(contents)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(path)
-        .map_err(|error| Error::Io(error.error))?;
-    Ok(())
-}
-
-/// Called only for an initial launch. Restore keeps these exact files and argv extension.
-pub(crate) fn generate(
-    dir: &Path,
-    actor: &str,
-    run_id: &str,
-    cwd: &Path,
-    argv: &[String],
-    user_dir: Option<&Path>,
-) -> Result<Prepared> {
-    uuid(run_id, "run id")?;
-    if !ActorId::parse(actor)?.is_agent() || argv.first().is_none_or(String::is_empty) {
-        return Err(refused("omp launch requires an agent and a nonempty argv"));
-    }
-    for arg in argv.iter().skip(1).take_while(|arg| arg.as_str() != "--") {
-        let flag = arg.split('=').next().unwrap_or(arg);
-        if matches!(
-            flag,
-            "--session-id"
-                | "--session"
-                | "--resume"
-                | "-r"
-                | "--restore"
-                | "--continue"
-                | "-c"
-                | "--fork"
-                | "--from-claude"
-                | "--from-codex"
-                | "--cwd"
-                | "--no-session"
-                | "--no-tools"
-                | "--trusted-extension"
-                | "--print"
-                | "-p"
-                | "--mode"
-        ) {
-            return Err(refused(format!(
-                "managed omp launch cannot override {flag}"
-            )));
-        }
-    }
-    let dir = canonical(dir)?;
-    let cwd = canonical(cwd)?;
-    let trk_binary = canonical(&std::env::current_exe()?)?;
-    // The configured user directory need not exist yet; preserve its absolute selection.
-    let user_dir = user_dir
-        .map(|path| -> Result<PathBuf> {
-            if path.exists() {
-                canonical(path)
-            } else if path.is_absolute() {
-                Ok(path.to_owned())
-            } else {
-                Ok(std::env::current_dir()?.join(path))
-            }
-        })
-        .transpose()?;
-    let mut manifest = Manifest {
-        dir,
-        actor: actor.to_owned(),
-        run_id: run_id.to_owned(),
-        conversation_id: Uuid::new_v4().to_string(),
-        cwd,
-        trk_binary,
-        user_dir,
-    };
-    let context = context_path(&manifest);
-    let extension = extension_path(&manifest);
-    let directory = context.parent().unwrap();
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
-    if canonical(directory)? != directory {
-        return Err(refused(
-            "omp launch directory must not be redirected by symlinks",
-        ));
-    }
-    if context.exists() {
-        let previous = load(&context)?;
-        manifest
-            .conversation_id
-            .clone_from(&previous.conversation_id);
-        if previous != manifest {
-            return Err(refused(
-                "this run already has a different immutable omp context",
-            ));
-        }
-        manifest = previous;
-    } else {
-        write_once(&context, &serde_json::to_vec_pretty(&manifest)?)?;
-    }
-    let source = EXTENSION.replace(
-        "\"__TRK_OMP_CONTEXT__\"",
-        &serde_json::to_string(text(&context)?)?,
-    );
-    if extension.exists() {
-        if fs::read(&extension)? != source.as_bytes() {
-            return Err(refused(
-                "this run already has a different immutable omp extension",
-            ));
-        }
-    } else {
-        write_once(&extension, source.as_bytes())?;
-    }
-    let mut launch = Vec::with_capacity(argv.len() + 4);
-    launch.push(argv[0].clone());
-    launch.extend([
-        "--session-id".to_owned(),
-        manifest.conversation_id.clone(),
-        "--extension".to_owned(),
-        text(&extension)?.to_owned(),
-    ]);
-    launch.extend_from_slice(&argv[1..]);
-    Ok(Prepared {
-        manifest,
-        argv: launch,
-    })
 }
 
 fn matches_binding(manifest: &Manifest, binding: &OmpBinding) -> Result<()> {

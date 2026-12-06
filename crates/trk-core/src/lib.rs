@@ -7,6 +7,7 @@ pub mod content;
 pub mod dashboard;
 pub mod epic;
 pub mod error;
+pub mod inbox;
 pub mod model;
 pub mod omp;
 pub mod ops;

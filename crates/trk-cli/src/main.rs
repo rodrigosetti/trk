@@ -9,6 +9,7 @@ mod env;
 mod gc;
 mod herdr;
 mod herdr_ui;
+mod inbox;
 mod install_source;
 mod launcher;
 mod omp;
@@ -490,9 +491,9 @@ enum Cmd {
         /// Issue ID or unique ID prefix whose terminal to attach to
         id: String,
     },
-    /// Type text into the session's terminal
+    /// Deliver instructions without restoring a claim (Rex inbox; legacy terminal transport)
     Send {
-        /// Issue ID or unique ID prefix whose terminal receives the text
+        /// Issue ID or unique ID prefix whose run receives the text
         id: String,
         /// Text to deliver to the session
         text: String,
@@ -516,6 +517,12 @@ enum Cmd {
         #[arg(long, requires = "ids")]
         legacy_hc: bool,
     },
+    /// Inspect durable delivery states for the latest managed run
+    #[command(name = "inbox")]
+    RunInbox { id: String },
+    /// Internal host-controlled run inbox broker
+    #[command(name = "__inbox", hide = true)]
+    Inbox,
     /// Internal session process supervisor
     #[command(hide = true)]
     Session {
@@ -720,6 +727,10 @@ enum WorkerCmd {
 #[derive(Subcommand)]
 enum SessionCmd {
     OmpRegister(omp::RegisterArgs),
+    HostRestore {
+        /// Issue whose qualified host should restore its persisted conversation
+        id: String,
+    },
     Supervise {
         #[arg(long)]
         issue: String,

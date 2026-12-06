@@ -307,7 +307,7 @@ fn integrations_reach_each_harness_without_changing_briefing_delivery() {
 fn unsupported_overrides_fail_instead_of_erasing_reasoning_or_broadening_tools() {
     let manifest = manifest();
     for (name, adapter) in &manifest.harnesses {
-        let model = adapter.models.as_ref().unwrap().keys().next().unwrap();
+        let (model, supported) = adapter.models.as_ref().unwrap().iter().next().unwrap();
         for tools in [ToolMode::Allow, ToolMode::Deny, ToolMode::None] {
             let error =
                 harness::validate_binding(adapter, Some(model), None, tools, &[]).unwrap_err();
@@ -317,7 +317,17 @@ fn unsupported_overrides_fail_instead_of_erasing_reasoning_or_broadening_tools()
                 "{name:?}: {error}"
             );
         }
-        for level in [Reasoning::None, Reasoning::Minimal] {
+        for level in [
+            Reasoning::None,
+            Reasoning::Minimal,
+            Reasoning::Low,
+            Reasoning::Medium,
+            Reasoning::High,
+            Reasoning::Xhigh,
+        ]
+        .into_iter()
+        .filter(|level| !supported.contains(level))
+        {
             assert!(
                 harness::validate_binding(
                     adapter,

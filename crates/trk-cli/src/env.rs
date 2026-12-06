@@ -270,6 +270,9 @@ impl Env {
     pub fn store_opts(&self) -> Result<StoreOpts> {
         Ok(StoreOpts {
             omp_instance: self.omp_instance.clone(),
+            host_qualification: Some(crate::inbox::qualification()),
+            host_process: None,
+            host_instance: None,
             run_authority: self
                 .omp_context
                 .as_ref()

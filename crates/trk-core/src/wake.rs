@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum WakeStatus {
     NotRequested,
     Delivered,
+    Queued,
     MissingTerminal,
     UnknownHost,
     NonlocalHost,

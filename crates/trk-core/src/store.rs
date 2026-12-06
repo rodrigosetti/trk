@@ -47,6 +47,11 @@ pub struct StoreOpts {
     pub run_authority: Option<crate::run::RunAuthority>,
     /// Current registered omp process instance, independent of claim generation.
     pub omp_instance: Option<String>,
+    /// Qualification supplied by the trusted host broker, never adapter input.
+    pub host_qualification: Option<crate::inbox::HostQualification>,
+    /// Kernel identity observed by the broker for its calling host.
+    pub host_process: Option<crate::system::ProcessIdentity>,
+    pub host_instance: Option<String>,
 }
 
 impl Default for StoreOpts {
@@ -64,6 +69,9 @@ impl Default for StoreOpts {
             type_fields: None,
             run_authority: None,
             omp_instance: None,
+            host_qualification: None,
+            host_process: None,
+            host_instance: None,
         }
     }
 }
@@ -80,6 +88,7 @@ pub struct Ctx<'a> {
     pub now: jiff::Timestamp,
     pub actor: Option<ActorId>,
     pub opts: &'a StoreOpts,
+    pub(crate) effects_allowed: bool,
 }
 
 impl Store {
@@ -169,6 +178,7 @@ impl Store {
             now: self.now(),
             actor,
             opts: &self.opts,
+            effects_allowed: false,
         };
         let out = f(&ctx)?;
         drop(ctx);
@@ -184,18 +194,21 @@ impl Store {
         dry_run: bool,
         f: impl FnOnce(&mut Ctx) -> Result<T>,
     ) -> Result<T> {
-        let now = self.now();
         let actor_id = ActorId::parse(actor)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Lock acquisition can wait past a lease deadline.
+        let now = self.opts.now.unwrap_or_else(jiff::Timestamp::now);
         let mut ctx = Ctx {
             conn: &tx,
             now,
             actor: Some(actor_id),
             opts: &self.opts,
+            effects_allowed: !dry_run,
         };
         ctx.guard_omp_write()?;
+        ctx.guard_host_write()?;
         ctx.ensure_actor(actor, None)?;
         ctx.sweep_leases()?;
         let out = f(&mut ctx)?;
@@ -359,7 +372,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 23] {
+fn migrations() -> [M<'static>; 24] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -392,6 +405,7 @@ fn migrations() -> [M<'static>; 23] {
         M::up(include_str!("rex.sql")).foreign_key_check(),
         M::up(include_str!("omp.sql")).foreign_key_check(),
         M::up(include_str!("run_session.sql")).foreign_key_check(),
+        M::up(include_str!("inbox.sql")).foreign_key_check(),
     ]
 }
 
