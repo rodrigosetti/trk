@@ -8,6 +8,7 @@ pub mod dashboard;
 pub mod epic;
 pub mod error;
 pub mod model;
+pub mod omp;
 pub mod ops;
 pub mod query;
 pub mod queue;

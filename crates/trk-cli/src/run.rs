@@ -99,6 +99,48 @@ fn rex_start(
     argv: &[String],
     environment: &BTreeMap<String, String>,
 ) -> Result<String> {
+    let prepared = (|| -> Result<Option<crate::omp::Prepared>> {
+        if run.harness.as_deref() != Some("omp") {
+            return Ok(None);
+        }
+        if argv.first().and_then(|arg| Path::new(arg).file_name()) != Some(OsStr::new("omp")) {
+            return Err(Error::new(Code::ConfigInvalid, "Rex-managed omp requires the native omp executable, not a wrapper")
+                .with_hint("configure the omp harness command as omp; shell wrappers cannot attest a restorable conversation"));
+        }
+        let prepared = crate::omp::generate(
+            &env.dir,
+            &run.actor,
+            &run.id,
+            cwd,
+            argv,
+            env.config.user_path.as_deref(),
+        )?;
+        store.write(&run.actor, false, |c| {
+            c.prepare_omp(
+                &run.id,
+                &prepared.manifest.dir.to_string_lossy(),
+                &prepared.manifest.conversation_id,
+                &prepared.manifest.cwd.to_string_lossy(),
+            )
+        })?;
+        Ok(Some(prepared))
+    })()
+    .inspect_err(|error| {
+        // No external creation was attempted; release this exact admission.
+        let _ = store.write(&run.actor, false, |c| {
+            c.run_launch_failed(&run.id, &error.to_string())?;
+            if c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+                claim.run_id.as_deref() == Some(run.id.as_str())
+                    && claim.authority_generation == Some(run.authority_generation)
+            }) {
+                c.release_claim(&run.issue_id, false, Some(&error.to_string()))?;
+            }
+            Ok(())
+        });
+    })?;
+    let argv = prepared
+        .as_ref()
+        .map_or(argv, |prepared| prepared.argv.as_slice());
     let mut bootstrap = vec![
         "env".into(),
         "-u".into(),
@@ -142,23 +184,35 @@ fn rex_start(
                 run.id,
                 failure.error
             );
-            let released = store.write(&run.actor, false, |c| {
-                c.run_launch_failed(&run.id, &message)?;
-                let current = c.run_record(&run.id)?;
-                if !failure.uncertain
-                    && current.ended_at.is_none()
-                    && current.authority_generation == run.authority_generation
-                    && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
-                        claim.actor == run.actor
-                            && claim.run_id.as_deref() == Some(run.id.as_str())
-                            && claim.authority_generation == Some(run.authority_generation)
-                    })
-                {
-                    c.release_claim(&run.issue_id, false, Some(&message))?;
-                    return Ok(true);
-                }
-                Ok(false)
-            })?;
+            let released = if prepared.is_some() {
+                store.omp_launch(
+                    &run.actor,
+                    &run.id,
+                    trk_core::omp::OmpLaunch::Failed {
+                        message: &message,
+                        generation: run.authority_generation,
+                        not_launched: !failure.uncertain,
+                    },
+                )
+            } else {
+                store.write(&run.actor, false, |c| {
+                    c.run_launch_failed(&run.id, &message)?;
+                    let current = c.run_record(&run.id)?;
+                    if !failure.uncertain
+                        && current.ended_at.is_none()
+                        && current.authority_generation == run.authority_generation
+                        && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+                            claim.actor == run.actor
+                                && claim.run_id.as_deref() == Some(run.id.as_str())
+                                && claim.authority_generation == Some(run.authority_generation)
+                        })
+                    {
+                        c.release_claim(&run.issue_id, false, Some(&message))?;
+                        return Ok(true);
+                    }
+                    Ok(false)
+                })
+            }?;
             let hint = if released {
                 "No agent creation was attempted; claim and worker slot released. Correct the Rex configuration or preflight failure before retrying.".to_owned()
             } else {
@@ -1112,6 +1166,17 @@ pub fn session_alive(
 }
 
 fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
+    if let Some(run_id) = claim.run_id.as_deref()
+        && let Some(record) = env.store()?.read(None, |c| c.rex_run(run_id))?
+    {
+        return Ok(
+            if hostname() == claim.host.as_deref() && claim.host.is_some() {
+                crate::rex::alive(&record)
+            } else {
+                None
+            },
+        );
+    }
     let Some(terminal) = claim
         .terminal
         .as_deref()
@@ -1122,6 +1187,9 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
     let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
         return Ok(None);
     };
+    if launcher.is_rex() {
+        return Ok(None);
+    }
     Ok(session_alive(
         &launcher,
         claim.host.as_deref(),
@@ -1134,16 +1202,55 @@ struct RunStatus {
     #[serde(flatten)]
     run: RunView,
     session_alive: Option<bool>,
+    terminal_presence: Option<bool>,
+    harness_ready: Option<bool>,
+    claim_authority: &'static str,
+    recovery: Option<String>,
 }
 
 pub fn sessions(env: &Env) -> Result<Out> {
     let store = env.store()?;
+    let now = store.now();
     let runs = store
         .read(None, |c| c.runs())?
         .into_iter()
         .map(|run| {
+            let rex = run.claim.run_id.as_deref()
+                .map(|id| store.read(None, |c| c.rex_run(id)))
+                .transpose()?.flatten();
+            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(rex) = rex
+                && let Some(binding) = store.read(None, |c| c.omp_binding(&rex.run_id))?
+            {
+                let presence = crate::rex::terminal_presence(&rex);
+                let ready = if binding.instance.is_none() || presence == Some(false) {
+                    Some(false)
+                } else {
+                    crate::rex::verify_omp_current(&rex)
+                        .and_then(|_| crate::omp::probe(&binding)).ok().map(|_| true)
+                };
+                let recovery = (ready != Some(true)).then(|| format!(
+                    "Terminal is inspection-only. Restore access to the pinned Rex server and the trusted original omp conversation; if gone, ask a human to reopen/release {} and run a tracked replacement. Do not repeat bootstrap or send terminal text.",
+                    run.issue
+                ));
+                (presence, ready, recovery, ready)
+            } else {
+                let presence = claim_session_alive(env, &run.claim)?;
+                (presence, None, None, presence)
+            };
             Ok(RunStatus {
-                session_alive: claim_session_alive(env, &run.claim)?,
+                session_alive,
+                terminal_presence,
+                harness_ready,
+                claim_authority: if run.state != State::Claimed {
+                    "none"
+                } else if run.claim.lease_until.as_deref().is_some_and(|until| {
+                    until.parse::<jiff::Timestamp>().is_ok_and(|until| until <= now)
+                }) {
+                    "expired"
+                } else {
+                    "claimed"
+                },
+                recovery,
                 run,
             })
         })
@@ -1151,7 +1258,8 @@ pub fn sessions(env: &Env) -> Result<Out> {
     let mut t = comfy_table::Table::new();
     t.load_style(comfy_table::presets::NOTHING);
     t.set_header([
-        "ISSUE", "STATE", "WAITING", "AGENT", "HARNESS", "TERMINAL", "LEASE", "SESSION", "TITLE",
+        "ISSUE", "STATE", "WAITING", "AGENT", "HARNESS", "TERMINAL", "LEASE", "PRESENCE", "READY",
+        "CLAIM", "TITLE",
     ]);
     for r in &runs {
         t.add_row([
@@ -1166,11 +1274,17 @@ pub fn sessions(env: &Env) -> Result<Out> {
             r.run.harness.clone().unwrap_or_default(),
             r.run.claim.terminal.clone().unwrap_or_default(),
             r.run.claim.lease_until.clone().unwrap_or_default(),
-            match r.session_alive {
-                Some(true) => "live".into(),
-                Some(false) => "ended".into(),
-                None => "?".into(),
+            match r.terminal_presence {
+                Some(true) => "present".into(),
+                Some(false) => "gone".into(),
+                None => "unknown".into(),
             },
+            match r.harness_ready {
+                Some(true) => "ready".into(),
+                Some(false) => "not ready".into(),
+                None => "unknown".into(),
+            },
+            r.claim_authority.into(),
             r.run.title.clone(),
         ]);
     }
@@ -1215,6 +1329,25 @@ fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
 pub fn attach(env: &Env, id: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
     let name = claim.terminal.as_deref().expect("filtered terminal");
+    if l.is_rex() {
+        let rex = env
+            .store()?
+            .read(None, |c| {
+                claim
+                    .run_id
+                    .as_deref()
+                    .map(|id| c.rex_run(id))
+                    .transpose()
+                    .map(Option::flatten)
+            })?
+            .ok_or_else(|| {
+                Error::new(Code::InvalidState, "Rex terminal has no pinned run binding")
+            })?;
+        crate::rex::focus(&rex)?;
+        return Ok(Out::Silent(
+            json!({"issue": id, "terminal": name, "inspection_only": true}),
+        ));
+    }
     if !l.focus(name)?
         && let Some((false, _)) = l.operation(l.attach.as_deref(), name, None, true)?
     {
@@ -1225,6 +1358,11 @@ pub fn attach(env: &Env, id: &str) -> Result<Out> {
 
 pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
+    if l.is_rex() {
+        return Err(Error::new(Code::NotPermitted, "Rex terminal input is not a verified omp delivery route")
+            .with_issue(&id)
+            .with_hint("inspect `trk sessions --json`; use only an acknowledged run-inbox delivery integration, never type a wake into a terminal or shell fallback"));
+    }
     let name = claim.terminal.expect("filtered terminal");
     let Some(tmpl) = l.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
         return Ok(Out::Silent(
@@ -1452,6 +1590,13 @@ fn routed_session(
     name: &str,
 ) -> std::result::Result<WaitingSession, WakeDisposition> {
     let issue = &claim.issue_id;
+    if launcher.is_rex() {
+        return Err(wake_problem(
+            issue,
+            WakeStatus::SendUnavailable,
+            "Rex terminal presence is not harness readiness. A verified run-inbox delivery route is required; terminal text cannot restore a claim.",
+        ));
+    }
     if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
         return Err(wake_problem(
             issue,
@@ -1576,7 +1721,21 @@ pub fn reap(env: &Env) -> Result<Out> {
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
-        if store.write(&actor, false, |c| c.reap(&id, &why))? {
+        if store.write(&actor, false, |c| {
+            let Some(current) = c.active_claim(&id)? else {
+                return Ok(false);
+            };
+            if current.actor != r.claim.actor
+                || current.claimed_at != r.claim.claimed_at
+                || current.run_id != r.claim.run_id
+                || current.authority_generation != r.claim.authority_generation
+                || current.host != r.claim.host
+                || current.terminal != r.claim.terminal
+            {
+                return Ok(false);
+            }
+            c.reap(&id, &why)
+        })? {
             reaped.push((id, r.claim.actor, why));
         }
     }

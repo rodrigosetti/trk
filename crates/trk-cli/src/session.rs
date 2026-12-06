@@ -1,6 +1,7 @@
 //! A tracker-independent parent for the harness process. Its lifetime, not CLI
 //! traffic or an MCP connection, keeps the session's claims leased.
 
+use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::sync::Arc;
@@ -118,9 +119,47 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             .transpose()
             .map(Option::flatten)
     })?;
-    if let Some(rex) = &bootstrap {
+    let block = if let Some(rex) = &bootstrap {
         crate::rex::verify_bootstrap(rex)?;
-    }
+        if std::env::var("TRK_RUN_ID").ok().as_deref() != Some(rex.run_id.as_str()) {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "Rex bootstrap requires its bound TRK_RUN_ID",
+            ));
+        }
+        if std::fs::canonicalize(std::env::current_dir()?)? != std::path::Path::new(&rex.cwd) {
+            return Err(Error::new(
+                Code::NotPermitted,
+                format!(
+                    "Rex bootstrap cwd mismatch: expected {}; refusing fallback cwd",
+                    rex.cwd
+                ),
+            ));
+        }
+        let block = std::env::var("REX_BLOCK").map_err(|_| {
+            Error::new(
+                Code::NotPermitted,
+                "Rex bootstrap requires actual REX_BLOCK",
+            )
+        })?;
+        if store
+            .read(Some(actor), |c| c.omp_binding(&rex.run_id))?
+            .is_some()
+        {
+            store.omp_launch(
+                actor,
+                &rex.run_id,
+                trk_core::omp::OmpLaunch::RegisterRex { block_id: &block },
+            )?;
+            // Native omp must be the direct process for Rex's restore trust.
+            // Admission neither grants instance authority nor renews the lease.
+            drop(store);
+            return Err(Command::new(&argv[0]).args(&argv[1..]).exec().into());
+        }
+        Some(block)
+    } else {
+        None
+    };
     let (rex_run, run_id) = store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
         if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
@@ -143,31 +182,9 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                     "Rex bootstrap identity changed during preflight",
                 ));
             }
-            if std::env::var("TRK_RUN_ID").ok().as_deref() != Some(rex.run_id.as_str()) {
-                return Err(Error::new(
-                    Code::NotPermitted,
-                    "Rex bootstrap requires its bound TRK_RUN_ID",
-                ));
-            }
-            let cwd = std::fs::canonicalize(std::env::current_dir()?)?;
-            if cwd != std::path::Path::new(&rex.cwd) {
-                return Err(Error::new(
-                    Code::NotPermitted,
-                    format!(
-                        "Rex bootstrap cwd mismatch: expected {}; refusing fallback cwd",
-                        rex.cwd
-                    ),
-                ));
-            }
-            let block = std::env::var("REX_BLOCK").map_err(|_| {
-                Error::new(
-                    Code::NotPermitted,
-                    "Rex bootstrap requires actual REX_BLOCK",
-                )
-            })?;
             // A repeated bootstrap, including one in the same restored block,
             // must never start another harness after registration.
-            c.rex_register(&rex.run_id, &block)?;
+            c.rex_register(&rex.run_id, block.as_deref().expect("validated Rex block"))?;
         } else if let Some(run_id) = &run_id {
             if c.run_record(run_id)?.phase == "reserved" {
                 c.run_phase(run_id, "launching")?;

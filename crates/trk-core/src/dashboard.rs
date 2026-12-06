@@ -1001,7 +1001,9 @@ impl Ctx<'_> {
             .conn
             .prepare("SELECT epic, count(*) FROM issue WHERE epic IS NOT NULL GROUP BY epic")?;
         let epic_totals = st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+            })?
             .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
 
         let mut dashboard = Dashboard {

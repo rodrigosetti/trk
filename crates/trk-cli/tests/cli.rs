@@ -32,6 +32,9 @@ mod herdr_launch;
 #[path = "cli/rex_launch.rs"]
 mod rex_launch;
 
+#[path = "cli/omp.rs"]
+mod omp;
+
 #[path = "cli/type_install.rs"]
 mod type_install;
 

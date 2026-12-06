@@ -70,8 +70,8 @@ deliverable = "notes"
 [compute]
 default = "compute.normal"
 [compute.profiles.normal]
-harness = "harnesses.omp"
-[harnesses.omp]
+harness = "harnesses.codex"
+[harnesses.codex]
 command = "sh"
 args = []
 tool_policy = { unrestricted = [] }
@@ -99,7 +99,7 @@ server = "unix:///fixture/rex.sock"
             "{{ briefing }}"
         ]);
         if schema2 {
-            config["harnesses"]["omp"]["args"] = toml::Value::try_from(argv).unwrap();
+            config["harnesses"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
             if worktree {
                 config["workflows"]["work"]["workspace"] = "issue_worktree".into();
                 config["workflows"]["work"]["deliverable"] = "branch".into();
@@ -111,9 +111,10 @@ server = "unix:///fixture/rex.sock"
                 "fallback": {"start": ["sh", "-c", "exit 99"]}
             }))
             .unwrap();
-            config["harness"]["omp"]["command"] = "sh".into();
-            config["harness"]["omp"]["args"] = toml::Value::try_from(argv).unwrap();
-            config["harness"]["omp"]["model_args"] = toml::Value::Array(vec![]);
+            config["harness"]["prefer"] = toml::Value::try_from(vec!["codex"]).unwrap();
+            config["harness"]["codex"]["command"] = "sh".into();
+            config["harness"]["codex"]["args"] = toml::Value::try_from(argv).unwrap();
+            config["harness"]["codex"]["model_args"] = toml::Value::Array(vec![]);
             let type_path = project.join(".trk/types/research.toml");
             let mut typ: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&type_path).unwrap()).unwrap();
@@ -130,6 +131,7 @@ server = "unix:///fixture/rex.sock"
             .current_dir(&self.project)
             .env("TRK_DIR", self.project.join(".trk"))
             .env_remove("TRK_NOW")
+            .env_remove("REX_BLOCK")
             .env("TRK_TEST_REX", self.e.dir.path())
             .env(
                 "PATH",
@@ -166,7 +168,7 @@ server = "unix:///fixture/rex.sock"
         std::fs::read(self.e.dir.path().join("state"))
             .ok()
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
-            .unwrap_or_else(|| json!({"calls": [], "sessions": [], "windows": []}))
+            .unwrap_or_else(|| json!({"calls": [], "sessions": [], "windows": [], "blocks": [], "requests": [], "closed_blocks": []}))
     }
 
     fn executions(&self) -> Vec<String> {
@@ -196,6 +198,161 @@ server = "unix:///fixture/rex.sock"
             "\n[workers.research]\nquery = 'type=research'\nslots = 1"
         )
         .unwrap();
+    }
+
+    fn save_state(&self, state: &Value) {
+        std::fs::write(
+            self.e.dir.path().join("state"),
+            serde_json::to_vec(state).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn requests(&self, method: &str) -> Vec<Value> {
+        self.state()["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|request| request["method"] == method)
+            .map(|request| request["payload"].clone())
+            .collect()
+    }
+
+    fn history(&self, id: &str) -> Value {
+        self.ok(&["show", id, "--with", "claims,runs,notes,events"])
+    }
+
+    fn store(&self) -> trk_core::Store {
+        trk_core::Store::open(&self.project.join(".trk/trk.db"), Default::default()).unwrap()
+    }
+
+    fn launch_claim(&self, worker: bool, phase: &str) -> String {
+        // The ordinary harness exits and releases its claim. Stop before bootstrap
+        // and model durable registration/spawn instead, without a live subprocess.
+        self.mode("before-registration");
+        let id = self.issue();
+        if worker {
+            self.ok(&["worker", "tick", "research"]);
+        } else {
+            self.ok(&["run", &id]);
+        }
+        let shown = self.history(&id);
+        let run = &shown["runs"][0];
+        if phase != "pending" {
+            self.store()
+                .write(run["actor"].as_str().unwrap(), false, |c| {
+                    c.rex_register(
+                        run["id"].as_str().unwrap(),
+                        run["rex"]["block_id"].as_str().unwrap(),
+                    )?;
+                    if phase == "started" {
+                        c.rex_started(run["id"].as_str().unwrap())?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        self.mode("");
+        id
+    }
+
+    fn close_claim(&self, id: &str) {
+        let shown = self.history(id);
+        self.store()
+            .write(shown["runs"][0]["actor"].as_str().unwrap(), false, |c| {
+                c.close(id, "done", None, false)
+            })
+            .unwrap();
+    }
+
+    fn automatic_gc(&self) {
+        let path = self.project.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config
+            .as_table_mut()
+            .unwrap()
+            .entry("queue")
+            .or_insert_with(|| toml::Value::Table(Default::default()))["gc_grace"] = "0".into();
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    }
+
+    fn collect(&self, id: &str, automatic: bool, dry_run: bool) -> Value {
+        let mut args = if automatic {
+            vec!["queue", "run"]
+        } else {
+            vec!["gc", id]
+        };
+        if dry_run {
+            args.push("--dry-run");
+        }
+        if automatic {
+            // Stored closure times round to whole seconds and can be slightly
+            // ahead of wall time. Exercise zero grace without timing races.
+            let closed: jiff::Timestamp = self.history(id)["closed_at"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let output = self
+                .cmd()
+                .env(
+                    "TRK_NOW",
+                    (closed + jiff::SignedDuration::from_secs(1)).to_string(),
+                )
+                .arg("--json")
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            value["data"]["gc"].clone()
+        } else {
+            self.ok(&args)
+        }
+    }
+
+    fn move_with_user_blocks(&self) -> (String, Vec<Value>) {
+        let mut state = self.state();
+        let original = state["blocks"][0].clone();
+        let session = "session:44444444-4444-4444-8444-444444444444";
+        let window = "window:55555555-5555-4555-8555-555555555555";
+        state["sessions"].as_array_mut().unwrap().push(json!({
+            "id": session, "payload": {"label": "User workspace"}
+        }));
+        state["windows"][0]["payload"]["session_id"] = session.into();
+        state["windows"][0]["payload"]["label"] = "Renamed tab".into();
+        state["windows"][0]["reply"]["window_id"] = window.into();
+        state["blocks"][0]["session_id"] = session.into();
+        state["blocks"][0]["window_id"] = window.into();
+        state["blocks"][0]["label"] = "Renamed owned pane".into();
+        let survivors = vec![
+            json!({
+                "kind": "block",
+                "block_id": "block:66666666-6666-4666-8666-666666666666",
+                "session_id": session,
+                "window_id": window,
+                "label": "User split"
+            }),
+            json!({
+                "kind": "block",
+                "block_id": "block:77777777-7777-4777-8777-777777777777",
+                "session_id": original["session_id"],
+                "window_id": original["window_id"],
+                "label": original["label"]
+            }),
+        ];
+        state["windows"].as_array_mut().unwrap().push(json!({
+            "block_id": survivors[1]["block_id"],
+            "reply": {"window_id": original["window_id"]},
+            "payload": {"session_id": original["session_id"], "label": original["label"]}
+        }));
+        state["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .extend(survivors.iter().cloned());
+        self.save_state(&state);
+        (session.into(), survivors)
     }
 }
 
@@ -454,4 +611,400 @@ fn rex_lost_project_creation_response_never_creates_a_replacement() {
     assert_eq!(rex.state()["sessions"].as_array().unwrap().len(), 1);
     assert!(rex.state()["windows"].as_array().unwrap().is_empty());
     assert!(rex.executions().is_empty());
+}
+
+#[test]
+fn rex_omp_wrapper_is_refused_before_launch_or_lease_handoff() {
+    let rex = Rex::new(true, false, false);
+    let path = rex.project.join(".trk/config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("codex", "omp");
+    std::fs::write(path, config).unwrap();
+    let issue = rex.issue();
+    let (success, response) = rex.response(&["run", &issue]);
+    assert!(!success, "{response}");
+    assert_eq!(response["error"]["code"], "config_invalid");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("native omp")
+    );
+    assert!(rex.executions().is_empty());
+    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+    let view = rex.ok(&["show", &issue]);
+    assert_eq!(view["state"], "open");
+    assert!(view["claim"].is_null());
+}
+
+fn rex_gc_issue<'a>(data: &'a Value, id: &str) -> &'a Value {
+    data["issues"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing GC issues: {data:#}"))
+        .iter()
+        .find(|issue| issue["id"] == id)
+        .unwrap_or_else(|| panic!("missing {id} in {data:#}"))
+}
+
+#[test]
+fn rex_manual_and_queued_gc_close_only_the_owned_moved_block_and_preserve_history() {
+    for (automatic, phase) in [
+        (false, "pending"),
+        (false, "started"),
+        (true, "pending"),
+        (true, "started"),
+    ] {
+        let rex = Rex::new(false, false, false);
+        rex.automatic_gc();
+        let id = rex.launch_claim(false, phase);
+        rex.close_claim(&id);
+        let before = rex.history(&id);
+        let block = before["runs"][0]["rex"]["block_id"].clone();
+        let (session, survivors) = rex.move_with_user_blocks();
+        let inventory = rex.state();
+
+        let data = rex.collect(&id, automatic, false);
+        assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
+        assert_eq!(rex.state()["blocks"], json!(survivors));
+        assert_eq!(rex.state()["sessions"], inventory["sessions"]);
+        assert_eq!(rex.state()["windows"], inventory["windows"]);
+        assert_eq!(
+            rex.requests("block.close"),
+            [json!({"session_id": session, "block_id": block})]
+        );
+        assert!(
+            rex.requests("target.resolve")
+                .iter()
+                .all(|payload| { payload == &json!({"kinds": ["block"], "queries": [block]}) })
+        );
+        let after = rex.history(&id);
+        for field in ["state", "close_reason", "closed_at", "claims", "runs"] {
+            assert_eq!(after[field], before[field], "{field}");
+        }
+        let notes = after["notes"].as_array().unwrap();
+        let old_notes = before["notes"].as_array().unwrap();
+        assert!(old_notes.iter().all(|note| notes.contains(note)));
+        assert_eq!(notes.len(), old_notes.len() + 1);
+        let events = after["events"].as_array().unwrap();
+        let old_events = before["events"].as_array().unwrap();
+        assert!(old_events.iter().all(|event| events.contains(event)));
+
+        let repeated = rex.collect(&id, automatic, false);
+        if !automatic {
+            assert_eq!(rex_gc_issue(&repeated, &id)["session"]["status"], "absent");
+        }
+        assert_eq!(rex.history(&id), after);
+        assert_eq!(rex.state()["blocks"], json!(survivors));
+        assert_eq!(rex.requests("block.close").len(), 1);
+    }
+}
+
+#[test]
+fn rex_manual_and_queued_gc_dry_runs_preserve_database_history_and_every_block() {
+    for automatic in [false, true] {
+        let rex = Rex::new(false, false, false);
+        rex.automatic_gc();
+        let id = rex.launch_claim(false, "started");
+        rex.close_claim(&id);
+        rex.move_with_user_blocks();
+        let shown = rex.history(&id);
+        let blocks = rex.state()["blocks"].clone();
+        let database = rex.project.join(".trk/trk.db");
+        let bytes = std::fs::read(&database).unwrap();
+
+        let data = rex.collect(&id, automatic, true);
+        assert_eq!(data["dry_run"], true);
+        let session = &rex_gc_issue(&data, &id)["session"];
+        assert_eq!(session["status"], "removed");
+        assert!(
+            session["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("would remove "),
+            "{session:#}"
+        );
+        assert_eq!(std::fs::read(database).unwrap(), bytes);
+        assert_eq!(rex.history(&id), shown);
+        assert_eq!(rex.state()["blocks"], blocks);
+        assert!(rex.requests("block.close").is_empty());
+    }
+}
+
+#[test]
+fn rex_manual_and_queued_gc_exclude_active_waiting_and_reopened_issues() {
+    for automatic in [false, true] {
+        let rex = Rex::new(false, false, false);
+        rex.automatic_gc();
+        let active = rex.launch_claim(false, "started");
+        let waiting = rex.launch_claim(false, "started");
+        let shown = rex.history(&waiting);
+        rex.store()
+            .write(shown["runs"][0]["actor"].as_str().unwrap(), false, |c| {
+                c.wait(
+                    &waiting,
+                    trk_core::ops::WaitOpts {
+                        reason: Some("Human decision".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let reopened = rex.launch_claim(false, "started");
+        rex.close_claim(&reopened);
+        rex.ok(&["reopen", &reopened, "-m", "Continue work"]);
+        let before = [&active, &waiting, &reopened].map(|id| rex.history(id));
+        let blocks = rex.state()["blocks"].clone();
+
+        if automatic {
+            rex.ok(&["queue", "run"]);
+        } else {
+            rex.ok(&["gc", &active, &waiting, &reopened, "--abandoned"]);
+        }
+        for (id, shown) in [&active, &waiting, &reopened].into_iter().zip(before) {
+            assert_eq!(rex.history(id), shown);
+        }
+        assert_eq!(rex.state()["blocks"], blocks);
+        assert!(rex.requests("block.close").is_empty());
+    }
+}
+
+#[test]
+fn rex_gc_protects_the_caller_and_other_active_or_waiting_claims() {
+    for protection in ["caller", "active", "waiting"] {
+        let rex = Rex::new(false, false, false);
+        let id = rex.launch_claim(false, "started");
+        rex.close_claim(&id);
+        let shown = rex.history(&id);
+        let block = shown["runs"][0]["rex"]["block_id"].as_str().unwrap();
+        if protection != "caller" {
+            let other = rex.issue();
+            rex.store()
+                .write("human:alice@example.com", false, |c| {
+                    c.claim(
+                        &other,
+                        trk_core::ops::ClaimOpts {
+                            terminal: Some(block.into()),
+                            host: Some(shown["claims"][0]["host"].as_str().unwrap().into()),
+                            launcher: Some("local-rex".into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    if protection == "waiting" {
+                        c.wait(
+                            &other,
+                            trk_core::ops::WaitOpts {
+                                reason: Some("Still using this pane".into()),
+                                ..Default::default()
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let blocks = rex.state()["blocks"].clone();
+        let mut command = rex.cmd();
+        if protection == "caller" {
+            command.env("REX_BLOCK", block);
+        }
+        let output = command.args(["--json", "gc", &id]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            rex_gc_issue(&value["data"], &id)["session"]["status"],
+            "skipped"
+        );
+        assert_eq!(rex.state()["blocks"], blocks);
+        assert!(rex.requests("block.close").is_empty());
+    }
+}
+
+#[test]
+fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
+    for automatic in [false, true] {
+        for mode in [
+            "unavailable",
+            "server-restart",
+            "wrong-server",
+            "wrong-host",
+            "malformed-whoami",
+            "malformed-resolve",
+            "ambiguous-resolve",
+            "wrong-query",
+            "wrong-kind",
+            "wrong-block",
+            "missing-session",
+        ] {
+            let rex = Rex::new(false, false, false);
+            rex.automatic_gc();
+            let id = rex.launch_claim(false, "started");
+            let claim = rex.history(&id)["claim"].clone();
+            let blocks = rex.state()["blocks"].clone();
+            rex.mode(mode);
+
+            let sessions = rex.ok(&["sessions"]);
+            let session = sessions
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|session| session["issue"] == id)
+                .unwrap();
+            assert!(session["session_alive"].is_null(), "{mode}: {sessions:#}");
+            assert!(
+                session["terminal_presence"].is_null(),
+                "{mode}: {sessions:#}"
+            );
+            assert!(session["harness_ready"].is_null(), "{mode}: {sessions:#}");
+            assert!(session["recovery"].is_null(), "{mode}: {sessions:#}");
+            assert_eq!(rex.ok(&["reap"]), json!([]), "{mode}");
+            assert_eq!(rex.history(&id)["claim"], claim, "{mode}");
+            rex.close_claim(&id);
+            let before = rex.history(&id);
+            let data = if automatic {
+                rex.collect(&id, true, false)
+            } else {
+                let (success, response) = rex.response(&["gc", &id]);
+                assert!(!success, "{mode}: {response:#}");
+                response["error"]["gc"].clone()
+            };
+            assert_eq!(
+                rex_gc_issue(&data, &id)["session"]["status"],
+                "skipped",
+                "{mode}: {data:#}"
+            );
+            assert_eq!(rex.history(&id), before, "{mode}");
+            assert_eq!(rex.state()["blocks"], blocks, "{mode}");
+            assert!(rex.requests("block.close").is_empty(), "{mode}");
+        }
+    }
+}
+
+#[test]
+fn rex_gc_uses_recorded_identity_after_launcher_profile_removal_or_change() {
+    for schema2 in [false, true] {
+        for removed in [false, true] {
+            let rex = Rex::new(schema2, false, false);
+            let id = rex.launch_claim(false, "started");
+            rex.close_claim(&id);
+            let block = rex.history(&id)["runs"][0]["rex"]["block_id"].clone();
+            let path = rex.project.join(".trk/config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            config["launcher"]["use"] = toml::Value::Array(vec![]);
+            let profiles = if schema2 {
+                config["launcher"]["profiles"].as_table_mut().unwrap()
+            } else {
+                config["launcher"].as_table_mut().unwrap()
+            };
+            if removed {
+                profiles.remove("local-rex");
+            } else {
+                profiles.get_mut("local-rex").unwrap()["server"] =
+                    "unix:///different/rex.sock".into();
+            }
+            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+
+            let data = rex.collect(&id, false, false);
+            assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
+            assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
+            assert_eq!(rex.requests("block.close")[0]["block_id"], block);
+        }
+    }
+}
+
+#[test]
+fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservations() {
+    for phase in ["pending", "registered", "started"] {
+        let rex = Rex::new(false, false, false);
+        rex.worker();
+        let id = rex.launch_claim(true, phase);
+        rex.issue();
+        let shown = rex.history(&id);
+        let occupied = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+        assert_eq!(occupied["occupied"], 1);
+        let mut state = rex.state();
+        state["blocks"] = json!([]);
+        rex.save_state(&state);
+
+        let reaped = rex.ok(&["reap"]);
+        let after = rex.history(&id);
+        let worker = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+        if phase == "started" {
+            assert_eq!(reaped.as_array().unwrap().len(), 1, "{reaped:#}");
+            assert_eq!(after["state"], "open");
+            assert!(after["claim"].is_null());
+            assert_eq!(worker["occupied"], 0);
+        } else {
+            assert_eq!(reaped, json!([]));
+            assert_eq!(after, shown);
+            assert_eq!(worker["occupied"], 1);
+            assert_eq!(worker["attempts"], occupied["attempts"]);
+            let tick = rex.ok(&["worker", "tick", "research"]);
+            assert_eq!(tick["occupied"], 1);
+            assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+        }
+        assert!(rex.requests("block.close").is_empty());
+        assert!(rex.executions().is_empty());
+    }
+}
+
+#[test]
+fn rex_queued_gc_waits_for_closure_grace_before_closing_the_owned_block() {
+    let rex = Rex::new(false, false, false);
+    rex.automatic_gc();
+    let path = rex.project.join(".trk/config.toml");
+    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["queue"]["gc_grace"] = "1h".into();
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    let id = rex.launch_claim(false, "started");
+    rex.close_claim(&id);
+    let before = rex.history(&id);
+    let closed: jiff::Timestamp = before["closed_at"].as_str().unwrap().parse().unwrap();
+    let blocks = rex.state()["blocks"].clone();
+
+    for (age, eligible) in [(3599, false), (3600, true)] {
+        let now = closed + jiff::SignedDuration::from_secs(age);
+        let output = rex
+            .cmd()
+            .env("TRK_NOW", now.to_string())
+            .args(["--json", "queue", "run"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if eligible {
+            assert_eq!(
+                rex_gc_issue(&value["data"]["gc"], &id)["session"]["status"],
+                "removed"
+            );
+            assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
+            assert_eq!(rex.requests("block.close").len(), 1);
+        } else {
+            assert!(value["data"].get("gc").is_none(), "{value:#}");
+            assert_eq!(rex.history(&id), before);
+            assert_eq!(rex.state()["blocks"], blocks);
+            assert!(rex.requests("block.close").is_empty());
+        }
+    }
+}
+
+#[test]
+fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
+    let rex = Rex::new(false, false, false);
+    rex.mode("lost-before-registration");
+    let id = rex.issue();
+    assert!(!rex.response(&["run", &id]).0);
+    rex.close_claim(&id);
+    let before = rex.history(&id);
+    assert!(before["runs"][0]["rex"]["block_id"].is_null());
+    let blocks = rex.state()["blocks"].clone();
+    for dry_run in [true, false, false] {
+        let data = rex.collect(&id, false, dry_run);
+        assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "skipped");
+        assert_eq!(rex_gc_issue(&data, &id)["session_dir"]["status"], "skipped");
+        assert_eq!(rex.history(&id), before);
+        assert_eq!(rex.state()["blocks"], blocks);
+    }
+    assert!(rex.requests("block.close").is_empty());
 }

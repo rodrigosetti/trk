@@ -734,7 +734,7 @@ fn migration_preserves_existing_runs_without_inventing_rex_bindings() {
         .read(None, |ctx| ctx.active_claim(&run.issue_id))
         .unwrap();
     // Reconstruct migration 20 with a real durable run so reopening exercises
-    // all subsequent upgrade transactions.
+    // all subsequent upgrade transactions without inventing session bindings.
     store
         .conn()
         .execute_batch(
@@ -742,6 +742,7 @@ fn migration_preserves_existing_runs_without_inventing_rex_bindings() {
              DROP TRIGGER run_session_replacement;
              DROP TRIGGER run_session_issue_end;
              DROP TABLE run_session;
+             DROP TABLE omp_instance; DROP TABLE omp_run;
              DROP TABLE rex_run; DROP TABLE rex_binding; PRAGMA user_version = 20;",
         )
         .unwrap();

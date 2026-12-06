@@ -112,6 +112,15 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
         let row = rows.iter().find(|r| r["issue"] == *id).unwrap();
         assert_eq!(row["state"], state);
         assert_eq!(row["session_alive"], true);
+        assert_eq!(row["terminal_presence"], true);
+        assert_eq!(
+            row["claim_authority"],
+            if state == "claimed" {
+                "claimed"
+            } else {
+                "none"
+            }
+        );
     }
     let out = ui
         .cmd()
@@ -124,8 +133,19 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     for (id, state) in [(&waiting, "waiting"), (&active, "claimed")] {
         let row = table.lines().find(|line| line.contains(id)).unwrap();
         assert!(row.contains(state), "{table}");
-        assert!(row.contains("live"), "{table}");
+        assert!(row.contains("present"), "{table}");
     }
+    let mut expired = ui.cmd();
+    expired.env("TRK_NOW", "2026-11-21T10:00:00Z");
+    let rows = resume::success(expired, &["sessions"]);
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["issue"] == active)
+        .unwrap();
+    assert_eq!(row["terminal_presence"], true);
+    assert_eq!(row["claim_authority"], "expired");
 }
 
 #[test]

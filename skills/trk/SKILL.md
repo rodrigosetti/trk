@@ -25,6 +25,15 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
+When native omp runs through the Rex integration, use its verified `trk` tool
+with CLI arguments (`{"argv":["show","ID","--json"]}`). It binds the original
+project, actor and current harness instance on both launch and restore.
+Default bash/plain eval tracker mutations are unsupported: tool environments
+can lose both project and actor. Return to the verified tool rather than using
+human defaults, copying another session's identity, or guessing from the cwd.
+A ready restored conversation still needs its own current claim before work;
+waiting does not grant a lease. Ordinary human/manual CLI defaults are unchanged.
+
 In an unmanaged agent session, `TRK_ACTOR` may be absent and the CLI would otherwise
 default to the configured human. Do not accept that default as your identity.
 Establish one stable `agent:<harness>:<session-id>` identity for this session before

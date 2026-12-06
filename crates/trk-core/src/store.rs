@@ -45,6 +45,8 @@ pub struct StoreOpts {
     pub type_fields: Option<std::collections::BTreeMap<String, crate::content::FieldList>>,
     /// Optional managed-session authority; manual and legacy callers omit it.
     pub run_authority: Option<crate::run::RunAuthority>,
+    /// Current registered omp process instance, independent of claim generation.
+    pub omp_instance: Option<String>,
 }
 
 impl Default for StoreOpts {
@@ -61,6 +63,7 @@ impl Default for StoreOpts {
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
             type_fields: None,
             run_authority: None,
+            omp_instance: None,
         }
     }
 }
@@ -192,6 +195,7 @@ impl Store {
             actor: Some(actor_id),
             opts: &self.opts,
         };
+        ctx.guard_omp_write()?;
         ctx.ensure_actor(actor, None)?;
         ctx.sweep_leases()?;
         let out = f(&mut ctx)?;
@@ -355,7 +359,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 22] {
+fn migrations() -> [M<'static>; 23] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -386,6 +390,7 @@ fn migrations() -> [M<'static>; 22] {
         ),
         M::up(include_str!("runs.sql")).foreign_key_check(),
         M::up(include_str!("rex.sql")).foreign_key_check(),
+        M::up(include_str!("omp.sql")).foreign_key_check(),
         M::up(include_str!("run_session.sql")).foreign_key_check(),
     ]
 }
@@ -2437,7 +2442,7 @@ mod tests {
         let path = dir.path().join("trk.db");
         let mut conn = Connection::open(&path).unwrap();
         let steps = migrations();
-        Migrations::from_slice(&steps[..21])
+        Migrations::from_slice(&steps[..22])
             .to_latest(&mut conn)
             .unwrap();
         let actor = "agent:omp:before-recovery";

@@ -19,7 +19,7 @@ def emit(value):
 def mutate(fn):
     with (root / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads((root / 'state').read_text()) if (root / 'state').exists() else {'calls': [], 'sessions': [], 'windows': []}
+        state = json.loads((root / 'state').read_text()) if (root / 'state').exists() else {'calls': [], 'sessions': [], 'windows': [], 'blocks': [], 'requests': [], 'closed_blocks': []}
         result = fn(state)
         (root / 'state').write_text(json.dumps(state))
         return result
@@ -73,10 +73,13 @@ if 'whoami' in args:
     if mode == 'unavailable':
         sys.stderr.write('selected Rex endpoint unavailable\n')
         sys.exit(1)
+    if mode == 'malformed-whoami':
+        emit({'api_revision': 31})
+        sys.exit(0)
     restarted = mode == 'server-restart' and sum('whoami' in call for call in json.loads((root / 'state').read_text())['calls']) > 1
     emit({'api_revision': 30 if mode == 'old-api' else 31,
           'endpoint': 'unix:///wrong.sock' if mode == 'wrong-server' else endpoint,
-          'host_id': '11111111-1111-4111-8111-111111111111',
+          'host_id': '99999999-9999-4999-8999-999999999999' if mode == 'wrong-host' else '11111111-1111-4111-8111-111111111111',
           'instance_id': '33333333-3333-4333-8333-333333333333' if restarted else '22222222-2222-4222-8222-222222222222',
           'principal': {'kind': 'peer', 'transport': 'unix', 'uid': os.getuid()}})
 elif 'describe' in args:
@@ -102,6 +105,7 @@ elif 'call' in args:
     method = args[args.index('call') + 1]
     raw = args[args.index('call') + 2]
     payload = json.load(sys.stdin) if raw == '-' else json.loads(raw)
+    mutate(lambda state: state['requests'].append({'method': method, 'payload': payload}))
     if method == 'session.create':
         session = ident('session')
         mutate(lambda state: state['sessions'].append({'id': session, 'payload': payload}))
@@ -123,7 +127,13 @@ elif 'call' in args:
         block = ident('block')
         reply = {'window_id': ident('window'), 'block_ids': [block], 'revision': 1}
         window = {'block_id': block, 'reply': reply, 'payload': payload}
-        mutate(lambda state: state['windows'].append(window))
+        def create_window(state):
+            state['windows'].append(window)
+            state['blocks'].append({'kind': 'block', 'block_id': block,
+                                    'session_id': payload['session_id'],
+                                    'window_id': reply['window_id'],
+                                    'label': payload.get('label', '')})
+        mutate(create_window)
         if mode == 'reordered-reply':
             bootstrap(dict(window, block_id=ident('block')))
         elif mode not in ['before-registration', 'lost-before-registration', 'after-registration']:
@@ -132,6 +142,44 @@ elif 'call' in args:
             sys.stderr.write('successful window creation reply dropped\n')
             sys.exit(1)
         emit(reply)
+    elif method == 'target.resolve':
+        # Full block identity is global: never scope by an old session or context.
+        assert set(payload) == {'kinds', 'queries'}, payload
+        assert payload['kinds'] == ['block'], payload
+        assert len(payload['queries']) == 1, payload
+        query = payload['queries'][0]
+        assert query.startswith('block:') and str(uuid.UUID(query[6:])) == query[6:], query
+        if mode == 'malformed-resolve':
+            emit({'results': None})
+        elif mode == 'ambiguous-resolve':
+            emit({'results': [{'query': query, 'status': 'ambiguous', 'candidates': []}]})
+        else:
+            state = json.loads((root / 'state').read_text())
+            matches = [block for block in state['blocks'] if block['block_id'] == query]
+            if not matches:
+                emit({'results': [{'query': query, 'status': 'not_found'}]})
+            else:
+                assert len(matches) == 1
+                target = dict(matches[0])
+                if mode == 'wrong-kind':
+                    target['kind'] = 'window'
+                elif mode == 'wrong-block':
+                    target['block_id'] = ident('block')
+                elif mode == 'missing-session':
+                    target.pop('session_id')
+                emit({'results': [{'query': 'different' if mode == 'wrong-query' else query,
+                                   'status': 'resolved', 'target': target}]})
+    elif method == 'block.close':
+        assert set(payload) == {'session_id', 'block_id'}, payload
+        def close_block(state):
+            matches = [block for block in state['blocks']
+                       if block['block_id'] == payload['block_id']
+                       and block['session_id'] == payload['session_id']]
+            assert len(matches) == 1, payload
+            state['blocks'].remove(matches[0])
+            state['closed_blocks'].append(payload)
+        mutate(close_block)
+        emit({'block_id': payload['block_id'], 'revision': 2})
     else:
         raise AssertionError(method)
 else:
