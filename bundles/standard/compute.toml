@@ -8,6 +8,7 @@ claude-code = "harnesses.claude-code"
 codex = "harnesses.codex"
 opencode = "harnesses.opencode"
 pi = "harnesses.pi"
+pi-host = "harnesses.pi-host"
 
 [exports.compute]
 light = "compute.light"
@@ -164,3 +165,15 @@ files = { "{{ session_dir }}/trk-mcp.js" = '''export default function (pi) {
 tool_policy = { unrestricted = [] }
 integrations = ["stdio"]
 briefing = "arg"
+
+# Explicit opt-in only: trk owns ingress and effects; not the native pi CLI.
+# Runtime paths and exact SDK version are qualified before a Rex launch.
+[harnesses.pi-host]
+command = "node"
+args = ["{model_args}", "{reasoning_args}"]
+model_args = ["--model", "{{ model }}"]
+reasoning_args = { none = ["--thinking", "off"] }
+models = { "openai/gpt-4.1" = ["none"], "openai/gpt-4.1-mini" = ["none"], "openai/gpt-4.1-nano" = ["none"] }
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "send"

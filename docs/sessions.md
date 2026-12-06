@@ -11,7 +11,7 @@ trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the
 trk sessions                         # active and waiting sessions: terminal/session liveness
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # take over the terminal
-trk send orch-4kq "Wrap up and finish"                # typed into the session
+trk send orch-4kq "Wrap up and finish" # queue for pi-host; terminal delivery for legacy launchers
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
@@ -222,11 +222,12 @@ missing/empty operation mean unknown. Unknown sessions are neither automatically
 woken nor CLI-resumed or reaped; a failed condition instead reopens. Wakes and CLI
 resume require the pinned profile's `send`. CLI chat resume does not probe terminal liveness.
 
-`[launcher] send_delay` waits before the initial briefing (default 5 seconds).
-All sends—briefings, `trk send`, resume, and condition wakes/notifications—use
-`send_retries` total attempts (default 10; `0` means one attempt), with
-`send_retry_delay` seconds between failed attempts (default 3).
-Every delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`
+For legacy tmux, hc and Herdr delivery, `[launcher] send_delay` waits before the
+initial briefing (default 5 seconds). Sends use `send_retries` total attempts
+(default 10; `0` means one attempt), with `send_retry_delay` seconds between
+failed attempts (default 3). Rex pi-host uses the durable inbox described below,
+not terminal typing or these retry settings.
+Legacy terminal delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
 as a human chat reply for `trk resume <ID> --chat-reply --message "verbatim human reply"`, even if a human invoked `trk send`.
 
@@ -248,9 +249,9 @@ with no current owner or intervening revocation or replacement. Worker-owned run
 also require available capacity in their original worker. Unsupported process
 inspection and old sessions without original evidence fail closed.
 
-Native Rex/omp launches execute the harness directly for trusted native restore;
-they have no surviving tracker supervisor and therefore cannot use this recovery
-path. Their instance registration and restore rules still refuse expired claims.
+Rex pi-host has a surviving tracker supervisor, but expired execution grants never
+become valid again. Recovery or resume creates fresh authority; old queued work
+is revoked and acknowledged, unsettled work is not replayed.
 
 Process evidence is read from the local kernel on macOS and Linux and is bound
 once by the original supervised launch, before its harness starts. This trusts
@@ -294,41 +295,69 @@ Reading it does not contact a launcher or Rex. Legacy upgrades retain recorded
 host and launcher evidence; unknown bindings stay unknown. Plain manual claims
 are not converted into managed runs.
 
-### omp reconnect and restore
+### Rex pi-host boundary
 
-The opt-in Rex driver supports native `omp` through an in-process extension.
-The executable must be `omp`, not a wrapper. The run binds one canonical project,
-assigned actor, working directory, conversation and owned Rex block. On native
-restore the extension verifies that same conversation and session file and
-registers a new instance; the prior instance cannot write or renew leases.
-The bootstrap is single-use and is not a resume command.
+Rex managed runs use `std.harnesses.pi-host` (schema 2) or `pi-host` (legacy).
+This is an embedded host, not the native pi CLI. Native omp/pi, arbitrary
+commands and shell wrappers are refused for fresh managed Rex launches.
+Legacy tmux, hc and Herdr remain unchanged.
 
-A client disconnect changes neither the run nor its claim. A server restart
-requires Rex to trust the exact native restore command, including the generated
-extension. trk does not install or broaden trust rules. Missing trust, shell
-fallback, a different conversation or server host, unavailable server access,
-expired claims and replaced runs never confer authority.
+Select the qualified Node v26.12.1 and pi 1.5.2 SDK installation explicitly with
+absolute `TRK_PI_HOST_NODE` and `TRK_PI_HOST_MODULES` paths. Qualification checks
+the runtime version and pinned SDK implementation; trk never installs or upgrades
+them. The supported provider is OpenAI Chat Completions with `openai/gpt-4.1`,
+`openai/gpt-4.1-mini` or `openai/gpt-4.1-nano`, with reasoning `none` (native `off`).
+Configure a compute profile explicitly; switching harnesses never changes a model
+or reasoning setting silently:
 
-Use the extension's **trk tool** for tracker commands. It passes the bound project,
-actor and current instance explicitly and verifies them before every invocation.
-Plain bash/eval tracker mutations are unsupported, even when an actor environment
-variable happens to be present. From shell or eval, call the verified trk tool
-rather than invoking an unbound CLI or copying identity from another session.
-An absent actor, wrong project or stale instance stops the managed command before
-it writes. Human/manual CLI defaults remain unchanged.
+```toml
+[compute.profiles.hosted]
+harness = "std.harnesses.pi-host"
+model = "openai/gpt-4.1-mini"
+reasoning = "none"
+```
 
-`trk sessions --json` reports `terminal_presence`, `harness_ready` and
-`claim_authority` separately. Boolean `null` is unknown, not gone; a visible
-terminal is not proof of a ready harness, and readiness is not an active claim.
-`trk attach` can focus a verified block for inspection even without harness
-readiness. Raw terminal sends and wakes are refused for Rex; an acknowledged
-run-inbox integration is required, not a configured terminal `send` command.
+Use `TRK_PI_HOST_AUTH` for an explicit, read-only API-key auth file understood by
+the adapter, or an `OPENAI_API_KEY` already present in the host environment.
+The launcher forwards the auth path, not key bytes, to Rex. OAuth, credential
+shell commands, external extensions and model configuration files are unsupported.
+`TRK_PI_HOST_BASE_URL` explicitly selects a compatible endpoint; otherwise the
+provider's standard endpoint is used. Do not route credentials to an untrusted
+endpoint. Model/provider environment settings are `TRK_PI_HOST_MODEL` and
+`TRK_PI_HOST_PROVIDER`; an explicit launch model takes precedence.
 
-For unknown state, restore access to the pinned server and inspect its trust rules
-and owned block. Do not replay bootstrap, inject a wake into a shell, or reacquire
-a launched actor's claim. If the original conversation cannot be recovered, ask
-a human to release/reopen the issue and use `trk run ID --json` for a tracked
-replacement. Restoring a waiting conversation does not restore its claim.
+Instructions, briefing and later requests enter one durable run inbox.
+**Queued** means saved intent, **acknowledged** means harness consumption, and
+**completed** means turn settlement—not issue closure. There is no exactly-once
+promise: a mutation may commit before a crash or lost reply. Acknowledged but
+unsettled work remains uncertain and is never automatically replayed.
+
+The host gates each provider request and tool invocation. The mutation owner
+separately checks the original run, message, claim generation and live instance
+at execution/commit, serialized against revocation. Workspace read/write and
+tracker note/wait/release/close are supported. Arbitrary shell commands, Git
+commits, network tools and provider-hosted mutating tools are unsupported.
+Remote inference already dispatched may finish and incur charges after revocation;
+its output cannot authorize a stale mutation. Cancellation is not a rollback or
+a guarantee that inference stopped.
+
+Prompt text and actor labels are not authority. `trk send` is attributed tracker
+input, not a human chat reply, and never restores a waiting claim. Human `resume`
+restores the claim and queues a fresh addressed instruction atomically. Waiting
+leaves the host idle without execution authority.
+
+`trk session host-restore ID --json` is human-only. It revokes pending grants at
+the mutation owner before interrupting the old host. The replacement instance
+keeps conversation history as context but never replays initial or pending input.
+A new explicit instruction needs its own fresh grant. Inspect uncertain mutations
+before asking for them again.
+
+`trk sessions --json` separates `terminal_presence`, `harness_ready` and
+`claim_authority`. A visible terminal is not proof of a ready host, and readiness
+is not an active claim. `trk attach` permits inspection, not an alternate input
+channel. For unavailable or replaced sessions, inspect `trk show ID --with
+runs,claims --json`; do not replay bootstrap or inject a wake into a shell.
+Only start a tracked replacement after reconciling the old run.
 
 
 ## Named workers

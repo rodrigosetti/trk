@@ -25,14 +25,20 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
-When native omp runs through the Rex integration, use its verified `trk` tool
-with CLI arguments (`{"argv":["show","ID","--json"]}`). It binds the original
-project, actor and current harness instance on both launch and restore.
-Default bash/plain eval tracker mutations are unsupported: tool environments
-can lose both project and actor. Return to the verified tool rather than using
-human defaults, copying another session's identity, or guessing from the cwd.
-A ready restored conversation still needs its own current claim before work;
-waiting does not grant a lease. Ordinary human/manual CLI defaults are unchanged.
+Rex managed runs require the explicitly selected, version-qualified pi-host
+adapter (Node v26.12.1 and pinned pi 1.5.2 SDK). Native omp/pi and arbitrary
+wrappers are refused; legacy tmux, hc and Herdr remain unchanged. Provider
+admission gates do not promise remote inference or billing cancellation.
+Already-dispatched inference may finish, but stale output cannot authorize
+workspace/tracker mutations. Each supported mutation is fenced at its execution
+owner using the original run/message/generation/live-instance grant.
+
+Pi-host tools expose only scoped workspace read/write and tracker
+note/wait/release/close operations. There is no arbitrary shell, network tool,
+external extension, terminal/chat prompt ingress or alternate RPC input.
+Instructions, briefing and later requests enter a durable run inbox; prompt text
+is not authority. Keep the inherited run and actor unchanged. A ready restored
+host still needs a current claim; waiting does not grant a lease.
 
 In an unmanaged agent session, `TRK_ACTOR` may be absent and the CLI would otherwise
 default to the configured human. Do not accept that default as your identity.
@@ -356,9 +362,24 @@ Without a condition, the issue waits until a human closes it if nothing remains,
 
 Have the human run `trk resume <ID> --message "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously use CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`; ask the human to authorize this path. The separate conditionless CLI chat-report path is described below.
 
-Resume requires the original session's terminal to be confirmed live on its known local claim host and `[launcher] send` to be configured. It restores the latest waiting session's original actor, worktree, host, agent and terminal with a fresh claim and lease before delivering the message. It never starts a replacement, and it preserves `wake_count` without consuming or resetting the automatic wake budget. The timeline records human authorization, the message and delivery outcome.
+Resume requires the original local session to remain available. Legacy launchers
+require their pinned `send`; Rex requires its qualified live pi-host inbox.
+It restores the original actor and session with a fresh claim and lease, never a
+replacement, preserving `wake_count` and the automatic wake budget.
 
-Success data contains `issue`, `actor`, `terminal`, `claim`, `resumed_from`, `message` and `delivered: true`. This means launcher delivery only, not that the agent read or completed the request. `trk send` delivers text only and does not restore a waiting claim.
+Pi-host receipts below describe experimental component contracts, not available
+production delivery while the provider-owner boundary is unqualified.
+Legacy success reports `delivered: true`, meaning launcher delivery only.
+Pi-host atomically commits restoration and inbox intent and reports
+`delivery: "queued"`, `acknowledged: false`, `completed: false`, `delivered: false`,
+plus `run_id` and `message_id`. Failed enqueue restores neither claim nor intent.
+`trk send` never restores a waiting claim and refuses that delivery for pi-host.
+`trk inbox ID --json` inspects retained message state and provenance. Queued is not
+acknowledged; acknowledged is not completed; completed does not close the issue.
+No exactly-once effects are promised. Expired/revoked grants cannot write, and
+acknowledged but unsettled work is uncertain, never automatically replayed.
+Human `trk session host-restore ID --json` revokes before controlled restoration;
+inspect uncertain effects and send fresh instructions afterward.
 
 An empty message is `bad_args`; an agent actor is `not_permitted`. `invalid_state` for an in-flight condition means retry after it finishes, never delete the queue lock. A gone or unknown terminal/session (including a remote or unknown host), missing terminal or missing send configuration is also `invalid_state`: ask the human to run `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed send after restoration returns nonzero `internal`, ends only that exact restored claim and opens the issue, and records a failure note without overriding later session actions; inspect `trk show <ID> --json` before recovery.
 
@@ -491,7 +512,8 @@ trk run <ID> --dry-run --json             # preview: agent, harness, worktree, b
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
-trk send <ID> "Wrap up and finish" --json                # typed into its terminal
+trk send <ID> "Wrap up and finish" --json # pi-host inbox; legacy terminal delivery
+trk inbox <ID> --json                    # inspect pi-host message state and provenance
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
 
@@ -500,8 +522,10 @@ Only ready issues can be run. A session ends its claim by closing, waiting or re
 The waiting session is the actor of the latest claim ended with reason `waiting`.
 Waiting ends the claim, not the terminal; restore it through eligible resume or wake
 before continuing assigned work. Related issue maintenance remains available via
-the CLI with agent attribution. `send` and `attach` use the waiting terminal when
-no active claim exists. `sessions` marks its lease as historical and `reap` skips it.
+the CLI with agent attribution. Legacy `send` and `attach` use the waiting terminal
+when no active claim exists; pi-host requires human resume to restore and enqueue.
+Pi-host has no human chat ingress, so `trk send` text cannot authorize chat resume.
+`sessions` marks waiting leases as historical and `reap` skips them.
 
 Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
 

@@ -100,6 +100,7 @@ impl Store {
             now: self.now(),
             actor: Some(actor),
             opts: &self.opts,
+            effects_allowed: false,
         };
         let out = ctx.omp_launch_operation(run_id, operation)?;
         drop(ctx);
@@ -183,6 +184,7 @@ impl Store {
             now: self.now(),
             actor: Some(actor),
             opts: &self.opts,
+            effects_allowed: false,
         };
         // No arbitrary closure, actor creation, lease sweep, renewal or lifecycle
         // writes can use this exception to the ordinary instance fence.

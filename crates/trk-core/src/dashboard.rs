@@ -869,7 +869,10 @@ impl Ctx<'_> {
                     if let Some(wake) = wake.as_ref().filter(|w| {
                         !matches!(
                             w.status,
-                            WakeStatus::NotRequested | WakeStatus::Delivered | WakeStatus::Stale
+                            WakeStatus::NotRequested
+                                | WakeStatus::Delivered
+                                | WakeStatus::Queued
+                                | WakeStatus::Stale
                         )
                     }) {
                         attention.push(format!("automation: {}", wake.detail));

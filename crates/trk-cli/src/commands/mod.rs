@@ -106,6 +106,7 @@ pub(super) fn dispatch(
     let env = Env::new(g)?;
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
+        Cmd::Inbox => crate::inbox::command(&env),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),
@@ -259,6 +260,10 @@ pub(super) fn dispatch(
         Cmd::Attach { id } => run::attach(&env, &id),
         Cmd::Send { id, text } => run::send(&env, &id, &text),
         Cmd::Reap => run::reap(&env),
+        Cmd::Session {
+            cmd: crate::SessionCmd::HostRestore { id },
+        } => run::restore_host(&env, &id),
+        Cmd::RunInbox { id } => run::inbox_messages(&env, &id),
         Cmd::Session { .. } => unreachable!(),
         Cmd::Agent { cmd } => agents::agent_cmd(&env, cmd),
         Cmd::Whoami => project::whoami(&env),

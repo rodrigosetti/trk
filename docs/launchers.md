@@ -68,6 +68,10 @@ unavailable, selection tries the next profile in `[launcher] use`.
 
 #### Opt-in local Rex
 
+The profile and durable identity contract below remains relevant to historical
+Rex resources. Fresh managed launches currently fail closed; see the provider
+qualification restriction below before configuring this experimental driver.
+
 Rex is not selected or installed by default. To opt manual runs and worker dispatch
 into Rex, choose a profile with `driver = "rex"` and an explicit local Unix endpoint:
 
@@ -109,10 +113,12 @@ Never release an uncertain run until its recorded resources are reconciled and
 no delayed bootstrap can start. A pending project-session creation likewise
 requires reconciliation rather than creating a second session by title.
 
-Native `omp` launches also bind the original conversation and project context.
-See [omp reconnect and restore](sessions.md#omp-reconnect-and-restore).
-Run-inbox delivery is a separate capability; a terminal send command does not
-enable omp wakes.
+Fresh managed Rex launches require the explicitly selected, version-qualified
+`std.harnesses.pi-host` / `pi-host` adapter. Instructions and wakes enter its
+durable inbox, never terminal `send`. Native omp/pi and arbitrary wrappers are
+unsupported. See [runtime setup and mutation boundaries](sessions.md#rex-pi-host-boundary).
+Ordinary remote inference may finish after revocation; stale output cannot
+authorize a mutation. Legacy tmux, hc and Herdr behavior is unchanged.
 
 Rex reap and manual/queued GC re-attest the recorded local server and resolve only
 the run's full owned block ID, even after its tab moves or is renamed. GC closes

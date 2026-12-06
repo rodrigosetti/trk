@@ -255,6 +255,23 @@ pub(super) fn run(
         target.availability = source.availability;
     }
     if !args.dry_run && !args.print {
+        use trk_core::config_v2::Reasoning;
+        let thinking = plan.reasoning.map(|reasoning| match reasoning {
+            Reasoning::None => "off",
+            Reasoning::Minimal => "minimal",
+            Reasoning::Low => "low",
+            Reasoning::Medium => "medium",
+            Reasoning::High => "high",
+            Reasoning::Xhigh => "xhigh",
+        });
+        qualify_launch(
+            &harness_name,
+            selected.as_ref(),
+            plan.model.as_deref(),
+            thinking,
+        )?;
+    }
+    if !args.dry_run && !args.print {
         let available = executable(&plan.execution.argv[0], &plan);
         plan.availability[0].availability = if available {
             Availability::Available
@@ -412,8 +429,14 @@ pub(super) fn run(
             &run,
             &launcher,
             &plan.workspace.cwd,
-            &plan.execution.argv,
-            &plan.execution.env,
+            RexInput {
+                argv: &plan.execution.argv,
+                environment: &plan.execution.env,
+                session_dir: &session_dir,
+                instructions: &plan.instructions,
+                briefing: &plan.briefing,
+                source_actor: human,
+            },
         )?;
         (String::new(), None)
     } else if launcher.is_herdr() {
@@ -487,7 +510,8 @@ pub(super) fn run(
     }
     vars.insert("name", terminal.clone());
     let mut sent = false;
-    if plan.execution.send_briefing
+    if !launcher.is_rex()
+        && plan.execution.send_briefing
         && let Some(send) = &launcher.send
     {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));

@@ -741,6 +741,8 @@ pub(crate) fn start(
                         block_id: block,
                     },
                 )?;
+            } else if store.read(Some(&run.actor), |ctx| ctx.host_managed(&run.id))? {
+                store.host_launch_reply(&run.actor, &run.id, window, block)?;
             } else {
                 store.write(&run.actor, false, |ctx| {
                     ctx.rex_record_reply(&run.id, window, block)

@@ -45,8 +45,8 @@ def bootstrap(window):
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                  start_new_session=True)
     mutate(lambda state: state.setdefault('pids', []).append(child.pid))
-    # Wait for this bootstrap, not another concurrent run's execution marker.
-    child.wait(timeout=3)
+    # Production supervisors remain alive to own the Node host and restore it.
+    # Waiting for exit here would turn a successful launch into a Rex timeout.
     return child
 
 if args[:1] == ['fixture-replay']:
@@ -56,12 +56,12 @@ if args[:1] == ['fixture-replay']:
         # Same principal/key inside the server replay interval creates nothing.
         emit(prior['reply'])
     elif args[1] == 'same':
-        bootstrap(prior).wait(timeout=3)
+        bootstrap(prior)
         emit(prior['reply'])
     else:
         # The cache expired: same intent can create a new block, but trk fences it.
         window = dict(prior, block_id=ident('block'))
-        bootstrap(window).wait(timeout=3)
+        bootstrap(window)
         emit({'block_ids': [window['block_id']], 'window_id': ident('window'), 'revision': 2})
     sys.exit(0)
 

@@ -403,13 +403,18 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Any write from the claimant extends its lease.
+    /// Legacy claimant writes extend leases; hosted leases belong to the supervisor.
     pub fn touch_lease(&self, issue_id: &str) -> Result<()> {
         let Some(claim) = self.active_claim(issue_id)? else {
             return Ok(());
         };
         // Maintenance stays available, but never renews a different authority.
         if claim.actor != self.actor_str() || !self.run_authority_matches(&claim)? {
+            return Ok(());
+        }
+        if let Some(run_id) = &claim.run_id
+            && self.host_managed(run_id)?
+        {
             return Ok(());
         }
         let until = fmt_ts(self.now + self.opts.agent_lease);
@@ -1071,8 +1076,22 @@ impl Ctx<'_> {
                 None
             };
             let session = claim.as_ref().or(waiting_claim.as_ref());
+            let host_route = if let Some(run_id) = session.and_then(|claim| claim.run_id.as_deref())
+            {
+                if self.host_managed(run_id)? {
+                    Some(self.host_route_ready(run_id)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let route_error = match session {
                 None => Some("the selected waiting session has no claim"),
+                Some(_) if host_route == Some(true) => None,
+                Some(_) if host_route == Some(false) => {
+                    Some("the selected host has no qualified live inbox route")
+                }
                 Some(c) if c.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) => {
                     Some("the selected session has no terminal")
                 }
