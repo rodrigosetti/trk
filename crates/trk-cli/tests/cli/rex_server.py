@@ -114,7 +114,11 @@ elif 'call' in args:
         assert payload['focus'] is False
         options = payload['layout']['block']['options']
         assert options['shell'] == 'none'
-        assert options['command'][1:3] == ['session', 'supervise']
+        command = options['command']
+        assert command[:5] == ['env', '-u', 'TRK_RUN_ID', '-u', 'TRK_AUTHORITY_GENERATION']
+        assert command[5] == 'TRK_RUN_ID=' + options['env']['TRK_RUN_ID']
+        assert command[7:9] == ['session', 'supervise']
+        assert 'TRK_AUTHORITY_GENERATION' not in options['env']
         assert payload['idempotency_key'] == options['env']['TRK_RUN_ID']
         block = ident('block')
         reply = {'window_id': ident('window'), 'block_ids': [block], 'revision': 1}

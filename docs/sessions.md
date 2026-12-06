@@ -234,18 +234,41 @@ Session liveness comes from the recorded terminal. `trk reap` leaves unknown
 sessions alone. Terminal liveness does not prevent normal claim lease expiry;
 use `trk renew <ID> --json` when a long-running task needs its lease extended.
 
-After lease expiry or a human reopen, a continuing launched session must not use
-`trk claim` to recover its claim. A fresh claim cannot establish the session's terminal association:
-trk refuses reuse of an actor previously launched on that issue, including with
-`--force` or supplied session metadata. Refusal leaves historical routing and the
-wake budget unchanged. Ask a human to inspect `trk show <ID>` and start a tracked
-replacement with `trk run <ID>` from their own shell once the issue is open.
-The issue's existing branch and worktree are reused, but the replacement gets a new
-session identity. Ordinary metadata-less CLI claims can still be reclaimed, and
-new session identities can still claim. An already-active claim remains idempotent.
-For an issue in the waiting state, prefer human `trk resume <ID> --message "instructions"` before
-reopening: that path validates the original local session and preserves its routing
-and automatic wake budget.
+Managed sessions renew their leases automatically. If a lease nevertheless expires,
+the same live supervisor attempts recovery on its next renewal tick; no agent
+command, token or human approval is needed. It restores the original assigned run,
+actor, routing and wake count with a fresh claim and authority generation, without
+starting a replacement.
+
+Recovery requires the immutable process binding recorded at original launch:
+the same supervisor host, PID and kernel process birth identity. Actor labels,
+paths, run IDs or a live terminal elsewhere cannot substitute for that evidence.
+The issue must be open and ready, its latest claim must have expired for that run,
+with no current owner or intervening revocation or replacement. Worker-owned runs
+also require available capacity in their original worker. Unsupported process
+inspection and old sessions without original evidence fail closed.
+
+Process evidence is read from the local kernel on macOS and Linux and is bound
+once by the original supervised launch, before its harness starts. This trusts
+the local launch/bootstrap path and tracker database under the same OS account;
+it is not a sandbox against code that can alter that database or the launcher.
+Recovery never registers a new process binding or accepts caller-supplied PIDs.
+
+The supervisor reports transient database errors and retries; a failed probe alone
+does not prove ownership loss. Proven replacement or revocation is surfaced rather
+than silently continuing as owner. Waiting ends the claim, not the session, and
+ordinary waiting/resume/wake transitions are not ownership loss; they retain their
+existing rules rather than triggering expiry recovery.
+
+Keep the managed session's inherited actor and `TRK_RUN_ID` intact. Its normal
+environment follows the current authority generation; an explicitly pinned stale
+generation still refuses. `--dry-run` records no process evidence; `--print`
+prepares a run, with evidence established when its supervised session starts.
+Ordinary `claim` and `renew` are unchanged. Never reclaim a launched identity with
+`claim`, `--force` or supplied session metadata. If automatic recovery cannot
+restore ownership, inspect the reported error and ask a human to inspect
+`trk show <ID>` before starting a replacement from their own shell. For waiting
+issues, use the existing resume or wake path instead of reopening for a replacement.
 
 ### Durable runs
 

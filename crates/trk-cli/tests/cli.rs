@@ -17,6 +17,9 @@ mod check_watch;
 #[path = "cli/resume.rs"]
 mod resume;
 
+#[path = "cli/recovery.rs"]
+mod recovery;
+
 #[path = "cli/gc.rs"]
 mod gc;
 
@@ -52,10 +55,10 @@ mod install_guided;
 mod install_guided_modes;
 #[path = "cli/install_source.rs"]
 mod install_source;
-#[path = "cli/upgrade.rs"]
-mod upgrade;
 #[path = "cli/skill.rs"]
 mod skill;
+#[path = "cli/upgrade.rs"]
+mod upgrade;
 
 #[path = "cli/monorepo.rs"]
 mod monorepo;

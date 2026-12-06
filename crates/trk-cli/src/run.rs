@@ -99,19 +99,28 @@ fn rex_start(
     argv: &[String],
     environment: &BTreeMap<String, String>,
 ) -> Result<String> {
-    let bootstrap: Vec<String> = [
-        trk_bin(),
-        "session".into(),
-        "supervise".into(),
-        "--issue".into(),
-        run.issue_id.clone(),
-        "--actor".into(),
-        run.actor.clone(),
-        "--".into(),
-    ]
-    .into_iter()
-    .chain(argv.iter().cloned())
-    .collect();
+    let mut bootstrap = vec![
+        "env".into(),
+        "-u".into(),
+        "TRK_RUN_ID".into(),
+        "-u".into(),
+        "TRK_AUTHORITY_GENERATION".into(),
+        format!("TRK_RUN_ID={}", run.id),
+    ];
+    bootstrap.extend(
+        [
+            trk_bin(),
+            "session".into(),
+            "supervise".into(),
+            "--issue".into(),
+            run.issue_id.clone(),
+            "--actor".into(),
+            run.actor.clone(),
+            "--".into(),
+        ]
+        .into_iter()
+        .chain(argv.iter().cloned()),
+    );
     match crate::rex::start(
         env,
         store,

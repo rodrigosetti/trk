@@ -24,30 +24,68 @@ impl Drop for Signals {
     }
 }
 
-fn owned_claims(c: &Ctx<'_>, actor: &str) -> Result<Vec<String>> {
-    let mut statement = c
-        .conn
-        .prepare("SELECT issue_id FROM claim WHERE actor = ?1 AND released_at IS NULL")?;
-    let rows = statement.query_map([actor], |row| row.get(0))?;
+fn owned_claims(c: &Ctx<'_>, actor: &str, run_id: Option<&str>) -> Result<Vec<String>> {
+    let mut statement = c.conn.prepare(
+        "SELECT issue_id FROM claim WHERE actor = ?1 AND released_at IS NULL
+         AND (?2 IS NULL OR run_id IS NULL OR run_id = ?2)",
+    )?;
+    let rows = statement.query_map(rusqlite::params![actor, run_id], |row| row.get(0))?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-fn renew(store: &mut Store, actor: &str) -> Result<()> {
+enum Renewal {
+    Current,
+    Recovered,
+    Lost,
+}
+
+fn renew(
+    store: &mut Store,
+    actor: &str,
+    issue: &str,
+    run_id: Option<&str>,
+    worker_slots: impl FnOnce() -> Result<std::collections::BTreeMap<String, usize>>,
+) -> Result<Renewal> {
     store.write(actor, false, |c| {
-        for issue in owned_claims(c, actor)? {
-            if c.active_claim(&issue)?
+        let mut result = Renewal::Current;
+        if let Some(run_id) = run_id {
+            let Some(latest) = c.latest_claim(issue)? else {
+                return Ok(Renewal::Lost);
+            };
+            if latest.run_id.as_deref() != Some(run_id) || latest.actor != actor {
+                return Ok(Renewal::Lost);
+            }
+            let run = c.run_record(run_id)?;
+            if matches!(
+                run.outcome.as_deref(),
+                Some("reopened" | "stolen" | "session_ended")
+            ) {
+                return Ok(Renewal::Lost);
+            }
+            if latest.release_reason.as_deref() == Some("expired")
+                && run.outcome.as_deref() == Some("expired")
+            {
+                c.recover_claim(issue, &worker_slots()?)?;
+                result = Renewal::Recovered;
+            }
+            // Waiting and deliberate lifecycle actions are not ownership loss.
+            // Their normal wake/resume path retains this run and may advance its
+            // claim generation before the next renewal.
+        }
+        for owned in owned_claims(c, actor, run_id)? {
+            if c.active_claim(&owned)?
                 .is_some_and(|claim| claim.lease_until.is_some())
             {
-                c.renew(&issue, None)?;
+                c.renew(&owned, None)?;
             }
         }
-        Ok(())
+        Ok(result)
     })
 }
 
-fn release(store: &mut Store, actor: &str, reason: &str) -> Result<()> {
+fn release(store: &mut Store, actor: &str, run_id: Option<&str>, reason: &str) -> Result<()> {
     store.write(actor, false, |c| {
-        for issue in owned_claims(c, actor)? {
+        for issue in owned_claims(c, actor, run_id)? {
             if c.active_claim(&issue)?
                 .is_some_and(|claim| claim.run_id.is_some())
             {
@@ -55,7 +93,7 @@ fn release(store: &mut Store, actor: &str, reason: &str) -> Result<()> {
             }
         }
         c.run_session_ended()?;
-        for issue in owned_claims(c, actor)? {
+        for issue in owned_claims(c, actor, run_id)? {
             c.release_claim(&issue, false, Some(reason))?;
         }
         Ok(())
@@ -83,7 +121,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     if let Some(rex) = &bootstrap {
         crate::rex::verify_bootstrap(rex)?;
     }
-    let rex_run = store.write(actor, false, |c| {
+    let (rex_run, run_id) = store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
         if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
             return Err(Error::new(
@@ -136,9 +174,20 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             }
             c.run_phase(run_id, "started")?;
         }
+        if let Some(run_id) = &run_id {
+            c.bind_run_session(run_id)?;
+        }
         c.renew(issue, None)?;
-        Ok(rex_run)
+        Ok((rex_run, run_id))
     })?;
+    // Keep the launch's identity in this supervisor, never adopt a later actor
+    // claim. Wakes/recovery advance generations within this same run.
+    if let Some(run_id) = &run_id {
+        store.opts.run_authority = Some(trk_core::run::RunAuthority {
+            run_id: run_id.clone(),
+            generation: None,
+        });
+    }
 
     let signal = Arc::new(AtomicUsize::new(0));
     let mut handlers = Signals(Vec::with_capacity(3));
@@ -161,6 +210,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             release(
                 &mut store,
                 actor,
+                run_id.as_deref(),
                 &format!("session launch failed: {error}"),
             )?;
             eprintln!("trk: cannot start {}: {error}", argv[0]);
@@ -182,7 +232,12 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     let mut interrupted = None;
     loop {
         if let Some(status) = child.try_wait()? {
-            release(&mut store, actor, &format!("session exited ({status})"))?;
+            release(
+                &mut store,
+                actor,
+                run_id.as_deref(),
+                &format!("session exited ({status})"),
+            )?;
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
@@ -195,14 +250,48 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
         if interrupted.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
             child.kill()?;
             let status = child.wait()?;
-            release(&mut store, actor, &format!("session exited ({status})"))?;
+            release(
+                &mut store,
+                actor,
+                run_id.as_deref(),
+                &format!("session exited ({status})"),
+            )?;
             return Ok(128 + sig as i32);
         }
         if Instant::now() >= next_renewal {
-            if let Err(error) = renew(&mut store, actor) {
-                // A transient database failure must not kill a working harness.
-                // The finite lease still bounds ownership if renewal cannot recover.
-                eprintln!("trk: session lease renewal failed: {error}");
+            match renew(&mut store, actor, issue, run_id.as_deref(), || {
+                Ok(Env::new(&global)?
+                    .user
+                    .workers
+                    .into_iter()
+                    .map(|(name, worker)| (name, worker.slots.get()))
+                    .collect())
+            }) {
+                Ok(Renewal::Current) => {}
+                Ok(Renewal::Recovered) => {
+                    eprintln!(
+                        "trk: recovered expired lease for {issue} in its original managed session"
+                    );
+                }
+                Ok(Renewal::Lost) => {
+                    eprintln!(
+                        "trk: ownership of {issue} ended or moved to another claim; stopping the original harness without reclaiming"
+                    );
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    release(
+                        &mut store,
+                        actor,
+                        run_id.as_deref(),
+                        "session stopped after ownership loss",
+                    )?;
+                    return Ok(1);
+                }
+                Err(error) => {
+                    // Database errors and refused recovery are not proof that a
+                    // replacement owns the issue. Report and retry on the next tick.
+                    eprintln!("trk: session lease renewal failed: {error}");
+                }
             }
             next_renewal = Instant::now() + interval;
         }

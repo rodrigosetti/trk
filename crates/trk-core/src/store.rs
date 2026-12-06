@@ -355,7 +355,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 21] {
+fn migrations() -> [M<'static>; 22] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -386,6 +386,7 @@ fn migrations() -> [M<'static>; 21] {
         ),
         M::up(include_str!("runs.sql")).foreign_key_check(),
         M::up(include_str!("rex.sql")).foreign_key_check(),
+        M::up(include_str!("run_session.sql")).foreign_key_check(),
     ]
 }
 
@@ -2427,6 +2428,65 @@ mod tests {
         assert_eq!(
             recovered.read(None, |c| c.issue(&id)).unwrap().state,
             State::Open
+        );
+    }
+
+    #[test]
+    fn recovery_migration_preserves_runs_without_inventing_session_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let steps = migrations();
+        Migrations::from_slice(&steps[..21])
+            .to_latest(&mut conn)
+            .unwrap();
+        let actor = "agent:omp:before-recovery";
+        conn.execute_batch(
+            "INSERT INTO harness (name) VALUES ('omp');
+             INSERT INTO actor (id, kind, harness, first_seen)
+               VALUES ('agent:omp:before-recovery', 'agent', 'omp', '2026-12-01T00:00:00Z');
+             INSERT INTO issue (id, title, state, created_by, created_at, updated_at)
+               VALUES ('trk-old', 'Preexisting session', 'claimed', 'agent:omp:before-recovery',
+                 '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+             INSERT INTO claim (id, issue_id, actor, claimed_at, lease_until)
+               VALUES (1, 'trk-old', 'agent:omp:before-recovery', '2026-12-01T00:00:00Z',
+                 '2026-12-01T00:30:00Z');
+             INSERT INTO run (id, issue_id, actor, authority_generation, current_claim, phase, created_at)
+               VALUES ('old-run', 'trk-old', 'agent:omp:before-recovery', 1, 1, 'started',
+                 '2026-12-01T00:00:00Z');
+             UPDATE claim SET run_id = 'old-run', authority_generation = 1 WHERE id = 1;",
+        ).unwrap();
+        let store = Store {
+            conn,
+            opts: StoreOpts {
+                now: Some("2026-12-01T00:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        };
+        let run = store.read(None, |c| c.run_record("old-run")).unwrap();
+        let claims = store.read(None, |c| c.claims("trk-old")).unwrap();
+        let events = store.read(None, |c| c.all_events()).unwrap();
+        let opts = store.opts.clone();
+        drop(store);
+        let mut store = Store::open(&path, opts).unwrap();
+        assert_eq!(store.read(None, |c| c.run_record(&run.id)).unwrap(), run);
+        assert_eq!(store.read(None, |c| c.claims("trk-old")).unwrap(), claims);
+        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
+        assert!(
+            !store
+                .write(actor, false, |c| c.bind_run_session(&run.id))
+                .unwrap()
+        );
+        store.opts.now = Some("2026-12-02T00:00:00Z".parse().unwrap());
+        store.opts.run_authority = Some(crate::run::RunAuthority {
+            run_id: run.id,
+            generation: None,
+        });
+        assert!(
+            store
+                .write(actor, false, |c| c
+                    .recover_claim("trk-old", &Default::default(),))
+                .is_err()
         );
     }
 }

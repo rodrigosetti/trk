@@ -432,10 +432,7 @@ pub(crate) fn start(
     variables.remove("REX_BLOCK");
     variables.remove("REX_SERVER");
     variables.insert("TRK_RUN_ID".into(), json!(run.id));
-    variables.insert(
-        "TRK_AUTHORITY_GENERATION".into(),
-        json!(run.authority_generation.to_string()),
-    );
+    variables.remove("TRK_AUTHORITY_GENERATION");
     let reply = rex
         .call(
             "session.new_window",

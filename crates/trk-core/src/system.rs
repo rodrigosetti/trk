@@ -73,6 +73,73 @@ pub fn process_started_before(pid: i64, started: &str) -> bool {
     !reused().unwrap_or(false)
 }
 
+/// Exact local kernel identity. Unlike lease-cleanup probes, missing evidence
+/// never establishes continuity, and birth identity fences PID reuse.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessIdentity {
+    pub pid: i64,
+    pub birth: String,
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
+    let pid = positive_pid(pid)?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    // SAFETY: proc_pidinfo writes at most the supplied buffer size, which is the
+    // exact BSD process-info struct. We only read it after a full-size result.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size as libc::c_int,
+        )
+    };
+    if read != size as libc::c_int {
+        return None;
+    }
+    // SAFETY: the kernel initialized the complete struct above.
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid as u32 || info.pbi_status == libc::SZOMB {
+        return None;
+    }
+    Some(ProcessIdentity {
+        pid: i64::from(info.pbi_pid),
+        birth: format!("macos:{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec),
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn process_identity(pid: i64) -> Option<ProcessIdentity> {
+    let pid = positive_pid(pid)?;
+    static BOOT: LazyLock<Option<String>> = LazyLock::new(|| {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+    });
+    let boot = BOOT.as_deref()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let mut fields = fields.split_whitespace();
+    if matches!(fields.next()?, "Z" | "X" | "x") {
+        return None;
+    }
+    // After state (field 3), starttime is field 22.
+    let ticks = fields.nth(18)?.parse::<u64>().ok()?;
+    Some(ProcessIdentity {
+        pid: i64::from(pid),
+        birth: format!("linux:{boot}:{ticks}"),
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn process_identity(_pid: i64) -> Option<ProcessIdentity> {
+    None
+}
+
 /// Probe a process group by its positive group ID. This includes zombies.
 pub fn group_liveness(pgid: i64) -> Liveness {
     match positive_pid(pgid) {

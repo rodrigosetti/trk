@@ -132,6 +132,25 @@ preserves it. Only humans can override another claimant with `release --force`,
 `close --force`, or `wait --force`. `claim --force` permits humans and agents to
 replace the claimant, subject to launched-session identity protections.
 
+Managed supervisors renew automatically and, after confirmed lease expiry, attempt
+recovery on the next renewal tick. No agent recovery command, token or human approval
+is required. Recovery retains the assigned run, actor, routing and wake count with
+a fresh lease and generation, and starts nothing. The issue must be open and ready,
+its latest claim must have expired for that run, and there must be no current owner,
+revocation or replacement. Worker-owned runs require original worker capacity.
+
+The original supervisor must match its immutable launch-time host, PID and kernel
+birth identity; caller-supplied actor/run/path/terminal labels are not proof.
+Unsupported inspection and old sessions without process evidence fail closed.
+Keep inherited `TRK_RUN_ID` and actor intact. Normal managed authority follows the
+current generation, while explicitly pinned stale authority refuses.
+Transient database errors are reported and retried, not treated as proven loss;
+proven replacement or revocation is surfaced. Waiting/resume/wake are ordinary
+session transitions and keep their existing rules. Ordinary `claim` and `renew`
+are unchanged; never reclaim a launched identity through `claim` or `--force`.
+`--dry-run` establishes no evidence; `--print` prepares a run, with evidence recorded
+when its supervised session starts.
+
 Per-wait `--on-pass wake` restores the same eligible live
 session's claim with a fresh lease on condition success, without consuming the failure
 wake budget. Finish the pending wait reason and explicitly close. A subsequent

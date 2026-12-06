@@ -11,6 +11,7 @@ pub mod model;
 pub mod ops;
 pub mod query;
 pub mod queue;
+mod recovery;
 pub mod rex;
 pub mod run;
 pub mod seed;

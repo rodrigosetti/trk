@@ -129,6 +129,8 @@ impl Ctx<'_> {
              FROM claim c JOIN actor a ON a.id = c.actor WHERE c.id = ?2",
             params![id, claim.id, opts.branch, opts.launch_intent],
         )?;
+        self.conn
+            .execute("INSERT INTO run_session (run_id) VALUES (?1)", [&id])?;
         self.conn.execute(
             "UPDATE claim SET run_id = ?2, authority_generation = 1 WHERE id = ?1",
             params![claim.id, id],
@@ -228,6 +230,14 @@ impl Ctx<'_> {
                 self.guard_run_claim(&claim)?;
             }
         }
+        // Expiry already ended the run, but session exit must still permanently
+        // revoke its recovery authority. Preserve the recorded expiry outcome.
+        self.conn.execute(
+            "UPDATE run_session SET revoked = 1 WHERE run_id IN (
+                SELECT id FROM run WHERE actor = ?1 AND (?2 IS NULL OR id = ?2)
+             )",
+            params![self.actor_str(), authority.map(|a| &a.run_id)],
+        )?;
         let mut stmt = self.conn.prepare(
             "SELECT id, issue_id, current_claim FROM run
              WHERE actor = ?1 AND ended_at IS NULL AND (?2 IS NULL OR id = ?2)",
