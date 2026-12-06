@@ -1157,6 +1157,17 @@ pub fn session_alive(
 }
 
 fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
+    if let Some(run_id) = claim.run_id.as_deref()
+        && let Some(record) = env.store()?.read(None, |c| c.rex_run(run_id))?
+    {
+        return Ok(
+            if hostname() == claim.host.as_deref() && claim.host.is_some() {
+                crate::rex::alive(&record)
+            } else {
+                None
+            },
+        );
+    }
     let Some(terminal) = claim
         .terminal
         .as_deref()
@@ -1167,6 +1178,9 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
     let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
         return Ok(None);
     };
+    if launcher.is_rex() {
+        return Ok(None);
+    }
     Ok(session_alive(
         &launcher,
         claim.host.as_deref(),
@@ -1195,26 +1209,27 @@ pub fn sessions(env: &Env) -> Result<Out> {
             let rex = run.claim.run_id.as_deref()
                 .map(|id| store.read(None, |c| c.rex_run(id)))
                 .transpose()?.flatten();
-            let is_rex = rex.is_some();
-            let (terminal_presence, harness_ready, recovery) = if let Some(rex) = rex {
+            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(rex) = rex
+                && let Some(binding) = store.read(None, |c| c.omp_binding(&rex.run_id))?
+            {
                 let presence = crate::rex::terminal_presence(&rex);
-                let binding = store.read(None, |c| c.omp_binding(&rex.run_id))?;
-                let ready = match binding.as_ref() {
-                    None => Some(false),
-                    Some(binding) if binding.instance.is_none() || presence == Some(false) => Some(false),
-                    Some(binding) => crate::rex::verify_omp_current(&rex)
-                        .and_then(|_| crate::omp::probe(binding)).ok().map(|_| true),
+                let ready = if binding.instance.is_none() || presence == Some(false) {
+                    Some(false)
+                } else {
+                    crate::rex::verify_omp_current(&rex)
+                        .and_then(|_| crate::omp::probe(&binding)).ok().map(|_| true)
                 };
                 let recovery = (ready != Some(true)).then(|| format!(
                     "Terminal is inspection-only. Restore access to the pinned Rex server and the trusted original omp conversation; if gone, ask a human to reopen/release {} and run a tracked replacement. Do not repeat bootstrap or send terminal text.",
                     run.issue
                 ));
-                (presence, ready, recovery)
+                (presence, ready, recovery, ready)
             } else {
-                (claim_session_alive(env, &run.claim)?, None, None)
+                let presence = claim_session_alive(env, &run.claim)?;
+                (presence, None, None, presence)
             };
             Ok(RunStatus {
-                session_alive: if is_rex { harness_ready } else { terminal_presence },
+                session_alive,
                 terminal_presence,
                 harness_ready,
                 claim_authority: if run.state != State::Claimed {
@@ -1697,7 +1712,21 @@ pub fn reap(env: &Env) -> Result<Out> {
             r.claim.actor,
             r.claim.terminal.as_deref().unwrap_or(""),
         );
-        if store.write(&actor, false, |c| c.reap(&id, &why))? {
+        if store.write(&actor, false, |c| {
+            let Some(current) = c.active_claim(&id)? else {
+                return Ok(false);
+            };
+            if current.actor != r.claim.actor
+                || current.claimed_at != r.claim.claimed_at
+                || current.run_id != r.claim.run_id
+                || current.authority_generation != r.claim.authority_generation
+                || current.host != r.claim.host
+                || current.terminal != r.claim.terminal
+            {
+                return Ok(false);
+            }
+            c.reap(&id, &why)
+        })? {
             reaped.push((id, r.claim.actor, why));
         }
     }

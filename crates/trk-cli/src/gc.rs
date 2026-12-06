@@ -85,7 +85,7 @@ struct IssueResult {
 struct Plan {
     id: String,
     revision: i64,
-    claims: Vec<(Claim, bool)>,
+    claims: Vec<(Claim, bool, Option<trk_core::rex::RexRun>)>,
     gate: Option<&'static str>,
 }
 
@@ -160,6 +160,7 @@ fn host_matches(claim: &Claim, host: Option<&str>) -> bool {
 fn session(
     env: &Env,
     claim: &Claim,
+    rex: Option<&trk_core::rex::RexRun>,
     recovered: bool,
     host: Option<&str>,
     protected: &[String],
@@ -173,9 +174,18 @@ fn session(
             "terminal belongs to another or unknown host",
         ));
     }
+    if let Some(record) = rex {
+        return crate::rex::close(record, protected, dry_run);
+    }
     let Some(launcher) = crate::launcher::for_claim(env, claim.launcher.as_deref())? else {
         return legacy_hc::recover(env, recovered, claim, protected, dry_run, recovery);
     };
+    if launcher.is_rex() {
+        return Ok(Resource::new(
+            "skipped",
+            "Rex claim has no recorded owned block",
+        ));
+    }
     let terminal = claim.terminal.as_deref().expect("filtered terminal");
     if launcher.is_herdr() {
         return herdr::close_session(env, claim, protected, dry_run, closed_spaces);
@@ -479,7 +489,13 @@ fn collect_with_recovery(
                         .map(|claim| {
                             let recovered = claim.launcher.as_deref().is_none_or(str::is_empty)
                                 && legacy_hc::recorded(c, &claim)?;
-                            Ok((claim, recovered))
+                            let rex = claim
+                                .run_id
+                                .as_deref()
+                                .map(|id| c.rex_run(id))
+                                .transpose()?
+                                .flatten();
+                            Ok((claim, recovered, rex))
                         })
                         .collect::<Result<Vec<_>>>()?
                 } else {
@@ -548,14 +564,25 @@ fn collect_with_recovery(
             let mut removed = Vec::new();
             let mut clear = true;
             let mut planned_paths = BTreeSet::new();
-            for (claim, recovered) in &claims {
-                if let Some(terminal) = &claim.terminal
-                    && seen_terminals.insert((claim.host.as_deref(), terminal))
+            for (claim, recovered, rex) in &claims {
+                // Registration can be missing even after a successful creation
+                // reply: the run's owned block still needs collection.
+                let terminal = claim.terminal.as_deref().or_else(|| {
+                    rex.as_ref()
+                        .map(|r| r.block_id.as_deref().unwrap_or(&r.run_id))
+                });
+                if let Some(terminal) = terminal
+                    && seen_terminals.insert((
+                        claim.host.as_deref(),
+                        terminal,
+                        rex.as_ref().map(|r| &r.run_id),
+                    ))
                 {
                     let resource = capture(
                         session(
                             env,
                             claim,
+                            rex.as_ref(),
                             *recovered,
                             host,
                             &protected,
@@ -580,16 +607,17 @@ fn collect_with_recovery(
                 {
                     // Herdr ownership lives here: retain it until a skipped
                     // terminal can be retried, and never delete it before use.
-                    let terminal_skipped = claim.terminal.as_deref().is_some_and(|terminal| {
+                    let terminal_skipped = terminal.is_some_and(|terminal| {
                         sessions
                             .iter()
                             .any(|item| item["terminal"] == terminal && item["status"] == "skipped")
-                    }) && env
-                        .sessions_dir()
-                        .join(session)
-                        .join("herdr-session.json")
-                        .try_exists()
-                        .unwrap_or(true);
+                    }) && (rex.is_some()
+                        || env
+                            .sessions_dir()
+                            .join(session)
+                            .join("herdr-session.json")
+                            .try_exists()
+                            .unwrap_or(true));
                     let resource = if !host_matches(claim, host) {
                         Resource::new(
                             "skipped",
@@ -805,6 +833,12 @@ fn protected_terminals(c: &Ctx<'_>, issue: &str, host: Option<&str>) -> Result<V
     let mut stmt = c.conn.prepare(
         "SELECT c.terminal FROM claim c JOIN issue i ON i.id = c.issue_id
          WHERE c.issue_id != ?1 AND c.host = ?2 AND c.terminal IS NOT NULL
+         AND (c.released_at IS NULL OR (i.state = 'waiting'
+              AND c.id = (SELECT max(latest.id) FROM claim latest WHERE latest.issue_id = c.issue_id)))
+         UNION
+         SELECT r.block_id FROM rex_run r JOIN claim c ON c.run_id = r.run_id
+         JOIN issue i ON i.id = c.issue_id
+         WHERE c.issue_id != ?1 AND c.host = ?2 AND r.block_id IS NOT NULL
          AND (c.released_at IS NULL OR (i.state = 'waiting'
               AND c.id = (SELECT max(latest.id) FROM claim latest WHERE latest.issue_id = c.issue_id)))"
     )?;

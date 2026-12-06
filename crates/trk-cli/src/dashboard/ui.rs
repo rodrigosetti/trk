@@ -381,7 +381,7 @@ impl Ui {
                 }
                 self.visible.extend(bucket.iter().map(|index| Node::Issue {
                     index: *index,
-                    indent: if grouped { 2 } else { 0 },
+                    indent: if grouped { 3 } else { 0 },
                 }));
             }
         }
@@ -931,19 +931,25 @@ fn disclosure(
         " ".repeat(indent),
         if selected { "›" } else { " " }
     );
-    let count = match key {
+    let count = match &key {
         Focus::Section(_) => format!(" {count}"),
+        Focus::Epic(_, Some(epic)) => format!(" · {count}/{}", ui.snap.epic_totals[epic]),
         _ => format!(" · {count}"),
     };
     let style = match key {
         Focus::Section(group) => bold().fg(group_color(group)),
         _ => dim(),
     };
+    let label_style = if matches!(key, Focus::Epic(_, Some(_))) {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    };
     let line = Line::from(vec![
         Span::styled(prefix, style),
         Span::styled(
             fit(label, width.saturating_sub(indent + 4 + count.width())),
-            style,
+            label_style,
         ),
         Span::styled(count, dim()),
     ]);

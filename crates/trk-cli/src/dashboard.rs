@@ -1363,6 +1363,9 @@ mod tests {
                 issue.priority = priority.into();
                 issue.epic = epic.map(str::to_owned);
                 issue.group = group;
+                if let Some(epic) = &issue.epic {
+                    *ui.snap.epic_totals.entry(epic.clone()).or_default() += 1;
+                }
                 issue.created_at = format!("2026-11-{day}T00:00:00Z");
                 ui.snap.issues.push(issue);
             }
@@ -1438,7 +1441,10 @@ mod tests {
                     Node::Epic { count: actual, .. } if *actual == count
                 ));
                 let text = screen(&mut ui, 100, 12);
-                let heading = format!("{} · {count}", epic.unwrap_or("No epic"));
+                let heading = match epic {
+                    Some(epic) => format!("{epic} · {count}/{}", count * Group::ALL.len()),
+                    None => format!("No epic · {count}"),
+                };
                 let row = text.lines().find(|line| line.contains(&heading)).unwrap();
                 assert!(row.contains('›') && row.contains('▾'), "{text}");
             }
@@ -1709,7 +1715,110 @@ mod tests {
     }
 
     #[test]
-    fn mixed_epic_rows_and_continuations_indent_two_columns_with_shared_narrow_columns() {
+    fn epic_totals_include_closed_members_and_survive_search_and_folds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(
+            &dir.path().join("trk.db"),
+            StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store
+            .write(AGENT, false, |c| c.create_epic("delivery", ""))
+            .unwrap();
+        let mut ids = Vec::new();
+        for title in ["Ready one", "Ready two", "Landing", "Done one", "Done two"] {
+            ids.push(
+                store
+                    .write(AGENT, false, |c| {
+                        c.create(NewIssue {
+                            title: title.into(),
+                            epic: Some("delivery".into()),
+                            ..Default::default()
+                        })
+                    })
+                    .unwrap(),
+            );
+        }
+        store
+            .write(AGENT, false, |c| c.claim(&ids[2], ClaimOpts::default()))
+            .unwrap();
+        store
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &ids[2],
+                    WaitOpts {
+                        check: Some("true".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        for id in &ids[3..] {
+            store
+                .write(AGENT, false, |c| {
+                    c.claim(id, ClaimOpts::default())?;
+                    c.close(id, "done", None, false)
+                })
+                .unwrap();
+        }
+        // Archived epics retain their members and totals.
+        store
+            .write(AGENT, false, |c| c.archive_epic("delivery"))
+            .unwrap();
+        let mut ui = ui_of(&store);
+        assert_eq!(ui.snap.issues.len(), 3);
+        ui.toggle_epics();
+        let text = screen(&mut ui, 120, 30);
+        assert!(text.contains("delivery · 2/5"), "{text}");
+        assert!(text.contains("delivery · 1/5"), "{text}");
+        for group in [Group::Ready, Group::Waiting] {
+            focus_on(&mut ui, Focus::Epic(group, Some("delivery".into())));
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| ui::draw(f, &mut ui)).unwrap();
+            let buffer = terminal.backend().buffer();
+            for row in buffer.content().chunks(120) {
+                let text: String = row.iter().map(|c| c.symbol()).collect();
+                if let Some(col) = text.find("delivery ·") {
+                    let cell = &row[col];
+                    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+                    if text.contains('›') {
+                        assert!(cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+                    }
+                }
+            }
+            assert!(ui.toggle_header());
+            let text = screen(&mut ui, 120, 30);
+            let count = if group == Group::Ready { 2 } else { 1 };
+            assert!(
+                text.lines()
+                    .any(|line| line.contains('▸')
+                        && line.contains(&format!("delivery · {count}/5"))),
+                "{text}"
+            );
+        }
+        ui.filter = "Ready one".into();
+        ui.refilter(None);
+        let text = screen(&mut ui, 120, 30);
+        assert!(text.contains("delivery · 1/5"), "{text}");
+        assert!(text.contains("READY 1"), "{text}");
+        assert_eq!(visible_issues(&ui), [ids[0].as_str()]);
+        focus_on(&mut ui, Focus::Epic(Group::Ready, Some("delivery".into())));
+        assert!(ui.toggle_header());
+        let text = screen(&mut ui, 120, 30);
+        assert!(text.contains("delivery · 1/5"), "{text}");
+        ui.filter.clear();
+        ui.refilter(None);
+        let text = screen(&mut ui, 120, 30);
+        assert!(text.contains("delivery · 2/5"), "{text}");
+        assert!(text.contains("delivery · 1/5"), "{text}");
+        assert!(visible_issues(&ui).is_empty());
+    }
+
+    #[test]
+    fn mixed_epic_rows_and_continuations_indent_three_columns_with_shared_narrow_columns() {
         let (_dir, store) = sample();
         let mut ui = ui_of(&store);
         let running = ui
@@ -1720,6 +1829,7 @@ mod tests {
             .unwrap();
         running.title = "NESTED".into();
         running.epic = Some("Zeta".into());
+        ui.snap.epic_totals.insert("Zeta".into(), 1);
         running.issue_type = "feature".into();
         let mut other = running.clone();
         other.id = "t-x".into();
@@ -1740,7 +1850,7 @@ mod tests {
             let flat = screen(&mut ui, width, 60);
             ui.toggle_epics();
             let grouped = screen(&mut ui, width, 60);
-            for (title, indent) in [("NESTED", 2), ("OTHER", 2), ("FLAT", 0)] {
+            for (title, indent) in [("NESTED", 3), ("OTHER", 3), ("FLAT", 0)] {
                 let column = |text: &str| {
                     text.lines()
                         .find_map(|line| line.split_once(title).map(|(prefix, _)| prefix.width()))
@@ -1775,7 +1885,7 @@ mod tests {
             assert_eq!(title_column("NESTED"), title_column("OTHER"), "{grouped}");
             assert_eq!(
                 title_column("NESTED"),
-                title_column("FLAT") + 2,
+                title_column("FLAT") + 3,
                 "{grouped}"
             );
             ui.toggle_epics();
@@ -1812,11 +1922,11 @@ mod tests {
             );
             let text = screen(&mut ui, 100, 35);
             let headings = [
-                "Zeta · 3",
-                "Alpha · 2",
-                "Beta · 1",
-                "Gamma · 1",
-                "Aardvark · 1",
+                "Zeta · 3/15",
+                "Alpha · 2/10",
+                "Beta · 1/5",
+                "Gamma · 1/5",
+                "Aardvark · 1/5",
                 "No epic · 2",
             ];
             let mut previous = 0;
@@ -1962,6 +2072,9 @@ mod tests {
                 (None, None, None),
             ] {
                 ui.snap.issues[blocked].epic = own.map(str::to_owned);
+                if let Some(epic) = own {
+                    ui.snap.epic_totals.insert(epic.into(), 1);
+                }
                 ui.snap.issues[blocked].blocked_by[0].epic = other.map(str::to_owned);
                 ui.refilter(None);
                 let text = screen(&mut ui, 180, 40);

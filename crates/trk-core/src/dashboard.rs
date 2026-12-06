@@ -4,7 +4,7 @@
 //! themselves. Reading it never writes: an expired lease that no command has
 //! swept yet is reported as such instead of being released.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,8 @@ pub struct Dashboard {
     pub counts: Counts,
     /// Every issue that is not closed: by group, then priority, then age.
     pub issues: Vec<DashIssue>,
+    /// All members of each epic, including closed issues, independent of UI filters.
+    pub epic_totals: BTreeMap<String, usize>,
     #[serde(rename = "queue_runner")]
     pub check_runner: Option<CheckRunner>,
     pub queue: QueueState,
@@ -237,6 +239,7 @@ impl Dashboard {
             max_wakes,
             counts,
             issues,
+            epic_totals,
             check_runner,
             queue,
             workers,
@@ -352,6 +355,7 @@ impl Dashboard {
                 max_wakes,
                 counts,
                 issues,
+                epic_totals,
                 runner,
                 queue,
                 WorkersContent(workers),
@@ -993,12 +997,22 @@ impl Ctx<'_> {
             })?
             .collect::<std::result::Result<_, _>>()?;
 
+        let mut st = self
+            .conn
+            .prepare("SELECT epic, count(*) FROM issue WHERE epic IS NOT NULL GROUP BY epic")?;
+        let epic_totals = st
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+            })?
+            .collect::<std::result::Result<BTreeMap<_, _>, _>>()?;
+
         let mut dashboard = Dashboard {
             etag: String::new(),
             generated_at: now,
             max_wakes: self.opts.max_wakes,
             counts,
             issues: out,
+            epic_totals,
             queue: self.queue_with_runner(schedule.runner.clone())?,
             workers: Vec::new(),
             check_runner: schedule.runner,

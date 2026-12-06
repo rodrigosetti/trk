@@ -111,6 +111,14 @@ requires reconciliation rather than creating a second session by title.
 
 Native `omp` launches also bind the original conversation and project context.
 See [omp reconnect and restore](sessions.md#omp-reconnect-and-restore).
-Resource collection and run-inbox delivery are separate capabilities; a terminal
-send command does not enable omp wakes. Unknown liveness is not proof of absence.
+Run-inbox delivery is a separate capability; a terminal send command does not
+enable omp wakes.
+
+Rex reap and manual/queued GC re-attest the recorded local server and resolve only
+the run's full owned block ID, even after its tab moves or is renamed. GC closes
+only that block, preserving user splits, other runs and the project session.
+Missing identities, unreachable or changed servers and ambiguous replies remain
+unknown, never proof of absence. Dry-run probes but does not close resources.
+Pending launches retain their claims and worker reservations. Unconfigured
+lifecycle operations remain unavailable.
 
