@@ -32,11 +32,13 @@ epic grouping inside every state group. Grouping starts off for each dashboard s
 flat rows show dim epic tags, truncated or dropped before the title, link, or status
 loses space on narrow terminals.
 
-With grouping on, dim epic sub-headers show each epic's name and issue count in that
-state group. Issues retain the fixed priority (P0 first), oldest creation time, then
+With grouping on, epic sub-headers show bold names and **N/total** counts: matching
+issues in that state group over all epic members, including closed issues and other
+states. Search and folds never change the total. **No epic** shows only its matching
+section count. Issues retain the fixed priority (P0 first), oldest creation time, then
 ID order; there is no selectable sort in the TUI. Buckets rank by their top issue's
 priority, then creation time, with epic-name ties. **No epic** is always last.
-Issues and their continuation lines indent two columns under epic sub-headers,
+Issues and their continuation lines indent three columns under epic sub-headers,
 including **No epic**. An entirely unassigned state group stays flat.
 `j`/`k` or Up/Down traverse visible section headers, epic headers and issues;
 `g`/`G` select the first/last visible item. `Enter` folds or unfolds a header,

@@ -261,6 +261,9 @@ JSON schema **6**.
 `dashboard --json` includes `blocker_mode` and `epic` (name or null) on each issue,
 and `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring to the other issue.
 The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
+`epic_totals` maps epic names with members to their total issue counts across every
+state, including closed issues and archived epics. Unassigned issues are excluded.
+The terminal dashboard uses these totals independently of its search and folds.
 
 ### Waiting schedule and queue runner
 
