@@ -17,6 +17,7 @@ mod query;
 mod render;
 mod rex;
 mod run;
+mod run_status;
 mod schema2;
 mod session;
 mod skill;
@@ -467,6 +468,11 @@ enum Cmd {
     },
     /// Active and waiting agent sessions with state, terminal and lease
     Sessions,
+    /// Durable managed run history, including ended and offline attempts
+    Runs {
+        /// Issue ID or unique ID prefix
+        id: String,
+    },
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
     #[command(
         visible_alias = "dash",
@@ -490,6 +496,9 @@ enum Cmd {
     Attach {
         /// Issue ID or unique ID prefix whose terminal to attach to
         id: String,
+        /// Inspect a specific immutable managed run, including historical attempts
+        #[arg(long, value_name = "RUN_ID")]
+        run: Option<String>,
     },
     /// Deliver instructions without restoring a claim (Rex inbox; legacy terminal transport)
     Send {

@@ -238,6 +238,7 @@ pub(super) fn dispatch(
             cmd: crate::WorkerCmd::Admit { name },
         } => crate::worker::admit(&env, &name),
         Cmd::Sessions => run::sessions(&env),
+        Cmd::Runs { id } => run::history(&env, &id),
         Cmd::Dashboard {
             wait_change,
             timeout,
@@ -257,7 +258,7 @@ pub(super) fn dispatch(
                 revive_queue,
             )
         }
-        Cmd::Attach { id } => run::attach(&env, &id),
+        Cmd::Attach { id, run } => run::attach_run(&env, &id, run.as_deref()),
         Cmd::Send { id, text } => run::send(&env, &id, &text),
         Cmd::Reap => run::reap(&env),
         Cmd::Session {

@@ -854,14 +854,23 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
                 who.push_str(&format!(" in {t}"));
             }
             parts.push(who);
-            parts.push(
-                match s.alive {
-                    Some(true) => "session alive",
-                    Some(false) => "session ended",
-                    None => "session unknown",
-                }
-                .into(),
-            );
+            if let Some(status) = &s.diagnostics {
+                parts.push(format!(
+                    "terminal {} · harness {} · claim {}",
+                    observed(&status["terminal_presence"], "present", "gone", "unknown"),
+                    observed(&status["harness_ready"], "ready", "not ready", "unverified"),
+                    status["claim_authority"].as_str().unwrap_or("none"),
+                ));
+            } else {
+                parts.push(
+                    match s.alive {
+                        Some(true) => "session alive",
+                        Some(false) => "session ended",
+                        None => "session unknown",
+                    }
+                    .into(),
+                );
+            }
         } else {
             parts.push(format!("claimed by {}", short_actor(&s.actor)));
         }
@@ -1152,6 +1161,66 @@ fn section(title: &str) -> Line<'static> {
     ))
 }
 
+fn observed<'a>(value: &Value, yes: &'a str, no: &'a str, unknown: &'a str) -> &'a str {
+    match value.as_bool() {
+        Some(true) => yes,
+        Some(false) => no,
+        None => unknown,
+    }
+}
+
+fn run_diagnostics(status: &Value) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        field("run", status["id"].as_str().unwrap_or("?")),
+        field(
+            "launcher",
+            status["launcher"].as_str().unwrap_or("(unrecorded)"),
+        ),
+        field(
+            "authority",
+            status["claim_authority"].as_str().unwrap_or("none"),
+        ),
+        field(
+            "presence",
+            observed(
+                &status["terminal_presence"],
+                "terminal present",
+                "terminal gone",
+                "unknown",
+            ),
+        ),
+        field(
+            "harness",
+            observed(
+                &status["harness_ready"],
+                "verified ready",
+                "not ready",
+                "unverified",
+            ),
+        ),
+    ];
+    for receipt in status["delivery"]["inbox"].as_array().into_iter().flatten() {
+        lines.push(field(
+            "delivery",
+            format!(
+                "{} · {}{}",
+                receipt["message_id"].as_str().unwrap_or("?"),
+                receipt["state"].as_str().unwrap_or("unknown"),
+                receipt["reason"]
+                    .as_str()
+                    .map_or_else(String::new, |reason| format!(" · {reason}")),
+            ),
+        ));
+    }
+    if let Some(detail) = status["delivery"]["wake"]["detail"].as_str() {
+        lines.push(field("wake", detail));
+    }
+    if let Some(action) = status["recovery"].as_str() {
+        lines.push(field("recovery", action));
+    }
+    lines
+}
+
 fn edge(e: &Edge) -> Line<'static> {
     let (glyph, style) = match e.state {
         State::Closed if e.is_done() => ("✓", dim()),
@@ -1298,7 +1367,9 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                 },
             ));
         }
-        if agent {
+        if let Some(status) = &s.diagnostics {
+            out.extend(run_diagnostics(status));
+        } else if agent {
             let (text, style) = match s.alive {
                 Some(true) => ("running", Style::new().fg(Color::Green)),
                 Some(false) => ("gone", Style::new().fg(Color::Red)),
@@ -1665,6 +1736,9 @@ fn worker_lines(ui: &Ui) -> Vec<Line<'static>> {
                         .map_or_else(|| value.to_string(), str::to_owned),
                 ));
             }
+        }
+        if let Some(status) = a.get("diagnostics") {
+            lines.extend(run_diagnostics(status));
         }
     }
     for (n, a) in w.attempts.iter().enumerate() {

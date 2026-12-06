@@ -1,0 +1,425 @@
+//! Read-only observations of a durable run, independent of its claim and wait.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use trk_core::error::{Code, Result};
+use trk_core::model::State;
+use trk_core::run::RunRecord;
+use trk_core::system::hostname;
+use trk_core::view::WaitingView;
+
+use crate::env::Env;
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RunStatus {
+    #[serde(flatten)]
+    pub record: RunRecord,
+    pub claim_authority: String,
+    pub waiting: Option<WaitingView>,
+    pub terminal_presence: Option<bool>,
+    pub harness_ready: Option<bool>,
+    pub recovery: Option<String>,
+    pub delivery: Value,
+}
+
+/// Inspect only the recorded launcher and harness identity. A failed RPC is an
+/// unknown observation, never evidence that a terminal or harness has exited.
+pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Result<RunStatus> {
+    let issue = c.issue(&record.issue_id)?;
+    let session = c.session_claim(&record.issue_id)?.filter(|claim| {
+        record.ended_at.is_none()
+            && claim.run_id.as_deref() == Some(record.id.as_str())
+            && claim.authority_generation == Some(record.authority_generation)
+            && claim.actor == record.actor
+    });
+    let claim_authority = match session
+        .as_ref()
+        .filter(|claim| issue.state == State::Claimed && claim.released_at.is_none())
+    {
+        Some(claim)
+            if claim.lease_until.as_deref().is_some_and(|until| {
+                until.parse::<jiff::Timestamp>().is_ok_and(|until| {
+                    c.ts()
+                        .parse::<jiff::Timestamp>()
+                        .is_ok_and(|now| until <= now)
+                })
+            }) =>
+        {
+            "expired"
+        }
+        Some(_) => "claimed",
+        None => "none",
+    };
+    let waiting = if issue.state == State::Waiting && session.is_some() {
+        c.check_schedule()?
+            .waiting
+            .remove(&record.issue_id)
+            .map(WaitingView::from)
+    } else {
+        None
+    };
+
+    let (terminal_presence, launcher_recovery) = if let Some(rex) = &record.rex {
+        (crate::rex::terminal_presence(rex), None)
+    } else {
+        match crate::launcher::for_claim(env, record.launcher.as_deref()) {
+            Ok(Some(launcher)) if !launcher.is_rex() => (
+                crate::run::session_alive(
+                    &launcher,
+                    record.host.as_deref(),
+                    record.terminal.as_deref(),
+                ),
+                None,
+            ),
+            // No default launcher may stand in for missing recorded ownership.
+            Ok(_) => (None, None),
+            Err(error) if error.code() == Code::ConfigInvalid => (
+                None,
+                Some(format!(
+                    "Restore the recorded launcher profile {:?} to inspect this run: {}",
+                    record.launcher,
+                    error.message(),
+                )),
+            ),
+            Err(error) => return Err(error),
+        }
+    };
+    let hosted = c.host_managed(&record.id)?;
+    let (harness_ready, mut recovery) = if hosted {
+        let binding = c.host_binding(&record.id)?;
+        let ready = match binding {
+            Some(binding) if hostname() != Some(binding.host.as_str()) => None,
+            Some(_) => Some(crate::inbox::ready(env, &record.id)?),
+            None => Some(false),
+        };
+        let recovery = (ready != Some(true)).then(|| format!(
+            "Managed host is unavailable or unverified; terminal text is never a recovery route. Inspect `trk runs {} --json` for uncertain delivery receipts; a human may start a tracked replacement for {} when open.",
+            record.issue_id, record.issue_id,
+        ));
+        (ready, recovery)
+    } else if let Some(binding) = &record.omp {
+        let ready = if binding.instance.is_none() || terminal_presence == Some(false) {
+            Some(false)
+        } else {
+            record.rex.as_ref().and_then(|rex| {
+                crate::rex::verify_omp_current(rex)
+                    .and_then(|()| crate::omp::probe(binding))
+                    .ok()
+                    .map(|_| true)
+            })
+        };
+        let recovery = (ready != Some(true)).then(|| format!(
+            "Terminal is inspection-only. Restore access to the pinned Rex server and the trusted original omp conversation; if gone, ask a human to reopen/release {} and run a tracked replacement. Do not repeat bootstrap or send terminal text.",
+            record.issue_id,
+        ));
+        (ready, recovery)
+    } else {
+        let recovery = launcher_recovery.or_else(|| {
+            (terminal_presence == Some(false)).then(|| format!(
+                "Recorded terminal is gone. Inspect the run and its delivery receipts before asking a human to reopen/release {} and start a tracked replacement.",
+                record.issue_id,
+            ))
+        });
+        (None, recovery)
+    };
+    if record.ended_at.is_some() {
+        recovery = None;
+    } else if claim_authority == "expired" && recovery.is_none() {
+        recovery = Some(format!(
+            "Claim lease expired; terminal presence does not restore authority. Ask a human to inspect and release {} before starting a tracked replacement.",
+            record.issue_id,
+        ));
+    }
+
+    // Wake notes outlive the bounded condition journal. Attribute them through
+    // immutable claim IDs, rather than assigning an issue's latest wake to every run.
+    let claims: std::collections::HashSet<_> = c
+        .claims(&record.issue_id)?
+        .into_iter()
+        .filter(|claim| claim.run_id.as_deref() == Some(record.id.as_str()))
+        .map(|claim| claim.id)
+        .collect();
+    let mut owns_revision = false;
+    let mut wake = None;
+    for event in c.events(&record.issue_id)? {
+        match event.op.as_str() {
+            "claim" => {
+                owns_revision = event.payload["claim"]
+                    .as_i64()
+                    .is_some_and(|claim| claims.contains(&claim))
+            }
+            "reopen" => owns_revision = false,
+            "note" if owns_revision && event.payload["wake"].is_object() => {
+                wake = event.payload.get("wake").cloned();
+            }
+            _ => {}
+        }
+    }
+    let delivery = json!({"inbox": c.inbox_messages(&record.id)?, "wake": wake});
+    Ok(RunStatus {
+        record,
+        claim_authority: claim_authority.into(),
+        waiting,
+        terminal_presence,
+        harness_ready,
+        recovery,
+        delivery,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trk_core::config::{ConfigDir, UserConfig};
+    use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+    use trk_core::wake::{WakeDisposition, WakeStatus};
+    use trk_core::{Store, StoreOpts};
+
+    const HUMAN: &str = "human:diagnostics@example.test";
+    const AGENT: &str = "agent:omp:diagnostics";
+
+    fn fixture(probe: &str) -> (tempfile::TempDir, Store, Env, RunRecord) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("trk.db");
+        let mut store = Store::install(
+            &db,
+            StoreOpts {
+                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let issue = store
+            .write(HUMAN, false, |c| {
+                c.create(NewIssue {
+                    title: "Inspect a retained managed run".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let run = store
+            .write(AGENT, false, |c| {
+                let attempt = c
+                    .reserve_worker(
+                        "pool",
+                        1,
+                        &issue,
+                        ClaimOpts {
+                            host: hostname().map(str::to_owned),
+                            launcher: Some("recorded".into()),
+                            terminal: Some("owned-terminal".into()),
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap();
+                c.run_record(&attempt.run_id)
+            })
+            .unwrap();
+        let env = Env {
+            root: dir.path().into(),
+            dir: dir.path().into(),
+            db,
+            config: ConfigDir {
+                path: dir.path().into(),
+                user_path: None,
+            },
+            user: UserConfig {
+                launcher: Some(
+                    toml::from_str(&format!("[recorded]\nexists = [\"{probe}\"]\n")).unwrap(),
+                ),
+                ..Default::default()
+            },
+            schema2: None,
+            actor: Some(HUMAN.into()),
+            git: None,
+            project_git: None,
+            omp_context: None,
+            omp_instance: None,
+        };
+        (dir, store, env, run)
+    }
+
+    #[test]
+    fn waiting_and_disconnected_remain_independent_across_read_models() {
+        let (_dir, mut store, env, run) = fixture("false");
+        store
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &run.issue_id,
+                    WaitOpts {
+                        reason: Some("a human decision".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let before = store.read(None, |c| c.events(&run.issue_id)).unwrap();
+        let status = store
+            .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.claim_authority, "none");
+        assert_eq!(status.terminal_presence, Some(false));
+        assert_eq!(status.harness_ready, None);
+        assert_eq!(
+            status.waiting.as_ref().unwrap().reason.as_deref(),
+            Some("a human decision")
+        );
+        assert!(
+            status
+                .recovery
+                .as_deref()
+                .unwrap()
+                .contains("tracked replacement")
+        );
+
+        let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+        let session = dashboard
+            .issues
+            .iter()
+            .find(|issue| issue.id == run.issue_id)
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap();
+        let expected = serde_json::to_value(&status).unwrap();
+        assert_eq!(session.diagnostics.as_ref(), Some(&expected));
+        let worker = dashboard
+            .workers
+            .iter()
+            .find(|worker| worker.worker == "pool")
+            .unwrap();
+        assert_eq!(
+            worker.occupied, 1,
+            "disconnection never releases worker capacity"
+        );
+        assert_eq!(worker.attempts[0]["diagnostics"], expected);
+        let crate::render::Out::Text(_, sessions) = crate::run::sessions(&env).unwrap() else {
+            panic!("sessions must retain its serializable text output");
+        };
+        assert_eq!(sessions[0]["diagnostics"], expected);
+        assert_eq!(
+            store.read(None, |c| c.events(&run.issue_id)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn terminal_presence_never_verifies_harness_or_restores_expired_authority() {
+        let (_dir, mut store, env, run) = fixture("true");
+        store.opts.now = Some("2026-11-20T11:00:00Z".parse().unwrap());
+        let status = store
+            .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.terminal_presence, Some(true));
+        assert_eq!(status.harness_ready, None);
+        assert_eq!(status.claim_authority, "expired");
+        assert!(
+            status
+                .recovery
+                .as_deref()
+                .unwrap()
+                .contains("lease expired")
+        );
+        assert!(
+            store
+                .read(None, |c| c.active_claim(&run.issue_id))
+                .unwrap()
+                .is_some(),
+            "read-only diagnostics must not sweep an expired lease"
+        );
+    }
+
+    #[test]
+    fn ended_history_does_not_inherit_a_replacements_wait_or_authority() {
+        let (_dir, mut store, env, first) = fixture("true");
+        let wake = WakeDisposition {
+            status: WakeStatus::DeliveryFailed,
+            detail: "Original run delivery failed".into(),
+            next_action: Some("Inspect the original run".into()),
+        };
+        store
+            .write(HUMAN, false, |c| {
+                c.check_run_record(
+                    &first.issue_id,
+                    CheckResult::Failed,
+                    &CheckRun::default(),
+                    0,
+                    Some(&wake),
+                )
+            })
+            .unwrap();
+        store
+            .write(AGENT, false, |c| c.run_session_ended())
+            .unwrap();
+        store
+            .write("agent:omp:replacement", false, |c| {
+                let claim = c.claim(&first.issue_id, ClaimOpts::default())?;
+                c.prepare_run(claim.id, Default::default())?;
+                c.wait(
+                    &first.issue_id,
+                    WaitOpts {
+                        reason: Some("replacement's wait".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let replacement_wake = WakeDisposition {
+            status: WakeStatus::GoneTerminal,
+            detail: "Replacement terminal is gone".into(),
+            next_action: None,
+        };
+        store
+            .write(HUMAN, false, |c| {
+                c.check_run_record(
+                    &first.issue_id,
+                    CheckResult::Failed,
+                    &CheckRun::default(),
+                    0,
+                    Some(&replacement_wake),
+                )
+            })
+            .unwrap();
+        let status = store
+            .read(None, |c| inspect(&env, c, c.run_record(&first.id)?))
+            .unwrap();
+        assert_eq!(status.claim_authority, "none");
+        assert!(status.waiting.is_none());
+        assert!(status.record.ended_at.is_some());
+        assert_eq!(
+            status.terminal_presence,
+            Some(true),
+            "history keeps its own terminal identity"
+        );
+        assert_eq!(status.harness_ready, None);
+        assert_eq!(
+            status.delivery["wake"],
+            serde_json::to_value(wake).unwrap(),
+            "a replacement's latest delivery must not overwrite retained run diagnostics"
+        );
+    }
+
+    #[test]
+    fn unavailable_probes_and_removed_profiles_leave_history_observable() {
+        let (_dir, store, mut env, run) = fixture("trk-nonexistent-diagnostic-probe");
+        let status = store
+            .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.terminal_presence, None);
+        assert_eq!(status.harness_ready, None);
+        assert_eq!(status.claim_authority, "claimed");
+        env.user.launcher = None;
+        let status = store
+            .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.terminal_presence, None);
+        assert_eq!(status.record.launcher.as_deref(), Some("recorded"));
+        assert!(
+            status
+                .recovery
+                .as_deref()
+                .unwrap()
+                .contains("Restore the recorded launcher")
+        );
+    }
+}

@@ -9,8 +9,10 @@ trk run --query '@backend' --dry-run   # preview a saved view's first ready matc
 trk run --limit 3                     # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
 trk sessions                         # active and waiting sessions: terminal/session liveness
+trk runs orch-4kq --json              # retained execution attempts and independent diagnostics
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
-trk attach orch-4kq              # take over the terminal
+trk attach orch-4kq              # inspect the current active or eligible waiting terminal
+trk attach orch-4kq --run <full-run-id> --json # inspect one retained attempt
 trk send orch-4kq "Wrap up and finish" # queue for pi-host; terminal delivery for legacy launchers
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
@@ -288,12 +290,40 @@ including after tracker restart. A replacement launch gets a new run ID even
 when it reuses the issue's branch and worktree. Ended runs and stale authority
 cannot renew, rebind or change the current claim.
 
-Inspect retained attempts with `trk show <ID> --with runs --json` (also included
-with `--with claims` or `--with all`). Run history records the actor, harness,
-workspace, launch intent, optional worker, authority generation and final outcome.
-Reading it does not contact a launcher or Rex. Legacy upgrades retain recorded
-host and launcher evidence; unknown bindings stay unknown. Plain manual claims
-are not converted into managed runs.
+Inspect retained attempts with `trk runs <ID> --json`. Its array contains each
+durable run's actor, harness, workspace, launch intent, optional worker, authority
+generation and final outcome, plus current diagnostics. Attempts remain distinct
+after tracker restart, claim release, replacement and launcher outages.
+`trk show <ID> --with runs --json` (also included with `--with claims` or
+`--with all`) retains the stored history without contacting a launcher or Rex.
+Legacy upgrades retain recorded host and launcher evidence; unknown bindings stay
+unknown. Plain manual claims are not converted into managed runs.
+
+`trk attach <ID> --run <full-run-id> --json` selects exactly that retained run,
+which must belong to the issue. It uses the run's recorded launcher and terminal,
+not today's launcher preference, a title, or a replacement run. For Rex, the full
+recorded block identity remains the target after moving it to another session or
+renaming its tab or pane. The result includes `run_id`. Attach only changes focus:
+it does not restore a claim, resume work or deliver instructions. Without `--run`,
+attach still selects the active claim, or the eligible waiting session when there
+is no active claim; it never silently falls back to an older attempt.
+
+Run and session diagnostics keep independent facts separate:
+
+- `terminal_presence` is `true`, `false`, or `null` (unknown) for the recorded
+  terminal. Connection failures and unsupported probes are unknown, not absence.
+- `harness_ready` is independently verified readiness, or unknown. A visible pane
+  or bare shell is not proof of a running harness.
+- `claim_authority` is `claimed`, `expired`, or `none`; presence and readiness
+  cannot confer tracker authority.
+- `waiting` describes the selected run's waiting state, independently of presence.
+- `delivery` retains inbox receipts and the latest matching wake disposition.
+  Queued, acknowledged and completed work remain different facts.
+- `recovery` provides guidance when known; it does not automatically revive a run.
+
+Rex OSC statuses such as done, error or blocked are presentation hints only.
+They never close or reopen an issue, change a claim, prove harness readiness, or
+acknowledge inbox delivery. Inspect tracker state and durable delivery receipts.
 
 ### Rex pi-host boundary
 

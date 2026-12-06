@@ -71,6 +71,11 @@ pub struct Session {
     pub active: bool,
     /// Whether the session's terminal is alive, when that can be told.
     pub alive: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// CLI observations of the recorded run, independent of waiting and claim authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,7 +741,7 @@ impl Ctx<'_> {
             sessions.insert(
                 c.issue_id.clone(),
                 Session {
-                    alive: if is_agent {
+                    alive: if is_agent && c.run_id.is_none() {
                         alive(
                             c.launcher.as_deref(),
                             c.host.as_deref(),
@@ -755,6 +760,8 @@ impl Ctx<'_> {
                     claimed_at: c.claimed_at,
                     lease_until: c.lease_until,
                     active: c.released_at.is_none(),
+                    run_id: c.run_id,
+                    diagnostics: None,
                 },
             );
         }

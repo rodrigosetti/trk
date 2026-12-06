@@ -230,19 +230,13 @@ pub(crate) fn terminal_presence(record: &RexRun) -> Option<bool> {
     if host != record.host_id {
         return None;
     }
-    let block = record.block_id.as_deref()?;
-    match rex.command(&["session", "inspect", block, "--json"]) {
-        Ok(session) if session["session_id"].as_str() == Some(record.session_id.as_str()) => {
-            Some(true)
-        }
-        Ok(_) => None,
-        Err(Error::Coded(error))
-            if error.detail.get("rex_exit").and_then(Value::as_i64) == Some(3) =>
-        {
-            Some(false)
-        }
-        Err(_) => None,
-    }
+    let block = record
+        .block_id
+        .as_deref()
+        .filter(|id| full_id(id, "block"))?;
+    resolve_block(&rex, block)
+        .ok()
+        .map(|session| session.is_some())
 }
 
 pub(crate) fn focus(record: &RexRun) -> Result<()> {
@@ -266,6 +260,7 @@ pub(crate) fn focus(record: &RexRun) -> Result<()> {
         .env_remove("REX_BLOCK")
         .env_remove("REX_CLIENT")
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .status()?;
     if !status.success() {
         return Err(invalid(format!("Rex focus failed ({status})")));
@@ -358,10 +353,16 @@ fn locate(record: &RexRun) -> Result<Option<String>> {
         .filter(|id| full_id(id, "block"))
         .ok_or_else(|| invalid("Rex run has no proven full block identity"))?;
     verify_bootstrap(record)?;
-    let reply = Rex {
-        server: &record.endpoint,
-    }
-    .call(
+    resolve_block(
+        &Rex {
+            server: &record.endpoint,
+        },
+        block,
+    )
+}
+
+fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<String>> {
+    let reply = rex.call(
         "target.resolve",
         &json!({"kinds": ["block"], "queries": [block]}),
     )?;

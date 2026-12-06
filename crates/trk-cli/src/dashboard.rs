@@ -68,6 +68,28 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
             }
         })?;
         dashboard.workers = crate::worker::snapshot(env, c, &dashboard.queue)?;
+        let worker_runs: std::collections::HashMap<_, _> = dashboard
+            .workers
+            .iter()
+            .flat_map(|worker| &worker.attempts)
+            .filter_map(|attempt| Some((attempt["run_id"].as_str()?, &attempt["diagnostics"])))
+            .collect();
+        for issue in &mut dashboard.issues {
+            if let Some(session) = &mut issue.session
+                && let Some(run_id) = &session.run_id
+            {
+                let status = match worker_runs.get(run_id.as_str()) {
+                    Some(status) => (*status).clone(),
+                    None => serde_json::to_value(crate::run_status::inspect(
+                        env,
+                        c,
+                        c.run_record(run_id)?,
+                    )?)?,
+                };
+                session.alive = status["terminal_presence"].as_bool();
+                session.diagnostics = Some(status);
+            }
+        }
         dashboard.etag = dashboard.content_etag()?;
         match config_error.into_inner() {
             Some(error) => Err(error),

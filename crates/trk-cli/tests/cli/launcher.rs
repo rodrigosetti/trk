@@ -199,6 +199,183 @@ fn named_tmux_run_binds_only_first_stdout_line_and_pins_send_and_attach() {
 }
 
 #[test]
+fn runs_retains_distinct_attempts_across_cli_restarts_and_offline_launchers() {
+    let tmux = hc_with_output(r#"{"address":"worker/t147"}"#);
+    let id = tmux.launch();
+    tmux.e
+        .ok(&["wait", &id, "--force", "-r", "replace this attempt"]);
+    tmux.e.ok(&["reopen", &id]);
+    tmux.e
+        .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+    let current = tmux.ok(&["run", &id, "--harness", "omp"]);
+    let current_id = current["run_id"].as_str().unwrap();
+    let stored = tmux.e.ok(&["show", &id, "--with", "runs"]);
+    let records = stored["runs"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0]["id"], records[1]["id"]);
+
+    let live = tmux.ok(&["runs", &id]);
+    let rows = live.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let current = rows.iter().find(|row| row["id"] == current_id).unwrap();
+    assert_eq!(current["launcher"], "tmux");
+    assert_eq!(current["terminal"], "$41");
+    assert_eq!(current["terminal_presence"], true);
+    assert!(current["harness_ready"].is_null(), "{current}");
+    assert_eq!(current["claim_authority"], "claimed");
+    let previous = rows.iter().find(|row| row["id"] != current_id).unwrap();
+    assert_eq!(previous["launcher"], "hc");
+    assert_eq!(previous["terminal"], "worker/t147");
+    assert_eq!(previous["claim_authority"], "none");
+    assert!(previous["waiting"].is_null(), "{previous}");
+
+    let mut expired = tmux.cmd();
+    expired.env("TRK_NOW", "2026-11-21T10:00:00Z");
+    let expired = resume::success(expired, &["runs", &id]);
+    let current = expired
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == current_id)
+        .unwrap();
+    assert_eq!(current["terminal_presence"], true);
+    assert_eq!(current["claim_authority"], "expired");
+    assert!(current["harness_ready"].is_null(), "{current}");
+
+    for executable in ["tmux", "hc"] {
+        std::fs::write(tmux.bin.join(executable), "#!/bin/sh\nexit 3\n").unwrap();
+    }
+    // Each invocation opens the retained database in a fresh CLI process.
+    for _ in 0..2 {
+        let offline = tmux.ok(&["runs", &id]);
+        let rows = offline.as_array().unwrap();
+        assert_eq!(rows.len(), records.len());
+        for record in records {
+            let row = rows.iter().find(|row| row["id"] == record["id"]).unwrap();
+            for (key, value) in record.as_object().unwrap() {
+                assert_eq!(&row[key], value, "{key}: {row}");
+            }
+            assert!(row["harness_ready"].is_null(), "{row}");
+            assert!(row["delivery"]["inbox"].is_array(), "{row}");
+        }
+        let current = rows.iter().find(|row| row["id"] == current_id).unwrap();
+        assert_eq!(current["terminal_presence"], false);
+        assert_eq!(current["claim_authority"], "claimed");
+    }
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), stored);
+}
+
+#[test]
+fn explicit_historical_attach_uses_each_runs_launcher_and_shorthand_keeps_current_session() {
+    for historical_launcher in ["tmux", "hc"] {
+        let tmux = hc_with_output(r#"{"address":"worker/t147"}"#);
+        if historical_launcher == "tmux" {
+            tmux.e
+                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+        }
+        let id = tmux.launch();
+        let history = tmux.e.ok(&["show", &id, "--with", "runs"]);
+        let historical_id = history["runs"][0]["id"].as_str().unwrap();
+        tmux.e
+            .ok(&["wait", &id, "--force", "-r", "replace this attempt"]);
+        tmux.e.ok(&["reopen", &id]);
+        if historical_launcher == "tmux" {
+            tmux.e
+                .set_config("use = [\"tmux\"]", "use = [\"herdr\", \"hc\"]");
+        } else {
+            tmux.e
+                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+        }
+        let current = tmux.ok(&["run", &id, "--harness", "omp"]);
+        let current_id = current["run_id"].as_str().unwrap();
+        assert_ne!(current_id, historical_id);
+        let before = tmux.e.ok(&["show", &id, "--with", "runs"]);
+
+        let attached = tmux.ok(&["attach", &id, "--run", historical_id]);
+        assert_eq!(attached["run_id"], historical_id);
+        assert_eq!(
+            attached["terminal"],
+            if historical_launcher == "tmux" {
+                "$41"
+            } else {
+                "worker/t147"
+            }
+        );
+        assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), before);
+        let attached = tmux.ok(&["attach", &id]);
+        assert_eq!(attached["run_id"], current_id);
+        assert_eq!(
+            attached["terminal"],
+            if historical_launcher == "tmux" {
+                "worker/t147"
+            } else {
+                "$41"
+            }
+        );
+
+        tmux.e.ok(&[
+            "wait",
+            &id,
+            "--force",
+            "-r",
+            "inspect current waiting session",
+        ]);
+        assert_eq!(tmux.ok(&["attach", &id])["run_id"], current_id);
+        let runs = tmux.ok(&["runs", &id]);
+        for row in runs.as_array().unwrap() {
+            assert_eq!(row["claim_authority"], "none");
+            assert_eq!(row["waiting"].is_object(), row["id"] == current_id);
+        }
+        assert_eq!(
+            tmux.text("attachments"),
+            if historical_launcher == "tmux" {
+                "switch-client\n$41\n"
+            } else {
+                "switch-client\n$41\nswitch-client\n$41\n"
+            }
+        );
+        assert_eq!(
+            tmux.text("hc-attachments"),
+            if historical_launcher == "hc" {
+                "worker/t147\n"
+            } else {
+                "worker/t147\nworker/t147\n"
+            }
+        );
+    }
+}
+
+#[test]
+fn explicit_attach_refuses_foreign_and_abbreviated_run_ids_without_falling_back() {
+    let tmux = Tmux::new();
+    let foreign = tmux.launch();
+    let foreign_history = tmux.e.ok(&["show", &foreign, "--with", "runs"]);
+    let foreign_run = foreign_history["runs"][0]["id"].as_str().unwrap();
+    let id = tmux.launch();
+    let before = tmux.e.ok(&["show", &id, "--with", "runs"]);
+    let own_run = before["runs"][0]["id"].as_str().unwrap();
+
+    // Both issues have the same fake terminal address; identity must be the run,
+    // not an address match or a fallback to the target issue's active session.
+    for run_id in [foreign_run, &own_run[..8]] {
+        let output = tmux
+            .cmd()
+            .args(["--json", "attach", &id, "--run", run_id])
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{response}");
+        assert_eq!(response["ok"], false);
+    }
+    assert_eq!(tmux.text("attachments"), "");
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), before);
+    assert_eq!(
+        tmux.e.ok(&["show", &foreign, "--with", "runs"]),
+        foreign_history
+    );
+}
+
+#[test]
 fn named_start_and_send_preserve_placeholders_and_shell_sensitive_issue_content() {
     for delivery in ["arg", "send"] {
         let e = Env::named();
@@ -606,6 +783,13 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
                     (launcher, id.as_str()),
                 )
                 .unwrap();
+            store
+                .conn()
+                .execute(
+                    "UPDATE run SET launcher = ?1 WHERE issue_id = ?2",
+                    (launcher, id.as_str()),
+                )
+                .unwrap();
             tmux.pin_to_other_selection();
 
             for waiting in [false, true] {
@@ -668,22 +852,31 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
 }
 
 #[test]
-fn named_missing_claim_profile_is_still_a_configuration_error() {
+fn removed_recorded_profile_keeps_run_diagnostics_visible_without_control() {
     let tmux = Tmux::new();
     let id = tmux.launch();
     tmux.e.set_config("[launcher.tmux]", "[launcher.removed]");
-    for operation in ["dashboard", "sessions"] {
-        let out = tmux.cmd().args(["--json", operation]).output().unwrap();
-        assert!(!out.status.success());
-        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(response["error"]["code"], "config_invalid", "{response}");
-        assert!(
-            response["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("launcher.tmux"),
-            "{response}"
-        );
-    }
+    let sessions = tmux.ok(&["sessions"]);
+    assert!(sessions[0]["terminal_presence"].is_null());
+    assert_eq!(sessions[0]["diagnostics"]["launcher"], "tmux");
+    assert!(
+        sessions[0]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("Restore the recorded launcher")
+    );
+    let snapshot = tmux.ok(&["dashboard"]);
+    let issue = snapshot["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["id"] == id)
+        .unwrap();
+    assert!(issue["session"]["alive"].is_null());
+    assert_eq!(issue["session"]["diagnostics"], sessions[0]["diagnostics"]);
+    let out = tmux.cmd().args(["--json", "attach", &id]).output().unwrap();
+    assert!(!out.status.success());
+    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "config_invalid");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
 }

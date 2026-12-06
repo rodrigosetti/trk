@@ -434,6 +434,142 @@ server = "unix:///fixture/rex.sock"
     }
 }
 
+#[test]
+fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
+    let rex = Rex::new(false, false, false);
+    let id = rex.launch_claim(false, "started");
+    let initial = rex.history(&id);
+    let run_id = initial["runs"][0]["id"].as_str().unwrap();
+    let block = initial["runs"][0]["rex"]["block_id"].as_str().unwrap();
+    rex.close_claim(&id);
+    let before = rex.history(&id);
+    let inbox = rex.ok(&["inbox", &id]);
+    let (_, survivors) = rex.move_with_user_blocks();
+    let mut state = rex.state();
+    state["focused_block"] = survivors[1]["block_id"].clone();
+    rex.save_state(&state);
+    let blocks = state["blocks"].clone();
+
+    let runs = rex.ok(&["runs", &id]);
+    assert_eq!(runs[0]["id"], run_id);
+    assert_eq!(runs[0]["terminal_presence"], true);
+    assert_ne!(runs[0]["harness_ready"], true);
+    assert_eq!(runs[0]["claim_authority"], "none");
+    let result = rex.ok(&["attach", &id, "--run", run_id]);
+    assert_eq!(result["run_id"], run_id);
+    assert_eq!(result["terminal"], block);
+    let state = rex.state();
+    assert_eq!(state["focused_block"], block);
+    assert_eq!(state["blocks"], blocks);
+    assert!(state["calls"].as_array().unwrap().iter().any(|call| {
+        call.as_array()
+            .unwrap()
+            .windows(2)
+            .any(|args| args[0] == "focus" && args[1] == block)
+    }));
+    assert_eq!(rex.history(&id), before);
+    assert_eq!(rex.ok(&["inbox", &id]), inbox);
+    assert!(rex.requests("block.close").is_empty());
+}
+
+#[test]
+fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state() {
+    let rex = Rex::new(false, false, false);
+    let id = rex.launch_claim(false, "registered");
+    let history = rex.history(&id);
+    let run = &history["runs"][0];
+    let run_id = run["id"].as_str().unwrap();
+    let actor = run["actor"].as_str().unwrap();
+    let mut store = rex.store();
+    store.opts.host_qualification = Some(trk_core::inbox::HostQualification {
+        adapter: "receipt-component-fixture".into(),
+        version: "1".into(),
+        capabilities: trk_core::inbox::HostCapabilities {
+            admission_consumption: true,
+            provenance: true,
+            pending_revocation: true,
+            cancellation_settlement: true,
+            restore: true,
+            provider_admission: true,
+            tools: true,
+            mutation_fencing: true,
+        },
+    });
+    store
+        .write(actor, false, |c| {
+            c.inbox_stage(
+                run_id,
+                "trk-send",
+                actor,
+                "Still awaiting harness consumption",
+            )?;
+            c.rex_started(run_id)?;
+            Ok(())
+        })
+        .unwrap();
+    let before = rex.history(&id);
+    let inbox = rex.ok(&["inbox", &id]);
+    for status in ["done", "error", "blocked"] {
+        let mut state = rex.state();
+        state["blocks"][0]["program_status"] = status.into();
+        state["blocks"][0]["status"] = status.into();
+        rex.save_state(&state);
+
+        let runs = rex.ok(&["runs", &id]);
+        assert_eq!(runs[0]["terminal_presence"], true, "{status}: {runs}");
+        assert_ne!(runs[0]["harness_ready"], true, "{status}: {runs}");
+        assert_eq!(runs[0]["claim_authority"], "claimed", "{status}: {runs}");
+        assert_eq!(runs[0]["delivery"]["inbox"], inbox["messages"]);
+        let sessions = rex.ok(&["sessions"]);
+        let session = sessions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["issue"] == id)
+            .unwrap();
+        assert_eq!(session["terminal_presence"], true, "{status}: {session}");
+        assert_ne!(session["harness_ready"], true, "{status}: {session}");
+        assert_eq!(session["claim_authority"], "claimed", "{status}: {session}");
+        rex.ok(&["dashboard"]);
+        let attached = rex.ok(&["attach", &id, "--run", run_id]);
+        assert_eq!(attached["run_id"], run_id);
+        assert_eq!(rex.history(&id), before, "{status}");
+        assert_eq!(rex.ok(&["inbox", &id]), inbox, "{status}");
+    }
+    assert!(rex.requests("session.new_window").is_empty());
+    assert!(rex.requests("block.close").is_empty());
+}
+
+#[test]
+fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losing_runs() {
+    for mode in ["unavailable", "missing-resolve-rpc"] {
+        let rex = Rex::new(false, false, false);
+        let id = rex.launch_claim(false, "started");
+        let before = rex.history(&id);
+        let run_id = before["runs"][0]["id"].as_str().unwrap();
+        assert_eq!(rex.ok(&["runs", &id])[0]["terminal_presence"], true);
+        rex.mode(mode);
+
+        let runs = rex.ok(&["runs", &id]);
+        assert_eq!(runs.as_array().unwrap().len(), 1, "{mode}: {runs}");
+        assert_eq!(runs[0]["id"], run_id);
+        assert!(runs[0]["terminal_presence"].is_null(), "{mode}: {runs}");
+        assert!(runs[0]["harness_ready"].is_null(), "{mode}: {runs}");
+        assert_eq!(runs[0]["claim_authority"], "claimed", "{mode}: {runs}");
+        assert!(rex.ok(&["sessions"])[0]["terminal_presence"].is_null());
+        let (success, response) = rex.response(&["attach", &id, "--run", run_id]);
+        assert!(!success, "{mode}: {response}");
+        assert_eq!(response["ok"], false);
+        assert_eq!(rex.ok(&["reap"]), json!([]));
+        assert_eq!(rex.history(&id), before, "{mode}");
+        assert!(rex.state().get("focused_block").is_none());
+        assert!(rex.requests("block.close").is_empty());
+
+        rex.mode("");
+        assert_eq!(rex.ok(&["runs", &id])[0]["terminal_presence"], true);
+    }
+}
+
 // Durable admission component checks complement real managed-process acceptance.
 #[test]
 fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
@@ -900,9 +1036,14 @@ fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
                 .iter()
                 .find(|session| session["issue"] == id)
                 .unwrap();
-            assert!(session["session_alive"].is_null(), "{mode}: {sessions:#}");
-            assert!(
-                session["terminal_presence"].is_null(),
+            let presence = if mode == "server-restart" {
+                json!(true)
+            } else {
+                Value::Null
+            };
+            assert_eq!(session["session_alive"], presence, "{mode}: {sessions:#}");
+            assert_eq!(
+                session["terminal_presence"], presence,
                 "{mode}: {sessions:#}"
             );
             assert!(session["harness_ready"].is_null(), "{mode}: {sessions:#}");

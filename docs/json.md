@@ -78,6 +78,8 @@ The type of `data` depends on the command:
 | `worker stop NAME...` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. |
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
+| `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |
+| `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | Rex pi-host `send` | `{issue, run_id, message_id, delivery: "queued", acknowledged: false, completed: false}`. Durable intent only; not an acknowledgement or completed turn. Waiting claims are not restored. |
 | Rex pi-host human `resume` | Restored claim and resume context, with the same inbox receipt fields and `delivered: false`. Restoration and enqueue are atomic. Legacy launcher resume retains `delivered: true`. |
@@ -139,6 +141,31 @@ using the first failure's code. The error envelope includes the complete result
 under `error.tick`, plus `error.worker`, `error.results`, and `error.attempts`.
 Successful launches are not undone. Dry-run, full capacity, and no matches use
 the ordinary success envelope.
+
+### Durable run diagnostics
+
+`runs ID` returns all retained managed attempts for that issue, not only live
+sessions. Each row includes the durable run fields directly (`id`, actor, routing,
+workspace, launcher/terminal bindings, authority generation and outcome), rather
+than nesting the record under another key. These records survive restart and
+launcher outages. `show ID --with runs` remains the stored, runtime-independent
+history.
+
+The added read-time fields are independent:
+
+| Field | Meaning |
+| --- | --- |
+| `terminal_presence` | Boolean or null when unknown; probes only the recorded launcher/terminal. A failed connection does not mean the terminal is absent. |
+| `harness_ready` | Boolean or null when unknown; terminal visibility alone is insufficient. |
+| `claim_authority` | `claimed`, `expired`, or `none`, for this run's current matching claim and authority generation. An older attempt never inherits its replacement's authority. |
+| `waiting` | Waiting context for this run, or null; independent of terminal presence. |
+| `delivery` | Object with persisted `inbox` receipts and nullable latest matching `wake` disposition. Receipt state does not imply claim authority. |
+| `recovery` | Nullable operator guidance, not an automatic state transition. |
+
+Reads do not mutate issue, claim, run or inbox state. Rex OSC status is
+presentation-only, never authority, harness verification, issue completion or a
+delivery acknowledgement. See [durable runs](sessions.md#durable-runs).
+
 
 ## JSONL
 

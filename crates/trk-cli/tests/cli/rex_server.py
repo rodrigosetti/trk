@@ -101,6 +101,11 @@ elif 'block_creator.list' in args:
         'options_schema': {'properties': {
             'command': {'type': ['null', 'array'], 'items': {'type': 'string'}},
             'cwd': {'type': 'string'}, 'env': {'type': 'object'}, 'shell': {'type': 'string'}}}}]}]})
+elif 'focus' in args:
+    block = args[args.index('focus') + 1]
+    assert any(item['block_id'] == block for item in json.loads((root / 'state').read_text())['blocks']), block
+    mutate(lambda state: state.update(focused_block=block))
+    emit({'block_id': block})
 elif 'call' in args:
     method = args[args.index('call') + 1]
     raw = args[args.index('call') + 2]
@@ -143,6 +148,9 @@ elif 'call' in args:
             sys.exit(1)
         emit(reply)
     elif method == 'target.resolve':
+        if mode == 'missing-resolve-rpc':
+            sys.stderr.write('target.resolve RPC unavailable\n')
+            sys.exit(1)
         # Full block identity is global: never scope by an old session or context.
         assert set(payload) == {'kinds', 'queries'}, payload
         assert payload['kinds'] == ['block'], payload

@@ -1221,6 +1221,7 @@ struct RunStatus {
     harness_ready: Option<bool>,
     claim_authority: &'static str,
     recovery: Option<String>,
+    diagnostics: Option<crate::run_status::RunStatus>,
 }
 
 pub fn sessions(env: &Env) -> Result<Out> {
@@ -1230,33 +1231,32 @@ pub fn sessions(env: &Env) -> Result<Out> {
         .read(None, |c| c.runs())?
         .into_iter()
         .map(|run| {
-            let rex = run.claim.run_id.as_deref()
-                .map(|id| store.read(None, |c| c.rex_run(id)))
-                .transpose()?.flatten();
-            let hosted = run.claim.run_id.as_deref()
-                .map(|id| store.read(None, |c| c.host_binding(id)))
-                .transpose()?.flatten();
-            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(host) = hosted {
-                let presence = rex.as_ref().and_then(crate::rex::terminal_presence);
-                let ready = crate::inbox::ready(env, &host.run_id)?;
-                let recovery = (!ready).then(|| format!(
-                    "Managed host is unavailable; terminal text is never a recovery route. Inspect the run inbox for uncertain receipts; a human may start a tracked replacement for {} when open.", run.issue));
-                (presence, Some(ready), recovery, Some(ready))
-            } else if let Some(rex) = rex
-                && let Some(binding) = store.read(None, |c| c.omp_binding(&rex.run_id))?
+            let diagnostics = run
+                .claim
+                .run_id
+                .as_deref()
+                .map(|id| {
+                    store.read(None, |c| {
+                        crate::run_status::inspect(env, c, c.run_record(id)?)
+                    })
+                })
+                .transpose()?;
+            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(status) =
+                &diagnostics
             {
-                let presence = crate::rex::terminal_presence(&rex);
-                let ready = if binding.instance.is_none() || presence == Some(false) {
-                    Some(false)
+                let verified = status.record.omp.is_some()
+                    || store.read(None, |c| Ok(c.host_binding(&status.record.id)?.is_some()))?;
+                let alive = if verified {
+                    status.harness_ready
                 } else {
-                    crate::rex::verify_omp_current(&rex)
-                        .and_then(|_| crate::omp::probe(&binding)).ok().map(|_| true)
+                    status.terminal_presence
                 };
-                let recovery = (ready != Some(true)).then(|| format!(
-                    "Terminal is inspection-only. Restore access to the pinned Rex server and the trusted original omp conversation; if gone, ask a human to reopen/release {} and run a tracked replacement. Do not repeat bootstrap or send terminal text.",
-                    run.issue
-                ));
-                (presence, ready, recovery, ready)
+                (
+                    status.terminal_presence,
+                    status.harness_ready,
+                    status.recovery.clone(),
+                    alive,
+                )
             } else {
                 let presence = claim_session_alive(env, &run.claim)?;
                 (presence, None, None, presence)
@@ -1268,13 +1268,16 @@ pub fn sessions(env: &Env) -> Result<Out> {
                 claim_authority: if run.state != State::Claimed {
                     "none"
                 } else if run.claim.lease_until.as_deref().is_some_and(|until| {
-                    until.parse::<jiff::Timestamp>().is_ok_and(|until| until <= now)
+                    until
+                        .parse::<jiff::Timestamp>()
+                        .is_ok_and(|until| until <= now)
                 }) {
                     "expired"
                 } else {
                     "claimed"
                 },
                 recovery,
+                diagnostics,
                 run,
             })
         })
@@ -1282,33 +1285,53 @@ pub fn sessions(env: &Env) -> Result<Out> {
     let mut t = comfy_table::Table::new();
     t.load_style(comfy_table::presets::NOTHING);
     t.set_header([
-        "ISSUE", "STATE", "WAITING", "AGENT", "HARNESS", "TERMINAL", "LEASE", "PRESENCE", "READY",
-        "CLAIM", "TITLE",
+        "ISSUE",
+        "RUN",
+        "LAUNCHER",
+        "STATE",
+        "WAITING",
+        "WAIT REASON",
+        "AGENT",
+        "HARNESS",
+        "TERMINAL",
+        "LEASE",
+        "PRESENCE",
+        "READY",
+        "CLAIM",
+        "RECOVERY",
+        "TITLE",
     ]);
     for r in &runs {
         t.add_row([
             r.run.issue.clone(),
+            r.run.claim.run_id.clone().unwrap_or_default(),
+            r.run.claim.launcher.clone().unwrap_or_default(),
             r.run.state.to_string(),
             match r.run.waiting.as_ref().filter(|w| w.check.is_some()) {
                 Some(w) if w.on_pass == trk_core::model::OnPass::Wake => "pass wakes".into(),
                 Some(_) => "pass closes".into(),
                 None => String::new(),
             },
+            r.run
+                .waiting
+                .as_ref()
+                .and_then(|w| w.reason.clone())
+                .unwrap_or_default(),
             r.run.claim.agent.clone().unwrap_or_default(),
             r.run.harness.clone().unwrap_or_default(),
             r.run.claim.terminal.clone().unwrap_or_default(),
             r.run.claim.lease_until.clone().unwrap_or_default(),
             match r.terminal_presence {
-                Some(true) => "present".into(),
-                Some(false) => "gone".into(),
+                Some(true) => "terminal restored".into(),
+                Some(false) => "disconnected".into(),
                 None => "unknown".into(),
             },
             match r.harness_ready {
                 Some(true) => "ready".into(),
-                Some(false) => "not ready".into(),
-                None => "unknown".into(),
+                Some(false) | None => "agent unverified".into(),
             },
             r.claim_authority.into(),
+            r.recovery.clone().unwrap_or_default(),
             r.run.title.clone(),
         ]);
     }
@@ -1316,6 +1339,70 @@ pub fn sessions(env: &Env) -> Result<Out> {
         "no active or waiting agent sessions".to_string()
     } else {
         t.to_string()
+    };
+    Ok(Out::Text(text, json!(runs)))
+}
+
+/// Durable history does not depend on a live claim or a reachable terminal.
+pub fn history(env: &Env, id: &str) -> Result<Out> {
+    let store = env.store()?;
+    let runs = store.read(None, |c| {
+        c.run_history(id)?
+            .into_iter()
+            .map(|record| crate::run_status::inspect(env, c, record))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let mut table = comfy_table::Table::new();
+    table.load_style(comfy_table::presets::NOTHING);
+    table.set_header([
+        "RUN",
+        "LAUNCHER",
+        "PHASE",
+        "CLAIM",
+        "WAIT REASON",
+        "TERMINAL",
+        "AGENT",
+        "DELIVERY",
+        "OUTCOME",
+        "RECOVERY",
+    ]);
+    for status in &runs {
+        table.add_row([
+            status.record.id.clone(),
+            status.record.launcher.clone().unwrap_or_default(),
+            status.record.phase.clone(),
+            status.claim_authority.to_string(),
+            status
+                .waiting
+                .as_ref()
+                .and_then(|w| w.reason.clone())
+                .unwrap_or_default(),
+            match status.terminal_presence {
+                Some(true) => "terminal restored",
+                Some(false) => "disconnected",
+                None => "unknown",
+            }
+            .into(),
+            match status.harness_ready {
+                Some(true) => "verified",
+                _ => "agent unverified",
+            }
+            .into(),
+            status.delivery["inbox"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .and_then(|message| message["state"].as_str())
+                .or_else(|| status.delivery["wake"]["status"].as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            status.record.outcome.clone().unwrap_or_default(),
+            status.recovery.clone().unwrap_or_default(),
+        ]);
+    }
+    let text = if runs.is_empty() {
+        "no managed runs".into()
+    } else {
+        table.to_string()
     };
     Ok(Out::Text(text, json!(runs)))
 }
@@ -1351,14 +1438,45 @@ fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
 }
 
 pub fn attach(env: &Env, id: &str) -> Result<Out> {
-    let (id, claim, l) = terminal_of(env, id)?;
-    let name = claim.terminal.as_deref().expect("filtered terminal");
+    attach_run(env, id, None)
+}
+
+pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
+    let (id, run_id, terminal, l) = if let Some(run_id) = run_id {
+        let (id, record) = env.store()?.read(None, |c| {
+            let id = c.resolve_id(id)?;
+            let record = c.run_record(run_id)?;
+            if record.issue_id != id {
+                return Err(Error::new(
+                    Code::BadArgs,
+                    "run does not belong to the requested issue",
+                ));
+            }
+            Ok((id, record))
+        })?;
+        let launcher = launcher::for_claim(env, record.launcher.as_deref())?.ok_or_else(|| {
+            Error::new(Code::InvalidState, "run has no recorded launcher profile")
+        })?;
+        let terminal = record
+            .terminal
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| Error::new(Code::NotFound, "run has no recorded terminal"))?;
+        (id, Some(record.id), terminal, launcher)
+    } else {
+        let (id, claim, launcher) = terminal_of(env, id)?;
+        (
+            id,
+            claim.run_id,
+            claim.terminal.expect("filtered terminal"),
+            launcher,
+        )
+    };
+    let name = terminal.as_str();
     if l.is_rex() {
         let rex = env
             .store()?
             .read(None, |c| {
-                claim
-                    .run_id
+                run_id
                     .as_deref()
                     .map(|id| c.rex_run(id))
                     .transpose()
@@ -1369,7 +1487,7 @@ pub fn attach(env: &Env, id: &str) -> Result<Out> {
             })?;
         crate::rex::focus(&rex)?;
         return Ok(Out::Silent(
-            json!({"issue": id, "terminal": name, "inspection_only": true}),
+            json!({"issue": id, "run_id": run_id, "launcher": l.name, "terminal": name, "inspection_only": true}),
         ));
     }
     if !l.focus(name)?
@@ -1377,7 +1495,9 @@ pub fn attach(env: &Env, id: &str) -> Result<Out> {
     {
         return Err(Error::new(Code::Internal, format!("attach to {name} failed")).with_issue(&id));
     }
-    Ok(Out::Silent(json!({"issue": id, "terminal": name})))
+    Ok(Out::Silent(
+        json!({"issue": id, "run_id": run_id, "launcher": l.name, "terminal": name, "inspection_only": true}),
+    ))
 }
 
 pub(crate) fn inbox_messages(env: &Env, id: &str) -> Result<Out> {

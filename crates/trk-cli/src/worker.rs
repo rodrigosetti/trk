@@ -9,7 +9,7 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::run::{self, RunArgs};
 
-fn describe(c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<Value> {
+fn describe(env: &Env, c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<Value> {
     let diagnostic = match attempt.phase.as_str() {
         "reserved" => {
             format!(
@@ -36,9 +36,29 @@ fn describe(c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<Value> {
         _ => "owned session occupies a slot, including while waiting".to_string(),
     };
     let state = c.issue(&attempt.issue)?.state;
+    let status = crate::run_status::inspect(env, c, c.run_record(&attempt.run_id)?)?;
+    let diagnostic = format!(
+        "{diagnostic}; claim {}; terminal {}; harness {}{}",
+        status.claim_authority,
+        match status.terminal_presence {
+            Some(true) => "present",
+            Some(false) => "gone",
+            None => "unknown",
+        },
+        match status.harness_ready {
+            Some(true) => "verified ready",
+            Some(false) => "not ready",
+            None => "unverified",
+        },
+        status
+            .recovery
+            .as_ref()
+            .map_or_else(String::new, |action| format!("; {action}")),
+    );
     let mut value = serde_json::to_value(attempt)?;
     value["diagnostic"] = json!(diagnostic);
     value["state"] = json!(state);
+    value["diagnostics"] = serde_json::to_value(status)?;
     Ok(value)
 }
 
@@ -132,7 +152,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     let attempts = store.read(Some(actor), |c| {
         c.worker_attempts(name)?
             .into_iter()
-            .map(|attempt| describe(c, attempt))
+            .map(|attempt| describe(env, c, attempt))
             .collect::<Result<Vec<_>>>()
     })?;
     let occupied_after = attempts.len();
@@ -155,6 +175,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
             .map(|result| {
                 json!({
                     "issue": result["issue"], "status": result["status"], "error": result["error"],
+                    "run_id": result["data"]["run_id"],
                 })
             })
             .collect();
@@ -314,7 +335,7 @@ pub(crate) fn snapshot(
         let setting = c.worker_setting(&name)?;
         let worker = env.user.workers.get(&name);
         let attempts = c.worker_attempts(&name)?.into_iter()
-            .map(|attempt| describe(c, attempt)).collect::<Result<Vec<_>>>()?;
+            .map(|attempt| describe(env, c, attempt)).collect::<Result<Vec<_>>>()?;
         let occupied = attempts.len();
         let slots = worker.map(|worker| worker.slots.get());
         let selection = selection(env, c, &name, occupied);
@@ -327,6 +348,10 @@ pub(crate) fn snapshot(
             else if retry_pending(&setting) { "backoff" } else { "running" };
         let next_action = if attempts.iter().any(|attempt| attempt["phase"] != "started") {
             "Inspect retained attempt diagnostics and the launcher before releasing or retrying an uncertain launch.".into()
+        } else if let Some(action) = attempts.iter()
+            .find_map(|attempt| attempt["diagnostics"]["recovery"].as_str())
+        {
+            action.to_owned()
         } else if worker.is_none() {
             format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
         } else if selection.error.is_some() {
