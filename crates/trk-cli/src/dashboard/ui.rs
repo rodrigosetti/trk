@@ -128,7 +128,7 @@ impl Ui {
             snap,
             now,
             filter: String::new(),
-            group_epics: false,
+            group_epics: true,
             rows: vec![],
             visible: vec![],
             folded: BTreeSet::new(),
@@ -2371,6 +2371,7 @@ mod automation_tests {
             .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
         let mut ui = Ui::new("test".into(), snap, store.now());
+        ui.group_epics = false;
         ui.automation = true;
         (dir, store, ui)
     }
