@@ -137,6 +137,31 @@ and set `landing = "gitlab"`—no code change or edit to shared rules is needed.
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 
+### Project-approved tags
+
+In both legacy and schema-2 projects, define the catalog in `.trk/config.toml`:
+
+```toml
+[tags]
+measure-first = "Measure a focused baseline before optimizing; report before/after results."
+visual-proof = '''
+Verify the actual UI surface.
+Capture visual evidence after the final change.
+'''
+```
+
+Names must start with an ASCII lowercase letter and contain only lowercase
+letters, digits, and single hyphens separating nonempty segments. Descriptions
+must be nonblank strings; multiline text and surrounding whitespace are preserved.
+These examples are project conventions, not built-in behavior.
+
+`trk tag list` shows names and descriptions in stable name order; add `--json`
+for an array of `{ "name": "...", "description": "..." }` objects.
+An omitted `[tags]` table means an empty catalog (`[]` in JSON).
+Only project definitions count: user settings and imported bundles cannot add
+effective tags. Listing never evaluates descriptions as templates or commands,
+assigns tags to issues, or applies their instructions implicitly.
+
 ### Project workers
 
 Named workers are defined only in the project's `.trk/config.toml`, not inherited

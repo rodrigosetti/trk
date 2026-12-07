@@ -200,6 +200,14 @@
         }
       },
       "default": {}
+    },
+    "tags": {
+      "description": "Only the project root contributes tags; descriptions are literal text.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
     }
   },
   "additionalProperties": false,

@@ -138,6 +138,7 @@ impl Schema2 {
             launcher: None,
             harness: BTreeMap::new(),
             views: BTreeMap::new(),
+            tags: settings.tags.clone(),
             workers: settings
                 .workers
                 .iter()

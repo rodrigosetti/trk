@@ -621,6 +621,7 @@ The optional settings fields are:
 | `skill` | `path` string, `links` strings[] |
 | `views.<name>` | `query`, `sort` strings; `fields` strings[]; `limit` nonnegative platform-sized integer |
 | `launcher` | `use` names[]; `send_delay`, `send_retries`, `send_retry_delay` unsigned 64-bit integers; `profiles` named profile map |
+| `tags` | Project-only map of lowercase kebab-case names to nonblank literal instruction strings; see [project-approved tags](configuration.md#project-approved-tags) |
 
 All settings fields above preserve omission, except `launcher.profiles`, which
 defaults to an empty map. `launcher.use` is an ordered array of launcher profile

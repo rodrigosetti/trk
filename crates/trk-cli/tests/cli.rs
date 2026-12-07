@@ -75,6 +75,9 @@ mod check_output;
 #[path = "cli/epics.rs"]
 mod epics;
 
+#[path = "cli/tags.rs"]
+mod tags;
+
 #[path = "cli/run_foreground.rs"]
 mod run_foreground;
 
