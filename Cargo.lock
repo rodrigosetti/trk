@@ -2101,6 +2101,7 @@ dependencies = [
  "owo-colors",
  "ratatui",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

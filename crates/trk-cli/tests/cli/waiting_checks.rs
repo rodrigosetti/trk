@@ -90,7 +90,7 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
             ),
             "send-rejected" => ui.e.set_config(
                 "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "send       = [\"sh\", \"-c\", \"exit 1\"]",
+                r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#,
             ),
             _ => {}
         }
@@ -116,6 +116,11 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
         );
         assert_eq!(ui.text("messages"), "", "{mode}");
         assert_eq!(ui.text("renames"), "", "{mode}");
+        assert_eq!(
+            ui.text("attempts").lines().count(),
+            if mode == "send-rejected" { 10 } else { 0 },
+            "{mode}"
+        );
     }
 }
 
@@ -330,7 +335,7 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
             ),
             "send-rejected" => ui.e.set_config(
                 "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "send       = [\"sh\", \"-c\", \"exit 1\"]",
+                r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#,
             ),
             _ => {}
         }
@@ -404,6 +409,11 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
         }
         assert_eq!(ui.text("messages"), "", "{mode}");
         assert_eq!(ui.text("renames"), "", "{mode}");
+        assert_eq!(
+            ui.text("attempts").lines().count(),
+            if mode == "send-rejected" { 10 } else { 0 },
+            "{mode}"
+        );
     }
 }
 

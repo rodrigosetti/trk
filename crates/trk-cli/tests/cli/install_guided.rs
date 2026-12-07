@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::fd::FromRawFd;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
@@ -144,35 +144,31 @@ struct Session {
 
 impl Session {
     fn start(project: &Project) -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: successful openpty initializes owned file descriptors. The
-        // termios operations use the initialized slave; Files own both fds.
-        let (terminal, slave) = unsafe {
+        let (terminal, slave) = pty::pair();
+        // SAFETY: the descriptors are live and termios is initialized before use.
+        unsafe {
+            let mut attributes = std::mem::MaybeUninit::<libc::termios>::zeroed();
             assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut::<libc::termios>(),
-                    std::ptr::null_mut::<libc::winsize>(),
+                libc::tcgetattr(slave.as_raw_fd(), attributes.as_mut_ptr()),
+                0
+            );
+            let mut attributes = attributes.assume_init();
+            attributes.c_lflag &= !(libc::ECHO | libc::ECHONL);
+            assert_eq!(
+                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attributes),
+                0
+            );
+            let flags = libc::fcntl(terminal.as_raw_fd(), libc::F_GETFL);
+            assert!(flags >= 0);
+            assert_eq!(
+                libc::fcntl(
+                    terminal.as_raw_fd(),
+                    libc::F_SETFL,
+                    flags | libc::O_NONBLOCK
                 ),
                 0
             );
-            let terminal = std::fs::File::from_raw_fd(master);
-            let slave_file = std::fs::File::from_raw_fd(slave);
-            let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
-            assert_eq!(libc::tcgetattr(slave, attributes.as_mut_ptr()), 0);
-            let mut attributes = attributes.assume_init();
-            attributes.c_lflag &= !(libc::ECHO | libc::ECHONL);
-            assert_eq!(libc::tcsetattr(slave, libc::TCSANOW, &attributes), 0);
-            let flags = libc::fcntl(master, libc::F_GETFL);
-            assert!(flags >= 0);
-            assert_eq!(
-                libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK),
-                0
-            );
-            (terminal, slave_file)
-        };
+        }
         let mut command = project.command();
         command.args(["install", "--guided"]);
         if !project.env.trk_dir().join("config.toml").exists() {

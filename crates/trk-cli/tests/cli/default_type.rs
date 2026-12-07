@@ -1,7 +1,5 @@
 use super::*;
-use std::fs::File;
 use std::io::Read;
-use std::os::fd::FromRawFd;
 
 #[test]
 fn configured_default_type_drives_create_editor_and_whoami() {
@@ -22,46 +20,12 @@ fn configured_default_type_drives_create_editor_and_whoami() {
     let explicit = e.create(&["Use an explicit type", "--type", "research"]);
     assert_eq!(e.ok(&["show", &explicit])["type"], "research");
 
-    // Both input and output must be terminals to enter the create editor.
-    let mut master = -1;
-    let mut slave = -1;
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut::<libc::termios>(),
-                std::ptr::null_mut::<libc::winsize>(),
-            )
-        },
-        0
-    );
-    let _master = unsafe { File::from_raw_fd(master) };
-    let slave = unsafe { File::from_raw_fd(slave) };
-    let editor = e.dir.path().join("editor.sh");
-    let capture = e.dir.path().join("template.md");
-    std::fs::write(
-        &editor,
+    let output = run_editor(
+        &e,
+        &["create"],
         "cp \"$1\" \"$CAPTURE\"\nsed 's/title    = \"\"/title    = \"From editor\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
-    )
-    .unwrap();
-    let output = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))
-        .current_dir(e.repo())
-        .env("HOME", e.dir.path().join("home"))
-        .env("TRK_USER_DIR", e.user_dir())
-        .env("TRK_ACTOR", "human:alice@example.com")
-        .env("TRK_NOW", "2026-11-20T10:00:00Z")
-        .env_remove("TRK_DIR")
-        .env_remove("TRK_FORMAT")
-        .env_remove("VISUAL")
-        .env("EDITOR", format!("sh {}", editor.display()))
-        .env("CAPTURE", &capture)
-        .args(["--json", "create"])
-        .stdin(Stdio::from(slave.try_clone().unwrap()))
-        .stdout(Stdio::from(slave))
-        .output()
-        .unwrap();
+    );
+    let capture = e.dir.path().join("type-editor-capture.md");
     assert!(
         output.status.success(),
         "{}",
@@ -82,21 +46,7 @@ fn configured_default_type_drives_create_editor_and_whoami() {
 }
 
 fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
-    let mut master = -1;
-    let mut slave = -1;
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut::<libc::termios>(),
-                std::ptr::null_mut::<libc::winsize>(),
-            )
-        },
-        0
-    );
-    let mut master = unsafe { File::from_raw_fd(master) };
+    let (mut master, slave) = pty::pair();
     // Structured content includes catalog provenance and can fill the PTY.
     // Drain it while the CLI runs, just as a real terminal would.
     let reader = std::thread::spawn(move || {
@@ -104,7 +54,6 @@ fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
         let _ = master.read_to_end(&mut bytes);
         bytes
     });
-    let slave = unsafe { File::from_raw_fd(slave) };
     let editor = e.dir.path().join("type-editor.sh");
     std::fs::write(&editor, script).unwrap();
     let mut output = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"))

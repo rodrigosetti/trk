@@ -1,7 +1,7 @@
 use super::*;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::FromRawFd;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::time::{Duration, Instant};
 
@@ -12,25 +12,15 @@ struct Terminal {
 
 impl Terminal {
     fn new() -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: openpty initializes owned descriptors; File owns each exactly once.
+        let (master, slave) = pty::pair();
+        // SAFETY: master is live; only its file status flags are changed.
         unsafe {
             assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut::<libc::termios>(),
-                    std::ptr::null_mut::<libc::winsize>(),
-                ),
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK),
                 0
             );
-            assert_eq!(libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK), 0);
-            Self {
-                master: File::from_raw_fd(master),
-                slave: File::from_raw_fd(slave),
-            }
         }
+        Self { master, slave }
     }
 
     fn run(&mut self, mut command: StdCommand, stdin: bool, stdout: bool) -> (bool, String) {

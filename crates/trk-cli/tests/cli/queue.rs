@@ -1518,33 +1518,23 @@ impl DashboardTerminal {
     }
 
     pub(super) fn with_command(mut command: StdCommand, width: u16, height: u16) -> Self {
-        use std::os::fd::FromRawFd;
+        use std::os::fd::AsRawFd;
 
-        let (mut master, mut slave) = (-1, -1);
-        let mut size = libc::winsize {
+        let (master, slave) = pty::pair();
+        let size = libc::winsize {
             ws_row: height,
             ws_col: width,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        // SAFETY: openpty initializes both descriptors, each owned by one File.
-        let (master, slave) = unsafe {
+        // SAFETY: both descriptors are live and size is initialized.
+        unsafe {
+            assert_eq!(libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &size), 0);
             assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut::<libc::termios>(),
-                    &raw mut size,
-                ),
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK),
                 0
             );
-            assert_eq!(libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK), 0);
-            (
-                std::fs::File::from_raw_fd(master),
-                std::fs::File::from_raw_fd(slave),
-            )
-        };
+        }
         command
             .env("TERM", "xterm-256color")
             .arg("dashboard")
