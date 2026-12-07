@@ -1183,3 +1183,228 @@ fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields
         );
     }
 }
+
+#[test]
+fn upgrade_apply_preserves_mixed_launcher_profiles_and_attempt_provenance() {
+    let e = Env::named();
+    let config_path = e.trk_dir().join("config.toml");
+    let mut config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    let launchers = toml::Value::try_from(json!({
+        "use": ["office-rex", "old-tmux", "remote-hc", "desktop-herdr", "site-custom"],
+        "office-rex": {"driver": "rex", "server": "unix:///retained/rex.sock"},
+        "old-tmux": config["launcher"]["tmux"],
+        "remote-hc": config["launcher"]["hc"],
+        "desktop-herdr": {"driver": "herdr"},
+        "site-custom": {
+            "start": ["sh", "-c", "exit 23"],
+            "attach": ["sh", "-c", "exit 24"],
+            "send": ["sh", "-c", "exit 25"]
+        }
+    }))
+    .unwrap();
+    config["launcher"] = launchers.clone();
+    std::fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
+
+    let mut retained = Vec::new();
+    for (index, launcher) in [
+        "office-rex",
+        "old-tmux",
+        "remote-hc",
+        "desktop-herdr",
+        "site-custom",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for state in ["active", "waiting", "historical"] {
+            let id = e.create(&[&format!("{launcher} {state}")]);
+            // Use the same public Store fixture convention as resume/gc tests:
+            // these attempts belong to foreign hosts, not live local tools.
+            let mut store = trk_core::Store::open(
+                &e.trk_dir().join("trk.db"),
+                trk_core::StoreOpts {
+                    now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let actor = format!("agent:omp:{launcher}-{state}");
+            let terminal = format!("foreign-terminal-{index}-{state}");
+            store
+                .write(&actor, false, |c| {
+                    c.claim(
+                        &id,
+                        trk_core::ops::ClaimOpts {
+                            lease: Some(jiff::SignedDuration::from_hours(4)),
+                            worktree: Some(format!("/foreign/worktrees/{id}")),
+                            host: Some("retained.invalid".into()),
+                            agent: Some("implementer".into()),
+                            terminal: Some(terminal.clone()),
+                            launcher: Some(launcher.into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+            drop(store);
+            if state != "active" {
+                e.ok(&["wait", &id, "--force", "-r", "retain original attempt"]);
+            }
+            if state == "historical" {
+                e.ok(&["reopen", &id]);
+            }
+            let issue = e.ok(&["show", &id, "--with", "all"]);
+            let serialized = serde_json::to_string(&issue).unwrap();
+            for provenance in [launcher, &terminal, &actor, "retained.invalid"] {
+                assert!(serialized.contains(provenance), "{issue:#}");
+            }
+            retained.push((id.clone(), issue, e.ok(&["log", &id])));
+        }
+    }
+
+    // Retain failed-start history and generated resources as well.
+    config["launcher"]["use"] = toml::Value::try_from(vec!["site-custom"]).unwrap();
+    std::fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
+    let uncertain = e.create(&["Unconfirmed custom launch"]);
+    let (code, failure) = e.run(&["run", &uncertain, "--harness", "omp"]);
+    assert_ne!(code, 0, "{failure:#}");
+    let issue = e.ok(&["show", &uncertain, "--with", "all"]);
+    assert_eq!(issue["runs"][0]["launcher"], "site-custom", "{issue:#}");
+    retained.push((uncertain.clone(), issue, e.ok(&["log", &uncertain])));
+    let legacy_config = std::fs::read(&config_path).unwrap();
+    e.ok(&["install", "--bundle", "local"]);
+    assert_eq!(std::fs::read(&config_path).unwrap(), legacy_config);
+    let before = snapshot(&e.trk_dir());
+    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    apply_migration(&e, &path, &report);
+
+    let installed: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(
+        installed["launcher"]["use"],
+        toml::Value::try_from(vec!["site-custom"]).unwrap()
+    );
+    for (name, profile) in launchers.as_table().unwrap() {
+        if name != "use" {
+            assert_eq!(&installed["launcher"]["profiles"][name], profile, "{name}");
+        }
+    }
+    let after = snapshot(&e.trk_dir());
+    for (relative, bytes) in before {
+        if relative != Path::new("config.toml") {
+            assert_eq!(after.get(&relative), Some(&bytes), "{}", relative.display());
+        }
+    }
+    for (id, mut issue, history) in retained {
+        issue.as_object_mut().unwrap().remove("routing");
+        let mut migrated = e.ok(&["show", &id, "--with", "all"]);
+        migrated.as_object_mut().unwrap().remove("routing");
+        assert_eq!(migrated, issue, "{id}");
+        assert_eq!(e.ok(&["log", &id]), history, "{id}");
+    }
+}
+
+#[test]
+fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
+    for (worker, phase) in [
+        (false, "unidentified"),
+        (false, "pending"),
+        (false, "registered"),
+        (true, "pending"),
+    ] {
+        let rex = rex_launch::Rex::new(false, false, false);
+        if worker {
+            rex.worker();
+        }
+        let id = rex.launch_claim(worker, phase);
+        let before = rex.history(&id);
+        assert_eq!(before["state"], "claimed", "{before:#}");
+        if worker {
+            assert_eq!(before["runs"][0]["worker"], "research", "{before:#}");
+        }
+        let resources = snapshot(&rex.e.trk_dir());
+        let (path, report) = migration_report(&rex.e, &["upgrade", "--bundle", "local"]);
+        apply_migration(&rex.e, &path, &report);
+        let mut after = rex.history(&id);
+        let mut before = before;
+        before.as_object_mut().unwrap().remove("routing");
+        after.as_object_mut().unwrap().remove("routing");
+        assert_eq!(after, before, "{phase}");
+        let installed = snapshot(&rex.e.trk_dir());
+        for (relative, bytes) in resources {
+            if relative != Path::new("config.toml") {
+                assert_eq!(
+                    installed.get(&relative),
+                    Some(&bytes),
+                    "{}",
+                    relative.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn install_skips_schema_versions_without_losing_legacy_issue_content() {
+    let e = Env::named();
+    let database = e.trk_dir().join("trk.db");
+    std::fs::remove_file(&database).unwrap();
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute_batch(include_str!("../../../trk-core/src/schema_v1.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO actor(id,kind,first_seen)
+         VALUES ('human:legacy@example.com','human','2026-01-01T00:00:00Z');
+         INSERT INTO issue(id,title,description,created_by,created_at,updated_at)
+         VALUES ('orch-old','Legacy content','Literal {{ history }}\nRetained bytes',
+         'human:legacy@example.com','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');",
+    )
+    .unwrap();
+    for launcher in ["rex", "tmux", "hc", "herdr", "site-custom"] {
+        conn.execute(
+            "INSERT INTO claim(issue_id,actor,claimed_at,worktree,host,terminal,launcher,released_at,release_reason)
+             VALUES ('orch-old','human:legacy@example.com','2026-01-01T00:00:00Z',
+             '/retained/worktree','retained.invalid',?1,?2,'2026-01-01T00:01:00Z','unclaimed')",
+            (format!("original-{launcher}"), launcher),
+        ).unwrap();
+    }
+    drop(conn);
+    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    let preview = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(preview["database"]["current_version"], 1);
+    assert!(preview["database"]["pending_migrations"].as_u64().unwrap() > 1);
+    e.ok(&["install", "--bundle", "local"]);
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    let issue = e.ok(&["show", "orch-old", "--with", "claims"]);
+    assert_eq!(
+        issue["description"],
+        "Literal {{ history }}\nRetained bytes"
+    );
+    assert_eq!(issue["content"]["kind"], "legacy_description");
+    assert_eq!(issue["created_by"], "human:legacy@example.com");
+    assert_eq!(issue["created_at"], "2026-01-01T00:00:00Z");
+    let claims = issue["claims"].as_array().unwrap();
+    assert_eq!(claims.len(), 5);
+    for (claim, launcher) in claims
+        .iter()
+        .zip(["rex", "tmux", "hc", "herdr", "site-custom"])
+    {
+        assert_eq!(claim["launcher"], launcher);
+        assert_eq!(claim["terminal"], format!("original-{launcher}"));
+        assert_eq!(claim["actor"], "human:legacy@example.com");
+        assert_eq!(claim["host"], "retained.invalid");
+        assert_eq!(claim["worktree"], "/retained/worktree");
+        assert_eq!(claim["release_reason"], "unclaimed");
+    }
+    let upgraded = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    assert_eq!(
+        upgraded["database"]["current_version"],
+        trk_core::store::schema_version()
+    );
+    assert_eq!(upgraded["database"]["pending_migrations"], 0);
+}

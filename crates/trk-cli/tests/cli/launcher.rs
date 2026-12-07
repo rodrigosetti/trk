@@ -1224,3 +1224,250 @@ fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
         }
     }
 }
+
+#[test]
+fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_targets() {
+    for profile in ["tmux", "hc"] {
+        let fixture = compatibility_profile(profile, true, true);
+        let id = fixture
+            .e
+            .create(&["Unverified legacy worker", "--type", "research"]);
+        resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+        let original = fixture.e.ok(&["show", &id])["claim"].clone();
+        let before_operations = ["messages", "hc-messages", "closes", "rex-calls"]
+            .map(|file| (file, fixture.text(file)));
+        let path = fixture.e.trk_dir().join("config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["use"] = toml::Value::try_from(vec!["rex"]).unwrap();
+        // A failed probe execution is unknown, not a confirmed missing session.
+        config["launcher"]["profiles"][profile]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "exists".into(),
+                toml::Value::try_from(vec!["missing-liveness-probe"]).unwrap(),
+            );
+        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        fixture.e.ok(&[
+            "wait",
+            &id,
+            "--force",
+            "-c",
+            "echo cannot safely wake; exit 1",
+        ]);
+        let sessions = resume::success(legacy_command(&fixture), &["sessions"]);
+        let session = sessions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["issue"] == id)
+            .unwrap();
+        assert!(session["session_alive"].is_null(), "{session}");
+        assert_eq!(session["diagnostics"]["launcher"], profile);
+        assert_eq!(
+            resume::success(legacy_command(&fixture), &["reap"]),
+            json!([])
+        );
+        let queued = fixture
+            .e
+            .create(&["Waiting retains slot", "--type", "research"]);
+        let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+        assert_eq!(tick["occupied"], 1, "{tick}");
+        assert!(tick["results"].as_array().unwrap().is_empty());
+        assert!(fixture.e.ok(&["show", &queued])["claim"].is_null());
+        let checked = resume::success(legacy_command(&fixture), &["queue", "run", &id]);
+        assert_eq!(checked["results"][0]["result"], "failed", "{checked}");
+        assert_eq!(fixture.e.ok(&["show", &id])["state"], "open");
+        fixture.e.ok(&["close", &id]);
+        let preview = resume::success(legacy_command(&fixture), &["gc", &id, "--dry-run"]);
+        assert_eq!(
+            preview["issues"][0]["session"]["status"], "skipped",
+            "{preview}"
+        );
+        let gc = resume::success(legacy_command(&fixture), &["gc", &id]);
+        assert_eq!(gc["issues"][0]["session"]["status"], "skipped", "{gc}");
+        if profile == "tmux" {
+            assert!(
+                gc["issues"][0]["session"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("restore the recorded launcher's exists")
+            );
+            assert!(fixture.e.dir.path().join("sessions/$41").exists());
+        }
+        let history = fixture.e.ok(&["show", &id, "--with", "claims"]);
+        assert_eq!(history["claims"][0]["launcher"], original["launcher"]);
+        assert_eq!(history["claims"][0]["terminal"], original["terminal"]);
+        for (file, before) in before_operations {
+            assert_eq!(fixture.text(file), before, "{profile}: {file}");
+        }
+    }
+}
+
+#[test]
+fn delayed_mixed_launcher_wake_cannot_finish_or_release_after_expiry_or_replacement() {
+    for profile in ["tmux", "hc"] {
+        for replaced in [false, true] {
+            let fixture = compatibility_profile(profile, true, true);
+            let path = fixture.e.trk_dir().join("config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            // hc has no built-in liveness operation; an explicit operator-supplied
+            // probe is required before it can participate in automated wakes.
+            config["launcher"]["profiles"][profile]
+                .as_table_mut()
+                .unwrap()
+                .insert(
+                    "exists".into(),
+                    toml::Value::try_from(vec!["sh", "-c", "exit 0"]).unwrap(),
+                );
+            std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+            let id = fixture
+                .e
+                .create(&["Delayed legacy wake", "--type", "research"]);
+            resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+            fixture
+                .e
+                .set_config(&format!("use = [\"{profile}\"]"), "use = [\"rex\"]");
+            fixture.e.ok(&[
+                "wait",
+                &id,
+                "--force",
+                "-r",
+                "repair verification",
+                "-c",
+                "echo retained failure evidence; exit 1",
+            ]);
+            let checked = resume::success(legacy_command(&fixture), &["queue", "run", &id]);
+            assert_eq!(checked["results"][0]["result"], "woken", "{checked}");
+            let restored = fixture.e.ok(&["show", &id])["claim"].clone();
+            let (messages, address) = if profile == "tmux" {
+                ("messages", "$41")
+            } else {
+                ("hc-messages", "worker/t147")
+            };
+            let delivered = fixture.text(messages);
+            assert!(delivered.starts_with(address));
+            assert!(delivered.contains("retained failure evidence"));
+            let lease: jiff::Timestamp = restored["lease_until"].as_str().unwrap().parse().unwrap();
+            let after = (lease + jiff::SignedDuration::from_secs(1)).to_string();
+            fixture
+                .e
+                .at(&after, &["note", &id, "sweep delayed wake expiry"]);
+            assert_eq!(fixture.e.ok(&["show", &id])["state"], "open");
+            if replaced {
+                fixture
+                    .e
+                    .ok(&["claim", &id, "--as", "agent:omp:replacement"]);
+            }
+            let before = fixture.e.ok(&["show", &id, "--with", "all"]);
+            for operation in ["renew", "close", "release"] {
+                let output = legacy_command(&fixture)
+                    .env("TRK_ACTOR", restored["actor"].as_str().unwrap())
+                    .env("TRK_RUN_ID", restored["run_id"].as_str().unwrap())
+                    .env(
+                        "TRK_AUTHORITY_GENERATION",
+                        restored["authority_generation"].to_string(),
+                    )
+                    .args(["--json", operation, &id])
+                    .output()
+                    .unwrap();
+                assert!(
+                    !output.status.success(),
+                    "{profile}: {operation}: {output:?}"
+                );
+                let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(response["ok"], false, "{response}");
+                assert_eq!(fixture.e.ok(&["show", &id, "--with", "all"]), before);
+                assert_eq!(fixture.text(messages), delivered);
+            }
+            assert_eq!(fixture.text("rex-calls"), "");
+        }
+    }
+}
+
+#[test]
+fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_works() {
+    let fixture = compatibility_profile("tmux", false, true);
+    let other = compatibility_profile("tmux", false, true);
+    let id = fixture
+        .e
+        .create(&["Original managed project", "--type", "research"]);
+    let other_id = other.e.create(&["Unrelated project", "--type", "research"]);
+    resume::success(legacy_command(&fixture), &["run", &id]);
+    let original = fixture.e.ok(&["show", &id])["claim"].clone();
+    let other_before = other.e.ok(&["show", &other_id, "--with", "all"]);
+    for context in ["missing-actor", "wrong-project", "missing-project"] {
+        let mut command = legacy_command(&fixture);
+        command.env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
+        if context == "missing-actor" {
+            command.env_remove("TRK_ACTOR");
+        } else {
+            command
+                .env("TRK_ACTOR", original["actor"].as_str().unwrap())
+                .env(
+                    "TRK_DIR",
+                    if context == "wrong-project" {
+                        other.e.trk_dir()
+                    } else {
+                        fixture.e.dir.path().join("missing-project/.trk")
+                    },
+                );
+        }
+        let output = command.args(["--json", "renew", &id]).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(
+            other.e.ok(&["show", &other_id, "--with", "all"]),
+            other_before
+        );
+        assert_eq!(fixture.e.ok(&["show", &id])["claim"], original);
+    }
+    let mut identity_command = legacy_command(&fixture);
+    identity_command
+        .env("TRK_DIR", fixture.e.trk_dir())
+        .env("TRK_ACTOR", original["actor"].as_str().unwrap())
+        .env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
+    let identity = resume::success(identity_command, &["whoami"]);
+    assert_eq!(identity["actor"], original["actor"]);
+    assert_eq!(identity["dir"], json!(fixture.e.trk_dir()));
+    let mut command = legacy_command(&fixture);
+    command
+        .env("TRK_DIR", fixture.e.trk_dir())
+        .env("TRK_ACTOR", original["actor"].as_str().unwrap())
+        .env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
+    let renewed = resume::success(command, &["renew", &id]);
+    assert_eq!(renewed["run_id"], original["run_id"]);
+    assert_eq!(
+        other.e.ok(&["show", &other_id, "--with", "all"]),
+        other_before
+    );
+}
+
+#[test]
+fn mixed_launcher_cleanup_uses_original_tmux_and_preserves_unrelated_sessions() {
+    let fixture = compatibility_profile("tmux", true, true);
+    let id = fixture
+        .e
+        .create(&["Finished tmux run", "--type", "research"]);
+    resume::success(legacy_command(&fixture), &["run", &id]);
+    fixture.e.set_config("use = [\"tmux\"]", "use = [\"rex\"]");
+    let unrelated = fixture.e.dir.path().join("sessions/unrelated");
+    std::fs::write(&unrelated, "user-owned").unwrap();
+    fixture.e.ok(&["close", &id, "--force"]);
+    let historical = fixture.e.ok(&["show", &id, "--with", "all"]);
+    let gc = resume::success(legacy_command(&fixture), &["gc", &id]);
+    assert_eq!(gc["issues"][0]["session"]["status"], "removed", "{gc}");
+    assert_eq!(fixture.text("closes"), "$41\n");
+    assert!(!fixture.e.dir.path().join("sessions/$41").exists());
+    assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "user-owned");
+    assert_eq!(fixture.text("rex-calls"), "");
+    // Offline reads retain the full original route after terminal collection.
+    std::fs::remove_file(fixture.bin.join("tmux")).unwrap();
+    let after = resume::success(legacy_command(&fixture), &["show", &id, "--with", "all"]);
+    assert_eq!(after["claims"], historical["claims"]);
+    assert_eq!(after["runs"], historical["runs"]);
+    assert_eq!(after["state"], "closed");
+}
