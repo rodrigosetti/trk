@@ -237,6 +237,9 @@ pub struct Manifest {
     pub launcher: settings::Launcher,
     #[serde(default)]
     pub views: BTreeMap<Name, settings::View>,
+    /// Only the project root contributes workers; user and imported workers are inert.
+    #[serde(default)]
+    pub workers: BTreeMap<Name, settings::Worker>,
 }
 
 /// Local references export definitions; alias-qualified references explicitly

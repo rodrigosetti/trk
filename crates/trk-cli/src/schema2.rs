@@ -138,7 +138,19 @@ impl Schema2 {
             launcher: None,
             harness: BTreeMap::new(),
             views: BTreeMap::new(),
-            workers: BTreeMap::new(),
+            workers: settings
+                .workers
+                .iter()
+                .map(|(name, worker)| {
+                    (
+                        name.as_str().to_owned(),
+                        config::Worker {
+                            query: worker.query.clone(),
+                            slots: worker.slots,
+                        },
+                    )
+                })
+                .collect(),
         };
         user.views = settings
             .views

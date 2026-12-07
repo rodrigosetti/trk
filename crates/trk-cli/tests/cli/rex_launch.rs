@@ -1931,3 +1931,20 @@ native_contract_tests!(
 );
 native_contract_tests!(rex_native_codex_launch, rex_native_codex_delivery, "codex");
 native_contract_tests!(rex_native_pi_launch, rex_native_pi_delivery, "pi");
+#[test]
+fn schema2_workers_ignore_user_definitions_and_require_complete_project_records() {
+    let rex = Rex::new(true, false, false);
+    std::fs::create_dir_all(rex.e.user_dir()).unwrap();
+    std::fs::write(
+        rex.e.user_dir().join("config.toml"),
+        "schema = 2\n[workers.research]\nquery = 'state=open'\nslots = 5\n",
+    )
+    .unwrap();
+    let id = rex.issue();
+    assert!(!rex.response(&["worker", "tick", "research", "--dry-run"]).0);
+    rex.worker();
+    let preview = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+    assert_eq!(preview["slots"], 1);
+    assert_eq!(preview["results"][0]["issue"], id);
+    assert_eq!(preview["results"][0]["status"], "preview");
+}

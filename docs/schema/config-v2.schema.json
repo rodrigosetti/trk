@@ -178,6 +178,17 @@
         }
       },
       "default": {}
+    },
+    "workers": {
+      "description": "Only the project root contributes workers; user and imported workers are inert.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Worker"
+        }
+      },
+      "default": {}
     }
   },
   "additionalProperties": false,
@@ -1200,6 +1211,17 @@
       },
       "additionalProperties": false
     },
+    "Reasoning": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
     "IntegrationTransport": {
       "type": "string",
       "enum": [
@@ -1304,17 +1326,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "Reasoning": {
-      "type": "string",
-      "enum": [
-        "none",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ]
     },
     "User": {
       "type": "object",
@@ -1702,6 +1713,25 @@
         }
       },
       "additionalProperties": false
+    },
+    "Worker": {
+      "description": "Complete project-local admission policy, never inherited per field.",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "slots": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query",
+        "slots"
+      ]
     }
   }
 }

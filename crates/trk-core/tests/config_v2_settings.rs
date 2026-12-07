@@ -604,3 +604,41 @@ send_delay = 2
         ]
     );
 }
+
+#[test]
+fn workers_resolve_only_complete_project_root_definitions() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "bundle.toml",
+        "schema = 2\n[workers.imported]\nquery = 'state=open'\nslots = 3\n",
+    );
+    let user = fixture.graph(
+        "user.toml",
+        "schema = 2\n[workers.shared]\nquery = 'type=bug'\nslots = 4\n",
+    );
+    let empty = fixture.graph(
+        "empty.toml",
+        "schema = 2\n[imports]\nteam = 'bundle.toml'\n",
+    );
+    assert!(resolve_settings(Some(&user), &empty).workers.is_empty());
+    let project = fixture.graph(
+        "project.toml",
+        "schema = 2\n[imports]\nteam = 'bundle.toml'\n[workers.shared]\nquery = 'state=open'\nslots = 1\n",
+    );
+    let settings = resolve_settings(Some(&user), &project);
+    assert_eq!(settings.workers.len(), 1);
+    let worker = settings.workers.values().next().unwrap();
+    assert_eq!(worker.query, "state=open");
+    assert_eq!(worker.slots.get(), 1);
+    assert_eq!(
+        settings.provenance[&key(&["workers", "shared"])],
+        [source(&project, &["workers", "shared"])]
+    );
+    assert!(
+        trk_core::config_v2::Manifest::parse(
+            &fixture.dir.path().join("partial.toml"),
+            "schema = 2\n[workers.shared]\nquery = 'state=open'\n",
+        )
+        .is_err()
+    );
+}
