@@ -803,13 +803,7 @@ fn rex_uncertain_admissions_preserve_claim_and_worker_capacity_after_expiry() {
 #[test]
 fn rex_missing_explicit_runtime_refuses_before_claim_or_spawn() {
     for schema2 in [false, true] {
-        // Worker settings are a legacy configuration surface; schema-2 has no
-        // top-level workers table. Exercise its manual launch separately.
-        for worker in if schema2 {
-            &[false][..]
-        } else {
-            &[false, true][..]
-        } {
+        for worker in &[false, true] {
             let rex = Rex::new(schema2, false, false);
             if *worker {
                 rex.worker();
@@ -1376,14 +1370,44 @@ fn rex_production_launches_legacy_and_schema2_nested_owned_workspaces() {
 
 #[test]
 fn rex_production_worker_uses_managed_inbox_and_preserves_slot_ownership() {
-    let host = super::managed_fixture::Managed::new(false, false, false, true);
-    host.finish_briefing();
-    assert_eq!(
-        host.rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-        1
-    );
-    assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
-    assert_eq!(host.ledger()["messages"][0]["source"], "briefing");
+    for schema2 in [false, true] {
+        let host = super::managed_fixture::Managed::new(schema2, false, true, true);
+        host.finish_briefing();
+        let history = host.history();
+        assert_eq!(history["runs"][0]["branch"], host.issue);
+        assert_eq!(host.rex.ok(&["worker", "tick", "research"])["occupied"], 1);
+        assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(host.ledger()["messages"][0]["source"], "briefing");
+        host.send("Wait while retaining the worker slot");
+        host.request(2);
+        host.respond(
+            2,
+            json!({"tool":"trk_wait","arguments":{"reason":"worker regression wait"}}),
+        );
+        host.until("worker waiting", || host.history()["state"] == "waiting");
+        let next = host.rex.issue();
+        let full = host.rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(full["occupied"], 1);
+        assert_eq!(full["results"], json!([]));
+        host.rex.ok(&[
+            "resume",
+            &host.issue,
+            "--message",
+            "Continue worker regression",
+        ]);
+        host.request(3);
+        assert_eq!(host.history()["claim"]["run_id"], host.run);
+        assert_eq!(host.rex.ok(&["worker", "tick", "research"])["occupied"], 1);
+        host.respond(
+            3,
+            json!({"tool":"trk_close","arguments":{"message":"worker regression complete"}}),
+        );
+        host.until("worker closed", || host.history()["state"] == "closed");
+        let replacement = host.rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(replacement["results"][0]["issue"], next);
+        assert_eq!(replacement["results"][0]["status"], "started");
+        assert_eq!(host.rex.ok(&["worker", "tick", "research"])["occupied"], 1);
+    }
 }
 
 #[test]
@@ -1755,4 +1779,22 @@ fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying
         assert_eq!(rex.requests("session.new_window").len(), 1);
         assert_eq!(rex.executions(), ["omp"]);
     }
+}
+
+#[test]
+fn schema2_workers_ignore_user_definitions_and_require_complete_project_records() {
+    let rex = Rex::new(true, false, false);
+    std::fs::create_dir_all(rex.e.user_dir()).unwrap();
+    std::fs::write(
+        rex.e.user_dir().join("config.toml"),
+        "schema = 2\n[workers.research]\nquery = 'state=open'\nslots = 5\n",
+    )
+    .unwrap();
+    let id = rex.issue();
+    assert!(!rex.response(&["worker", "tick", "research", "--dry-run"]).0);
+    rex.worker();
+    let preview = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+    assert_eq!(preview["slots"], 1);
+    assert_eq!(preview["results"][0]["issue"], id);
+    assert_eq!(preview["results"][0]["status"], "preview");
 }

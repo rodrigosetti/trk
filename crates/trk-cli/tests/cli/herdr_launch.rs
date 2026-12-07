@@ -695,10 +695,6 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
 fn herdr_failure_evidence_releases_only_proven_preflight_admissions() {
     for schema2 in [false, true] {
         for worker in [false, true] {
-            // Schema-2 catalogs do not admit worker definitions in this transition.
-            if schema2 && worker {
-                continue;
-            }
             for uncertain in [false, true] {
                 let ui = Herdr::new();
                 if schema2 {

@@ -168,6 +168,13 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "[launcher]\nprefer = ['tmux']",
         "[launcher.profiles.tmux]\nstart_output = 'arbitrary'",
         "[views.mine]\nquery = 'state=open'\nlimit = -1",
+        "[workers.fixture]\nquery = 'state=open'\nslots = 0",
+        "[workers.fixture]\nquery = 'state=open'\nslots = -1",
+        "[workers.fixture]\nquery = 'state=open'\nslots = 1.5",
+        "[workers.fixture]\nquery = 'state=open'",
+        "[workers.fixture]\nslots = 1",
+        "[workers.fixture]\nquery = 'state=open'\nslots = 1\nextra = true",
+        "[workers.'bad.name']\nquery = 'state=open'\nslots = 1",
     ];
     for body in invalid {
         let text = format!("schema = 2\n{body}\n");

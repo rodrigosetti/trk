@@ -151,3 +151,11 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
 }
+
+/// Complete project-local admission policy, never inherited per field.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Worker {
+    pub query: String,
+    pub slots: std::num::NonZeroUsize,
+}
