@@ -264,31 +264,37 @@ pub(crate) fn terminal_presence(record: &RexRun) -> Option<bool> {
 }
 
 pub(crate) fn focus(record: &RexRun) -> Result<()> {
-    if terminal_presence(record) != Some(true) {
-        return Err(
-            invalid("cannot verify the pinned Rex terminal for inspection")
-                .with_hint("restore access to the pinned server; unknown is not gone"),
-        );
+    local_endpoint(&record.endpoint)?;
+    let rex = Rex {
+        server: &record.endpoint,
+    };
+    let (host, _) = rex.identity()?;
+    if host != record.host_id {
+        return Err(invalid(
+            "Rex server host changed; cannot inspect the pinned terminal",
+        ));
     }
-    let status = Command::new("rex")
-        .args([
-            "--server",
-            &record.endpoint,
-            "--autostart=false",
-            "--timeout",
-            "10s",
-            "focus",
-            record.block_id.as_deref().expect("verified block"),
-        ])
-        .env_remove("REX_SERVER")
-        .env_remove("REX_BLOCK")
-        .env_remove("REX_CLIENT")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err(invalid(format!("Rex focus failed ({status})")));
+    let block = record
+        .block_id
+        .as_deref()
+        .filter(|id| full_id(id, "block"))
+        .ok_or_else(|| invalid("Rex run has no proven full block identity"))?;
+    let (session, window) =
+        resolve_block(&rex, block)?.ok_or_else(|| invalid("the pinned Rex terminal is gone"))?;
+    rex.output(&["focus", block])?;
+    // Server focus alone does not select a session in a connected Rex app.
+    // Let Rex resolve the sole app, or honor the caller's explicit client.
+    let client = std::env::var("REX_CLIENT").ok().filter(|s| !s.is_empty());
+    let mut args = Vec::new();
+    if let Some(client) = client.as_deref() {
+        args.extend(["--client", client]);
     }
+    let session_arg = format!("session_id={session}");
+    let window_arg = format!("window_id={window}");
+    args.extend(["do", "session.select", &session_arg, &window_arg]);
+    rex.output(&args).map_err(|error| {
+        error.with_hint("open Rex.app and enable Remote Control; if several apps are connected, set REX_CLIENT to the intended client from `rex client ls` and retry")
+    })?;
     Ok(())
 }
 
@@ -307,9 +313,10 @@ fn locate(record: &RexRun) -> Result<Option<String>> {
         },
         block,
     )
+    .map(|target| target.map(|(session, _)| session))
 }
 
-fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<String>> {
+fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<(String, String)>> {
     let reply = rex.call(
         "target.resolve",
         &json!({"kinds": ["block"], "queries": [block]}),
@@ -328,9 +335,10 @@ fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<String>> {
             if result["target"]["kind"] == "block"
                 && result["target"]["block_id"].as_str() == Some(block) =>
         {
-            Ok(Some(
+            Ok(Some((
                 required_id(&result["target"], "session_id", "session")?.to_owned(),
-            ))
+                required_id(&result["target"], "window_id", "window")?.to_owned(),
+            )))
         }
         _ => Err(invalid("Rex block resolution is uncertain")),
     }

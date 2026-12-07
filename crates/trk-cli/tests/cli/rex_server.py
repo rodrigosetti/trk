@@ -86,6 +86,21 @@ elif 'focus' in args:
     assert any(item['block_id'] == block for item in json.loads((root / 'state').read_text())['blocks']), block
     mutate(lambda state: state.update(focused_block=block))
     emit({'block_id': block})
+elif 'session.select' in args:
+    if mode in ('remote-control-disabled', 'no-client', 'multiple-clients'):
+        sys.stderr.write({
+            'remote-control-disabled': 'Remote Control is disabled; enable it in Rex settings\n',
+            'no-client': 'no connected Rex app; open Rex.app\n',
+            'multiple-clients': 'multiple Rex apps; select one with --client\n',
+        }[mode])
+        sys.exit(1)
+    session = next(arg.split('=', 1)[1] for arg in args if arg.startswith('session_id='))
+    window = next(arg.split('=', 1)[1] for arg in args if arg.startswith('window_id='))
+    state = json.loads((root / 'state').read_text())
+    assert any(block['session_id'] == session and block['window_id'] == window
+               and block['block_id'] == state['focused_block'] for block in state['blocks'])
+    mutate(lambda state: state.update(selected_session=session, selected_window=window))
+    emit(None)
 elif 'send-key' in args:
     operation = 'send-key'
     session = args[args.index('-s') + 1]

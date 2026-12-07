@@ -973,6 +973,7 @@ impl App<'_> {
     fn go_to_session(&mut self, terminal: &mut DefaultTerminal, id: &str) -> Result<()> {
         let attached = self.suspended(terminal, |app| run::attach(app.env, id))?;
         match attached {
+            Ok(Out::Text(message, _)) => self.say(message),
             Ok(_) => self.say(format!("returned from session action for {id}")),
             Err(e) => self.fail(error_text(&e)),
         }
