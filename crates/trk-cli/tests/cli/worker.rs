@@ -455,7 +455,10 @@ fn worker_supervised_harness_exit_frees_its_slot_without_closing_a_waiting_issue
     let waiting = e.ok(&["show", &first]);
     assert_eq!(waiting["state"], "waiting");
     assert!(waiting["claim"].is_null());
-    assert_eq!(waiting["waiting"]["reason"], "Human decision still pending");
+    assert_eq!(
+        waiting["waiting"]["pending_work"],
+        "Human decision still pending"
+    );
     let preview = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&preview, "bugs", 1, 0, true);
     assert_results(&preview, &[(&second, "preview")]);

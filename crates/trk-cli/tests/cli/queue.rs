@@ -84,7 +84,6 @@ fn queue_ok(e: &Env, args: &[&str]) -> Value {
     );
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["ok"], true, "{args:?}: {envelope:#}");
-    assert_eq!(envelope["schema_version"], 7);
     envelope["data"].clone()
 }
 
@@ -101,7 +100,6 @@ fn assert_queue_surfaces(e: &Env, expected: &Value) {
             let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert!(output.status.success(), "{args:?}: {envelope:#}");
             assert_eq!(envelope["ok"], true, "{args:?}: {envelope:#}");
-            assert_eq!(envelope["schema_version"], 7);
             assert_eq!(&envelope["data"]["queue"], expected, "{args:?}");
             if args[0] == "whoami" {
                 assert_eq!(envelope["data"]["queue_running"], Value::Null);
@@ -224,8 +222,9 @@ fn queue_list_includes_conditions_and_human_waits_without_running_them() {
     assert_eq!(waiting["last_exit"], Value::Null);
     assert!(waiting.get("check").is_none());
     let waiting = &issues.iter().find(|i| i["id"] == human).unwrap()["waiting"];
-    assert_eq!(waiting["condition"], Value::Null);
-    assert_eq!(waiting["reason"], "choose a store");
+    assert_eq!(waiting["kind"], "manual");
+    assert!(waiting.get("condition").is_none());
+    assert_eq!(waiting["pending_work"], "choose a store");
 
     let run = e.ok(&["queue", "run", &id, "--no-gc"]);
     assert_eq!(run["results"][0]["result"], "retry");

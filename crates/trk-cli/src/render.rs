@@ -480,7 +480,7 @@ impl Renderer {
         }
         if let Some(w) = i.get("waiting").filter(|w| !w.is_null()) {
             s.push_str(&format!("\n{}\n", self.heading("Waiting")));
-            if let Some(r) = w["reason"].as_str() {
+            if let Some(r) = w["pending_work"].as_str().or_else(|| w["reason"].as_str()) {
                 s.push_str(&format!("  {}    {r}\n", self.dim("for")));
             }
             match w["condition"].as_str() {
@@ -525,6 +525,14 @@ impl Renderer {
                             w["last_exit"]
                         ));
                     }
+                }
+                None if w["kind"] == "gated" => {
+                    s.push_str(&format!(
+                        "  {}   {}\n",
+                        self.dim("gate"),
+                        w["gate"].as_str().unwrap_or_default()
+                    ));
+                    s.push_str(&format!("  {}  {}\n", self.dim("state"), waiting_status(w)));
                 }
                 None => s.push_str(&format!(
                     "  {}\n",
@@ -864,9 +872,12 @@ fn state_glyph(state: &str) -> &'static str {
 
 /// One line for a waiting issue: what it waits for and when its condition runs next.
 fn waiting_summary(w: &Value) -> String {
-    let reason = w["reason"].as_str().map(|r| short(r, 40));
+    let reason = w["pending_work"]
+        .as_str()
+        .or_else(|| w["reason"].as_str())
+        .map(|r| short(r, 40));
     let mut when = waiting_status(w);
-    if w["condition"].is_string() {
+    if w["kind"] == "gated" || w["condition"].is_string() {
         when.push_str(if w["on_pass"] == "wake" {
             " · pass wakes"
         } else {
@@ -880,6 +891,12 @@ fn waiting_summary(w: &Value) -> String {
 }
 
 fn waiting_status(w: &Value) -> String {
+    if w["kind"] == "gated" {
+        return w["schedule"]["next_check_at"]
+            .as_str()
+            .map(|t| format!("gate {}", until(t)))
+            .unwrap_or_else(|| "gate accepted".into());
+    }
     if !w["condition"].is_string() {
         return "needs a human".into();
     }

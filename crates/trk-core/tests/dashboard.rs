@@ -424,7 +424,16 @@ fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>,
                 title: id.into(),
                 priority: Some(priority.into()),
                 ..Default::default()
-            })
+            })?;
+            c.claim(id, Default::default())?;
+            c.wait(
+                id,
+                trk_core::ops::WaitOpts {
+                    check: check.then(|| "true".into()),
+                    reason: Some("waiting".into()),
+                    ..Default::default()
+                },
+            )
         })
         .unwrap();
     store
@@ -490,15 +499,19 @@ fn waiting_without_runner_has_stalled_and_scheduled_phases_but_no_etas() {
     for id in ["trk-due", "trk-later", "trk-human"] {
         let waiting = &row(&dashboard, id)["waiting"];
         for field in ["eta_at", "queue_position", "started_at"] {
-            assert_eq!(waiting.get(field), Some(&Value::Null));
+            if id == "trk-human" {
+                assert!(waiting.get(field).is_none());
+            } else {
+                assert_eq!(waiting.get(field), Some(&Value::Null));
+            }
         }
         let shown = store.read(None, |c| c.show(id, With::default())).unwrap();
         assert_eq!(shown["waiting"], *waiting);
     }
     let human = &row(&dashboard, "trk-human")["waiting"];
-    assert_eq!(human["due"], false);
-    for field in ["phase", "estimated_duration_ms"] {
-        assert_eq!(human.get(field), Some(&Value::Null));
+    assert_eq!(human["kind"], "manual");
+    for field in ["due", "phase", "estimated_duration_ms"] {
+        assert!(human.get(field).is_none());
     }
 }
 

@@ -41,9 +41,14 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             dry_run,
         } => {
             let actor = env.actor()?.to_string();
+            if condition.is_none() && (on_pass.is_some() || every.is_some()) {
+                return Err(trk_core::error::bad_args(
+                    "manual waits reject --on-pass and --every; use only --reason",
+                ));
+            }
             let opts = WaitOpts {
                 check: condition.as_deref().map(read_value).transpose()?,
-                on_pass: match on_pass.as_str() {
+                on_pass: match on_pass.as_deref().unwrap_or("close") {
                     "wake" => OnPass::Wake,
                     "close" => OnPass::Close,
                     _ => unreachable!("clap validates --on-pass"),

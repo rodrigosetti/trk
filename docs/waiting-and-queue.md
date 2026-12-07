@@ -4,6 +4,17 @@ A wait may include a shell condition with `trk wait <ID> --condition COMMAND`
 (or `-c COMMAND`). `trk queue` defaults to `list`; `queue run` executes conditions
 directly, and human-only `queue start` launches a detached runner to execute them.
 
+A reason-only request accepts an explicit `manual` wait: it needs no executor,
+has no due time and is never checked, even by `queue run --all`. Manual requests
+reject `--every` and explicit `--on-pass` options, including `close`, without
+releasing the claim. Shell conditions remain a separately labelled `legacy_shell`
+compatibility path; they are not named gates or manual waits.
+
+JSON schema 8 gives each accepted wait a stable `wait_id`, lifecycle revision,
+acceptance time, original claim and `pending_work`. Replacing a wait allocates a
+new identity. Restored claims expose their immediate human/chat or exact-result
+cause; durable evidence remains readable after restart without rerunning a check.
+
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
 local_condition=$(cat <<'CONDITION'

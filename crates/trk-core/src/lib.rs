@@ -7,6 +7,7 @@ pub mod content;
 pub mod dashboard;
 pub mod epic;
 pub mod error;
+pub mod gate;
 pub mod inbox;
 pub mod model;
 pub mod omp;
@@ -20,6 +21,7 @@ pub mod seed;
 pub mod store;
 pub mod system;
 pub mod view;
+pub mod waits;
 pub mod wake;
 pub mod worker;
 
@@ -28,4 +30,4 @@ pub use model::State;
 pub use store::{Ctx, Store, StoreOpts};
 
 /// The version of the JSON output format.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;

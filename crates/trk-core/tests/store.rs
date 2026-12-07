@@ -641,7 +641,6 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     let claims = s.read(None, |c| c.claims(&id)).unwrap();
     assert_eq!(claims[0].release_reason.as_deref(), Some("waiting"));
     let v = s.read(None, |c| c.show(&id, With::default())).unwrap();
-    assert_eq!(trk_core::SCHEMA_VERSION, 7);
     assert_eq!(v["waiting"]["condition"], "git merge feature");
     assert_eq!(v["waiting"]["interval"], 120);
     assert_eq!(v["waiting"]["next_run_at"], "2026-11-20T10:00:00Z");
@@ -1280,9 +1279,17 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
         } else {
             assert_eq!(s.read(None, |c| c.issue(&id)).unwrap(), issue);
             assert_eq!(s.read(None, |c| c.claims(&id)).unwrap(), claims);
+            let after = s.read(None, |c| c.events(&id)).unwrap();
             assert_eq!(
-                serde_json::to_value(s.read(None, |c| c.events(&id)).unwrap()).unwrap(),
-                serde_json::to_value(&events).unwrap()
+                after.last().unwrap().payload["wait_delivery"]["claim"],
+                claim
+            );
+            assert_eq!(
+                after
+                    .iter()
+                    .filter(|event| event.payload.get("wait_delivery").is_none())
+                    .collect::<Vec<_>>(),
+                events.iter().collect::<Vec<_>>(),
             );
         }
     }

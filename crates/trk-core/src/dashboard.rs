@@ -76,6 +76,10 @@ pub struct Session {
     /// CLI observations of the recorded run, independent of waiting and claim authority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::view::RestorationResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,28 +102,8 @@ impl CheckPhase {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Waiting {
-    pub reason: Option<String>,
-    /// None: a person decides.
-    #[serde(rename = "condition")]
-    pub check: Option<String>,
-    pub on_pass: OnPass,
-    pub interval: Option<i64>,
-    #[serde(rename = "next_run_at")]
-    pub next_check_at: Option<String>,
-    #[serde(rename = "last_run_at")]
-    pub last_check_at: Option<String>,
-    #[serde(rename = "last_exit")]
-    pub last_check_exit: Option<i64>,
-    pub cwd: Option<String>,
-    pub due: bool,
-    pub phase: Option<CheckPhase>,
-    pub queue_position: Option<usize>,
-    pub eta_at: Option<String>,
-    pub started_at: Option<String>,
-    pub estimated_duration_ms: Option<u64>,
-}
+/// Shared issue/session waiting projection, including its durable acceptance.
+pub type Waiting = crate::view::WaitingView;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DashIssue {
@@ -394,6 +378,8 @@ pub type TerminalAlive<'a> = dyn Fn(Option<&str>, Option<&str>, Option<&str>) ->
 impl From<&Issue> for Waiting {
     fn from(issue: &Issue) -> Self {
         Self {
+            accepted: None,
+            result: None,
             reason: issue.waiting_reason.clone(),
             check: issue.waiting_check.clone(),
             on_pass: issue.waiting_on_pass,
@@ -614,6 +600,25 @@ impl Ctx<'_> {
         let mut pending = Vec::new();
         for issue in &issues {
             let mut wait = Waiting::from(issue);
+            wait.accepted = self.accepted_wait(&issue.id)?;
+            if let Some(accepted) = &wait.accepted {
+                wait.reason = Some(accepted.pending_work.clone());
+                if matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. }) {
+                    wait.result = self.latest_gate_result(&accepted.wait_id)?;
+                }
+                if !matches!(
+                    &accepted.payload,
+                    crate::waits::WaitPayload::LegacyShell { .. }
+                ) {
+                    // Manual and named-gate snapshots never inherit shell state.
+                    wait.check = None;
+                    wait.interval = None;
+                    wait.next_check_at = None;
+                    wait.last_check_at = None;
+                    wait.last_check_exit = None;
+                    wait.cwd = None;
+                }
+            }
             if wait.check.is_some() {
                 let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {
                     samples.sort_unstable();
@@ -738,9 +743,13 @@ impl Ctx<'_> {
         for row in rows {
             let (c, harness) = row?;
             let is_agent = c.actor.starts_with("agent:");
+            let cause = self.restoration_cause(&c.issue_id, c.id)?;
+            let result = self.restoration_result(cause.as_ref())?;
             sessions.insert(
                 c.issue_id.clone(),
                 Session {
+                    cause,
+                    result,
                     alive: if is_agent && c.run_id.is_none() {
                         alive(
                             c.launcher.as_deref(),
@@ -902,7 +911,11 @@ impl Ctx<'_> {
                     }
                 }
                 State::Waiting => {
-                    if i.waiting_check.is_none() {
+                    if waiting
+                        .as_ref()
+                        .and_then(|w| w.accepted.as_ref())
+                        .is_some_and(|w| matches!(&w.payload, crate::waits::WaitPayload::Manual))
+                    {
                         attention.push("waiting for your decision".into());
                     } else if self.opts.max_wakes > 0 && i.wake_count >= self.opts.max_wakes {
                         attention

@@ -26,7 +26,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 7,
+  "schema_version": 8,
   "data": [
     {"id": "orch-4kq", "state": "open", "type": "code-change"}
   ]
@@ -35,7 +35,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**7**, independent of the installed binary's version or the SQLite migration
+**8**, independent of the installed binary's version or the SQLite migration
 version. Within an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
 field with required `type`; version 4 removed issue `project` and `repo` because a
@@ -44,6 +44,8 @@ listed below. Version 6 renames waiting and queue fields; see the
 [migration reference](#schema-6-migration). Version 7 makes `show` concise by
 default; use `trk show ID --verbose --json` for the previous detailed issue
 representation, including content origins, routing provenance and recorded plans.
+Version 8 makes waiting objects explicit accepted snapshots: manual waits omit all
+gate and execution fields, while shell compatibility waits use `kind: "legacy_shell"`.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
@@ -159,6 +161,8 @@ The added read-time fields are independent:
 | `harness_ready` | Boolean or null when unknown; terminal visibility alone is insufficient. |
 | `claim_authority` | `claimed`, `expired`, or `none`, for this run's current matching claim and authority generation. An older attempt never inherits its replacement's authority. |
 | `waiting` | Waiting context for this run, or null; independent of terminal presence. |
+| `cause` | Optional immediate restoration cause of this run's matching session claim; never inherited from another run or an earlier ancestor. |
+| `result` | Optional immutable result referenced by that exact cause, including its accepted snapshot, runner observation time and bounded evidence; absent for human continuation and ordinary claims. |
 | `delivery` | Object with persisted `inbox` receipts and nullable latest matching `wake` disposition. Receipt state does not imply claim authority. |
 | `recovery` | Nullable operator guidance, not an automatic state transition. |
 
@@ -218,7 +222,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":7,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":8,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -253,8 +257,8 @@ The normal issue representation contains:
 | `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
-| `waiting` | Null unless waiting. Otherwise an object with `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd`, `due`, and the schedule fields below; individual nullable values can be null. A human wait has no condition; `"wake"` requires a condition. |
-| `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher`. A waiting session's ended claim is not an active claim. |
+| `waiting` | Null unless waiting. Otherwise a durable accepted snapshot with required `kind` (`"manual"`, `"gated"`, or `"legacy_shell"`), `wait_id`, lifecycle `revision`, `accepted_at`, `pending_work`, `original_claim` and bound `obligations`. See [accepted waits](#accepted-waits). |
+| `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher` and immediate restoration `cause`. A waiting session's ended claim is not an active claim. |
 | `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, close_reason, priority, epic}`; `close_reason` is `done`, `abandoned` or null, and `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
 | `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; `closed` counts only those closed as done, not abandoned. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
@@ -312,19 +316,49 @@ The snapshot remains ordered by group, priority, then age; core does not bucket 
 state, including closed issues and archived epics. Unassigned issues are excluded.
 The terminal dashboard uses these totals independently of its search and folds.
 
+### Accepted waits
+
+All waiting read paths (`show`, `list`, `sessions`, `runs`, queue listings and
+`dashboard`) expose the same accepted identity and immutable payload. Reads do not
+reconstruct acceptance from current configuration or query a provider.
+
+- `manual` contains only shared acceptance fields. It has no gate, inputs, handler,
+  schedule, interval, deadline, `on_pass`, condition, result or execution fields,
+  even as null/default values. It is never due or automatically scheduled.
+- `gated` retains the selected gate, definition fingerprint, validated inputs,
+  context, pinned display schema, schedule and continuation policy from acceptance.
+  Legacy shell condition fields are not added to named gates.
+  When a result exists, `result` contains the exact persisted result identity,
+  attempt, runner timestamps, accepted snapshot and sanitized observation or
+  classified runner error. Older facts are never relabeled as a fresh observation.
+- `legacy_shell` visibly retains the accepted shell `condition`, interval, `cwd`
+  and `on_pass`, plus the existing `reason` and live schedule fields below. An
+  existing shell wait is never relabeled manual or inferred to be a named gate.
+
+`original_claim` records the original claim/session identity (or null when no
+historical claim exists); it is not active authority. Replacing a wait creates a
+new ID/revision and preserves the old acceptance record.
+
+A restored claim's optional `cause` is read from that exact claim's restoration
+event, not inferred through ancestry. Human continuation identifies
+`human_resume` or `chat_reply` with the exact wait/event; it never invents a gate
+result. Gate restoration identifies its exact wait and result. Dashboard sessions
+and durable run diagnostics expose the same immediate cause and its exact persisted
+`result` when applicable. Neither lookup executes a handler or provider query.
+
 ### Waiting schedule and queue runner
 
 `show`, `list`, `ready`, `sessions`, and `dashboard` share the waiting schedule.
-`due` retains its existing meaning: a condition exists and its next-run time has
+For legacy shell waits, `due` means a condition exists and its next-run time has
 arrived (or is unset). It can remain false while a condition is already running.
 
 | Waiting field | Meaning |
 | --- | --- |
-| `phase` | `"running"` for the runner's current condition, otherwise `"queued"` for due conditions with a live runner, `"scheduled"` for future conditions, or `"stalled"` for due conditions without a live runner. Null for a human wait. |
+| `phase` | `"running"` for the runner's current condition, otherwise `"queued"` for due conditions with a live runner, `"scheduled"` for future conditions, or `"stalled"` for due conditions without a live runner. Omitted for a manual wait. |
 | `queue_position` | One-based position among due, non-running conditions, ordered by priority, `next_run_at` (unset first), then ID. Null outside the queued phase. |
-| `eta_at` | Estimated condition start, RFC 3339 UTC; an already-running condition uses its actual start. Null without a live runner or for a human wait. |
+| `eta_at` | Estimated condition start, RFC 3339 UTC; an already-running condition uses its actual start. Null without a live runner; omitted for a manual wait. |
 | `started_at` | Actual current condition start, or null outside the running phase. |
-| `estimated_duration_ms` | Median of this issue's retained condition durations (the integer midpoint for an even sample count), or 30000 when no history exists. Null for a human wait. |
+| `estimated_duration_ms` | Median of this issue's retained condition durations (the integer midpoint for an even sample count), or 30000 when no history exists. Omitted for a manual wait. |
 
 ETAs include the estimated remaining duration of the current condition, accounting
 for elapsed time and its timeout, and the watcher's announced next pass (or its

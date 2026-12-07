@@ -324,8 +324,8 @@ enum Cmd {
         #[arg(short = 'c', long = "condition")]
         condition: Option<String>,
         /// On success, close or wake the same live session for a final turn (wake requires --condition)
-        #[arg(long, value_parser = ["close", "wake"], default_value = "close")]
-        on_pass: String,
+        #[arg(long, value_parser = ["close", "wake"])]
+        on_pass: Option<String>,
         /// Time between runs, e.g. 2m, 1h (default: [queue] interval, 5m)
         #[arg(long, value_name = "DURATION")]
         every: Option<String>,

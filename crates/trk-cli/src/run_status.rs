@@ -15,6 +15,10 @@ pub(crate) struct RunStatus {
     pub record: RunRecord,
     pub claim_authority: String,
     pub waiting: Option<WaitingView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<trk_core::view::RestorationResult>,
     pub terminal_presence: Option<bool>,
     pub harness_ready: Option<bool>,
     pub recovery: Option<String>,
@@ -50,13 +54,16 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         None => "none",
     };
     let waiting = if issue.state == State::Waiting && session.is_some() {
-        c.check_schedule()?
-            .waiting
-            .remove(&record.issue_id)
-            .map(WaitingView::from)
+        c.check_schedule()?.waiting.remove(&record.issue_id)
     } else {
         None
     };
+    let cause = session
+        .as_ref()
+        .map(|claim| c.restoration_cause(&record.issue_id, claim.id))
+        .transpose()?
+        .flatten();
+    let result = c.restoration_result(cause.as_ref())?;
 
     let (terminal_presence, launcher_recovery) = if let Some(rex) = &record.rex {
         (crate::rex::terminal_presence(rex), None)
@@ -141,6 +148,8 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         record,
         claim_authority: claim_authority.into(),
         waiting,
+        cause,
+        result,
         terminal_presence,
         harness_ready,
         recovery,
@@ -262,6 +271,29 @@ mod tests {
             .as_ref()
             .unwrap();
         let expected = serde_json::to_value(&status).unwrap();
+        let waiting = &expected["waiting"];
+        assert_eq!(waiting["kind"], "manual");
+        assert_eq!(waiting["pending_work"], "a human decision");
+        assert!(waiting["wait_id"].is_string());
+        assert!(waiting["revision"].is_i64());
+        for field in [
+            "reason",
+            "gate",
+            "condition",
+            "on_pass",
+            "interval",
+            "schedule",
+            "next_run_at",
+            "last_run_at",
+            "last_exit",
+            "due",
+            "phase",
+        ] {
+            assert!(waiting.get(field).is_none(), "{field}: {waiting}");
+        }
+        let decoded: WaitingView = serde_json::from_value(waiting.clone()).unwrap();
+        assert_eq!(decoded.reason.as_deref(), Some("a human decision"));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), *waiting);
         assert_eq!(session.diagnostics.as_ref(), Some(&expected));
         let worker = dashboard
             .workers

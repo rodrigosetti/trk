@@ -110,8 +110,19 @@ fn waiting_on_a_human_has_no_check() {
     e.err(&["wait", &id, "-r", "which one?"], 4, "invalid_state");
     e.ok(&["claim", &id]);
     e.err(&["wait", &id], 4, "invalid_field");
+    for options in [
+        vec!["--every", "1m"],
+        vec!["--on-pass", "close"],
+        vec!["--on-pass", "wake"],
+    ] {
+        let mut args = vec!["wait", &id, "--reason", "decision"];
+        args.extend(options);
+        e.err(&args, 2, "bad_args");
+        assert_eq!(e.ok(&["show", &id])["state"], "claimed");
+    }
     let v = e.ok(&["wait", &id, "-r", "SQLite or Dolt?"]);
-    assert_eq!(v["waiting"]["condition"], Value::Null);
+    assert_eq!(v["waiting"]["kind"], "manual");
+    assert!(v["waiting"].get("condition").is_none());
     assert_eq!(v["derived"]["due"], false);
     assert!(
         e.ok(&["queue", "run", "--all"])["results"]

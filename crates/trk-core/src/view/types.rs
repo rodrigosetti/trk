@@ -21,6 +21,10 @@ pub struct ClaimView {
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<RestorationResult>,
 }
 
 impl From<Claim> for ClaimView {
@@ -37,6 +41,8 @@ impl From<Claim> for ClaimView {
             launcher: claim.launcher,
             run_id: claim.run_id,
             authority_generation: claim.authority_generation,
+            cause: None,
+            result: None,
         }
     }
 }
@@ -49,22 +55,28 @@ pub struct ClaimHistory {
     pub release_reason: Option<String>,
 }
 
+/// Exact durable evidence behind a restored claim, never an ancestor's result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RestorationResult {
+    Gate(crate::waits::GateResultRecord),
+    Legacy(Value),
+}
+
+#[derive(Debug, Clone)]
 pub struct WaitingView {
+    /// Immutable acceptance identity and payload; execution fields below are
+    /// retained for Rust presentation callers, not serialized for manual waits.
+    pub accepted: Option<crate::waits::AcceptedWait>,
+    pub result: Option<crate::waits::GateResultRecord>,
     pub reason: Option<String>,
-    #[serde(rename = "condition")]
     pub check: Option<String>,
-    #[serde(default)]
     pub on_pass: OnPass,
     pub interval: Option<i64>,
-    #[serde(rename = "next_run_at")]
     pub next_check_at: Option<String>,
-    #[serde(rename = "last_run_at")]
     pub last_check_at: Option<String>,
-    #[serde(rename = "last_exit")]
     pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
-    #[serde(default)]
     pub due: bool,
     pub phase: Option<crate::dashboard::CheckPhase>,
     pub queue_position: Option<usize>,
@@ -73,24 +85,104 @@ pub struct WaitingView {
     pub estimated_duration_ms: Option<u64>,
 }
 
-impl From<crate::dashboard::Waiting> for WaitingView {
-    fn from(waiting: crate::dashboard::Waiting) -> Self {
-        Self {
-            reason: waiting.reason,
-            check: waiting.check,
-            on_pass: waiting.on_pass,
-            interval: waiting.interval,
-            next_check_at: waiting.next_check_at,
-            last_check_at: waiting.last_check_at,
-            last_check_exit: waiting.last_check_exit,
-            cwd: waiting.cwd,
-            due: waiting.due,
-            phase: waiting.phase,
-            queue_position: waiting.queue_position,
-            eta_at: waiting.eta_at,
-            started_at: waiting.started_at,
-            estimated_duration_ms: waiting.estimated_duration_ms,
+impl Serialize for WaitingView {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let accepted = self.accepted.as_ref().ok_or_else(|| {
+            <S::Error as serde::ser::Error>::custom("waiting projection lacks an accepted wait")
+        })?;
+        #[derive(Serialize)]
+        struct Execution<'a> {
+            reason: &'a Option<String>,
+            #[serde(rename = "next_run_at")]
+            next_check_at: &'a Option<String>,
+            #[serde(rename = "last_run_at")]
+            last_check_at: &'a Option<String>,
+            #[serde(rename = "last_exit")]
+            last_check_exit: Option<i64>,
+            due: bool,
+            phase: Option<crate::dashboard::CheckPhase>,
+            queue_position: Option<usize>,
+            eta_at: &'a Option<String>,
+            started_at: &'a Option<String>,
+            estimated_duration_ms: Option<u64>,
         }
+        #[derive(Serialize)]
+        struct Projection<'a> {
+            #[serde(flatten)]
+            accepted: &'a crate::waits::AcceptedWait,
+            #[serde(flatten)]
+            execution: Option<Execution<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            result: Option<&'a crate::waits::GateResultRecord>,
+        }
+        Projection {
+            accepted,
+            result: matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. })
+                .then_some(self.result.as_ref())
+                .flatten(),
+            execution: matches!(
+                &accepted.payload,
+                crate::waits::WaitPayload::LegacyShell { .. }
+            )
+            .then_some(Execution {
+                reason: &self.reason,
+                next_check_at: &self.next_check_at,
+                last_check_at: &self.last_check_at,
+                last_check_exit: self.last_check_exit,
+                due: self.due,
+                phase: self.phase,
+                queue_position: self.queue_position,
+                eta_at: &self.eta_at,
+                started_at: &self.started_at,
+                estimated_duration_ms: self.estimated_duration_ms,
+            }),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for WaitingView {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        let accepted = crate::waits::AcceptedWait::deserialize(&value)
+            .map_err(<D::Error as serde::de::Error>::custom)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| <D::Error as serde::de::Error>::custom("expected a waiting object"))?;
+        fn take<T: serde::de::DeserializeOwned + Default, E: serde::de::Error>(
+            fields: &mut serde_json::Map<String, Value>,
+            name: &str,
+        ) -> std::result::Result<T, E> {
+            fields
+                .remove(name)
+                .map(serde_json::from_value)
+                .transpose()
+                .map(|value| value.unwrap_or_default())
+                .map_err(E::custom)
+        }
+        Ok(Self {
+            reason: Some(accepted.pending_work.clone()),
+            check: take::<_, D::Error>(fields, "condition")?,
+            on_pass: take::<_, D::Error>(fields, "on_pass")?,
+            interval: take::<_, D::Error>(fields, "interval")?,
+            next_check_at: take::<_, D::Error>(fields, "next_run_at")?,
+            last_check_at: take::<_, D::Error>(fields, "last_run_at")?,
+            last_check_exit: take::<_, D::Error>(fields, "last_exit")?,
+            cwd: take::<_, D::Error>(fields, "cwd")?,
+            due: take::<_, D::Error>(fields, "due")?,
+            phase: take::<_, D::Error>(fields, "phase")?,
+            queue_position: take::<_, D::Error>(fields, "queue_position")?,
+            eta_at: take::<_, D::Error>(fields, "eta_at")?,
+            started_at: take::<_, D::Error>(fields, "started_at")?,
+            estimated_duration_ms: take::<_, D::Error>(fields, "estimated_duration_ms")?,
+            result: take::<_, D::Error>(fields, "result")?,
+            accepted: Some(accepted),
+        })
     }
 }
 

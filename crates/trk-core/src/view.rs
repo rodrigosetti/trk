@@ -53,7 +53,7 @@ fn rank(priority: &str) -> i64 {
 }
 
 impl Ctx<'_> {
-    pub fn claim_json(&self, c: &Claim) -> Value {
+    pub fn claim_json(&self, c: &Claim) -> Result<Value> {
         let mut value = json!({
             "actor": c.actor,
             "on_behalf_of": c.on_behalf_of,
@@ -71,7 +71,41 @@ impl Ctx<'_> {
             value["run_id"] = json!(run_id);
             value["authority_generation"] = json!(c.authority_generation);
         }
-        value
+        if let Some(cause) = self.restoration_cause(&c.issue_id, c.id)? {
+            if let Some(result) = self.restoration_result(Some(&cause))? {
+                value["result"] = serde_json::to_value(result)?;
+            }
+            value["cause"] = cause;
+        }
+        Ok(value)
+    }
+
+    fn claim_view(&self, claim: Claim) -> Result<ClaimView> {
+        let cause = self.restoration_cause(&claim.issue_id, claim.id)?;
+        let result = self.restoration_result(cause.as_ref())?;
+        let mut view = ClaimView::from(claim);
+        view.cause = cause;
+        view.result = result;
+        Ok(view)
+    }
+
+    /// Resolve only the exact result identified by a claim's immediate cause.
+    pub fn restoration_result(&self, cause: Option<&Value>) -> Result<Option<RestorationResult>> {
+        let Some(cause) = cause else { return Ok(None) };
+        let Some(result_id) = cause["result_id"].as_str() else {
+            return Ok(None);
+        };
+        match cause["kind"].as_str() {
+            Some("gate_result") => self
+                .gate_result(result_id)
+                .map(RestorationResult::Gate)
+                .map(Some),
+            Some("condition") => self
+                .legacy_wait_result(result_id)
+                .map(RestorationResult::Legacy)
+                .map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// `ready`, `blocked_by`, `due`, blocker progress, and the open issues of
@@ -117,10 +151,7 @@ impl Ctx<'_> {
     /// The issue object: the shape `show --json` emits.
     pub fn issue_view(&self, issue: &Issue, with: With) -> Result<IssueView> {
         let waiting = if issue.state == State::Waiting {
-            self.check_schedule()?
-                .waiting
-                .remove(&issue.id)
-                .map(WaitingView::from)
+            self.check_schedule()?.waiting.remove(&issue.id)
         } else {
             None
         };
@@ -153,7 +184,7 @@ impl Ctx<'_> {
                 && matches!(issue.state, State::Waiting | State::Claimed))
             .then_some(issue.wake_count),
             waiting,
-            claim: claim.map(ClaimView::from),
+            claim: claim.map(|claim| self.claim_view(claim)).transpose()?,
             deps: with.deps.then_some(Dependencies {
                 blocked_by: blockers,
                 blocks,
@@ -172,16 +203,16 @@ impl Ctx<'_> {
                     Ok(self
                         .claims(&issue.id)?
                         .into_iter()
-                        .map(|mut claim| {
+                        .map(|mut claim| -> Result<_> {
                             let released_at = claim.released_at.take();
                             let release_reason = claim.release_reason.take();
-                            ClaimHistory {
-                                claim: ClaimView::from(claim),
+                            Ok(ClaimHistory {
+                                claim: self.claim_view(claim)?,
                                 released_at,
                                 release_reason,
-                            }
+                            })
                         })
-                        .collect())
+                        .collect::<Result<Vec<_>>>()?)
                 })
                 .transpose()?,
             runs: with
@@ -253,7 +284,7 @@ impl Ctx<'_> {
                     deps: true,
                     ..Default::default()
                 },
-                waiting.remove(&i.id).map(WaitingView::from),
+                waiting.remove(&i.id),
             )?);
         }
         Ok(out)
@@ -282,16 +313,16 @@ impl Ctx<'_> {
         let mut out = vec![];
         let mut waiting = self.check_schedule()?.waiting;
         for row in rows {
-            let (mut c, harness, meta, title) = row?;
-            let issue = std::mem::take(&mut c.issue_id);
+            let (c, harness, meta, title) = row?;
+            let issue = c.issue_id.clone();
             let state = if c.released_at.is_some() {
                 State::Waiting
             } else {
                 State::Claimed
             };
-            let waiting = waiting.remove(&issue).map(WaitingView::from);
+            let waiting = waiting.remove(&issue);
             out.push(RunView {
-                claim: ClaimView::from(c),
+                claim: self.claim_view(c)?,
                 issue,
                 state,
                 waiting,

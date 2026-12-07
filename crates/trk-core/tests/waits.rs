@@ -1,0 +1,612 @@
+use serde_json::{Value, json};
+use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
+use trk_core::model::OnPass;
+use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+use trk_core::view::With;
+use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
+use trk_core::{Code, State, Store, StoreOpts};
+
+const HUMAN: &str = "human:alice@example.com";
+const AGENT: &str = "agent:omp:wait-records";
+const NOW: &str = "2026-12-07T10:00:00Z";
+
+fn setup() -> (tempfile::TempDir, Store, String, i64) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some(NOW.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let id = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                title: "Wait evidence".into(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    let claim = store
+        .write(AGENT, false, |c| {
+            c.claim(
+                &id,
+                ClaimOpts {
+                    terminal: Some("original-terminal".into()),
+                    host: trk_core::system::hostname().map(String::from),
+                    launcher: Some("test".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    (dir, store, id, claim.id)
+}
+
+fn reopen(dir: &tempfile::TempDir, store: Store) -> Store {
+    let opts = store.opts.clone();
+    drop(store);
+    Store::open(&dir.path().join("trk.db"), opts).unwrap()
+}
+
+fn display() -> DisplaySchema {
+    serde_json::from_value(json!({
+        "fields": [
+            {"key":"count", "label":"Count", "type":"integer"},
+            {"key":"ready", "label":"Ready", "type":"boolean"}
+        ], "link_hosts": ["reports.example.org"]
+    }))
+    .unwrap()
+}
+
+fn gate(on_pass: OnPass) -> GatedWait {
+    GatedWait {
+        gate: "team.gates.report-ready".into(),
+        definition_fingerprint: "sha256:pinned".into(),
+        inputs: json!({"report":"rpt-42"}),
+        context: json!({"workflow":"research"}),
+        handler: json!({"kind":"executable","argv":["./report-ready"],"protocol":"gate-v1"}),
+        display: display(),
+        schedule: GateSchedule {
+            interval_seconds: 300,
+            timeout_ms: 30_000,
+            next_check_at: NOW.into(),
+            deadline: None,
+        },
+        on_pass,
+        purpose: GatePurpose::Completion,
+        obligations: json!({"workflow":"research", "required_delivery":"findings"}),
+    }
+}
+
+fn observe(
+    store: &mut Store,
+    id: &str,
+    attempt: &str,
+    outcome: &str,
+    count: Value,
+    ready: Value,
+) -> String {
+    let wait = store.read(None, |c| c.accepted_wait(id)).unwrap().unwrap();
+    let observation = GateObservation::from_bytes(&display(), &serde_json::to_vec(&json!({
+        "protocol":"gate-v1", "outcome":outcome, "summary":format!("observation {attempt}"),
+        "primary_link":{"label":"rpt-42", "url":"https://reports.example.org/reports/rpt-42"},
+        "facts":{"count":{"type":"integer","value":count}, "ready":{"type":"boolean","value":ready}}
+    })).unwrap()).unwrap();
+    store
+        .write(HUMAN, false, |c| {
+            c.record_gate_result(
+                id,
+                &wait.wait_id,
+                attempt,
+                NOW,
+                GateEvidence::Observation { observation },
+            )
+        })
+        .unwrap()
+        .unwrap()
+        .result_id
+}
+
+#[test]
+fn manual_wait_identity_survives_restart_and_replacement_without_execution_defaults() {
+    let (dir, mut store, id, claim) = setup();
+    store.opts.routable_launchers = Some(vec![]);
+    store
+        .write(AGENT, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("Which report?".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let mut store = reopen(&dir, store);
+    let before = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    let waiting = &before["waiting"];
+    assert_eq!(waiting["kind"], "manual");
+    assert_eq!(waiting["original_claim"]["id"], claim);
+    assert_eq!(waiting["pending_work"], "Which report?");
+    for key in [
+        "gate",
+        "handler",
+        "inputs",
+        "schedule",
+        "on_pass",
+        "interval",
+        "condition",
+        "result",
+        "due",
+        "last_checked_at",
+    ] {
+        assert!(waiting.get(key).is_none(), "{key}: {waiting}");
+    }
+    store.opts.now = Some("2027-01-01T10:00:00Z".parse().unwrap());
+    assert!(
+        !store.read(None, |c| c.show(&id, With::default())).unwrap()["derived"]["due"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        store
+            .read(None, |c| c.list("due", None, None))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.check_record(
+                &id,
+                "",
+                c.issue_revision(&id)?,
+                &CheckRun::default(),
+                None
+            ))
+            .unwrap(),
+        CheckResult::Skipped
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("Which report?".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let after = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    assert_ne!(json!(after.wait_id), waiting["wait_id"]);
+    let original = store
+        .read(None, |c| {
+            c.wait_record(waiting["wait_id"].as_str().unwrap())
+        })
+        .unwrap();
+    assert_eq!(original.pending_work, "Which report?");
+}
+
+#[test]
+fn invalid_acceptance_keeps_exact_claim() {
+    let (_dir, mut store, id, claim) = setup();
+    for opts in [
+        WaitOpts::default(),
+        WaitOpts {
+            reason: Some(" ".into()),
+            ..Default::default()
+        },
+        WaitOpts {
+            reason: Some("decision".into()),
+            interval: Some(jiff::SignedDuration::from_secs(1)),
+            ..Default::default()
+        },
+        WaitOpts {
+            reason: Some("decision".into()),
+            on_pass: OnPass::Wake,
+            ..Default::default()
+        },
+        WaitOpts {
+            reason: Some("decision".into()),
+            check: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(store.write(AGENT, false, |c| c.wait(&id, opts)).is_err());
+        assert_eq!(
+            store
+                .read(None, |c| c.active_claim(&id))
+                .unwrap()
+                .unwrap()
+                .id,
+            claim
+        );
+    }
+    let mut invalid = gate(OnPass::Close);
+    invalid.purpose = GatePurpose::Prerequisite;
+    assert_eq!(
+        store
+            .write(AGENT, false, |c| c.wait_gated(
+                &id,
+                "inspect report",
+                invalid
+            ))
+            .unwrap_err()
+            .code(),
+        Code::InvalidField
+    );
+    assert_eq!(
+        store
+            .read(None, |c| c.active_claim(&id))
+            .unwrap()
+            .unwrap()
+            .id,
+        claim
+    );
+}
+
+#[test]
+fn exact_typed_observations_and_errors_remain_readable_without_provider() {
+    let (dir, mut store, id, _claim) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "read snapshot", gate(OnPass::Close))
+        })
+        .unwrap();
+    let result = observe(
+        &mut store,
+        &id,
+        "attempt-1",
+        "pending",
+        json!(0),
+        Value::Null,
+    );
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+            .unwrap(),
+        CheckResult::Retry
+    );
+    let wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    store.opts.now = Some("2026-12-07T10:01:00Z".parse().unwrap());
+    let failure = store
+        .write(HUMAN, false, |c| {
+            c.record_gate_result(
+                &id,
+                &wait.wait_id,
+                "attempt-2",
+                NOW,
+                GateEvidence::RunnerError {
+                    error: RunnerError::new(
+                        RunnerErrorKind::Protocol,
+                        "invalid_json",
+                        "malformed result",
+                    ),
+                },
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let store = reopen(&dir, store);
+    let prior =
+        serde_json::to_value(store.read(None, |c| c.gate_result(&result)).unwrap()).unwrap();
+    assert_eq!(
+        prior["evidence"]["observation"]["facts"]["count"]["value"],
+        0
+    );
+    assert!(prior["evidence"]["observation"]["facts"]["ready"]["value"].is_null());
+    assert_eq!(
+        prior["evidence"]["observation"]["primary_link"]["url"],
+        "https://reports.example.org/reports/rpt-42"
+    );
+    assert_eq!(
+        prior["accepted"]["display"],
+        serde_json::to_value(display()).unwrap()
+    );
+    assert_eq!(prior["last_checked_at"], NOW);
+    assert_eq!(prior["disposition"]["disposition"], "retry");
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert_eq!(shown["waiting"]["result"]["result_id"], failure.result_id);
+    assert_eq!(
+        shown["waiting"]["result"]["last_checked_at"],
+        "2026-12-07T10:01:00Z"
+    );
+    assert_eq!(
+        shown["waiting"]["result"]["evidence"]["kind"],
+        "runner_error"
+    );
+    assert!(
+        shown["waiting"]["result"]["evidence"]
+            .get("observation")
+            .is_none()
+    );
+    assert_eq!(shown["waiting"]["pending_work"], "read snapshot");
+}
+
+#[test]
+fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
+    for delivery_failure in [false, true] {
+        let (dir, mut store, id, claim) = setup();
+        store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "work after A", gate(OnPass::Wake))
+            })
+            .unwrap();
+        let a = observe(&mut store, &id, "A", "satisfied", json!(0), json!(true));
+        let a_claim = match store
+            .write(HUMAN, false, |c| {
+                c.restore_gate_result(&id, &a, Some(claim))
+            })
+            .unwrap()
+        {
+            CheckResult::PassWoken { claim } => claim,
+            other => panic!("{other:?}"),
+        };
+        store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "repair B", gate(OnPass::Close))
+            })
+            .unwrap();
+        let b_wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+        let b = observe(
+            &mut store,
+            &id,
+            "B",
+            "needs_attention",
+            json!(2),
+            json!(false),
+        );
+        let b_claim = match store
+            .write(HUMAN, false, |c| {
+                c.restore_gate_result(&id, &b, Some(a_claim))
+            })
+            .unwrap()
+        {
+            CheckResult::Woken { claim } => claim,
+            other => panic!("{other:?}"),
+        };
+        let mut store = reopen(&dir, store);
+        let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+        assert_eq!(shown["claim"]["cause"]["result_id"], b);
+        assert_eq!(shown["claim"]["cause"]["wait_id"], b_wait.wait_id);
+        assert_eq!(
+            shown["claim"]["result"]["accepted"]["pending_work"],
+            "repair B"
+        );
+        assert_eq!(
+            shown["claim"]["result"]["evidence"]["observation"]["summary"],
+            "observation B"
+        );
+        if delivery_failure {
+            assert!(
+                store
+                    .write(HUMAN, false, |c| c.check_wake_failed(&id, b_claim))
+                    .unwrap()
+            );
+            let result = store.read(None, |c| c.gate_result(&b)).unwrap();
+            assert_eq!(result.wake.unwrap()["status"], "failed");
+        } else {
+            store.opts.now = Some("2026-12-07T10:31:00Z".parse().unwrap());
+            store.write(HUMAN, false, |_c| Ok(())).unwrap();
+        }
+        assert_eq!(
+            store.read(None, |c| c.issue(&id)).unwrap().state,
+            State::Open
+        );
+        let events = store.read(None, |c| c.events(&id)).unwrap();
+        let handoff = events
+            .iter()
+            .rev()
+            .find(|event| event.op == "note")
+            .unwrap();
+        let body = handoff.payload["body"].as_str().unwrap();
+        assert!(body.contains("repair B"), "{body}");
+        assert!(body.contains(&b), "{body}");
+        assert!(!body.contains("work after A"), "{body}");
+    }
+}
+
+#[test]
+fn human_and_chat_causes_reference_their_own_wait_not_an_earlier_gate() {
+    let (dir, mut store, id, claim) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "work after A", gate(OnPass::Wake))
+        })
+        .unwrap();
+    let a = observe(&mut store, &id, "A", "satisfied", json!(0), json!(true));
+    store
+        .write(HUMAN, false, |c| {
+            c.restore_gate_result(&id, &a, Some(claim))
+        })
+        .unwrap();
+    for chat in [false, true] {
+        store
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &id,
+                    WaitOpts {
+                        reason: Some("human decision".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+        let restored = if chat {
+            store
+                .write(AGENT, false, |c| c.resume_chat(&id, "Inspect rpt-42."))
+                .unwrap()
+        } else {
+            store
+                .write(HUMAN, false, |c| {
+                    c.resume(
+                        &id,
+                        c.session_claim(&id)?.unwrap().id,
+                        c.issue_revision(&id)?,
+                        "Inspect rpt-42.",
+                    )
+                })
+                .unwrap()
+        };
+        store = reopen(&dir, store);
+        let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+        assert_eq!(
+            shown["claim"]["cause"]["kind"],
+            if chat { "chat_reply" } else { "human_resume" }
+        );
+        assert_eq!(shown["claim"]["cause"]["wait_id"], wait.wait_id);
+        assert!(shown["claim"]["cause"].get("result_id").is_none());
+        assert!(shown["claim"].get("result").is_none());
+        assert_eq!(shown["claim"]["cause"]["message"], "Inspect rpt-42.");
+        assert_eq!(
+            store
+                .read(None, |c| c.active_claim(&id))
+                .unwrap()
+                .unwrap()
+                .id,
+            restored.id
+        );
+    }
+}
+
+#[test]
+fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
+    let (_dir, mut store, id, _claim) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "first", gate(OnPass::Close))
+        })
+        .unwrap();
+    let first_wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    let older = observe(&mut store, &id, "first", "pending", json!(1), Value::Null);
+    let newer = observe(&mut store, &id, "second", "pending", json!(0), Value::Null);
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &older, None))
+            .unwrap(),
+        CheckResult::Skipped
+    );
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &newer, None))
+            .unwrap(),
+        CheckResult::Retry
+    );
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &newer, None))
+            .unwrap(),
+        CheckResult::Skipped
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("new decision".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &newer, None))
+            .unwrap(),
+        CheckResult::Skipped
+    );
+    assert!(
+        store
+            .write(HUMAN, false, |c| c.record_gate_result(
+                &id,
+                &first_wait.wait_id,
+                "stale",
+                NOW,
+                GateEvidence::RunnerError {
+                    error: RunnerError::new(RunnerErrorKind::Execution, "timeout", "late error")
+                }
+            ))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.read(None, |c| c.show(&id, With::default())).unwrap()["waiting"]["pending_work"],
+        "new decision"
+    );
+}
+
+#[test]
+fn migration_preserves_manual_and_even_empty_looking_shell_identity_without_running() {
+    let (dir, mut store, id, _claim) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("legacy manual".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let shell = store
+        .write(HUMAN, false, |c| {
+            let id = c.create(NewIssue {
+                title: "old shell".into(),
+                ..Default::default()
+            })?;
+            c.claim(&id, ClaimOpts::default())?;
+            c.wait(
+                &id,
+                WaitOpts {
+                    check: Some("false".into()),
+                    reason: Some("legacy shell".into()),
+                    ..Default::default()
+                },
+            )?;
+            Ok(id)
+        })
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE issue SET waiting_check = ' ' WHERE id = ?1",
+            [&shell],
+        )
+        .unwrap();
+    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; PRAGMA user_version = 24;").unwrap();
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let manual = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    let legacy = store
+        .read(None, |c| c.accepted_wait(&shell))
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::to_value(&manual).unwrap()["kind"], "manual");
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap()["kind"],
+        "legacy_shell"
+    );
+    assert_eq!(serde_json::to_value(&legacy).unwrap()["condition"], " ");
+    assert!(manual.legacy_record.is_some());
+    let identity = manual.wait_id;
+    let store = reopen(&dir, store);
+    assert_eq!(
+        store
+            .read(None, |c| c.accepted_wait(&id))
+            .unwrap()
+            .unwrap()
+            .wait_id,
+        identity
+    );
+    assert!(
+        store
+            .read(None, |c| c.events(&shell))
+            .unwrap()
+            .iter()
+            .all(|event| event.op != "check")
+    );
+}

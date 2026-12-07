@@ -467,7 +467,6 @@ fn gc_success(mut command: Command, args: &[&str]) -> Value {
     });
     assert!(output.status.success(), "{args:?}: {value:#}");
     assert_eq!(value["ok"], true, "{value:#}");
-    assert_eq!(value["schema_version"], 7);
     assert!(value["data"]["dry_run"].is_boolean(), "{value:#}");
     assert!(value["data"]["issues"].is_array(), "{value:#}");
     value["data"].clone()

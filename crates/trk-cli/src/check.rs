@@ -850,6 +850,15 @@ fn pass_locked(
                 };
             } else {
                 wake = delivered_wake();
+                store.write(&actor, false, |c| {
+                    c.record_wait_delivery(
+                        &i.id,
+                        claim,
+                        "delivered",
+                        "Wake delivered to the original waiting session.",
+                    )?;
+                    Ok(())
+                })?;
             }
         } else if let CheckResult::Woken { claim } = result {
             let wake_count = store.read(None, |c| Ok(c.issue(&i.id)?.wake_count))?;
@@ -901,6 +910,15 @@ fn pass_locked(
                 };
             } else {
                 wake = delivered_wake();
+                store.write(&actor, false, |c| {
+                    c.record_wait_delivery(
+                        &i.id,
+                        claim,
+                        "delivered",
+                        "Wake delivered to the original waiting session.",
+                    )?;
+                    Ok(())
+                })?;
             }
         } else if result == CheckResult::Passed {
             // Passing UI updates remain advisory, including the Herdr marker.

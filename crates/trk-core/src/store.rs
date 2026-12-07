@@ -356,7 +356,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 24] {
+fn migrations() -> [M<'static>; 25] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -390,6 +390,7 @@ fn migrations() -> [M<'static>; 24] {
         M::up(include_str!("omp.sql")).foreign_key_check(),
         M::up(include_str!("run_session.sql")).foreign_key_check(),
         M::up(include_str!("inbox.sql")).foreign_key_check(),
+        M::up(include_str!("waits.sql")).foreign_key_check(),
     ]
 }
 

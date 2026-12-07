@@ -552,3 +552,34 @@ BEGIN
     reason = 'session revoked'
   WHERE run_id = NEW.run_id AND state IN ('staged', 'queued', 'acknowledged');
 END;
+
+-- Durable acceptance and observation snapshots (not execution telemetry).
+CREATE TABLE accepted_wait (
+  wait_id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES issue(id),
+  revision INTEGER NOT NULL,
+  original_claim INTEGER REFERENCES claim(id),
+  snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+  UNIQUE(issue_id, revision)
+);
+CREATE INDEX accepted_wait_issue ON accepted_wait(issue_id, revision DESC);
+CREATE TABLE gate_result (
+  result_id TEXT PRIMARY KEY,
+  wait_id TEXT NOT NULL REFERENCES accepted_wait(wait_id),
+  attempt_id TEXT NOT NULL UNIQUE,
+  finished_at TEXT NOT NULL,
+  snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
+);
+CREATE INDEX gate_result_wait ON gate_result(wait_id, finished_at DESC);
+CREATE TABLE wait_delivery (
+  event_id INTEGER PRIMARY KEY REFERENCES event(seq),
+  claim_id INTEGER NOT NULL REFERENCES claim(id),
+  cause TEXT NOT NULL CHECK (json_valid(cause)),
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
+CREATE TABLE legacy_wait_result (
+  result_id TEXT PRIMARY KEY,
+  wait_id TEXT NOT NULL REFERENCES accepted_wait(wait_id),
+  snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
+);
