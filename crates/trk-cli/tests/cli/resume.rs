@@ -488,12 +488,17 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
 
 #[test]
 fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
-    for send in [
-        "send       = [\"missing-resume-send-program\", \"{name}\", \"{text}\"]",
-        "send       = [\"sh\", \"-c\", \"echo resume-send-refused >&2; exit 9\"]",
+    for (send, attempts) in [
+        (
+            r#"send       = ["missing-resume-send-program", "{name}", "{text}"]"#,
+            0,
+        ),
+        (
+            r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; echo resume-send-refused >&2; exit 9"]"#,
+            10,
+        ),
     ] {
         let ui = WaitingUi::new();
-        ui.e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         let id = ui.waiting("exit 75", true);
         let before = ui.e.ok(&["show", &id, "--with", "claims"]);
         ui.e.set_config(
@@ -528,6 +533,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
         assert!(ui.e.ok(&["sessions"]).as_array().unwrap().is_empty());
         assert_eq!(ui.e.ok(&["whoami"])["queue_running"], Value::Null);
         assert_eq!(ui.text("messages"), "");
+        assert_eq!(ui.text("attempts").lines().count(), attempts);
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Read;
-use std::os::fd::FromRawFd;
+use std::os::fd::AsRawFd;
 
 /// A real stdout terminal without borrowing the user's terminal or check queue.
 struct Terminal {
@@ -10,25 +10,15 @@ struct Terminal {
 
 impl Terminal {
     fn new() -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: openpty initializes both descriptors on success; no termios or
-        // window-size overrides are needed. Each File takes sole ownership.
+        let (reader, writer) = pty::pair();
+        // SAFETY: reader is live; only its file status flags are changed.
         unsafe {
             assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut::<libc::termios>(),
-                    std::ptr::null_mut::<libc::winsize>(),
-                ),
+                libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK),
                 0
             );
-            let reader = std::fs::File::from_raw_fd(master);
-            let writer = std::fs::File::from_raw_fd(slave);
-            assert_eq!(libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK), 0);
-            Self { reader, writer }
         }
+        Self { reader, writer }
     }
 
     fn command(&self, e: &Env, args: &[&str]) -> StdCommand {
