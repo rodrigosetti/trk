@@ -348,35 +348,6 @@ send       = ["hc", "send", "{name}", "{text}"]
     }
 }
 
-fn redact(v: &mut Value, ids: &[(String, &str)]) {
-    match v {
-        Value::String(s) => {
-            for (id, name) in ids {
-                if s.contains(id.as_str()) {
-                    *s = s.replace(id.as_str(), name);
-                }
-            }
-            if s.len() == 20 && s.ends_with('Z') && s.as_bytes()[10] == b'T' {
-                *s = "<ts>".into();
-            }
-            if s.starts_with('/') {
-                *s = "<path>".into();
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| redact(x, ids)),
-        Value::Object(o) => {
-            for (k, x) in o.iter_mut() {
-                if k == "host" && !x.is_null() {
-                    *x = json!("<host>");
-                } else {
-                    redact(x, ids);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn issue_lifecycle_and_json_format() {
     let e = Env::new();
@@ -436,12 +407,24 @@ fn issue_lifecycle_and_json_format() {
     assert!(e.ok(&["ready"]).as_array().unwrap().is_empty());
     assert_eq!(e.ok(&["list", "due"])[0]["id"], json!(a));
 
-    let mut snap = e.ok(&["show", &a, "--with", "notes,events,claims"]);
-    assert_eq!(snap["routing"]["agent"], "implementer");
-    // Routing has its own tests; keep this snapshot focused on lifecycle state.
-    snap.as_object_mut().unwrap().remove("routing");
-    redact(&mut snap, &[(a.clone(), "<A>"), (b.clone(), "<B>")]);
-    insta::assert_json_snapshot!("show_waiting", snap);
+    let shown = e.ok(&["show", &a, "--with", "notes,events,claims"]);
+    assert_eq!(shown["routing"]["agent"], "implementer");
+    let waiting = &shown["waiting"];
+    assert_eq!(waiting["kind"], "legacy_shell");
+    assert_eq!(waiting["pending_work"], "merge into main");
+    assert_eq!(waiting["original_claim"]["issue_id"], a);
+    let events = shown["events"].as_array().unwrap();
+    let acceptance = events.iter().find(|event| event["op"] == "wait").unwrap();
+    let release = events.last().unwrap();
+    assert_eq!(release["op"], "release");
+    assert_eq!(release["payload"]["reason"], "waiting");
+    assert_eq!(waiting["wait_id"], acceptance["payload"]["wait_id"]);
+    assert_eq!(waiting["revision"], release["seq"]);
+    assert_eq!(waiting["original_claim"]["id"], release["payload"]["claim"]);
+    assert_eq!(
+        waiting["original_claim"]["worktree"],
+        shown["claims"][0]["worktree"]
+    );
 
     // The check passes: closed as done, and the dependent is ready.
     let r = e.ok(&["queue", "run"]);
