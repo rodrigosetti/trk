@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 
 use super::effective::{
-    self, EffectiveAgent, EffectiveComputeProfile, EffectiveComputeSelection, EffectiveHarness,
-    EffectiveIssueType, EffectiveLanding, EffectiveLandingBinding, EffectivePrompt, EffectiveRoute,
-    EffectiveWorkflow, Field, Resolver,
+    self, EffectiveAgent, EffectiveComputeProfile, EffectiveComputeSelection, EffectiveGate,
+    EffectiveHarness, EffectiveIssueType, EffectiveLanding, EffectiveLandingBinding,
+    EffectivePrompt, EffectiveRoute, EffectiveWorkflow, Field, Resolver,
 };
 use super::effective_settings::{EffectiveSettings, resolve_settings};
 use super::graph::{
@@ -36,6 +36,7 @@ pub struct CatalogResources {
     pub compute: BTreeMap<ResourceId, EffectiveComputeProfile>,
     pub harnesses: BTreeMap<ResourceId, EffectiveHarness>,
     pub prompts: BTreeMap<ResourceId, EffectivePrompt>,
+    pub gates: BTreeMap<ResourceId, EffectiveGate>,
 }
 
 #[derive(Debug)]
@@ -50,6 +51,8 @@ pub struct Catalog {
     pub bindings: BTreeMap<ResourceId, Field<EffectiveLandingBinding>>,
     pub settings: EffectiveSettings,
     pub resources: CatalogResources,
+    /// Public spellings in the selected user/project namespaces, not activation.
+    pub gate_references: BTreeMap<String, ResolvedReference>,
 }
 
 impl Catalog {
@@ -140,6 +143,7 @@ impl<'g, 'p> Builder<'g, 'p> {
                 bindings: BTreeMap::new(),
                 settings: resolve_settings(user, project),
                 resources: CatalogResources::default(),
+                gate_references: BTreeMap::new(),
             },
         }
     }
@@ -149,6 +153,23 @@ impl<'g, 'p> Builder<'g, 'p> {
         user: Option<&'g ImportGraph<'p>>,
         project: &'g ImportGraph<'p>,
     ) -> Result<(), GraphError> {
+        for graph in user.into_iter().chain(std::iter::once(project)) {
+            let manifest = graph.manifest(&graph.root);
+            let mut spellings: Vec<String> = manifest
+                .gates
+                .keys()
+                .map(|name| format!("gates.{}", name.as_str()))
+                .collect();
+            for import in graph.imports(&graph.root) {
+                for name in graph.manifest(&import.target).exports.gates.keys() {
+                    spellings.push(format!("{}.gates.{}", import.alias, name.as_str()));
+                }
+            }
+            for spelling in spellings {
+                let resolved = graph.resolve(&graph.root, ResourceKind::Gate, &spelling, &[])?;
+                self.catalog.gate_references.insert(spelling, resolved);
+            }
+        }
         let mut types: BTreeMap<String, Field<ResolvedReference>> = BTreeMap::new();
         let mut routes: BTreeMap<String, Field<EffectiveRoute>> = BTreeMap::new();
         // Retain both use declarations when project explicitly replaces user use.
@@ -308,6 +329,27 @@ impl<'g, 'p> Builder<'g, 'p> {
                     "branch landing requires an issue_worktree workflow with a branch deliverable",
                 ));
             }
+            if let Some(gate) = self.catalog.resources.landings[&binding.landing.identity]
+                .gate
+                .as_ref()
+            {
+                let definition = &self.catalog.resources.gates[&gate.value.identity];
+                if !matches!(
+                    definition.purpose.as_ref().map(|field| &field.value),
+                    Some(super::gates::GatePurpose::Completion)
+                ) {
+                    return Err(error(
+                        Some(gate.value.origin.clone()),
+                        "landing gate must have completion purpose",
+                    ));
+                }
+                if definition.receipt.is_none() {
+                    return Err(error(
+                        Some(gate.value.origin.clone()),
+                        "landing completion gate requires a receipt contract",
+                    ));
+                }
+            }
         }
         for active in self.catalog.types.values() {
             let reference = &active.route.value.workflow;
@@ -443,6 +485,30 @@ impl<'g, 'p> Builder<'g, 'p> {
             ));
         }
         self.load_guidance(definition.guidance.as_ref())?;
+        if let Some(gates) = &definition.gates {
+            let mut seen = std::collections::BTreeSet::new();
+            for reference in &gates.value {
+                if !seen.insert(reference.identity.clone()) {
+                    return Err(error(
+                        Some(reference.origin.clone()),
+                        "duplicate optional gate identity",
+                    ));
+                }
+                self.load_gate(reference)?;
+                if matches!(
+                    self.catalog.resources.gates[&reference.identity]
+                        .purpose
+                        .as_ref()
+                        .map(|field| &field.value),
+                    Some(super::gates::GatePurpose::Completion)
+                ) {
+                    return Err(error(
+                        Some(reference.origin.clone()),
+                        "completion gates must be contributed by a landing binding, not an optional workflow list",
+                    ));
+                }
+            }
+        }
         self.catalog
             .resources
             .workflows
@@ -468,10 +534,30 @@ impl<'g, 'p> Builder<'g, 'p> {
             ));
         }
         self.load_guidance(definition.guidance.as_ref())?;
+        if let Some(gate) = &definition.gate {
+            self.load_gate(&gate.value)?;
+        }
         self.catalog
             .resources
             .landings
             .insert(reference.identity.clone(), definition);
+        Ok(())
+    }
+
+    fn load_gate(&mut self, reference: &ResolvedReference) -> Result<(), GraphError> {
+        if !self
+            .catalog
+            .resources
+            .gates
+            .contains_key(&reference.identity)
+        {
+            let definition =
+                Resolver::new(self.graphs[&reference.identity.bundle]).gate(reference)?;
+            self.catalog
+                .resources
+                .gates
+                .insert(reference.identity.clone(), definition);
+        }
         Ok(())
     }
 

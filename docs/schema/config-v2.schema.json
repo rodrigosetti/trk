@@ -38,7 +38,8 @@
         "harnesses": {},
         "workflows": {},
         "landings": {},
-        "prompts": {}
+        "prompts": {},
+        "gates": {}
       }
     },
     "compositions": {
@@ -97,6 +98,16 @@
       "patternProperties": {
         "^[A-Za-z_][A-Za-z0-9_-]*$": {
           "$ref": "#/$defs/Landing"
+        }
+      },
+      "default": {}
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_-]*$": {
+          "$ref": "#/$defs/Gate"
         }
       },
       "default": {}
@@ -291,6 +302,16 @@
             }
           },
           "default": {}
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/GateRef"
+            }
+          },
+          "default": {}
         }
       },
       "additionalProperties": false
@@ -322,6 +343,10 @@
     "PromptRef": {
       "type": "string",
       "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?prompts\\.[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "GateRef": {
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_-]*\\.)?gates\\.[A-Za-z_][A-Za-z0-9_-]*$"
     },
     "Composition": {
       "type": "object",
@@ -936,6 +961,16 @@
             "$ref": "#/$defs/PromptRef"
           },
           "default": []
+        },
+        "gates": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/GateRef"
+          },
+          "default": null
         }
       },
       "additionalProperties": false
@@ -1005,6 +1040,17 @@
             "$ref": "#/$defs/PromptRef"
           },
           "default": []
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "additionalProperties": false
@@ -1014,6 +1060,543 @@
       "enum": [
         "local_merge",
         "github_pr"
+      ]
+    },
+    "Gate": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "parameters": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/GateParameter"
+            }
+          },
+          "default": null
+        },
+        "handler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateHandler"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GatePurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "permissions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "constraints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateConstraints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "interval": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "timeout": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "GateParameter": {
+      "description": "Defaults have the same concrete type as explicit inputs; no coercion is used.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "integer"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
+            },
+            "min": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
+            },
+            "max": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "string"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "max_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0,
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "duration"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "min": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "max": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "instant"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "script"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScriptSubmission"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "max_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0,
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "description"
+          ]
+        }
+      ]
+    },
+    "ScriptSubmission": {
+      "description": "Immutable submitted bytes, never a path or executable command. Reading a file\ninto this value is an acceptance operation, not declaration/discovery I/O.",
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "content",
+        "sha256"
+      ]
+    },
+    "GateHandler": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "executable"
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "protocol": {
+              "$ref": "#/$defs/GateProtocol"
+            },
+            "context": {
+              "type": "object",
+              "additionalProperties": true,
+              "default": {}
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "argv",
+            "protocol"
+          ]
+        }
+      ]
+    },
+    "GateProtocol": {
+      "type": "string",
+      "enum": [
+        "gate-v1"
+      ]
+    },
+    "GatePurpose": {
+      "type": "string",
+      "enum": [
+        "completion",
+        "prerequisite"
+      ]
+    },
+    "GateDisplay": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateDisplayField"
+          }
+        },
+        "link_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fields",
+        "link_hosts"
+      ]
+    },
+    "GateDisplayField": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Name"
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/GateFactType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label",
+        "type"
+      ]
+    },
+    "GateFactType": {
+      "type": "string",
+      "enum": [
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "instant",
+        "link"
+      ]
+    },
+    "GateConstraints": {
+      "type": "object",
+      "properties": {
+        "exactly_one": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "GateSchedule": {
+      "type": "object",
+      "properties": {
+        "deadline_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateDeadlineFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "first": {
+          "$ref": "#/$defs/GateFirstCheck",
+          "default": "immediate"
+        },
+        "repeat": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "GateDeadlineFrom": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "after",
+        "at"
+      ]
+    },
+    "GateFirstCheck": {
+      "type": "string",
+      "enum": [
+        "immediate",
+        "deadline"
+      ]
+    },
+    "GateReceipt": {
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_-]*$": {
+              "$ref": "#/$defs/GateFactType"
+            }
+          }
+        },
+        "attestations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bindings",
+        "evidence",
+        "attestations"
       ]
     },
     "Harness": {

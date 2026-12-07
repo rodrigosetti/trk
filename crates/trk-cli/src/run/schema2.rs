@@ -215,6 +215,7 @@ pub(super) fn run(
                     terminal,
                     trk_bin: &binary,
                     trk_env,
+                    gate_discovery: Some(crate::gates::current(env, issue, worktree.as_deref())?),
                 },
             })
         };

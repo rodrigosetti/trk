@@ -159,6 +159,7 @@ fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Valu
                 terminal: "migration-preview",
                 trk_bin: &binary,
                 trk_env: &env,
+                gate_discovery: None,
             },
         })
         .map_err(|e| e.to_string())?;
