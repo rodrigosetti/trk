@@ -146,6 +146,12 @@ This avoids native paste-burst heuristics swallowing Enter; it is not a timing
 guess or a harness-setting override. Success means launcher delivery only, not
 harness acknowledgement, conversation identity or completion.
 
+Rex attach (`a` in the dashboard) selects the pinned block's current session and
+tab in Rex.app, including while its issue is waiting. This needs a connected app
+with Remote Control enabled. If several apps are connected, set `REX_CLIENT` to
+the intended client from `rex client ls`. Attach failures retain Rex's diagnostic
+in the dashboard; server-side terminal presence alone does not prove visibility.
+
 Legacy tmux, hc and Herdr remain supported for new runs. Existing configurations
 keep their launcher selection; only unconfigured fresh installs gain the preference.
 Existing sessions retain their recorded launcher, endpoint, block and delivery path;

@@ -601,6 +601,8 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
     assert_eq!(result["terminal"], block);
     let state = rex.state();
     assert_eq!(state["focused_block"], block);
+    assert_eq!(state["selected_session"], state["blocks"][0]["session_id"]);
+    assert_eq!(state["selected_window"], state["blocks"][0]["window_id"]);
     assert_eq!(state["blocks"], blocks);
     assert!(state["calls"].as_array().unwrap().iter().any(|call| {
         call.as_array()
@@ -610,6 +612,82 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
     }));
     assert_eq!(rex.history(&id), before);
     assert!(rex.requests("block.close").is_empty());
+}
+
+#[test]
+fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_errors() {
+    for waiting in [false, true] {
+        let rex = Rex::new(false, false, false);
+        let id = rex.launch_claim(false, "started");
+        if waiting {
+            let actor = rex.history(&id)["runs"][0]["actor"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            rex.store()
+                .write(&actor, false, |c| {
+                    c.wait(
+                        &id,
+                        trk_core::ops::WaitOpts {
+                            reason: Some("isolated waiting attach".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+        }
+        let before = rex.history(&id);
+        let mut terminal = queue::DashboardTerminal::with_command(rex.cmd(), 200, 40);
+        terminal.expect_frame("Same title");
+        terminal.send(b"Ga");
+        terminal.expect_frame(&format!("showing Rex session for {id}"));
+        let state = rex.state();
+        assert_eq!(state["selected_session"], state["blocks"][0]["session_id"]);
+        assert_eq!(state["selected_window"], state["blocks"][0]["window_id"]);
+        for (mode, reason) in [
+            ("remote-control-disabled", "Remote Control is disabled"),
+            ("no-client", "no connected Rex app"),
+            ("multiple-clients", "multiple Rex apps"),
+        ] {
+            rex.mode(mode);
+            terminal.send(b"a");
+            terminal.expect_frame(reason);
+        }
+        assert_eq!(rex.history(&id), before);
+        assert!(rex.requests("block.close").is_empty());
+    }
+}
+
+#[test]
+fn rex_attach_honors_explicit_client_without_leaking_context_into_resolution() {
+    let rex = Rex::new(false, false, false);
+    let id = rex.launch_claim(false, "started");
+    let output = rex
+        .cmd()
+        .env("REX_CLIENT", "chosen-app")
+        .env("REX_BLOCK", "unrelated-pane")
+        .args(["attach", &id, "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let state = rex.state();
+    let calls = state["calls"].as_array().unwrap();
+    let select = calls
+        .iter()
+        .find(|call| {
+            call.as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "session.select")
+        })
+        .unwrap();
+    assert!(
+        select
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair[0] == "--client" && pair[1] == "chosen-app")
+    );
 }
 
 #[test]

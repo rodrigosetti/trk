@@ -1434,7 +1434,8 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
                 Error::new(Code::InvalidState, "Rex terminal has no pinned run binding")
             })?;
         crate::rex::focus(&rex)?;
-        return Ok(Out::Silent(
+        return Ok(Out::Text(
+            format!("showing Rex session for {id}"),
             json!({"issue": id, "run_id": run_id, "launcher": l.name, "terminal": name, "inspection_only": true}),
         ));
     }
