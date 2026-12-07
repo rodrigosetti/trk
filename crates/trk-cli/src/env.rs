@@ -103,6 +103,30 @@ pub fn git_info(dir: &Path) -> Option<GitInfo> {
     Some(GitInfo { toplevel, primary })
 }
 
+/// Metadata-only lookup for commands that must never start subprocesses.
+fn git_info_readonly(dir: &Path) -> Option<GitInfo> {
+    let toplevel = dir.ancestors().find(|path| path.join(".git").exists())?;
+    let marker = toplevel.join(".git");
+    let gitdir = if marker.is_dir() {
+        marker
+    } else {
+        let contents = std::fs::read_to_string(marker).ok()?;
+        toplevel.join(contents.trim().strip_prefix("gitdir: ")?)
+    };
+    let common = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|path| canonical(gitdir.join(path.trim())));
+    let primary = common
+        .as_ref()
+        .filter(|path| path.file_name().is_some_and(|name| name == ".git"))
+        .and_then(|path| path.parent())
+        .unwrap_or(toplevel);
+    Some(GitInfo {
+        toplevel: canonical(toplevel),
+        primary: canonical(primary),
+    })
+}
+
 /// Detect the landing branch from the repository's primary checkout.
 pub fn detect_base(primary: &Path) -> String {
     git(
@@ -156,8 +180,12 @@ impl Location {
     /// `.trk/trk.db` within this checkout, then the corresponding ancestors
     /// in the primary checkout, then the primary root (or cwd outside git).
     pub fn find(g: &Global) -> Location {
+        Self::find_with(g, git_info)
+    }
+
+    fn find_with(g: &Global, lookup: fn(&Path) -> Option<GitInfo>) -> Location {
         let cwd = canonical(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let git = git_info(&cwd);
+        let git = lookup(&cwd);
         if let Some(dir) = &g.dir {
             let dir = if dir.is_absolute() {
                 dir.clone()
@@ -221,6 +249,15 @@ impl Env {
         Env::at(loc, g)
     }
 
+    pub fn new_readonly(g: &Global) -> Result<Env> {
+        let loc = Location::find_with(g, git_info_readonly);
+        if !loc.installed() {
+            return Err(loc.not_installed());
+        }
+        let config = ConfigDir::new(&loc.dir);
+        Self::with_config_using(loc, g, config, git_info_readonly)
+    }
+
     pub fn at(loc: Location, g: &Global) -> Result<Env> {
         let config = ConfigDir::new(&loc.dir);
         Self::with_config(loc, g, config)
@@ -229,6 +266,15 @@ impl Env {
     /// Resolve explicitly selected configuration layers, without changing the
     /// process-wide user directory (also useful to isolated consumers).
     pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
+        Self::with_config_using(loc, g, config, git_info)
+    }
+
+    fn with_config_using(
+        loc: Location,
+        g: &Global,
+        config: ConfigDir,
+        lookup: fn(&Path) -> Option<GitInfo>,
+    ) -> Result<Env> {
         let schema2 = Schema2::load(&config)?;
         let user = match &schema2 {
             Some(schema2) => schema2.user_config()?,
@@ -239,7 +285,7 @@ impl Env {
             None => user.user.email.as_ref().map(|e| format!("human:{e}")),
         };
         Ok(Env {
-            project_git: git_info(&loc.root),
+            project_git: lookup(&loc.root),
             db: loc.db(),
             root: loc.root,
             dir: loc.dir,

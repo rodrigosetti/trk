@@ -103,7 +103,11 @@ pub(super) fn dispatch(
         } => return herdr_ui::uninstall(&herdr_ui::app_home(), force),
         cmd => cmd,
     };
-    let env = Env::new(g)?;
+    let env = if matches!(&cmd, Cmd::Gates { .. }) {
+        Env::new_readonly(g)?
+    } else {
+        Env::new(g)?
+    };
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
         Cmd::Herdr {
@@ -115,6 +119,7 @@ pub(super) fn dispatch(
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Fields { issue_type } => fields::run(&env, issue_type.as_deref()),
+        Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),

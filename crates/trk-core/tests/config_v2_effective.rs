@@ -1002,6 +1002,7 @@ fn every_resource_kind_rejects_a_same_kind_inheritance_cycle() {
         ResourceKind::Compute,
         ResourceKind::Harness,
         ResourceKind::Prompt,
+        ResourceKind::Gate,
     ] {
         let namespace = kind.namespace();
         let table = if kind == ResourceKind::Compute {
@@ -1030,6 +1031,7 @@ fn every_resource_kind_rejects_a_same_kind_inheritance_cycle() {
             ResourceKind::Compute => resolver.compute(&reference).map(|_| ()),
             ResourceKind::Harness => resolver.harness(&reference).map(|_| ()),
             ResourceKind::Prompt => resolver.prompt(&reference).map(|_| ()),
+            ResourceKind::Gate => resolver.gate(&reference).map(|_| ()),
         };
         let error = result.unwrap_err();
         assert!(

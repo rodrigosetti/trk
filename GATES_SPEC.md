@@ -1,10 +1,11 @@
 # First-class waiting gates — proposed contract
 
-**Status: normative proposal for review, not shipped behavior.** This is the
-trk-hky design, revised by trk-z1a for fully configurable gates and generic rendering.
-MUST, MUST NOT and SHOULD specify a future implementation. New TOML fields,
-CLI flags and JSON fields below are proposed; the current binary rejects them.
-No runtime, standard bundle, database or existing behavior is changed by this file.
+**Status: normative target, partially implemented.** This is the trk-hky design,
+revised by trk-z1a for fully configurable gates and generic rendering. Schema-2
+gate resources, generic input validation and issue-specific CLI/briefing discovery
+are implemented; named-wait admission, execution and standard handler resources
+remain proposed. MUST, MUST NOT and SHOULD describe the complete target contract.
+Examples below may depend on those remaining runtime and bundle changes.
 There is no dependency on fixing trk-71k, Rex, a terminal runtime or a new service.
 
 ## 1. Baseline, boundaries and vocabulary

@@ -1,0 +1,445 @@
+//! Read-only eligibility projection shared by discovery and admission callers.
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::Name;
+use super::catalog::Catalog;
+use super::effective::EffectiveGate;
+use super::gates::{
+    GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter, GatePurpose, GateReceipt,
+    GateSchedule, parse_duration,
+};
+use super::graph::{GraphError, ResolvedReference};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Default)]
+pub struct GateWorkspace {
+    pub issue_worktree: bool,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualChoice {
+    pub available: bool,
+    pub example: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredGate {
+    pub name: String,
+    pub reference: String,
+    pub aliases: Vec<String>,
+    pub description: String,
+    pub parameters: BTreeMap<Name, GateParameter>,
+    pub constraints: GateConstraints,
+    pub purpose: GatePurpose,
+    pub default_on_pass: GateOnPass,
+    pub availability: String,
+    pub disabled_reason: Option<String>,
+    pub example: String,
+    pub origins: Vec<ResolvedReference>,
+    pub definition_fingerprint: String,
+    pub handler: GateHandler,
+    pub permissions: Vec<String>,
+    pub display: GateDisplay,
+    pub receipt: Option<GateReceipt>,
+    pub schedule: Option<GateSchedule>,
+    pub interval: Option<String>,
+    pub timeout: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GateDiscovery {
+    pub issue: String,
+    pub workflow: String,
+    pub landing: Option<String>,
+    pub manual: ManualChoice,
+    pub gates: Vec<DiscoveredGate>,
+    pub disabled_reason: Option<String>,
+}
+
+fn manual(issue: &str) -> ManualChoice {
+    ManualChoice {
+        available: true,
+        example: format!("trk wait {issue} --reason \"Which decision should I wait for?\" --json"),
+    }
+}
+
+fn error(message: impl Into<String>) -> GraphError {
+    GraphError {
+        origin: None,
+        import_chain: Vec::new(),
+        message: message.into(),
+    }
+}
+
+impl GateDiscovery {
+    pub fn manual_only(issue: &str, reason: impl Into<String>) -> Self {
+        Self {
+            issue: issue.into(),
+            workflow: String::new(),
+            landing: None,
+            manual: manual(issue),
+            gates: Vec::new(),
+            disabled_reason: Some(reason.into()),
+        }
+    }
+
+    /// Resolve only within this issue's eligible set; definitions/imports grant nothing.
+    pub fn select(&self, name: &str) -> Result<&DiscoveredGate, GraphError> {
+        let qualified = name.contains('.');
+        let mut matches = self.gates.iter().filter(|gate| {
+            if qualified {
+                gate.aliases.iter().any(|alias| alias == name)
+            } else {
+                gate.name == name
+                    || gate
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.rsplit('.').next() == Some(name))
+            }
+        });
+        let gate = matches.next().ok_or_else(|| {
+            error(format!(
+                "inactive or unknown gate {name:?} for issue {}",
+                self.issue
+            ))
+        })?;
+        if matches.next().is_some() {
+            return Err(error(format!(
+                "ambiguous gate {name:?}; use a qualified eligible reference"
+            )));
+        }
+        if let Some(reason) = &gate.disabled_reason {
+            return Err(error(format!("gate {name:?} is disabled: {reason}")));
+        }
+        Ok(gate)
+    }
+
+    /// Generic validation, before any caller releases its claim or runs a handler.
+    pub fn validate_inputs(
+        &self,
+        catalog: &Catalog,
+        name: &str,
+        inputs: impl IntoIterator<Item = (String, Value)>,
+        on_pass: Option<GateOnPass>,
+    ) -> Result<BTreeMap<String, Value>, GraphError> {
+        let selected = self.select(name)?;
+        selected
+            .purpose
+            .validate_on_pass(on_pass.unwrap_or(selected.default_on_pass))
+            .map_err(|e| error(e.to_string()))?;
+        let id = &selected
+            .origins
+            .last()
+            .ok_or_else(|| error("missing gate origin"))?
+            .identity;
+        let definition = catalog
+            .resources
+            .gates
+            .get(id)
+            .ok_or_else(|| error("gate policy changed since discovery"))?;
+        if fingerprint(definition) != selected.definition_fingerprint {
+            return Err(error("gate definition changed since discovery"));
+        }
+        definition
+            .validate_inputs(inputs)
+            .map_err(|e| error(e.to_string()))
+    }
+
+    pub fn briefing(&self) -> String {
+        use std::fmt::Write;
+        let mut output =
+            String::from("## Waiting choices\n\nManual waiting is always available:\n\n");
+        let _ = writeln!(output, "```sh\n{}\n```", self.manual.example);
+        if let Some(reason) = &self.disabled_reason {
+            let _ = writeln!(output, "\nGated waiting unavailable: {reason}");
+        }
+        for gate in &self.gates {
+            let _ = writeln!(
+                output,
+                "\n### {} ({})\n\n{}",
+                gate.name, gate.reference, gate.description
+            );
+            if let Some(reason) = &gate.disabled_reason {
+                let _ = writeln!(output, "Disabled: {reason}");
+            } else {
+                output.push_str("Runtime availability: unprobed. Discovery runs no handlers or credential probes.\n");
+            }
+            let _ = writeln!(
+                output,
+                "Purpose: {:?}; default on-pass: {:?}.",
+                gate.purpose, gate.default_on_pass
+            );
+            if matches!(gate.purpose, GatePurpose::Prerequisite) {
+                output.push_str(
+                    "Wake only; cannot complete the issue or discharge branch landing.\n",
+                );
+            }
+            if gate.parameters.is_empty() {
+                output.push_str("Parameters: none.\n");
+            } else {
+                for (name, schema) in &gate.parameters {
+                    let _ = writeln!(
+                        output,
+                        "Parameter {}: {}",
+                        name.as_str(),
+                        serde_json::to_string(schema).expect("serializable parameter")
+                    );
+                }
+            }
+            let _ = writeln!(
+                output,
+                "Constraints: {}",
+                serde_json::to_string(&gate.constraints).expect("serializable constraints")
+            );
+            for origin in &gate.origins {
+                let _ = writeln!(output, "Origin: {:?}", origin.identity);
+            }
+            if gate.disabled_reason.is_none() {
+                let _ = writeln!(output, "```sh\n{}\n```", gate.example);
+            }
+        }
+        output
+    }
+}
+
+/// Current trusted policy must still match the session's selected workflow/landing.
+/// Workspace facts come from the caller's recorded/inspected Git identity, never inputs.
+pub fn discover(
+    catalog: &Catalog,
+    issue: &str,
+    workflow: &ResolvedReference,
+    selected_landing: Option<&ResolvedReference>,
+    workspace: &GateWorkspace,
+) -> Result<GateDiscovery, GraphError> {
+    let Some(definition) = catalog.resources.workflows.get(&workflow.identity) else {
+        return Ok(GateDiscovery::manual_only(
+            issue,
+            "selected workflow is no longer present in trusted policy",
+        ));
+    };
+    let binding = catalog
+        .bindings
+        .get(&workflow.identity)
+        .map(|field| &field.value.landing);
+    if binding.map(|reference| &reference.identity)
+        != selected_landing.map(|reference| &reference.identity)
+    {
+        return Ok(GateDiscovery::manual_only(
+            issue,
+            "selected landing differs from current trusted policy; start a new session to select changed policy",
+        ));
+    }
+    let mut references = definition
+        .gates
+        .as_ref()
+        .map(|field| field.value.clone())
+        .unwrap_or_default();
+    if let Some(landing) = binding {
+        if let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref() {
+            references.push(gate.value.clone());
+        }
+    }
+    let mut gates = Vec::with_capacity(references.len());
+    for reference in references {
+        let gate = &catalog.resources.gates[&reference.identity];
+        let aliases: Vec<_> = catalog
+            .gate_references
+            .iter()
+            .filter(|(_, candidate)| candidate.identity == reference.identity)
+            .map(|(spelling, _)| spelling.clone())
+            .collect();
+        let spelling = aliases
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("gates.{}", reference.identity.name));
+        let purpose = gate.purpose.as_ref().expect("validated gate purpose").value;
+        let mut disabled_reason = None;
+        if aliases.is_empty() {
+            disabled_reason =
+                Some("gate has no public reference in the current configuration namespace".into());
+        }
+        if matches!(purpose, GatePurpose::Completion)
+            && (!workspace.issue_worktree
+                || workspace.branch.is_none()
+                || workspace.base.is_none()
+                || workspace.repository.is_none())
+        {
+            disabled_reason = Some("branch completion requires an actual issue Git worktree and bound repository, branch and base identities".into());
+        }
+        let parameters = gate
+            .parameters
+            .as_ref()
+            .expect("validated gate parameters")
+            .value
+            .clone();
+        if parameters
+            .values()
+            .any(|parameter| matches!(parameter, GateParameter::Script { .. }))
+        {
+            disabled_reason = Some("script submission requires an explicitly provisioned and verified isolated executor".into());
+        }
+        let default_on_pass = purpose.default_on_pass();
+        let mut example = format!(
+            "trk wait {issue} --gate {spelling} --reason \"{}\"",
+            if matches!(purpose, GatePurpose::Completion) {
+                "land verified work"
+            } else {
+                "resume pending work after this prerequisite"
+            }
+        );
+        let mut examples: BTreeMap<String, String> = parameters
+            .iter()
+            .filter(|(_, parameter)| parameter.required() && parameter.default_value().is_none())
+            .map(|(name, parameter)| (name.as_str().to_owned(), example_value(parameter)))
+            .collect();
+        let constraints = gate
+            .constraints
+            .as_ref()
+            .map(|field| field.value.clone())
+            .unwrap_or_default();
+        for group in &constraints.exactly_one {
+            if !group.iter().any(|name| {
+                examples.contains_key(name)
+                    || parameters.iter().any(|(key, parameter)| {
+                        key.as_str() == name && parameter.default_value().is_some()
+                    })
+            }) {
+                if let Some((name, parameter)) = group.iter().find_map(|name| {
+                    parameters
+                        .iter()
+                        .find(|(key, _)| key.as_str() == name)
+                        .map(|(_, parameter)| (name, parameter))
+                }) {
+                    examples.insert(name.clone(), example_value(parameter));
+                }
+            }
+        }
+        for (name, value) in examples {
+            example.push_str(&format!(" --param {name}={value}"));
+        }
+        if matches!(purpose, GatePurpose::Prerequisite) {
+            example.push_str(" --on-pass wake");
+        }
+        example.push_str(" --json");
+        gates.push(DiscoveredGate {
+            name: spelling.rsplit('.').next().unwrap_or(&spelling).into(),
+            reference: spelling,
+            aliases,
+            description: gate
+                .description
+                .as_ref()
+                .expect("validated description")
+                .value
+                .clone(),
+            parameters,
+            constraints,
+            purpose,
+            default_on_pass,
+            availability: if disabled_reason.is_some() {
+                "disabled"
+            } else {
+                "unprobed"
+            }
+            .into(),
+            disabled_reason,
+            example,
+            origins: gate.lineage.clone(),
+            definition_fingerprint: fingerprint(gate),
+            handler: gate
+                .handler
+                .as_ref()
+                .expect("validated handler")
+                .value
+                .clone(),
+            permissions: gate
+                .permissions
+                .as_ref()
+                .expect("validated permissions")
+                .value
+                .clone(),
+            display: gate
+                .display
+                .as_ref()
+                .expect("validated display")
+                .value
+                .clone(),
+            receipt: gate.receipt.as_ref().map(|field| field.value.clone()),
+            schedule: gate.schedule.as_ref().map(|field| field.value.clone()),
+            interval: gate.interval.as_ref().map(|field| field.value.clone()),
+            timeout: gate.timeout.as_ref().map(|field| field.value.clone()),
+        });
+    }
+    Ok(GateDiscovery {
+        issue: issue.into(),
+        workflow: format!("workflows.{}", workflow.identity.name),
+        landing: binding.map(|reference| format!("landings.{}", reference.identity.name)),
+        manual: manual(issue),
+        gates,
+        disabled_reason: None,
+    })
+}
+
+fn fingerprint(gate: &EffectiveGate) -> String {
+    let value = serde_json::json!({
+        "description": gate.description, "parameters": gate.parameters,
+        "constraints": gate.constraints, "handler": gate.handler,
+        "purpose": gate.purpose, "permissions": gate.permissions,
+        "display": gate.display, "receipt": gate.receipt, "schedule": gate.schedule,
+        "interval": gate.interval, "timeout": gate.timeout, "lineage": gate.lineage,
+    });
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(serde_json::to_vec(&value).expect("serializable gate"));
+    let mut result = String::with_capacity(71);
+    result.push_str("sha256:");
+    for byte in digest {
+        result.push(char::from(HEX[(byte >> 4) as usize]));
+        result.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    result
+}
+
+fn example_value(parameter: &GateParameter) -> String {
+    match parameter {
+        GateParameter::Integer { min, max, .. } => 1i64
+            .max(min.unwrap_or(i64::MIN))
+            .min(max.unwrap_or(i64::MAX))
+            .to_string(),
+        GateParameter::String { max_bytes, .. } => {
+            let text = "rpt-42";
+            format!(
+                "'{}'",
+                &text[..text.len().min(max_bytes.unwrap_or(text.len()))]
+            )
+        }
+        GateParameter::Duration { min, max, .. } => {
+            let mut millis = 1_200_000i64;
+            if let Some(min) = min {
+                millis = millis.max(
+                    parse_duration(min)
+                        .expect("validated bound")
+                        .as_millis()
+                        .try_into()
+                        .expect("bounded duration"),
+                );
+            }
+            if let Some(max) = max {
+                millis = millis.min(
+                    parse_duration(max)
+                        .expect("validated bound")
+                        .as_millis()
+                        .try_into()
+                        .expect("bounded duration"),
+                );
+            }
+            format!("{millis}ms")
+        }
+        GateParameter::Instant { .. } => "2030-01-01T12:00:00Z".into(),
+        GateParameter::Script { .. } => "'immutable-script-submission'".into(),
+    }
+}

@@ -6,6 +6,7 @@ mod commands;
 mod dashboard;
 mod editor;
 mod env;
+mod gates;
 mod gc;
 mod herdr;
 mod herdr_ui;
@@ -169,6 +170,12 @@ enum Cmd {
         /// Active issue type (default: [issues] default_type)
         #[arg(long = "type")]
         issue_type: Option<String>,
+    },
+    /// Discover waiting gates for an issue without probing or running handlers
+    Gates {
+        /// Issue ID or unique suffix
+        #[arg(long, value_name = "ID")]
+        issue: String,
     },
     /// Create an issue; opens $EDITOR when there is no title on a TTY
     Create {

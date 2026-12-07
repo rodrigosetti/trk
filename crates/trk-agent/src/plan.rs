@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::effective::{Field, Resolver};
 use trk_core::config_v2::effective_settings::SettingOrigin;
+use trk_core::config_v2::gate_discovery::{self, GateDiscovery, GateWorkspace};
 use trk_core::config_v2::graph::{
     GraphError, ImportGraph, ResolvedReference, ResourceKind, SourceLocation,
 };
@@ -55,6 +56,8 @@ pub struct SessionContext<'a> {
     pub trk_bin: &'a Path,
     /// Explicit launch environment only; the compiler never reads process env.
     pub trk_env: &'a BTreeMap<String, String>,
+    /// Shared discovery for the selected session plan, using caller-observed facts.
+    pub gate_discovery: Option<GateDiscovery>,
 }
 
 pub struct CompileInput<'a> {
@@ -147,6 +150,8 @@ pub struct RunPlan {
     pub tools: ToolPolicy,
     pub integrations: BTreeMap<trk_core::config_v2::Name, Integration>,
     pub workspace: WorkspacePlan,
+    pub base: String,
+    pub gates: GateDiscovery,
     pub instructions: String,
     pub briefing: String,
     /// Ordered role, agent guidance, type guidance, workflow and landing fragments.
@@ -194,6 +199,7 @@ impl RunPlan {
             "compute": self.compute, "harness": self.harness, "model": self.model,
             "reasoning": self.reasoning, "tools": self.tools, "integrations": integrations,
             "workspace": self.workspace, "instructions": self.instructions, "briefing": self.briefing,
+            "base": self.base, "gates": self.gates,
             "fragments": self.fragments, "availability": self.availability, "provenance": self.provenance,
             "launchers": self.launchers.iter().map(|candidate| json!({
                 "name": candidate.name, "origins": candidate.origins, "availability": candidate.availability,
@@ -400,6 +406,17 @@ impl<'g, 'p> Compiler<'g, 'p> {
         });
         let landing_kind =
             landing.and_then(|(_, resource)| resource.kind.as_ref().map(|field| field.value));
+        let gates = match input.session.gate_discovery.clone() {
+            Some(discovery) => discovery,
+            None => gate_discovery::discover(
+                self.catalog,
+                input.issue["id"].as_str().unwrap_or_default(),
+                workflow_ref,
+                landing.map(|(reference, _)| reference),
+                &GateWorkspace::default(),
+            )
+            .map_err(graph_error)?,
+        };
         let compute_selection = match difficulty {
             Some(Difficulty::Small) => self.catalog.compute.small.as_ref(),
             Some(Difficulty::Standard) => self.catalog.compute.standard.as_ref(),
@@ -546,6 +563,8 @@ impl<'g, 'p> Compiler<'g, 'p> {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);
         }
+        briefing.push_str("\n\n");
+        briefing.push_str(&gates.briefing());
         let object = context
             .as_object_mut()
             .expect("rendering context is an object");
@@ -678,10 +697,11 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 description,
                 workspace,
                 deliverable,
-                guidance
+                guidance,
+                gates
             ),
             landing: landing.map(|(reference, resource)| {
-                selection!(reference, resource, description, kind, guidance)
+                selection!(reference, resource, description, kind, guidance, gate)
             }),
             landing_kind,
             compute: selection!(
@@ -713,6 +733,8 @@ impl<'g, 'p> Compiler<'g, 'p> {
             tools,
             integrations,
             workspace: workspace_plan,
+            base: session.base.into(),
+            gates,
             instructions,
             briefing,
             fragments,

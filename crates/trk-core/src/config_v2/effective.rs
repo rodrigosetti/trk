@@ -2,6 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::gates::{
+    GateConstraints, GateDisplay, GateHandler, GateParameter, GatePurpose, GateReceipt,
+    GateSchedule,
+};
 use super::graph::{
     BundleId, GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
 };
@@ -72,11 +76,26 @@ effective!(EffectiveWorkflow {
     workspace: Workspace,
     deliverable: Deliverable,
     guidance: Vec<ResolvedReference>,
+    gates: Vec<ResolvedReference>,
 });
 effective!(EffectiveLanding {
     description: String,
     kind: LandingKind,
     guidance: Vec<ResolvedReference>,
+    gate: ResolvedReference,
+});
+effective!(EffectiveGate {
+    description: String,
+    parameters: BTreeMap<Name, GateParameter>,
+    handler: GateHandler,
+    purpose: GatePurpose,
+    permissions: Vec<String>,
+    display: GateDisplay,
+    constraints: GateConstraints,
+    schedule: GateSchedule,
+    receipt: GateReceipt,
+    interval: String,
+    timeout: String,
 });
 effective!(EffectiveComputeProfile {
     description: String,
@@ -634,6 +653,29 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 workspace: this.field(reference, "workspace", &authored.workspace),
                 deliverable: this.field(reference, "deliverable", &authored.deliverable),
                 guidance: this.prompts(reference, &authored.guidance, "guidance")?,
+                gates: authored
+                    .gates
+                    .as_ref()
+                    .map(|gates| {
+                        let value = this.path(reference, "gates", |path| {
+                            gates
+                                .iter()
+                                .enumerate()
+                                .map(|(index, gate)| {
+                                    nested(path, &index.to_string(), |path| {
+                                        this.graph.resolve(
+                                            &reference.identity.bundle,
+                                            ResourceKind::Gate,
+                                            gate.as_str(),
+                                            path,
+                                        )
+                                    })
+                                })
+                                .collect::<Result<Vec<_>, GraphError>>()
+                        })?;
+                        Ok::<_, GraphError>(this.wrap(reference, "gates", value))
+                    })
+                    .transpose()?,
             }
         },
         append_guidance
@@ -651,9 +693,83 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 description: this.field(reference, "description", &authored.description),
                 kind: this.field(reference, "kind", &authored.kind),
                 guidance: this.prompts(reference, &authored.guidance, "guidance")?,
+                gate: authored
+                    .gate
+                    .as_ref()
+                    .map(|gate| {
+                        let value =
+                            this.reference(reference, ResourceKind::Gate, gate.as_str(), "gate")?;
+                        Ok::<_, GraphError>(this.wrap(reference, "gate", value))
+                    })
+                    .transpose()?,
             }
         },
         append_guidance
+    );
+
+    pub fn gate(&self, reference: &ResolvedReference) -> Result<EffectiveGate, GraphError> {
+        let mut effective = self.gate_inner(reference, &mut Vec::new())?;
+        if let Some(parameters) = &mut effective.parameters {
+            for parameter in parameters.value.values_mut() {
+                parameter.resolve_defaults();
+            }
+        }
+        effective.validate_definition().map_err(|error| {
+            let field = error.field.split('.').next().unwrap();
+            let origins = match field {
+                "description" => effective.description.as_ref().map(|field| &field.origins),
+                "parameters" => effective.parameters.as_ref().map(|field| &field.origins),
+                "handler" => effective.handler.as_ref().map(|field| &field.origins),
+                "purpose" => effective.purpose.as_ref().map(|field| &field.origins),
+                "permissions" => effective.permissions.as_ref().map(|field| &field.origins),
+                "display" => effective.display.as_ref().map(|field| &field.origins),
+                "constraints" => effective.constraints.as_ref().map(|field| &field.origins),
+                "schedule" => effective.schedule.as_ref().map(|field| &field.origins),
+                "receipt" => effective.receipt.as_ref().map(|field| &field.origins),
+                "interval" => effective.interval.as_ref().map(|field| &field.origins),
+                "timeout" => effective.timeout.as_ref().map(|field| &field.origins),
+                _ => None,
+            };
+            let origin = if let Some(origin) = origins.and_then(|origins| origins.last()) {
+                let mut path: Vec<_> = origin.field.iter().map(String::as_str).collect();
+                path.extend(error.field.split('.').skip(1));
+                self.graph.location(&origin.bundle, &path)
+            } else {
+                self.path(reference, field, |path| {
+                    self.graph.location(&reference.identity.bundle, path)
+                })
+            };
+            GraphError {
+                origin: Some(Box::new(origin)),
+                import_chain: reference.import_chain.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        Ok(effective)
+    }
+
+    resolve_resource!(
+        [],
+        gate_inner,
+        Gate,
+        gates,
+        EffectiveGate,
+        |this, authored, reference| {
+            EffectiveGate {
+                lineage: vec![reference.clone()],
+                description: this.field(reference, "description", &authored.description),
+                parameters: this.field(reference, "parameters", &authored.parameters),
+                handler: this.field(reference, "handler", &authored.handler),
+                purpose: this.field(reference, "purpose", &authored.purpose),
+                permissions: this.field(reference, "permissions", &authored.permissions),
+                display: this.field(reference, "display", &authored.display),
+                constraints: this.field(reference, "constraints", &authored.constraints),
+                schedule: this.field(reference, "schedule", &authored.schedule),
+                receipt: this.field(reference, "receipt", &authored.receipt),
+                interval: this.field(reference, "interval", &authored.interval),
+                timeout: this.field(reference, "timeout", &authored.timeout),
+            }
+        }
     );
 
     resolve_resource!(
