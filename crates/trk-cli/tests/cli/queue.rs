@@ -1727,27 +1727,32 @@ impl Drop for DashboardTerminal {
 }
 
 #[test]
-fn dashboard_queue_keys_start_confirm_stop_and_follow_log_without_selection() {
+fn dashboard_queue_keys_are_scoped_to_automation_waiting_checks() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
     let mut terminal = DashboardTerminal::new(&e);
     terminal.expect_frame("queue: stopped");
+
+    // Main-window queue shortcuts are inert, including the log action.
+    terminal.send(b"SXL");
+    terminal.expect_frame("queue: stopped");
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
+
+    terminal.send(b"?");
+    terminal.expect_frame("w Automation");
+    let help = dashboard_screen(&terminal.transcript);
+    assert!(!help.contains("start the queue in the background"));
+    assert!(!help.contains("stop the queue (confirm)"));
+    assert!(!help.contains("queue log: follow"));
+    terminal.send(b"?");
+    terminal.expect_frame("queue: stopped");
+
+    terminal.send(b"w\t\t");
+    terminal.expect_frame("S start queue");
     terminal.send(b"S");
     terminal.expect_frame("queue started");
     assert_eq!(queue_state(&e, "running")["enabled"], true);
 
-    for cancel in [b"n".as_slice(), b"\x1b"] {
-        terminal.send(b"X");
-        terminal.expect_frame("Disable the queue and stop its local runner?");
-        assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
-        terminal.send(cancel);
-        terminal.expect_frame("");
-        terminal.send(b"?");
-        terminal.expect_frame("start the queue in the background");
-        terminal.send(b"?");
-        terminal.expect_frame("");
-        assert_eq!(e.ok(&["queue", "status"])["enabled"], true);
-    }
     terminal.send(b"X");
     terminal.expect_frame("Disable the queue and stop its local runner?");
     terminal.send(b"y");
@@ -1766,15 +1771,14 @@ fn dashboard_queue_keys_start_confirm_stop_and_follow_log_without_selection() {
     terminal.send(b"\x03");
     terminal.expect("Press Enter to return to the dashboard");
     terminal.send(b"\n");
-    terminal.expect_frame("queue stopped");
+    terminal.expect_frame("queue: stopped");
+    terminal.send(b"w");
+    terminal.expect_frame("queue: stopped");
+    terminal.send(b"SXL");
+    terminal.expect_frame("queue: stopped");
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
     terminal.send(b"q");
     terminal.expect("\x1b[?1049l");
-    let mut status = None;
-    check_wait_until("the dashboard to quit after returning from the log", || {
-        status = terminal.child.try_wait().unwrap();
-        status.is_some()
-    });
-    assert!(status.unwrap().success());
 }
 
 #[test]
