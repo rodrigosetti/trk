@@ -33,6 +33,7 @@ pub struct EffectiveSettings {
     pub launcher: settings::Launcher,
     pub views: BTreeMap<Name, settings::View>,
     pub workers: BTreeMap<Name, settings::Worker>,
+    pub tags: BTreeMap<String, String>,
     /// Field paths map to oldest-to-newest default/replacement origins. A whole
     /// launcher record replacement also records the source that cleared a field.
     pub provenance: BTreeMap<Vec<String>, Vec<SettingOrigin>>,
@@ -63,6 +64,10 @@ impl EffectiveSettings {
         for (name, worker) in &project.manifest(&project.root).workers {
             effective.workers.insert(name.clone(), worker.clone());
             effective.record(project, &["workers", name.as_str()]);
+        }
+        for (name, description) in &project.manifest(&project.root).tags {
+            effective.tags.insert(name.clone(), description.clone());
+            effective.record(project, &["tags", name]);
         }
         effective.finish_launcher_defaults(project);
         effective
@@ -112,6 +117,7 @@ impl EffectiveSettings {
             },
             views: BTreeMap::new(),
             workers: BTreeMap::new(),
+            tags: BTreeMap::new(),
             provenance: BTreeMap::new(),
         };
         macro_rules! mark_builtin {
