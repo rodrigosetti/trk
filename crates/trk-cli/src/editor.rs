@@ -229,7 +229,7 @@ pub fn edit_loop<T>(
             return Err(Error::new(Code::BadArgs, "empty file; nothing saved"));
         }
         // Remove only our leading comments, never similarly named answer text.
-        let cleaned = if let Some(mut rest) = edited.strip_prefix("+++\n") {
+        let mut cleaned = if let Some(mut rest) = edited.strip_prefix("+++\n") {
             while rest.starts_with("# error:") {
                 rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
             }
@@ -247,19 +247,14 @@ pub fn edit_loop<T>(
                 d.set_fields(&fields.fields);
                 displayed_type = d.issue_type.trim().to_owned();
                 displayed_fields = true;
-                doc = document(
-                    &["type changed: answer the target fields; explicitly remove obsolete sections and any legacy body after preserving needed text".into()],
-                    &d,
-                );
-                return Ok(None);
+                // Prepare missing target sections without dropping historical
+                // text, but let validation accept a complete draft on this save.
+                cleaned = document(&[], &d);
             }
-            apply(d).map(Some)
+            apply(d)
         });
         match result {
-            Ok(None) => continue,
-            Ok(Some(v)) => {
-                return Ok(v);
-            }
+            Ok(v) => return Ok(v),
             Err(e) => {
                 let mut errors = vec![e.message()];
                 if let Error::Coded(coded) = &e {

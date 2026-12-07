@@ -556,8 +556,9 @@ fn sections_editor_type_changes_show_target_fields_and_retain_historical_text() 
         &e,
         &["edit", &id],
         &format!(
-            "if [ -e \"$EDITED\" ]; then cp \"$1\" \"$CAPTURE\"; {}exit 0; fi\n\
-         touch \"$EDITED\"\nsed 's/type     = \"change\"/type     = \"bug\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            "if [ -e \"$EDITED\" ]; then cp \"$1\" \"$CAPTURE\"; \"$TRK_TEST_BIN\" --json show {} > \"$CAPTURE.atomic\"; {}exit 0; fi\n\
+         touch \"$EDITED\"\nsed -e 's/type     = \"change\"/type     = \"bug\"/' -e 's/Change type/Draft title/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+            id,
             write_editor_doc(&valid)
         ),
     );
@@ -566,7 +567,24 @@ fn sections_editor_type_changes_show_target_fields_and_retain_historical_text() 
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let retry = std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+    assert!(
+        retry.contains("# error: blank: how_to_reproduce, testing_criteria"),
+        "{retry}"
+    );
+    assert!(
+        retry.contains("# error: unknown: acceptance_criteria, scope"),
+        "{retry}"
+    );
+    let atomic: Value = serde_json::from_slice(
+        &std::fs::read(e.dir.path().join("type-editor-capture.md.atomic")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(atomic["data"]["type"], "change");
+    assert_eq!(atomic["data"]["title"], "Change type");
     let target = captured_front(&e, "");
+    assert_eq!(target["type"].as_str(), Some("bug"));
+    assert_eq!(target["title"].as_str(), Some("Draft title"));
     let fields = target["fields"].as_array().unwrap();
     for (index, name) in [
         "how_to_reproduce",
@@ -670,7 +688,7 @@ fn sections_editor_type_change_with_shared_fields_preserves_answers() {
     let output = run_editor(
         &e,
         &["edit", &id],
-        "if [ -e \"$EDITED\" ]; then cp \"$1\" \"$CAPTURE\"; exit 0; fi\ntouch \"$EDITED\"\nsed 's/type     = \"change\"/type     = \"feature\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
+        "if [ -e \"$EDITED\" ]; then exit 1; fi\ntouch \"$EDITED\"\nsed 's/type     = \"change\"/type     = \"feature\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
     );
     assert!(
         output.status.success(),
@@ -680,6 +698,58 @@ fn sections_editor_type_change_with_shared_fields_preserves_answers() {
     let changed = e.ok(&["show", &id]);
     assert_eq!(changed["type"], "feature");
     assert_eq!(changed["content"]["answers"], before["content"]["answers"]);
+}
+
+#[test]
+fn sections_editor_complete_target_answers_save_on_first_editor_exit() {
+    for creating in [true, false] {
+        let e = Env::with_install(false);
+        let id = if creating {
+            None
+        } else {
+            Some(e.create(&[
+                "Original",
+                "--field",
+                "scope=old scope",
+                "--field",
+                "acceptance_criteria=old criteria",
+            ]))
+        };
+        let args = match id.as_deref() {
+            Some(id) => vec!["edit", id],
+            None => vec!["create"],
+        };
+        let valid = section_doc(
+            "Complete target draft",
+            "bug",
+            &[
+                ("how_to_reproduce", "trigger failure"),
+                ("testing_criteria", "verify result"),
+            ],
+            "",
+        );
+        let output = run_editor(
+            &e,
+            &args,
+            &format!(
+                "if [ -e \"$EDITED\" ]; then exit 1; fi\ntouch \"$EDITED\"\n{}",
+                write_editor_doc(&valid)
+            ),
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let listed = e.ok(&["list"]);
+        let saved = e.ok(&["show", listed[0]["id"].as_str().unwrap()]);
+        assert_eq!(saved["type"], "bug");
+        assert_eq!(saved["title"], "Complete target draft");
+        assert_eq!(
+            saved["content"]["answers"],
+            json!({"how_to_reproduce": "trigger failure", "testing_criteria": "verify result"})
+        );
+    }
 }
 
 #[test]
