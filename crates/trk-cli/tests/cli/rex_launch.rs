@@ -299,6 +299,7 @@ while True:
             .env("TRK_DIR", self.project.join(".trk"))
             .env_remove("TRK_NOW")
             .env_remove("REX_BLOCK")
+            .env_remove("REX_CLIENT")
             .env("TRK_TEST_REX", self.e.dir.path())
             .env(
                 "PATH",
@@ -688,6 +689,102 @@ fn rex_attach_honors_explicit_client_without_leaking_context_into_resolution() {
             .windows(2)
             .any(|pair| pair[0] == "--client" && pair[1] == "chosen-app")
     );
+}
+
+#[test]
+fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
+    for scenario in [
+        "owner",
+        "explicit",
+        "shared",
+        "no-context",
+        "stale-owner",
+        "lost-viewer",
+        "ownerless",
+        "unavailable-size",
+    ] {
+        let rex = Rex::new(false, false, false);
+        let id = rex.launch_claim(false, "started");
+        let before = rex.history(&id);
+        let caller = "block:88888888-8888-4888-8888-888888888888";
+        let mut state = rex.state();
+        state["clients"] = json!([
+            {"client_id": "desktop", "info": {"kind": "app", "label": "Desktop"}},
+            {"client_id": "phone", "info": {"kind": "app", "label": "Phone"},
+             "connection_state": if scenario == "lost-viewer" { "lost" } else { "connected" }}
+        ]);
+        state["caller_block"] = caller.into();
+        state["caller_size"] = json!({
+            "owner": if scenario == "stale-owner" { "disconnected-app" } else { "desktop" },
+            "desired": if scenario == "shared" || scenario == "lost-viewer" {
+                json!([{"client_id": "desktop"}, {"client_id": "phone"}])
+            } else {
+                json!([{"client_id": "desktop"}])
+            }
+        });
+        if scenario == "ownerless" {
+            state["caller_size"]["owner"] = Value::Null;
+        }
+        if scenario == "unavailable-size" {
+            state["caller_size"] = Value::Null;
+        }
+        let untouched =
+            json!({"session": "other-session", "window": "other-tab", "block": "other-pane"});
+        state["client_selections"] = json!({"phone": untouched});
+        rex.save_state(&state);
+        rex.mode("multiple-clients");
+        let mut command = rex.cmd();
+        if scenario != "no-context" {
+            command.env("REX_BLOCK", caller);
+        }
+        if scenario == "explicit" {
+            command.env("REX_CLIENT", "phone");
+        }
+        let mut terminal = queue::DashboardTerminal::with_command(command, 240, 40);
+        terminal.expect_frame("Same title");
+        terminal.send(b"Ga");
+        if [
+            "shared",
+            "no-context",
+            "stale-owner",
+            "ownerless",
+            "unavailable-size",
+        ]
+        .contains(&scenario)
+        {
+            terminal.expect_frame("set REX_CLIENT");
+            let after = rex.state();
+            assert_eq!(
+                after["client_selections"], state["client_selections"],
+                "{scenario}"
+            );
+            assert!(after.get("focused_block").is_none(), "{scenario}");
+        } else {
+            terminal.expect_frame(&format!("showing Rex session for {id}"));
+            let after = rex.state();
+            let selected = if scenario == "explicit" {
+                "phone"
+            } else {
+                "desktop"
+            };
+            let target = &state["blocks"][0];
+            assert_eq!(
+                after["client_selections"][selected],
+                json!({
+                    "session": target["session_id"], "window": target["window_id"],
+                    "block": target["block_id"]
+                }),
+                "{scenario}"
+            );
+            if selected == "desktop" {
+                assert_eq!(after["client_selections"]["phone"], untouched, "{scenario}");
+            } else {
+                assert!(after["client_selections"].get("desktop").is_none());
+            }
+        }
+        assert_eq!(rex.history(&id), before, "{scenario}");
+        assert!(rex.requests("block.close").is_empty());
+    }
 }
 
 #[test]

@@ -152,8 +152,12 @@ harness acknowledgement, conversation identity or completion.
 
 Rex attach (`a` in the dashboard) selects the pinned block's current session and
 tab in Rex.app, including while its issue is waiting. This needs a connected app
-with Remote Control enabled. If several apps are connected, set `REX_CLIENT` to
-the intended client from `rex client ls`. Attach failures retain Rex's diagnostic
+with Remote Control enabled. `REX_CLIENT` explicitly selects the app. Otherwise,
+attach uses the invoking terminal's connected app owner when the caller is
+uniquely identifiable, or the sole connected app. It never chooses the app from
+the target issue. If the caller is unknown or shared by several apps, attach
+shows client choices: set `REX_CLIENT` to the intended ID before starting the
+dashboard (list IDs with `rex client ls`). Attach failures retain Rex's diagnostic
 in the dashboard; server-side terminal presence alone does not prove visibility.
 
 Legacy tmux, hc and Herdr remain supported for new runs. Existing configurations
