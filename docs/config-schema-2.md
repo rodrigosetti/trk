@@ -600,6 +600,14 @@ parsed document. Legacy runtime resource lookup is not implicitly available to a
 schema-2 document. `run.landing` is removed: use typed workflow landing bindings.
 `launcher` has `use` plus a named `profiles` map, not arbitrary launcher tables.
 
+Neither standard composition requires Rex. Fresh built-in installs prefer a
+qualified already-running local Rex for a detected native harness only when no
+explicit launcher choice exists;
+Herdr, hc, tmux and custom profiles remain supported for new runs. Ordinary
+upgrades preserve selection and profiles. Changing `launcher.use` affects future
+attempts, not retained run routing; keep original named profiles and provenance.
+See [launcher profiles](launchers.md) for capability limits and recovery.
+
 The optional settings fields are:
 
 | Table | Fields and types |

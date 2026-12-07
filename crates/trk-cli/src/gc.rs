@@ -196,8 +196,15 @@ fn session(
             "launcher does not support closing terminals",
         ));
     };
-    if launcher.exists(terminal) == Some(false) {
-        return Ok(Resource::new("absent", "terminal is already gone"));
+    match launcher.exists(terminal) {
+        Some(false) => return Ok(Resource::new("absent", "terminal is already gone")),
+        Some(true) => {}
+        None => {
+            return Ok(Resource::new(
+                "skipped",
+                "terminal liveness is unknown; restore the recorded launcher's exists operation and retry trk gc",
+            ));
+        }
     }
     if !dry_run
         && let Some((false, output)) = launcher.operation(Some(close), terminal, None, false)?

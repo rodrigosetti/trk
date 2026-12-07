@@ -202,6 +202,26 @@ Keep these build outputs inside the issue worktree. For later release candidates
 use retained previous-release archives and the candidate's actual unpacked archive
 instead of rebuilding; the same trial works on either supported native system.
 
+Launcher compatibility needs separate checks; the database-only trial above is
+not evidence of a live launcher's wake, restore or cleanup behavior. For launcher
+changes, exercise both a previous-release upgrade and a skipped-release starting
+point with mixed named Rex, tmux, hc, Herdr and custom profiles:
+
+- Preserve configuration/order, unrelated resources, history and original-profile
+  provenance across upgrade and restart; changing defaults affects new runs only.
+- Cover active, waiting, ended and replaced attempts. Delayed wake/resume delivery
+  must not grant stale authority or mutate a replacement claim.
+- Check missing profiles, unsupported operations, unknown liveness and unavailable
+  Rex endpoints without redirecting delivery, reaping unknown sessions or deleting
+  uncertain resources. Keep history/inbox inspection available offline.
+- Keep terminal delivery distinct from harness acknowledgement/completion and
+  conversation restore; native Rex adds no historical pi-host inbox/restore parity.
+
+Use isolated launcher fixtures for deterministic compatibility coverage and scoped
+real-launcher qualification for the behavior being claimed. A passing fixture is
+not proof of a live harness's unattended readiness; no launcher retirement or
+forced migration is part of these checks.
+
 ### Why a small Actions workflow
 
 [cargo-dist](https://axodotdev.github.io/cargo-dist/book/introduction.html) generates
