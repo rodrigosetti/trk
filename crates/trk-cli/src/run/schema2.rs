@@ -512,6 +512,16 @@ pub(super) fn run(
     }
     vars.insert("name", terminal.clone());
     let mut sent = false;
+    if launcher.is_rex() && harness_name == "omp" && plan.execution.send_briefing {
+        std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+        let record = store
+            .read(None, |c| c.rex_run(&run.id))?
+            .expect("started Rex run");
+        match crate::rex::send(&record, &delivery("briefing", human, &plan.briefing)) {
+            Ok(()) => sent = true,
+            Err(error) => eprintln!("warning: sending the briefing failed: {error}"),
+        }
+    }
     if !launcher.is_rex()
         && plan.execution.send_briefing
         && let Some(send) = &launcher.send

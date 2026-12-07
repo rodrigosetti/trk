@@ -1086,6 +1086,21 @@ impl Ctx<'_> {
             } else {
                 None
             };
+            // Direct OMP has a durable Rex terminal route, not a configured
+            // send template or a qualified pi-host inbox.
+            let direct_rex_route = if let Some(session) = session
+                && let Some(run_id) = session.run_id.as_deref()
+            {
+                let run = self.run_record(run_id)?;
+                run.harness.as_deref() == Some("omp")
+                    && run.omp.is_none()
+                    && run
+                        .rex
+                        .as_ref()
+                        .is_some_and(|rex| rex.registered && rex.block_id == session.terminal)
+            } else {
+                false
+            };
             let route_error = match session {
                 None => Some("the selected waiting session has no claim"),
                 Some(_) if host_route == Some(true) => None,
@@ -1108,11 +1123,12 @@ impl Ctx<'_> {
                     Some("the selected session has no named launcher")
                 }
                 Some(c)
-                    if self.opts.routable_launchers.as_ref().is_some_and(|names| {
-                        !names
-                            .iter()
-                            .any(|name| Some(name.as_str()) == c.launcher.as_deref())
-                    }) =>
+                    if !direct_rex_route
+                        && self.opts.routable_launchers.as_ref().is_some_and(|names| {
+                            !names
+                                .iter()
+                                .any(|name| Some(name.as_str()) == c.launcher.as_deref())
+                        }) =>
                 {
                     Some("the selected launcher has no configured send route")
                 }

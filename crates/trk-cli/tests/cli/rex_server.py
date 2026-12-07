@@ -106,6 +106,27 @@ elif 'focus' in args:
     assert any(item['block_id'] == block for item in json.loads((root / 'state').read_text())['blocks']), block
     mutate(lambda state: state.update(focused_block=block))
     emit({'block_id': block})
+elif 'send' in args or 'send-key' in args:
+    operation = 'send-key' if 'send-key' in args else 'send'
+    session = args[args.index('-s') + 1]
+    block = args[args.index('-b') + 1]
+    state = json.loads((root / 'state').read_text())
+    assert any(item['block_id'] == block and item['session_id'] == session
+               for item in state['blocks']), (session, block)
+    event = {'operation': operation, 'session_id': session, 'block_id': block}
+    if operation == 'send':
+        assert args[args.index('-b') + 2] == '--', args
+        assert len(args[args.index('--') + 1:]) == 1, args
+        event['text'] = args[args.index('--') + 1]
+    else:
+        assert args[-1] == 'enter', args
+        event['key'] = 'enter'
+    mutate(lambda state: state.setdefault('terminal_inputs', []).append(event))
+    if mode == 'lost-' + operation:
+        sys.stderr.write('terminal input accepted but reply dropped\n')
+        sys.exit(1)
+    # These are ordinary CLI operations, not JSON-RPC response envelopes.
+    sys.stdout.write('sent\n')
 elif 'call' in args:
     method = args[args.index('call') + 1]
     raw = args[args.index('call') + 2]

@@ -388,19 +388,25 @@ sending the message. It never launches a replacement.
 Human resume neither consumes nor resets the automatic `wake_count` or `[queue] max_wakes`
 budget. The timeline records the human's authorization, message and delivery outcome.
 
-Rex delivery requires the qualified live pi-host inbox. A visible terminal alone
-does not establish readiness or claim authority. Unqualified or unavailable hosts
-do not fall back to terminal input.
+Direct native OMP on Rex uses the recorded endpoint and block for terminal text
+plus Enter, as do its later sends and condition wakes. This preserves the
+original session, not today's launcher configuration. It has no pi-host inbox
+receipts or mutation fencing.
 
-For legacy launchers, success contains `issue`, `actor`, `terminal`, `claim`,
-`resumed_from`, `message` and `delivered: true`: this confirms launcher delivery,
-not that the agent read or completed the request. Rex pi-host instead reports
+The separate Rex pi-host path requires its qualified live inbox. A visible
+terminal alone does not establish host readiness or claim authority.
+Unqualified or unavailable pi-host sessions do not fall back to terminal input.
+
+For direct OMP on Rex and legacy launchers, success contains `issue`, `actor`,
+`terminal`, `claim`, `resumed_from`, `message` and `delivered: true`: this confirms
+launcher delivery, not that the agent read or completed the request.
+Rex pi-host instead reports
 `delivery: "queued"`, `acknowledged: false`, `completed: false`, `delivered: false`,
 and the `run_id` and `message_id`. Claim restoration and the new inbox intent
 commit atomically. A failed enqueue restores neither. `trk send` never restores
 a waiting claim and refuses that delivery for pi-host.
 
-Rex condition wakes likewise report `wake.status: "queued"` when their intent
+Rex pi-host condition wakes likewise report `wake.status: "queued"` when their intent
 is saved. Acknowledgement and completion happen later; a queued wake is not
 proof of either. Fresh claim authority still expires normally. Expiry before
 consumption revokes the queued message; expiry after acknowledgement prevents

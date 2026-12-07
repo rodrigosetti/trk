@@ -25,13 +25,20 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
-Rex managed runs require the explicitly selected, version-qualified pi-host
-adapter (Node v26.12.1 and pinned pi 1.5.2 SDK). Native omp/pi and arbitrary
-wrappers are refused; legacy tmux, hc and Herdr remain unchanged. Provider
-admission gates do not promise remote inference or billing cancellation.
-Already-dispatched inference may finish, but stale output cannot authorize
-workspace/tracker mutations. Each supported mutation is fenced at its execution
-owner using the original run/message/generation/live-instance grant.
+Explicit Rex profiles support direct native OMP (`std.harnesses.omp` / `omp`),
+preserving compiled model, reasoning, environment, instruction files and briefing
+arguments. Later send, wake and human resume deliver marked terminal text plus
+Enter to the pinned endpoint and block. Success means launcher delivery only;
+direct OMP has no pi-host mutation fencing, live-instance grants or inbox receipts.
+Historical sessions retain their pinned launcher and delivery path.
+
+The separate Rex pi-host adapter requires explicit selection and version
+qualification (Node v26.12.1 and pinned pi 1.5.2 SDK). Native pi and arbitrary
+wrappers remain refused for fresh managed Rex launches; legacy tmux, hc and Herdr
+remain unchanged. Pi-host provider admission gates do not promise remote inference
+or billing cancellation. Already-dispatched inference may finish, but stale output
+cannot authorize workspace/tracker mutations. Each supported pi-host mutation is
+fenced at its execution owner using the original run/message/generation/live-instance grant.
 
 Pi-host tools expose only scoped workspace read/write and tracker
 note/wait/release/close operations. There is no arbitrary shell, network tool,
@@ -362,14 +369,15 @@ Without a condition, the issue waits until a human closes it if nothing remains,
 
 Have the human run `trk resume <ID> --message "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously use CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`; ask the human to authorize this path. The separate conditionless CLI chat-report path is described below.
 
-Resume requires the original local session to remain available. Legacy launchers
-require their pinned `send`; Rex requires its qualified live pi-host inbox.
+Resume requires the original local session to remain available. Direct OMP on
+Rex uses its pinned endpoint/block; legacy launchers require their pinned `send`.
+The separate Rex pi-host path requires its qualified live inbox.
 It restores the original actor and session with a fresh claim and lease, never a
 replacement, preserving `wake_count` and the automatic wake budget.
 
 Pi-host receipts below describe experimental component contracts, not available
 production delivery while the provider-owner boundary is unqualified.
-Legacy success reports `delivered: true`, meaning launcher delivery only.
+Direct OMP on Rex and legacy success report `delivered: true`, meaning launcher delivery only.
 Pi-host atomically commits restoration and inbox intent and reports
 `delivery: "queued"`, `acknowledged: false`, `completed: false`, `delivered: false`,
 plus `run_id` and `message_id`. Failed enqueue restores neither claim nor intent.
@@ -512,7 +520,7 @@ trk run <ID> --dry-run --json             # preview: agent, harness, worktree, b
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
-trk send <ID> "Wrap up and finish" --json # pi-host inbox; legacy terminal delivery
+trk send <ID> "Wrap up and finish" --json # pi-host inbox; direct OMP/legacy terminal delivery
 trk inbox <ID> --json                    # inspect pi-host message state and provenance
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
@@ -522,8 +530,9 @@ Only ready issues can be run. A session ends its claim by closing, waiting or re
 The waiting session is the actor of the latest claim ended with reason `waiting`.
 Waiting ends the claim, not the terminal; restore it through eligible resume or wake
 before continuing assigned work. Related issue maintenance remains available via
-the CLI with agent attribution. Legacy `send` and `attach` use the waiting terminal
-when no active claim exists; pi-host requires human resume to restore and enqueue.
+the CLI with agent attribution. Direct OMP on Rex and legacy `send` and `attach`
+use the waiting terminal when no active claim exists; pi-host requires human
+resume to restore and enqueue.
 Pi-host has no human chat ingress, so `trk send` text cannot authorize chat resume.
 `sessions` marks waiting leases as historical and `reap` skips them.
 

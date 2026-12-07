@@ -13,7 +13,7 @@ trk runs orch-4kq --json              # retained execution attempts and independ
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
 trk attach orch-4kq              # inspect the current active or eligible waiting terminal
 trk attach orch-4kq --run <full-run-id> --json # inspect one retained attempt
-trk send orch-4kq "Wrap up and finish" # queue for pi-host; terminal delivery for legacy launchers
+trk send orch-4kq "Wrap up and finish" # pi-host inbox; direct OMP/legacy terminal delivery
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
@@ -229,7 +229,12 @@ initial briefing (default 5 seconds). Sends use `send_retries` total attempts
 (default 10; `0` means one attempt), with `send_retry_delay` seconds between
 failed attempts (default 3). Rex pi-host uses the durable inbox described below,
 not terminal typing or these retry settings.
-Legacy terminal delivery is wrapped in `[trk-delivery source=<source> actor=<actor>]`
+Direct native OMP on Rex receives its initial briefing as compiled command
+arguments, not delayed terminal input. Later send, wake and human resume use
+marked terminal text plus Enter at the pinned endpoint and registered block.
+These are launcher-delivery results only, not inbox acknowledgements or completed
+turns; they do not add pi-host mutation fencing.
+Direct OMP and legacy terminal delivery are wrapped in `[trk-delivery source=<source> actor=<actor>]`
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
 as a human chat reply for `trk resume <ID> --chat-reply --message "verbatim human reply"`, even if a human invoked `trk send`.
 
@@ -327,10 +332,18 @@ acknowledge inbox delivery. Inspect tracker state and durable delivery receipts.
 
 ### Rex pi-host boundary
 
-Rex managed runs use `std.harnesses.pi-host` (schema 2) or `pi-host` (legacy).
-This is an embedded host, not the native pi CLI. Native omp/pi, arbitrary
-commands and shell wrappers are refused for fresh managed Rex launches.
-Legacy tmux, hc and Herdr remain unchanged.
+Explicit Rex profiles support direct native OMP through `std.harnesses.omp`
+(schema 2) or `omp` (legacy). It retains the compiled model, reasoning,
+environment, instruction-file and briefing arguments. It uses ordinary native
+OMP tools and terminal delivery for later requests, without pi-host execution
+grants, mutation fencing or inbox receipts.
+
+The separate `std.harnesses.pi-host` / `pi-host` path is an embedded host, not
+the native pi CLI. The restrictions below apply to that path, not direct OMP.
+Native pi, arbitrary commands and shell wrappers remain refused for fresh
+managed Rex launches. Legacy tmux, hc and Herdr remain unchanged. Historical
+sessions keep their pinned launcher and delivery path rather than adopting
+today's harness or launcher configuration.
 
 Select the qualified Node v26.12.1 and pi 1.5.2 SDK installation explicitly with
 absolute `TRK_PI_HOST_NODE` and `TRK_PI_HOST_MODULES` paths. Qualification checks

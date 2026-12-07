@@ -89,8 +89,8 @@ fn herdr_launch_error(
         .with_hint(hint))
 }
 
-/// Rex is a terminal owner, never a prompt transport. Only a qualified host may
-/// consume the durable briefing; a shell fallback receives argv, not prompt bytes.
+/// Rex owns the terminal; direct OMP keeps the compiled CLI contract while
+/// pi-host alone replaces it with its qualified durable inbox transport.
 fn rex_start(
     env: &Env,
     store: &mut trk_core::Store,
@@ -99,11 +99,12 @@ fn rex_start(
     cwd: &Path,
     input: RexInput<'_>,
 ) -> Result<String> {
-    if run.harness.as_deref() != Some("pi-host") {
-        return Err(unsupported_rex_harness());
-    }
-    store.opts.host_qualification = Some(crate::inbox::qualification());
+    let hosted = run.harness.as_deref() == Some("pi-host");
     let argv = (|| -> Result<_> {
+        if !hosted {
+            return Ok(input.argv.to_vec());
+        }
+        store.opts.host_qualification = Some(crate::inbox::qualification());
         let mut argv = crate::inbox::launch_argv(input.session_dir, Path::new(&trk_bin()))?;
         argv.extend_from_slice(&input.argv[1..]);
         let text = format!("{}\n\n{}", input.instructions, input.briefing);
@@ -124,17 +125,21 @@ fn rex_start(
             Ok(())
         });
     })?;
-    let mut environment = input.environment.clone();
-    for key in [
-        "TRK_PI_HOST_NODE",
-        "TRK_PI_HOST_MODULES",
-        "TRK_PI_HOST_PROVIDER",
-        "TRK_PI_HOST_MODEL",
-        "TRK_PI_HOST_AUTH",
-        "TRK_PI_HOST_BASE_URL",
-    ] {
+    let mut environment = std::borrow::Cow::Borrowed(input.environment);
+    for &key in if hosted {
+        &[
+            "TRK_PI_HOST_NODE",
+            "TRK_PI_HOST_MODULES",
+            "TRK_PI_HOST_PROVIDER",
+            "TRK_PI_HOST_MODEL",
+            "TRK_PI_HOST_AUTH",
+            "TRK_PI_HOST_BASE_URL",
+        ][..]
+    } else {
+        &[]
+    } {
         if let Ok(value) = std::env::var(key) {
-            environment.insert(key.to_owned(), value);
+            environment.to_mut().insert(key.to_owned(), value);
         }
     }
     let mut bootstrap = vec![
@@ -211,7 +216,7 @@ struct RexInput<'a> {
 
 fn unsupported_rex_harness() -> Error {
     Error::new(Code::NotPermitted, "this harness has no qualified Rex managed ingress and execution boundary")
-        .with_hint("explicitly select the pi-host adapter and configure its pinned embedded SDK runtime; native omp/pi/Claude/Codex and terminal prompt delivery are unsupported. Existing tmux/hc launches are unchanged.")
+        .with_hint("Rex supports direct omp with legacy terminal delivery, or the explicitly selected pi-host adapter with its pinned embedded SDK runtime. Other harnesses are unsupported on Rex; existing tmux/hc/Herdr launches are unchanged.")
 }
 
 fn qualify_launch(
@@ -221,10 +226,10 @@ fn qualify_launch(
     thinking: Option<&str>,
 ) -> Result<()> {
     let rex = launcher.is_some_and(Launcher::is_rex);
-    if rex != (harness == "pi-host") {
+    if (harness == "pi-host" && !rex) || (rex && !matches!(harness, "omp" | "pi-host")) {
         return Err(unsupported_rex_harness());
     }
-    if rex {
+    if rex && harness == "pi-host" {
         crate::inbox::preflight(model, thinking)?;
     }
     Ok(())
@@ -1139,6 +1144,16 @@ pub(crate) fn run_one(
         warnings.push(warning);
     }
     let mut sent = false;
+    if l.is_rex() && hname == "omp" && spec.send_briefing {
+        std::thread::sleep(std::time::Duration::from_secs(l.send_delay.unwrap_or(5)));
+        let record = store
+            .read(None, |c| c.rex_run(&run.id))?
+            .expect("started Rex run");
+        match crate::rex::send(&record, &delivery("briefing", env.actor()?, &spec.briefing)) {
+            Ok(()) => sent = true,
+            Err(error) => eprintln!("warning: sending the briefing failed: {error}"),
+        }
+    }
     if !l.is_rex()
         && spec.send_briefing
         && let Some(send) = &l.send
@@ -1426,7 +1441,7 @@ fn terminal_of(env: &Env, id: &str) -> Result<(String, Claim, Launcher)> {
             })?;
         Ok((id, claim))
     })?;
-    let launcher = launcher::for_claim(env, claim.launcher.as_deref())?.ok_or_else(|| {
+    let launcher = session_launcher(env, &claim)?.ok_or_else(|| {
         Error::new(
             Code::InvalidState,
             format!("{id}: session has no named launcher profile"),
@@ -1559,6 +1574,13 @@ pub(crate) fn restore_host(env: &Env, id: &str) -> Result<Out> {
 
 pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
+    if let Some(record) = direct_rex(env, claim.run_id.as_deref())? {
+        crate::rex::send(&record, &delivery("trk-send", env.actor()?, text))?;
+        return Ok(Out::Text(
+            format!("sent to {}", claim.terminal.as_deref().unwrap_or_default()),
+            json!({"issue":id,"run_id":record.run_id,"terminal":record.block_id,"delivered":true}),
+        ));
+    }
     if l.is_rex() {
         let run_id = claim
             .run_id
@@ -1643,8 +1665,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
         {
             return Err(unavailable());
         }
-        let launcher =
-            launcher::for_claim(env, previous.launcher.as_deref())?.ok_or_else(unavailable)?;
+        let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
         let session = live_waiting_session(env, &previous, launcher).ok_or_else(unavailable)?;
         let instructions = format!(
             "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
@@ -1694,6 +1715,7 @@ pub struct WaitingSession {
     terminal: String,
     launcher: Launcher,
     inbox: Option<(String, String)>,
+    rex: Option<trk_core::rex::RexRun>,
 }
 
 impl WaitingSession {
@@ -1724,8 +1746,11 @@ impl WaitingSession {
         if self.inbox.is_some() {
             return Err(Error::new(
                 Code::NotPermitted,
-                "Rex delivery requires an atomic inbox intent; terminal send is forbidden",
+                "Pi-host delivery requires an atomic inbox intent; terminal send is forbidden",
             ));
+        }
+        if let Some(record) = &self.rex {
+            return crate::rex::send(record, &delivery(source, actor, text));
         }
         let mut vars = BTreeMap::new();
         vars.insert("name", self.terminal.clone());
@@ -1753,7 +1778,17 @@ impl WaitingSession {
         actor: &str,
         text: &str,
     ) -> std::result::Result<(), WakeDisposition> {
-        terminal_ready(&self.launcher, &self.terminal, issue)?;
+        if let Some(record) = &self.rex {
+            if crate::rex::alive(record) != Some(true) {
+                return Err(wake_problem(
+                    issue,
+                    WakeStatus::LivenessUnknown,
+                    "The pinned Rex block is gone or unavailable.",
+                ));
+            }
+        } else {
+            terminal_ready(&self.launcher, &self.terminal, issue)?;
+        }
         self.send(source, actor, text)
             .map_err(|error| wake_problem(issue, WakeStatus::DeliveryFailed, error.to_string()))
     }
@@ -1841,6 +1876,32 @@ fn session_terminal(claim: &Claim) -> std::result::Result<&str, WakeDisposition>
     Ok(name)
 }
 
+/// Select from the durable run, not today's launcher or harness configuration.
+fn direct_rex(env: &Env, run: Option<&str>) -> Result<Option<trk_core::rex::RexRun>> {
+    let Some(run) = run else { return Ok(None) };
+    env.store()?.read(None, |c| {
+        let record = c.run_record(run)?;
+        Ok(
+            if record.harness.as_deref() == Some("omp") && record.omp.is_none() {
+                record.rex
+            } else {
+                None
+            },
+        )
+    })
+}
+
+fn session_launcher(env: &Env, claim: &Claim) -> Result<Option<Launcher>> {
+    if direct_rex(env, claim.run_id.as_deref())?.is_some() {
+        return Ok(Some(Launcher {
+            name: claim.launcher.clone(),
+            driver: Some("rex".into()),
+            ..Default::default()
+        }));
+    }
+    launcher::for_claim(env, claim.launcher.as_deref())
+}
+
 fn routed_session(
     env: &Env,
     claim: &Claim,
@@ -1848,6 +1909,35 @@ fn routed_session(
     name: &str,
 ) -> std::result::Result<WaitingSession, WakeDisposition> {
     let issue = &claim.issue_id;
+    if launcher.is_rex()
+        && let Some(record) = direct_rex(env, claim.run_id.as_deref())
+            .map_err(|error| wake_problem(issue, WakeStatus::SendUnavailable, error.to_string()))?
+    {
+        match crate::rex::alive(&record) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(wake_problem(
+                    issue,
+                    WakeStatus::GoneTerminal,
+                    "The owned Rex block is gone.",
+                ));
+            }
+            None => {
+                return Err(wake_problem(
+                    issue,
+                    WakeStatus::LivenessUnknown,
+                    "Cannot attest the pinned Rex block.",
+                ));
+            }
+        }
+        return Ok(WaitingSession {
+            claim: claim.id,
+            terminal: name.to_owned(),
+            launcher,
+            inbox: None,
+            rex: Some(record),
+        });
+    }
     if launcher.is_rex() {
         let binding = (|| -> Result<_> {
             let run = claim
@@ -1867,6 +1957,7 @@ fn routed_session(
             terminal: name.to_owned(),
             launcher,
             inbox: Some((binding.run_id, binding.instance_id)),
+            rex: None,
         });
     }
     if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
@@ -1882,6 +1973,7 @@ fn routed_session(
         terminal: name.to_owned(),
         launcher,
         inbox: None,
+        rex: None,
     })
 }
 
@@ -1906,7 +1998,7 @@ pub fn waiting_session(
         Ok(name) => name,
         Err(problem) => return Ok(Err(problem)),
     };
-    let launcher = match launcher::for_claim(env, claim.launcher.as_deref()) {
+    let launcher = match session_launcher(env, &claim) {
         Ok(Some(launcher)) => launcher,
         Ok(None) => {
             return Ok(Err(wake_problem(
@@ -1964,7 +2056,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     else {
         return Ok(());
     };
-    let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
+    let Some(launcher) = session_launcher(env, &claim)? else {
         return Ok(());
     };
     // Renaming is independent of agent liveness and message delivery.
@@ -1972,9 +2064,9 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
         let title = env.store()?.read(None, |c| Ok(c.issue(issue)?.title))?;
         let _ = launcher.rename(env, &claim, name, &format!("[closed] {title}"));
     }
-    // Closing does not authorize another provider turn. Rex consumers observe
-    // revoked authority through the ledger; no informational prompt is injected.
-    if !launcher.is_rex()
+    // Pi-host observes revocation without injecting an informational prompt.
+    // Direct OMP follows the legacy best-effort notification contract.
+    if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
         && let Some(session) = live_waiting_session(env, &claim, launcher)
     {
         session.send("condition-notification", env.actor()?, text)?;

@@ -87,7 +87,7 @@ struct Rex<'a> {
 }
 
 impl Rex<'_> {
-    fn command(&self, args: &[&str]) -> Result<Value> {
+    fn output(&self, args: &[&str]) -> Result<std::process::Output> {
         let output = Command::new("rex")
             .args([
                 "--server",
@@ -116,7 +116,11 @@ impl Rex<'_> {
             ))
             .with_detail("rex_exit", output.status.code()));
         }
-        serde_json::from_slice(&output.stdout)
+        Ok(output)
+    }
+
+    fn command(&self, args: &[&str]) -> Result<Value> {
+        serde_json::from_slice(&self.output(args)?.stdout)
             .map_err(|error| invalid(format!("Rex returned malformed JSON: {error}")))
     }
 
@@ -390,6 +394,29 @@ fn resolve_block(rex: &Rex<'_>, block: &str) -> Result<Option<String>> {
 
 pub(crate) fn alive(record: &RexRun) -> Option<bool> {
     locate(record).ok().map(|session| session.is_some())
+}
+
+/// Legacy terminal delivery only: neither acknowledgement nor mutation fencing.
+/// Do not retry input after an uncertain response: it may already have arrived.
+pub(crate) fn send(record: &RexRun, text: &str) -> Result<()> {
+    if !record.registered {
+        return Err(invalid("Rex run has no registered terminal consumer"));
+    }
+    let session = locate(record)?.ok_or_else(|| invalid("the owned Rex block is gone"))?;
+    let block = record.block_id.as_deref().expect("located full block");
+    let rex = Rex {
+        server: &record.endpoint,
+    };
+    let uncertain = |error: Error| {
+        error.with_hint(
+        "Terminal input may have arrived partially or completely; inspect the owned Rex block before retrying. Delivery does not acknowledge an agent turn."
+    )
+    };
+    rex.output(&["send", "-s", &session, "-b", block, "--", text])
+        .map_err(uncertain)?;
+    rex.output(&["send-key", "-s", &session, "-b", block, "enter"])
+        .map_err(uncertain)?;
+    Ok(())
 }
 
 pub(crate) fn close(

@@ -141,6 +141,122 @@ server = "unix:///fixture/rex.sock"
         .unwrap();
     }
 
+    fn native(schema2: bool, nested: bool, worktree: bool, send_briefing: bool) -> Self {
+        let rex = Self::new(schema2, nested, worktree);
+        let script = rex.bin.join("omp");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+root = Path(__file__).resolve().parent.parent
+args = sys.argv[1:]
+capture = {
+    'argv': args,
+    'cwd': os.getcwd(),
+    'env': {key: os.environ.get(key) for key in [
+        'TRK_DIR', 'TRK_ACTOR', 'TRK_RUN_ID', 'OMP_SENTINEL']},
+    'instructions': Path(args[args.index('--append-system-prompt') + 1]).read_text(),
+    'file': Path(args[args.index('--fixture-file') + 1]).read_text(),
+}
+with (root / 'executions').open('a') as output:
+    output.write('omp\n')
+temporary = root / 'native.tmp'
+temporary.write_text(json.dumps(capture))
+temporary.replace(root / 'native.json')
+while True:
+    signal.pause()
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = rex.project.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut args = vec![
+            "--append-system-prompt",
+            "{{ instructions_file }}",
+            "--fixture-file",
+            "{{ session_dir }}/native.txt",
+            "{model_args}",
+        ];
+        if schema2 {
+            args.push("{reasoning_args}");
+            let compute = config["compute"]["profiles"]["normal"]
+                .as_table_mut()
+                .unwrap();
+            compute.insert("harness".into(), "harnesses.omp".into());
+            compute.insert("model".into(), "fixture-model".into());
+            compute.insert("reasoning".into(), "high".into());
+        } else {
+            // Legacy profiles express reasoning through their ordinary argv.
+            args.extend(["--thinking", "high"]);
+            config["harness"]["prefer"] = toml::Value::try_from(["omp"]).unwrap();
+        }
+        args.extend(["--label", "literal ' \" $HOME ; 雪 {name}"]);
+        if !send_briefing {
+            args.push("{{ briefing }}");
+        }
+        let mut profile = json!({
+            "command": script,
+            "args": args,
+            "model_args": ["--model", "{{ model }}"],
+            "env": {"OMP_SENTINEL": "env ' \" $HOME ; 雪 {name}"},
+            "files": {"{{ session_dir }}/native.txt": "private native file {{ model }}"},
+            "briefing": if send_briefing { "send" } else { "arg" }
+        });
+        if schema2 {
+            profile["tool_policy"] = json!({"unrestricted": []});
+            profile["reasoning_args"] = json!({"high": ["--thinking", "high"]});
+            profile["models"] = json!({"fixture-model": ["high"]});
+            config["harnesses"]
+                .as_table_mut()
+                .unwrap()
+                .insert("omp".into(), toml::Value::try_from(profile).unwrap());
+        } else {
+            profile["model"] = "fixture-model".into();
+            profile["builtin_tools"] = json!({"read-only": [], "unrestricted": []});
+            config["harness"]
+                .as_table_mut()
+                .unwrap()
+                .insert("omp".into(), toml::Value::try_from(profile).unwrap());
+        }
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        rex
+    }
+
+    fn native_capture(&self) -> Value {
+        let path = self.e.dir.path().join("native.json");
+        check_wait_until("native OMP execution", || path.exists());
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn terminal_inputs(&self) -> Vec<Value> {
+        self.state()["terminal_inputs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn actor_ok(&self, actor: &str, args: &[&str]) -> Value {
+        let mut command = self.cmd();
+        command.env("TRK_ACTOR", actor);
+        resume::success(command.into(), args)
+    }
+
+    fn assert_native_unfenced(&self, run: &str) {
+        self.store()
+            .read(None, |c| {
+                assert!(c.omp_binding(run)?.is_none());
+                assert!(!c.host_managed(run)?);
+                Ok(())
+            })
+            .unwrap();
+    }
+
     pub(super) fn cmd(&self) -> StdCommand {
         let mut command = self.e.std_cmd();
         command
@@ -781,7 +897,7 @@ fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
 #[test]
 fn rex_unqualified_harnesses_are_refused_before_launch_or_lease_handoff() {
     for schema2 in [false, true] {
-        for harness in ["omp", "pi", "codex", "arbitrary"] {
+        for harness in ["pi", "codex", "arbitrary"] {
             let rex = Rex::new(schema2, false, false);
             let path = rex.project.join(".trk/config.toml");
             let mut config: toml::Value =
@@ -1268,4 +1384,375 @@ fn rex_production_worker_uses_managed_inbox_and_preserves_slot_ownership() {
     );
     assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
     assert_eq!(host.ledger()["messages"][0]["source"], "briefing");
+}
+
+#[test]
+fn rex_native_omp_launch_preserves_compiled_inputs_in_legacy_and_schema2_workspaces() {
+    for (schema2, nested, worktree) in [
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let rex = Rex::native(schema2, nested, worktree, false);
+        let id = rex.issue();
+        let launched = rex.ok(&["run", &id]);
+        let capture = rex.native_capture();
+        let session = Path::new(launched["session_dir"].as_str().unwrap());
+        let history = rex.history(&id);
+        let run = &history["runs"][0];
+        let argv = capture["argv"].as_array().unwrap();
+        let briefing = std::fs::read_to_string(session.join("briefing.md")).unwrap();
+        let instructions = std::fs::read_to_string(session.join("instructions.md")).unwrap();
+        assert_eq!(capture["instructions"], instructions);
+        assert_eq!(argv.last(), Some(&json!(briefing)));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == [json!("--model"), json!("fixture-model")])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == [json!("--thinking"), json!("high")])
+        );
+        assert!(argv.contains(&json!("literal ' \" $HOME ; 雪 {name}")));
+        assert_eq!(capture["file"], "private native file fixture-model");
+        assert_eq!(capture["env"]["OMP_SENTINEL"], "env ' \" $HOME ; 雪 {name}");
+        assert_eq!(capture["env"]["TRK_ACTOR"], run["actor"]);
+        assert!(run["actor"].as_str().unwrap().starts_with("agent:omp:"));
+        assert_eq!(capture["env"]["TRK_RUN_ID"], run["id"]);
+        assert_eq!(
+            Path::new(capture["env"]["TRK_DIR"].as_str().unwrap())
+                .canonicalize()
+                .unwrap(),
+            rex.project.join(".trk").canonicalize().unwrap()
+        );
+        assert_eq!(capture["cwd"], run["rex"]["cwd"]);
+        if worktree {
+            assert_eq!(run["branch"], id);
+            assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
+            if nested {
+                assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
+            }
+        } else {
+            assert_eq!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
+        }
+        assert_eq!(history["state"], "claimed");
+        assert_eq!(history["claim"]["terminal"], run["rex"]["block_id"]);
+        assert_eq!(rex.executions(), ["omp"]);
+        assert!(rex.terminal_inputs().is_empty());
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+        rex.assert_native_unfenced(run["id"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only() {
+    for schema2 in [false, true] {
+        let rex = Rex::native(schema2, false, false, false);
+        let id = rex.issue();
+        rex.ok(&["run", &id]);
+        rex.native_capture();
+        let original = rex.history(&id);
+        let run = original["runs"][0]["id"].as_str().unwrap();
+        let actor = original["claim"]["actor"].as_str().unwrap();
+        let block = original["claim"]["terminal"].clone();
+        let (session, survivors) = rex.move_with_user_blocks();
+        let path = rex.project.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["use"] = toml::Value::Array(vec![]);
+        let profiles = if schema2 {
+            config["launcher"]["profiles"].as_table_mut().unwrap()
+        } else {
+            config["launcher"].as_table_mut().unwrap()
+        };
+        profiles.remove("local-rex");
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+
+        let text = "Keep ' \" $HOME $(touch injected) ; 雪\n{name} --verbatim";
+        rex.ok(&["send", &id, text]);
+        rex.actor_ok(
+            actor,
+            &["wait", &id, "-c", "printf native-wake-evidence; exit 1"],
+        );
+        let waiting = rex.history(&id);
+        assert_eq!(waiting["state"], "waiting");
+        assert!(waiting["claim"].is_null());
+        // Legacy terminal sends do not restore a waiting claim.
+        rex.ok(&["send", &id, "A message while waiting"]);
+        assert_eq!(rex.history(&id)["state"], "waiting");
+        let wake = rex.ok(&["queue", "run", &id]);
+        assert_eq!(wake["results"][0]["result"], "woken", "{wake:#}");
+        let woken = rex.history(&id);
+        assert_eq!(woken["claim"]["actor"], actor);
+        assert_eq!(woken["claim"]["terminal"], block);
+        assert_eq!(woken["wake_count"], 1);
+        rex.actor_ok(
+            actor,
+            &[
+                "wait",
+                &id,
+                "-c",
+                "exit 0",
+                "--on-pass",
+                "wake",
+                "-r",
+                "Finish native verification after the condition passes",
+            ],
+        );
+        let passed = rex.ok(&["queue", "run", &id]);
+        assert_eq!(passed["results"][0]["result"], "pass_woken", "{passed:#}");
+        let continued = rex.history(&id);
+        assert_eq!(continued["claim"]["actor"], actor);
+        assert_eq!(continued["claim"]["terminal"], block);
+        assert_eq!(continued["wake_count"], 1);
+        rex.actor_ok(
+            actor,
+            &["wait", &id, "-r", "Choose the native implementation"],
+        );
+        let resumed = rex.ok(&["resume", &id, "--message", "Continue with native OMP"]);
+        assert_eq!(resumed["delivered"], true);
+        assert_ne!(resumed["acknowledged"], true);
+        assert_ne!(resumed["completed"], true);
+        assert_eq!(rex.history(&id)["wake_count"], 1);
+        let inputs = rex.terminal_inputs();
+        assert_eq!(inputs.len(), 10, "{inputs:#?}");
+        for pair in inputs.chunks_exact(2) {
+            assert_eq!(pair[0]["operation"], "send");
+            assert_eq!(pair[1]["operation"], "send-key");
+            assert_eq!(pair[1]["key"], "enter");
+            for input in pair {
+                assert_eq!(input["session_id"], session);
+                assert_eq!(input["block_id"], block);
+            }
+        }
+        assert_eq!(
+            inputs[0]["text"],
+            format!(
+                "[trk-delivery source=trk-send actor=\"human:alice@example.com\"]\n{text}\n[/trk-delivery]"
+            )
+        );
+        assert!(
+            inputs[4]["text"]
+                .as_str()
+                .unwrap()
+                .contains("native-wake-evidence")
+        );
+        assert!(
+            inputs[6]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Finish native verification after the condition passes")
+        );
+        assert!(
+            inputs[8]["text"]
+                .as_str()
+                .unwrap()
+                .contains("source=human-resume")
+        );
+        assert!(
+            inputs[8]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Continue with native OMP")
+        );
+        assert_eq!(rex.executions(), ["omp"]);
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 2);
+        assert!(
+            survivors
+                .iter()
+                .all(|pane| rex.state()["blocks"].as_array().unwrap().contains(pane))
+        );
+        rex.assert_native_unfenced(run);
+    }
+}
+
+#[test]
+fn rex_native_omp_explicit_send_briefing_uses_terminal_delivery_instead_of_argv() {
+    for schema2 in [false, true] {
+        let rex = Rex::native(schema2, false, false, true);
+        let id = rex.issue();
+        let launched = rex.ok(&["run", &id]);
+        let capture = rex.native_capture();
+        let briefing = std::fs::read_to_string(
+            Path::new(launched["session_dir"].as_str().unwrap()).join("briefing.md"),
+        )
+        .unwrap();
+        assert!(
+            !capture["argv"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(briefing))
+        );
+        let inputs = rex.terminal_inputs();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs[0]["text"],
+            format!(
+                "[trk-delivery source=briefing actor=\"human:alice@example.com\"]\n{briefing}\n[/trk-delivery]"
+            )
+        );
+        assert_eq!(inputs[1]["key"], "enter");
+        assert_eq!(rex.history(&id)["state"], "claimed");
+    }
+}
+
+#[test]
+fn rex_native_omp_unavailable_endpoint_refuses_without_claim_or_fallback() {
+    for schema2 in [false, true] {
+        let rex = Rex::native(schema2, true, true, false);
+        let id = rex.issue();
+        rex.mode("unavailable");
+        let (success, response) = rex.response(&["run", &id]);
+        assert!(!success, "{response:#}");
+        let history = rex.history(&id);
+        assert_eq!(history["state"], "open");
+        assert!(history["claim"].is_null());
+        assert!(rex.executions().is_empty());
+        assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
+        assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creation() {
+    for (schema2, worker) in [(false, false), (false, true), (true, false)] {
+        for mode in ["lost-session", "lost-before-registration"] {
+            let rex = Rex::native(schema2, false, false, false);
+            if worker {
+                rex.worker();
+            }
+            let id = rex.issue();
+            rex.mode(mode);
+            let args = if worker {
+                vec!["worker", "tick", "research"]
+            } else {
+                vec!["run", &id]
+            };
+            let (success, response) = rex.response(&args);
+            assert!(!success, "{mode}: {response:#}");
+            let before = rex.history(&id);
+            assert_eq!(before["state"], "claimed", "{mode}: {before:#}");
+            assert_eq!(before["runs"].as_array().unwrap().len(), 1);
+            rex.mode("");
+            assert!(!rex.response(&["run", &id]).0);
+            assert!(
+                !rex.response(&["send", &id, "Do not send to an unregistered consumer"])
+                    .0
+            );
+            assert!(rex.terminal_inputs().is_empty());
+            let mut command = rex.cmd();
+            command.env("TRK_NOW", "2099-01-01T00:00:00Z");
+            resume::success(
+                command.into(),
+                &["note", &id, "Inspect the unresolved launch before retrying"],
+            );
+            assert_eq!(rex.history(&id)["claim"], before["claim"]);
+            if worker {
+                assert_eq!(rex.ok(&["worker", "tick", "research"])["occupied"], 1);
+            }
+            assert_eq!(rex.requests("session.create").len(), 1);
+            assert_eq!(
+                rex.requests("session.new_window").len(),
+                usize::from(mode == "lost-before-registration")
+            );
+            assert!(rex.executions().is_empty());
+        }
+    }
+}
+
+#[test]
+fn rex_native_omp_uncertain_input_is_not_replayed_and_failed_resume_reopens() {
+    for mode in ["lost-send", "lost-send-key"] {
+        let rex = Rex::native(false, false, false, false);
+        let id = rex.issue();
+        rex.ok(&["run", &id]);
+        rex.native_capture();
+        let history = rex.history(&id);
+        let actor = history["claim"]["actor"].as_str().unwrap();
+        rex.mode(mode);
+        assert!(
+            !rex.response(&["send", &id, "Do not replay uncertain input"])
+                .0
+        );
+        let per_attempt = if mode == "lost-send" { 1 } else { 2 };
+        assert_eq!(rex.terminal_inputs().len(), per_attempt);
+        assert_eq!(rex.history(&id)["claim"], history["claim"]);
+        rex.actor_ok(actor, &["wait", &id, "-r", "Human decision"]);
+        let (success, response) = rex.response(&["resume", &id, "--message", "Continue once"]);
+        assert!(!success, "{response:#}");
+        assert_eq!(rex.terminal_inputs().len(), 2 * per_attempt);
+        let after = rex.history(&id);
+        assert_eq!(after["state"], "open");
+        assert!(after["claim"].is_null());
+        assert_eq!(rex.executions(), ["omp"]);
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
+    for automatic in [false, true] {
+        let rex = Rex::native(false, false, false, false);
+        rex.automatic_gc();
+        let id = rex.issue();
+        rex.ok(&["run", &id]);
+        rex.native_capture();
+        let (session, survivors) = rex.move_with_user_blocks();
+        rex.close_claim(&id);
+        let before = rex.history(&id);
+        let block = before["runs"][0]["rex"]["block_id"].clone();
+        let data = rex.collect(&id, automatic, false);
+        assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
+        assert_eq!(rex.state()["blocks"], json!(survivors));
+        assert_eq!(
+            rex.requests("block.close"),
+            [json!({"session_id": session, "block_id": block})]
+        );
+        assert_eq!(rex.history(&id)["runs"], before["runs"]);
+    }
+}
+
+#[test]
+fn rex_native_omp_worker_keeps_its_slot_while_waiting_without_spawning_a_replacement() {
+    let rex = Rex::native(false, false, false, false);
+    rex.worker();
+    let ids = [rex.issue(), rex.issue()];
+    let tick = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(tick["results"][0]["status"], "started", "{tick:#}");
+    rex.native_capture();
+    let launched = tick["results"][0]["issue"].as_str().unwrap();
+    let other = ids.iter().find(|id| id.as_str() != launched).unwrap();
+    let history = rex.history(launched);
+    rex.actor_ok(
+        history["claim"]["actor"].as_str().unwrap(),
+        &[
+            "wait",
+            launched,
+            "-r",
+            "Await the native session's decision",
+        ],
+    );
+    let waiting_tick = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(waiting_tick["occupied"], 1);
+    assert_eq!(waiting_tick["results"], json!([]));
+    assert_eq!(rex.history(other)["state"], "open");
+    assert_eq!(rex.executions(), ["omp"]);
+    assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying_creation() {
+    for schema2 in [false, true] {
+        let rex = Rex::native(schema2, false, false, false);
+        let id = rex.issue();
+        rex.mode("lost-reply");
+        rex.ok(&["run", &id]);
+        rex.native_capture();
+        assert_eq!(rex.history(&id)["state"], "claimed");
+        assert!(!rex.response(&["run", &id]).0);
+        assert_eq!(rex.requests("session.create").len(), 1);
+        assert_eq!(rex.requests("session.new_window").len(), 1);
+        assert_eq!(rex.executions(), ["omp"]);
+    }
 }
