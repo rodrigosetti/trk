@@ -150,8 +150,10 @@ text = "ALTERNATE {{ agent.name }}"
             .env("HOME", self.root().join("home"))
             .env("TRK_ACTOR", "human:diagnostics@example.com")
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
-            .env_remove("TRK_DIR")
-            .env_remove("TRK_FORMAT");
+            .env("TRK_DIR", self.root().join(".trk"))
+            .env_remove("TRK_FORMAT")
+            .env_remove("TRK_RUN_ID")
+            .env_remove("TRK_AUTHORITY_GENERATION");
         command
     }
     fn run(&self, args: &[&str]) -> (bool, Value) {

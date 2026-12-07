@@ -25,6 +25,18 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
+In a managed session, when switching command-execution tools (including another shell),
+carry the original inherited `TRK_DIR`, `TRK_ACTOR` and `TRK_RUN_ID` unchanged.
+Before any tracker mutation or assigned file write through that path, run
+`trk whoami --json` and `trk show <ID> --with runs,claims --json` there. Verify the
+intended tracker, inherited actor/run, current claim and authority generation.
+Do not assume the other tool inherits this shell's environment. If the original
+managed context is missing or wrong, return to the known-good tool or stop and
+report the mismatch; never accept a human fallback, mint a new agent identity,
+copy authority from another run or reclaim the launched identity to continue.
+These are required agent checks, not a promise that the CLI can distinguish an
+otherwise identical human shell from an agent tool missing its environment.
+
 Rex profiles support only native `omp`, `claude`, `codex` and `pi`
 invocations through their matching standard harnesses or legacy configuration.
 Compiled model, reasoning, environment, instruction files and briefing arguments
@@ -36,6 +48,8 @@ remain selectable for new runs, not only historical sessions.
 Historical pi-host runs and inbox records remain readable, but the removed
 runtime cannot launch, restore or accept input. Their recorded delivery path is
 never redirected to terminal input.
+Rex adds no inbox acknowledgement/completion or harness-conversation restore
+parity. History and retained inbox inspection remain available offline.
 
 In an unmanaged agent session, `TRK_ACTOR` may be absent and the CLI would otherwise
 default to the configured human. Do not accept that default as your identity.
@@ -94,12 +108,15 @@ Fresh built-in installs without an explicit launcher choice prefer an already-ru
 qualified local Rex for the first detected native harness (`omp`, `claude`, `codex`
 or `pi`). Read-only capability probes pin its explicit Unix endpoint; they do not
 install/start Rex or establish provider authentication, trust or harness readiness.
-Herdr, `hc` and tmux remain supported alternatives. Set `[launcher] use = ["tmux"]`
+Rex is preferred, not required by either standard composition. Herdr, `hc`, tmux
+and custom profiles remain supported alternatives. Set `[launcher] use = ["tmux"]`
 or `["hc"]` while keeping the corresponding profile to select it for new CLI, batch,
 worker and dashboard runs, regardless of Rex availability.
 Ordinary upgrades preserve existing profiles/order; fresh installs inherit authored
-shared launcher choices and profile records. A failed explicitly selected Rex endpoint
-never silently falls through to another launcher/server.
+shared launcher choices and profile records. Keep the original named profiles for
+retained attempts; never repurpose a name or infer provenance from today's defaults
+or a terminal label. A failed explicitly selected Rex endpoint never silently
+falls through to another launcher/server.
 
 Schema-2 installs select `[compute] default` for the first detected harness
 (`omp`, `claude`, `codex`, `opencode`, `pi`); they do not copy adapters or write
@@ -130,6 +147,10 @@ settings and shared-user inheritance without local resource copies.
 Finish sessions and back up `.trk/` before upgrades. Ordinary upgrades preserve
 legacy configuration mode, custom data and resources; `--force` is destructive
 explicit reseeding, not migration.
+For mixed-launcher and skipped-release upgrades, review intervening migration notes
+and check retained active, waiting, ended and replacement attempts, not just a
+fresh-run preview. Preserve original routing, authority, history and unrelated
+resources; changing launcher preference is not migration.
 
 Preserved files can contain unusable removed references: explicitly update the
 owning manifests/templates, routes, defaults and bindings, then inspect agent
@@ -362,7 +383,16 @@ It may do the remaining work or only look. It may run more than once, so it must
 
 A failed condition restores the original claim with a fresh lease if its nonblank terminal is confirmed live on its known local claim host, `[launcher] send` is configured, and its wake count is below `[queue] max_wakes` (default `5`, also when omitted; `0` disables waking). Each restoration increments the persistent count, even if delivery fails. Entering or updating `wait` preserves it; a fresh explicit claim, including `--force`, resets it to zero, but an idempotent claim by the current claimant does not. The prompt includes `wake N of M` and the output to fix the failure and end again, normally with `wait`. At the cap, the issue reopens with a note saying `wake cap of M reached` and retaining the output. A gone or unknown session or failed send also leaves it open. trk only interprets exit codes, never PRs or CI.
 
-On each failure wake, fix only what the condition reported and end the new turn, normally with the same `wait`. If the same failure keeps returning, `release` with the evidence instead of repeating indefinitely. While waiting, the session can still add notes and receive requests from the human.
+Before acting on any wake or resume, including a delayed message, inspect
+`trk whoami --json` and `trk show <ID> --with runs,claims --json` in the actual
+execution path. Verify that the exact restored claim and authority generation
+are still current for this original actor/run; delivery alone is not authority.
+If the claim ended, expired or was replaced, stop assigned work and report it:
+do not reclaim/release the replacement or use stale instructions to write files.
+On each valid failure wake, fix only what the condition reported and end the new
+turn, normally with the same `wait`. If the same failure keeps returning, `release`
+your verified current claim with the evidence instead of repeating indefinitely.
+While waiting, the session can still add notes and receive requests from the human.
 
 While claimed or waiting with a nonzero count, issue JSON includes top-level `wake_count` and pretty `trk show` displays a `wakes` line. Otherwise the count is omitted.
 
@@ -529,6 +559,13 @@ never falls back to terminal input. `trk send` text cannot authorize chat resume
 `sessions` marks waiting leases as historical and `reap` skips them.
 
 Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
+For unknown liveness or a missing profile, inspect the retained attempt and repair
+only its independently verified original profile/endpoint. Do not borrow another
+profile's operations, guess a launcher from the address, or treat unknown as gone.
+Preserve work and reconcile uncertain resources before asking the human to use
+the normal reopen/relaunch path; do not create a duplicate or remove unrelated
+resources. Inspect history with `trk show <ID> --with runs,claims --json`,
+`trk log` or `trk inbox` without requiring the old launcher to be online.
 
 Session liveness comes from the recorded terminal. `trk reap` leaves unknown
 sessions alone. Terminal liveness does not prevent normal claim lease expiry;

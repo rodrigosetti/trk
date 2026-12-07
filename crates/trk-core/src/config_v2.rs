@@ -11,9 +11,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub mod catalog;
 pub mod effective;
 pub mod effective_settings;
+pub mod gate_discovery;
+pub mod gates;
 pub mod graph;
 pub mod resources;
 pub mod settings;
+
+pub use gates::{Gate, GateParameter, GatePurpose};
 
 /// Configuration grammar version, independent of JSON/SQLite and bundle API.
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
@@ -103,6 +107,7 @@ reference!(HarnessRef, "harnesses");
 reference!(WorkflowRef, "workflows");
 reference!(LandingRef, "landings");
 reference!(PromptRef, "prompts");
+reference!(GateRef, "gates");
 
 /// Explicit TOML file path or a versioned embedded bundle identifier. This does
 /// not assert that the file/bundle exists. No expansion or I/O happens in parsing.
@@ -212,6 +217,8 @@ pub struct Manifest {
     #[serde(default)]
     pub landings: BTreeMap<Name, Landing>,
     #[serde(default)]
+    pub gates: BTreeMap<Name, Gate>,
+    #[serde(default)]
     pub harnesses: BTreeMap<Name, Harness>,
     #[serde(default)]
     pub compute: Compute,
@@ -255,6 +262,7 @@ pub struct Exports {
     pub workflows: BTreeMap<Name, WorkflowRef>,
     pub landings: BTreeMap<Name, LandingRef>,
     pub prompts: BTreeMap<Name, PromptRef>,
+    pub gates: BTreeMap<Name, GateRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -352,6 +360,7 @@ pub struct Workflow {
     pub deliverable: Option<Deliverable>,
     pub guidance: Option<Vec<PromptRef>>,
     pub append_guidance: Vec<PromptRef>,
+    pub gates: Option<Vec<GateRef>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -379,6 +388,7 @@ pub struct Landing {
     pub kind: Option<LandingKind>,
     pub guidance: Option<Vec<PromptRef>>,
     pub append_guidance: Vec<PromptRef>,
+    pub gate: Option<GateRef>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]

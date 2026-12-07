@@ -169,10 +169,9 @@ fn templates_cross_layers_for_includes_imports_and_inheritance_and_report_source
     };
     let instructions = prompt::instructions(&cfg, &input).unwrap();
     assert_eq!(instructions, "[root/project/user/macro]");
-    assert_eq!(
-        prompt::briefing(&cfg, &input, Some(&instructions)).unwrap(),
-        "user|[root/project/user/macro]"
-    );
+    let briefing = prompt::briefing(&cfg, &input, Some(&instructions)).unwrap();
+    assert!(briefing.starts_with("user|[root/project/user/macro]"));
+    assert!(briefing.contains("Manual waiting is always available"));
     let sources = prompt::template_sources(&cfg, &input).unwrap();
     assert_eq!(sources.len(), 6);
     for name in ["instructions", "layout", "macros", "user"] {
@@ -417,10 +416,16 @@ fn provenance_matches_the_harness_instruction_folding_context() {
     };
     let separate = prompt::render_prompts(&cfg, &input, false).unwrap();
     assert_eq!(separate.instructions, "rules");
-    assert_eq!(separate.briefing, "separate");
+    assert!(separate.briefing.starts_with("separate\n\n"));
+    assert!(separate.briefing.contains("--reason"));
     assert!(!separate.sources.contains_key("prompts/folded.j2"));
     let folded = prompt::render_prompts(&cfg, &input, true).unwrap();
-    assert_eq!(folded.briefing, "folded\n\n## Instructions\n\nrules");
+    assert!(
+        folded
+            .briefing
+            .starts_with("folded\n\n## Instructions\n\nrules")
+    );
+    assert!(folded.briefing.contains("--reason"));
     assert_eq!(
         folded.sources["prompts/folded.j2"].source,
         dir.path().join("prompts/folded.j2")

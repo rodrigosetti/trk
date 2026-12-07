@@ -51,6 +51,10 @@ macro_rules! with_exports {
                 let $map = &($manifest).exports.prompts;
                 $body
             }
+            ResourceKind::Gate => {
+                let $map = &($manifest).exports.gates;
+                $body
+            }
         }
     };
 }
@@ -65,6 +69,7 @@ pub enum ResourceKind {
     Workflow,
     Landing,
     Prompt,
+    Gate,
 }
 
 impl ResourceKind {
@@ -78,6 +83,7 @@ impl ResourceKind {
             Self::Workflow => "workflows",
             Self::Landing => "landings",
             Self::Prompt => "prompts",
+            Self::Gate => "gates",
         }
     }
 }
@@ -647,7 +653,7 @@ fn field_at(spans: &BTreeMap<Vec<String>, Range<usize>>, target: &Range<usize>) 
         .unwrap_or_default()
 }
 
-const KINDS: [ResourceKind; 8] = [
+const KINDS: [ResourceKind; 9] = [
     ResourceKind::Composition,
     ResourceKind::Type,
     ResourceKind::Agent,
@@ -656,6 +662,7 @@ const KINDS: [ResourceKind; 8] = [
     ResourceKind::Workflow,
     ResourceKind::Landing,
     ResourceKind::Prompt,
+    ResourceKind::Gate,
 ];
 
 fn export_target<'a>(manifest: &'a Manifest, kind: ResourceKind, name: &str) -> Option<&'a str> {
@@ -695,6 +702,7 @@ fn local_exists(manifest: &Manifest, kind: ResourceKind, name: &str) -> bool {
         ResourceKind::Workflow => contains!(manifest.workflows),
         ResourceKind::Landing => contains!(manifest.landings),
         ResourceKind::Prompt => contains!(manifest.prompts),
+        ResourceKind::Gate => contains!(manifest.gates),
     }
 }
 
@@ -716,6 +724,7 @@ fn local_names(manifest: &Manifest, kind: ResourceKind) -> String {
         ResourceKind::Workflow => names!(manifest.workflows),
         ResourceKind::Landing => names!(manifest.landings),
         ResourceKind::Prompt => names!(manifest.prompts),
+        ResourceKind::Gate => names!(manifest.gates),
     }
 }
 

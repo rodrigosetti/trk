@@ -135,9 +135,11 @@ For a fresh built-in install with a detected native default harness and no share
 launcher choice, setup can discover an already-running local Rex without
 starting it. After re-attesting its explicit Unix endpoint and checking API 31+
 and required creation/lifecycle capabilities, it places profile `rex` first and
-retains supported legacy profiles. Shared `launcher.use` and profiles are
-inherited rather than shadowed by generated seeds. Existing project configuration
-and launcher order stay unchanged.
+retains supported legacy profiles. This is a preference, not a Rex requirement:
+Herdr, hc, tmux and custom profiles remain supported for new managed runs with
+their own capability limits. Neither standard composition requires Rex. Shared
+`launcher.use` and profiles are inherited rather than shadowed by generated seeds.
+Existing project configuration and launcher order stay unchanged.
 
 Before enabling managed runs or workers, inspect the selected launcher profile,
 the explicit local endpoint for Rex, and the headless process environment.
@@ -286,6 +288,13 @@ existing projects never acquire missing built-in resource overrides, while custo
 directory seeds can add missing files. Minimal mode does not seed standard resources.
 Existing configuration, identity, data and custom resources are preserved by ordinary
 install; legacy configuration is not converted to schema 2. `--force` is not an upgrade.
+
+When skipping releases, review the intervening release notes and configuration
+migrations as well as the current preview. A database migration alone does not
+validate launcher compatibility, preserved custom profiles or authority contracts.
+Check both the immediately previous release and a retained older starting point
+that skips intervening releases when qualifying an upgrade; see the
+[development compatibility checks](development.md#upgrade-recovery-and-uninstall-trial).
 
 Preserved configuration can still require explicit repair after a bundle or
 grammar change. A removed export, field expectation or prompt input is not kept
@@ -438,6 +447,27 @@ configuration. Legacy directory copying can add missing source files.
 reseeding of supplied configuration, not a migration of legacy issues or resources.
 Back up first and plan any configuration/type conversion explicitly.
 
+Before restarting automation, check a mixed-launcher project deliberately:
+
+- Compare project and shared `launcher.use` and profile definitions with the backup.
+  Keep named Rex, tmux, hc, Herdr and custom profiles used by retained attempts;
+  selecting a new default must not replace or rename them.
+- Inspect `trk show ID --with runs,claims --json` and `trk log ID --json` for
+  representative active, waiting, ended and replacement attempts. Retained history
+  is inspectable offline, including historical pi-host inbox records through
+  `trk inbox ID --json`; inspection does not restore those sessions.
+- Verify the original launcher name, recorded address, host and available run
+  evidence before probing or delivering. Today's launcher order, a terminal label
+  or installation source is not proof of an old attempt's launcher. Missing
+  profiles and unknown liveness require inspection and restoration of the verified
+  original profile, not fallback, automatic reap or a duplicate launch.
+- Preview future runs with `trk run ID --dry-run --json`, then check each selected
+  launcher's documented capabilities before real execution. Rex paste delivery
+  does not provide inbox acknowledgement/completion or harness-conversation restore
+  parity. Preserve work and reconcile uncertain resources before a human chooses
+  the normal reopen/relaunch path. Do not reseed, force migration or delete
+  unrelated settings/resources to make a compatibility check pass.
+
 Check an existing issue with `trk show ID`, review configuration drift, then restart
 harness sessions with the new CLI and migrated profiles below. As the human,
 restart the queue with `trk queue start` only when ready for conditions to run.
@@ -564,6 +594,14 @@ MCP settings. Consult [agent sessions](sessions.md#agent-skill) for skill locati
 Finish active sessions before schema-changing upgrades and preserve their work and
 handoff notes. Use a compatible trk CLI after upgrading; replacing an executable
 does not update a running harness's cached instructions or configuration.
+Before continuing through another command-execution tool, preserve the original
+managed environment and verify `trk whoami --json` and
+`trk show ID --with runs,claims --json` in that tool's actual execution path.
+Confirm the intended tracker, inherited actor/run and current claim/authority
+generation. A delayed wake or resume message is not proof that its restored claim
+is still current. If authority is absent, stale or replaced, stop assigned work;
+do not reclaim the identity or release the replacement. See the installed skill's
+managed-session instructions.
 
 A newer database returns `newer_database` with its path, `database_version` and
 `supported_version`. These are not the JSON envelope's `schema_version`; trk never

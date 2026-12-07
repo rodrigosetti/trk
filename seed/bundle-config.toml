@@ -35,7 +35,10 @@ base = {{BASE}}
 path = ".agents/skills/trk"
 links = []
 
-# Fresh install prepends qualified local Rex for native harnesses, unless chosen explicitly.
+# Fresh installs without an explicit launcher choice prefer qualified local Rex
+# for detected native harnesses; Rex must already be running.
+# Rex is optional; Herdr, hc, tmux and custom profiles remain supported for new runs.
+# Ordinary upgrades preserve profiles/order; keep original profiles for retained runs.
 # Other detected launchers remain available in this order.
 [launcher]
 use = ["herdr", "hc", "tmux"]

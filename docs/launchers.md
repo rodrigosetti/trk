@@ -10,11 +10,12 @@ creation and lifecycle capabilities. It writes a named `rex` profile with that
 endpoint. Authentication, trust and harness readiness are not installation probes.
 
 Herdr's UI, `hc ls` and `tmux -V` are also probed, retaining usable profiles in that
-order after Rex. All three legacy definitions remain available for new runs.
-Existing project configuration and profile order are preserved on ordinary
-installation; authored shared launcher settings and profiles are inherited
-instead of shadowed by generated seeds. Guided agent setup offers a choice;
-guided tracking-only setup does not probe launchers.
+order after Rex. All three legacy definitions remain available for new runs;
+custom argv profiles remain supported too. Rex is a preference, not a requirement
+of either standard composition. Existing project configuration and profile order
+are preserved on ordinary installation; authored shared launcher settings and
+profiles are inherited instead of shadowed by generated seeds. Guided agent setup
+offers a choice; guided tracking-only setup does not probe launchers.
 
 Selection skips unavailable legacy profiles, not invalid configurations. The
 first available non-driver profile must have a nonempty `start` argv or launch
@@ -32,11 +33,14 @@ use = ["tmux"] # or ["hc"]; this is a choice, not a fallback for an existing run
 
 The selected profile name and actual address are recorded on each attempt.
 Attach/focus, send, resume, conditions and GC never reselect from today's `use`
-order. Keep profiles needed by historical sessions. Changing defaults does not
-migrate active, waiting or historical attempts.
+order. Keep the original profiles needed by active, waiting and historical
+attempts; do not repurpose an old profile name for a different launcher. A current
+default, terminal spelling or matching title does not establish original-profile
+provenance. Missing or ambiguous historical evidence stays unknown, not permission
+to borrow another profile's operations. Changing defaults does not migrate attempts.
 
 Profiles accept `available`, `start`, `attach`, `send`, `exists`, `focus`,
-`close` and `rename` argv arrays. Herdr's driver supplies start; other profiles
+`close` and `rename` argv arrays. Built-in drivers supply start; argv profiles
 require a nonempty `start`. Other operations can be omitted, but their capabilities
 are then unavailable: CLI resume and automatic wake delivery require a nonempty
 `send` on the claim's pinned profile, never another profile from `use`.
@@ -56,7 +60,7 @@ terminal object's address. Existing configs are preserved on install: add
 `start_output = "json"` under `[launcher.hc]` and `--json` to its `hc run` argv
 when upgrading; custom profiles keep their existing contract unless opted in.
 The tmux seed requests a stable session ID so rename does not break later operations.
-Retry settings on `[launcher]` apply to profiles unless overridden there.
+Legacy retry settings on `[launcher]` apply unless overridden on the profile.
 
 Each profile can set `name = "trk-{id}"`, `name_max = 32` and
 `name_chars = "a-z0-9_-"` (the defaults). Templates accept `{id}` (full issue ID),
@@ -158,6 +162,10 @@ Existing sessions retain their recorded launcher, endpoint, block and delivery p
 changing configuration does not migrate them. Historical pi-host runs and inbox
 records remain readable, but the removed runtime cannot be launched or restored.
 Their delivery is never redirected to terminal input.
+History inspection (`trk show ID --with runs,claims --json`, `trk log` and
+`trk inbox`) does not require the old launcher or Rex to be online. Native Rex
+delivery adds no pi-host inbox acknowledgement/completion or conversation-restore
+parity; a retained transcript or live block does not restore harness state.
 
 Rex reap and manual/queued GC re-attest the recorded local server and resolve only
 the run's full owned block ID, even after its tab moves or is renamed. GC closes
@@ -183,13 +191,15 @@ qualification is not a new unattended guarantee for tmux, hc, custom adapters or
 future harness versions. Legacy send retries can repeat input after an ambiguous
 failure; native Rex never retries uncertain input.
 
-Missing operations cannot be borrowed from another profile. Inspect the original
-terminal directly, restore the recorded endpoint/profile, and resolve any native
-authentication, trust or modal prompt yourself. A changed Rex server instance is
-not authority to restart a conversation in a surviving block. Reconcile uncertain
-resources before release or replacement; use the reported recovery hint rather
-than changing `use` to redirect an old attempt. Remote viewing of local sessions
-is supported; distributed execution is not.
+Missing operations cannot be borrowed from another profile. For unknown liveness,
+inspect the original terminal directly and restore the independently verified
+original endpoint/profile where possible; do not treat unknown as gone or live.
+Resolve native authentication, trust or modal prompts yourself. A changed Rex
+server instance is not authority to restart a conversation in a surviving block.
+Reconcile uncertain resources before a human reopens/relaunches or releases an
+attempt; preserve its work, history and unrelated resources. Use the reported
+recovery hint rather than changing `use` to redirect an old attempt. Remote viewing
+of local sessions is supported; distributed execution is not.
 
 Tracking (`install`, `create`, `list`, notes and manual lifecycle) needs no launcher.
 `--foreground` is attended execution; `--print` claims and prepares but starts

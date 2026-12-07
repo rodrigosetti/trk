@@ -77,6 +77,7 @@ fn compile(
             terminal: "package-test",
             trk_bin: Path::new("/usr/local/bin/trk"),
             trk_env: &env,
+            gate_discovery: None,
         },
     });
     assert!(!worktree.exists() && !session_dir.exists());

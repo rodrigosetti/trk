@@ -42,11 +42,17 @@ are used, and worker fields never inherit from user settings. Project `[user]` i
 and `[issues] prefix` take precedence; when absent they can inherit from the user
 layer. Built-in defaults fill absent settings, but do not supply agent/type/template
 files or harness profiles.
-Launcher operations are capability-dependent: non-Herdr profiles require a nonempty
-`start` argv, and CLI resume/automatic wake delivery require `send` on the claim's
-pinned profile. A selected available profile without a usable `start` fails with
-`config_invalid`, not fallback to the next profile. See [launcher profiles](launchers.md)
-for optional operations and Herdr's driver defaults.
+Rex is preferred only for qualifying fresh built-in installs, not required by
+standard bundles or tracking. Herdr, hc, tmux and custom profiles remain selectable
+for new runs; ordinary upgrades preserve existing launcher choices. Changing
+`[launcher] use` affects new attempts only, never the routing of retained sessions.
+Launcher operations are capability-dependent: non-driver profiles require a
+nonempty `start` argv, and CLI resume/automatic wake delivery require `send` on the
+claim's pinned profile. A selected available profile without a usable `start`
+fails with `config_invalid`, not fallback to the next profile. Keep original
+profile names and definitions for retained attempts; missing provenance or liveness
+does not authorize borrowing another profile. See [launcher profiles](launchers.md)
+for optional operations, driver behavior and recovery.
 Omitted skill settings use `.agents/skills/trk` without links.
 `[issues] prefix` names new issues (`<prefix>-<base32>`). Normal installation derives
 it from the directory name: lowercase ASCII letters, keep only ASCII letters and

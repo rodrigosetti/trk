@@ -58,19 +58,22 @@ landing = {{LANDING}}
 path = ".agents/skills/trk"
 links = []
 
-# Install prefers qualified local Rex for native harnesses without an explicit choice.
+# Fresh installs without an explicit launcher choice prefer qualified local Rex
+# for detected native harnesses; Rex must already be running.
+# Rex is optional; Herdr, hc, tmux and custom profiles remain supported for new runs.
+# Ordinary upgrades preserve profiles/order; keep original profiles for retained runs.
 # Other detected launchers follow in this order: Herdr, hc, tmux.
 # Commands are argv arrays, not shell strings. Placeholders: {name}, {cwd},
 # {shell_command} (cd + env + harness argv), {text}, {title}.
-# Every operation is optional; missing operations are skipped. A missing
-# available probe means usable. By default, start's first stdout line is the
+# Non-driver profiles require start; missing optional operations remain unavailable.
+# A missing available probe means usable. By default, start's first stdout line is the
 # session address; empty stdout keeps the generated name. start_output = "json"
 # instead reads the JSON object's address. Stderr is diagnostics, never an address.
 [launcher]
 use = ["herdr", "hc", "tmux"]
 # Seconds to wait before sending the briefing to harnesses that take it by `send`.
 send_delay = 5
-# Total attempts for all sends (briefing, trk send, resume, condition wakes/notifications).
+# Total legacy send attempts (briefing, send, resume, wakes/notifications); not Rex retries.
 # 0 means a single attempt.
 send_retries = 10
 # Seconds between failed send attempts; separate from the initial send_delay.

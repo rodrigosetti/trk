@@ -29,7 +29,7 @@ author supplied a value.
 ## Manifest, imports and activation
 
 Top-level fields are `schema`, `use`, `imports`, `exports`, `compositions`, `types`,
-`agents`, `prompts`, `workflows`, `landings`, `harnesses`, `compute`, `bindings`,
+`agents`, `prompts`, `workflows`, `landings`, `gates`, `harnesses`, `compute`, `bindings`,
 `routes`, and the settings tables listed below. Resource tables other than
 `compute` are maps keyed by resource name.
 
@@ -204,7 +204,7 @@ for every standard type.
 
 References are strings of exactly `kind.name` (local) or `alias.kind.name`
 (imported public name). Kinds are `compositions`, `types`, `agents`, `compute`,
-`harnesses`, `workflows`, `landings`, and `prompts`. Each field accepts only its
+`harnesses`, `workflows`, `landings`, `gates`, and `prompts`. Each field accepts only its
 own kind. Compute references are `compute.normal`, **not**
 `compute.profiles.normal`, although definitions live under `compute.profiles`.
 
@@ -233,8 +233,9 @@ kind shown by their name. All `extends` parents are single, same-kind references
 | `compositions.<name>` | `extends?`, `description?` string, `types?` map of local type names to type refs, `routes?` map of names to routes, `bindings?`, `compute?` selection, `default_type?` name |
 | `types.<name>` | `extends?`, `description?` catalog string, `fields?` ordered field names[], `guidance?` prompt refs[], `append_guidance` prompt refs[] |
 | `agents.<name>` | `extends?`, `description?` string, `instructions?` prompt refs[], `guidance?` prompt refs[], `append_guidance` prompt refs[], `tools?`, `integrations?` named integration map |
-| `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
-| `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[] |
+| `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gates?` optional prerequisite gate refs[] |
+| `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gate?` completion gate ref |
+| `gates.<name>` | `extends?`, effective required `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `interval`, `timeout` |
 | `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
 | `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
 
@@ -293,6 +294,46 @@ Inline/file variants may also supply one same-kind `extends` parent and
 `append_guidance`; their explicit content replaces the inherited source.
 `source = "extends"` inherits the source unchanged. Every variant's append list
 defaults to empty. A prompt cannot combine inline text and a file path.
+
+### Gate contracts and issue discovery
+
+`trk gates --issue ID --json` reports the selected workflow's permitted gate
+contracts, origins, defaults, examples and disabled reasons. Without `--json`,
+it prints the same waiting choices used in issue briefings. Discovery runs no
+handlers, credential probes or Git commands; runtime availability is **unprobed**.
+The reason-only manual wait remains available even with no gates.
+
+Importing or exporting a gate does not enable it. A workflow's `gates` list
+contributes prerequisites; its identity-keyed landing binding can contribute one
+completion gate through `landings.NAME.gate`. Omission inherits the optional
+list; an explicit list replaces it, including `[]`. A derived workflow needs its
+own landing binding. Optional lists cannot introduce completion policies.
+
+Each parameter declares `type`, `required`, description and an optional typed
+default. Types are `integer` (`min`/`max`), `string` (`max_bytes`), `duration`
+(`min`/`max` positive fixed-unit durations), `instant` (RFC3339 with offset) and
+`script` (immutable UTF-8 content and matching SHA-256, optional `max_bytes`).
+Unknown/duplicate parameters, wrong types, invalid defaults and violated
+`constraints.exactly_one` groups are rejected by the generic resolver. A
+prerequisite permits only `on_pass = wake`; completion requires a receipt contract.
+Deadline schedules name duration/instant parameters constrained to exactly one.
+
+Handlers declare `kind = "executable"`, fixed explicit-path `argv`,
+`protocol = "gate-v1"` and optional trusted JSON-compatible `context`.
+Their declaring-manifest origins anchor future artifact resolution; discovery
+never searches PATH or executes validation hooks. Display fields declare a
+`key`, `label` and `type` (`string`, `integer`, `number`, `boolean`, `instant`,
+`link`), with allowed link hosts. Permissions declare requirements, not grants.
+Script gates remain disabled without a verified isolated executor. Branch
+completion requires an actual issue Git worktree and bound repository/base/branch.
+
+Live managed sessions retain their recorded selection. Missing or changed
+workflow, landing or gate contracts disable gated discovery instead of silently
+using a new route; manual waiting remains available.
+
+Named wait admission/execution and the four standard handler resources are
+separate from this discovery API. The standard bundle currently adds no named
+gates; CLI examples describe declared contracts, not a shell-condition fallback.
 
 ### Prompt inputs and trust boundaries
 
@@ -558,6 +599,14 @@ are optional, preserving omission instead of baking effective defaults into the
 parsed document. Legacy runtime resource lookup is not implicitly available to a
 schema-2 document. `run.landing` is removed: use typed workflow landing bindings.
 `launcher` has `use` plus a named `profiles` map, not arbitrary launcher tables.
+
+Neither standard composition requires Rex. Fresh built-in installs prefer a
+qualified already-running local Rex for a detected native harness only when no
+explicit launcher choice exists;
+Herdr, hc, tmux and custom profiles remain supported for new runs. Ordinary
+upgrades preserve selection and profiles. Changing `launcher.use` affects future
+attempts, not retained run routing; keep original named profiles and provenance.
+See [launcher profiles](launchers.md) for capability limits and recovery.
 
 The optional settings fields are:
 
