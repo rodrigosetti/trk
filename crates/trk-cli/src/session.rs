@@ -1,7 +1,6 @@
 //! A tracker-independent parent for the harness process. Its lifetime, not CLI
 //! traffic or an MCP connection, keeps the session's claims leased.
 
-use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::sync::Arc;
@@ -9,7 +8,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use trk_core::error::{Code, Error, Result};
-use trk_core::inbox::{HostSupervisorAction, HostSupervisorResult};
 use trk_core::model::ActorId;
 use trk_core::{Ctx, Store};
 
@@ -48,22 +46,6 @@ fn renew(
     run_id: Option<&str>,
     worker_slots: impl FnOnce() -> Result<std::collections::BTreeMap<String, usize>>,
 ) -> Result<Renewal> {
-    if let Some(run) = run_id
-        && store.read(Some(actor), |c| c.host_managed(run))?
-    {
-        return match store.host_supervise(
-            actor,
-            run,
-            HostSupervisorAction::Renew {
-                worker_slots: &worker_slots()?,
-            },
-        )? {
-            HostSupervisorResult::Current => Ok(Renewal::Current),
-            HostSupervisorResult::Recovered => Ok(Renewal::Recovered),
-            HostSupervisorResult::Lost => Ok(Renewal::Lost),
-            _ => unreachable!("renewal action result"),
-        };
-    }
     store.write(actor, false, |c| {
         let mut result = Renewal::Current;
         if let Some(run_id) = run_id {
@@ -102,12 +84,6 @@ fn renew(
 }
 
 fn release(store: &mut Store, actor: &str, run_id: Option<&str>, reason: &str) -> Result<()> {
-    if let Some(run) = run_id
-        && store.read(Some(actor), |c| c.host_managed(run))?
-    {
-        store.host_supervise(actor, run, HostSupervisorAction::End { reason })?;
-        return Ok(());
-    }
     store.write(actor, false, |c| {
         for issue in owned_claims(c, actor, run_id)? {
             if c.active_claim(&issue)?
@@ -165,20 +141,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 "Rex bootstrap requires actual REX_BLOCK",
             )
         })?;
-        if store
-            .read(Some(actor), |c| c.omp_binding(&rex.run_id))?
-            .is_some()
-        {
-            store.omp_launch(
-                actor,
-                &rex.run_id,
-                trk_core::omp::OmpLaunch::RegisterRex { block_id: &block },
-            )?;
-            // Native omp must be the direct process for Rex's restore trust.
-            // Admission neither grants instance authority nor renews the lease.
-            drop(store);
-            return Err(Command::new(&argv[0]).args(&argv[1..]).exec().into());
-        }
         Some(block)
     } else {
         None
@@ -228,11 +190,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             generation: None,
         });
     }
-    let hosted = run_id
-        .as_deref()
-        .map(|id| store.read(Some(actor), |c| c.host_managed(id)))
-        .transpose()?
-        .unwrap_or(false);
 
     let signal = Arc::new(AtomicUsize::new(0));
     let mut handlers = Signals(Vec::with_capacity(3));
@@ -265,23 +222,8 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     if let Some(rex) = &rex_run {
         // Registration without a successful spawn stays uncertain. If this
         // commit fails, stop our child rather than running without supervision.
-        let started = if hosted {
-            store
-                .host_supervise(actor, &rex.run_id, HostSupervisorAction::Started)
-                .map(|_| ())
-        } else {
-            store.write(actor, false, |c| c.rex_started(&rex.run_id))
-        };
+        let started = store.write(actor, false, |c| c.rex_started(&rex.run_id));
         if let Err(error) = started {
-            if hosted {
-                store.host_supervise(
-                    actor,
-                    &rex.run_id,
-                    HostSupervisorAction::Revoke {
-                        reason: "supervisor start registration failed",
-                    },
-                )?;
-            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
@@ -293,12 +235,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     let mut interrupted = None;
     loop {
         if let Some(status) = child.try_wait()? {
-            if hosted && status.code() == Some(75) && interrupted.is_none() {
-                // The qualified host uses 75 after owner revocation and local
-                // settlement. Fresh process/instance; no old grant is replayed.
-                child = Command::new(&argv[0]).args(&argv[1..]).spawn()?;
-                continue;
-            }
             release(
                 &mut store,
                 actor,
@@ -311,15 +247,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
         }
         let sig = signal.load(Ordering::Relaxed);
         if sig != 0 && interrupted.is_none() {
-            if hosted && let Some(run) = run_id.as_deref() {
-                store.host_supervise(
-                    actor,
-                    run,
-                    HostSupervisorAction::Revoke {
-                        reason: "supervisor interruption",
-                    },
-                )?;
-            }
             unsafe { libc::kill(child.id() as libc::pid_t, sig as libc::c_int) };
             interrupted = Some(Instant::now());
         }
@@ -353,15 +280,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                     eprintln!(
                         "trk: ownership of {issue} ended or moved to another claim; stopping the original harness without reclaiming"
                     );
-                    if hosted && let Some(run) = run_id.as_deref() {
-                        store.host_supervise(
-                            actor,
-                            run,
-                            HostSupervisorAction::Revoke {
-                                reason: "supervisor observed ownership loss",
-                            },
-                        )?;
-                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     release(

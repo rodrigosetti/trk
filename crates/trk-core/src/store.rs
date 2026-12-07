@@ -45,13 +45,6 @@ pub struct StoreOpts {
     pub type_fields: Option<std::collections::BTreeMap<String, crate::content::FieldList>>,
     /// Optional managed-session authority; manual and legacy callers omit it.
     pub run_authority: Option<crate::run::RunAuthority>,
-    /// Current registered omp process instance, independent of claim generation.
-    pub omp_instance: Option<String>,
-    /// Qualification supplied by the trusted host broker, never adapter input.
-    pub host_qualification: Option<crate::inbox::HostQualification>,
-    /// Kernel identity observed by the broker for its calling host.
-    pub host_process: Option<crate::system::ProcessIdentity>,
-    pub host_instance: Option<String>,
 }
 
 impl Default for StoreOpts {
@@ -68,10 +61,6 @@ impl Default for StoreOpts {
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
             type_fields: None,
             run_authority: None,
-            omp_instance: None,
-            host_qualification: None,
-            host_process: None,
-            host_instance: None,
         }
     }
 }
@@ -88,7 +77,6 @@ pub struct Ctx<'a> {
     pub now: jiff::Timestamp,
     pub actor: Option<ActorId>,
     pub opts: &'a StoreOpts,
-    pub(crate) effects_allowed: bool,
 }
 
 impl Store {
@@ -178,7 +166,6 @@ impl Store {
             now: self.now(),
             actor,
             opts: &self.opts,
-            effects_allowed: false,
         };
         let out = f(&ctx)?;
         drop(ctx);
@@ -205,10 +192,7 @@ impl Store {
             now,
             actor: Some(actor_id),
             opts: &self.opts,
-            effects_allowed: !dry_run,
         };
-        ctx.guard_omp_write()?;
-        ctx.guard_host_write()?;
         ctx.ensure_actor(actor, None)?;
         ctx.sweep_leases()?;
         let out = f(&mut ctx)?;

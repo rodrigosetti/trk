@@ -700,6 +700,79 @@ fn started_manual_session_can_be_reaped_without_erasing_rex_history() {
 }
 
 #[test]
+fn retired_host_and_omp_history_survives_read_only_reopen_without_runtime_qualification() {
+    let (dir, mut store) = setup();
+    let run = launch(&mut store, OWNER, false);
+    prepare(&mut store, &run);
+    store
+        .write(OWNER, false, |ctx| ctx.rex_register(&run.id, BLOCK))
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO omp_run
+             (run_id,project,conversation,cwd,file,instance,socket,server_instance)
+             VALUES (?1,'/historical/.trk','conversation',?2,'/history/session.json',
+                     'old-instance','/history/control.sock','old-server')",
+            rusqlite::params![run.id, CWD],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO run_host (run_id,instance_id,binding,registered_at)
+             VALUES (?1,'old-host-instance','{\"adapter\":\"removed-version\"}',?2)",
+            rusqlite::params![run.id, run.created_at],
+        )
+        .unwrap();
+    for (message, state, instance) in [
+        ("initial", "staged", None),
+        ("accepted", "uncertain", Some("old-host-instance")),
+        ("finished", "completed", Some("old-host-instance")),
+    ] {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO run_inbox
+                 (message_id,run_id,generation,instance_id,source,actor,text,state,created_at)
+                 VALUES (?1,?2,1,?3,'human-resume',?4,'Original instructions',?5,?6)",
+                rusqlite::params![message, run.id, instance, HUMAN, state, run.created_at],
+            )
+            .unwrap();
+    }
+    drop(store);
+
+    let store = Store::open_read_only(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    let (retired, receipts, historical) = store
+        .read(None, |ctx| {
+            Ok((
+                ctx.host_managed(&run.id)?,
+                ctx.inbox_messages(&run.id)?,
+                ctx.run_record(&run.id)?,
+            ))
+        })
+        .unwrap();
+    assert!(retired);
+    assert_eq!(receipts[0]["state"], "staged");
+    assert!(receipts[0]["grant"].is_null());
+    assert_eq!(receipts[1]["state"], "uncertain");
+    assert_eq!(receipts[1]["grant"]["run_id"], run.id);
+    assert_eq!(receipts[1]["grant"]["message_id"], "accepted");
+    assert_eq!(receipts[1]["grant"]["generation"], 1);
+    assert_eq!(receipts[1]["grant"]["instance_id"], "old-host-instance");
+    assert_eq!(receipts[1]["source"], "human-resume");
+    assert_eq!(receipts[1]["actor"], HUMAN);
+    assert_eq!(receipts[1]["text"], "Original instructions");
+    assert_eq!(receipts[2]["state"], "completed");
+    let binding = historical.omp.unwrap();
+    assert_eq!(binding.file.as_deref(), Some("/history/session.json"));
+    assert_eq!(binding.instance.as_deref(), Some("old-instance"));
+    assert_eq!(binding.server_instance.as_deref(), Some("old-server"));
+    assert_eq!(binding.block.as_deref(), Some(BLOCK));
+    assert_eq!(historical.rex.unwrap().endpoint, ENDPOINT);
+}
+
+#[test]
 fn spawn_confirmation_after_fast_completion_does_not_revive_worker_ownership() {
     let (_dir, mut store) = setup();
     let run = launch(&mut store, OWNER, true);

@@ -68,9 +68,8 @@ unavailable, selection tries the next profile in `[launcher] use`.
 
 #### Opt-in local Rex
 
-Explicit Rex profiles support direct native OMP launches. The separate pi-host
-path retains its provider qualification restrictions; see the runtime boundaries
-below.
+Explicit Rex profiles support only native `omp`, `claude`, `codex` and `pi`
+invocations. Arbitrary commands and shell wrappers are not supported.
 
 Rex is not selected or installed by default. To opt manual runs and worker dispatch
 into Rex, choose a profile with `driver = "rex"` and an explicit local Unix endpoint:
@@ -113,21 +112,19 @@ Never release an uncertain run until its recorded resources are reconciled and
 no delayed bootstrap can start. A pending project-session creation likewise
 requires reconciliation rather than creating a second session by title.
 
-Select `std.harnesses.omp` (schema 2) or `omp` (legacy) for direct native OMP.
-The compiled command preserves configured model, reasoning, environment,
-instruction files and briefing arguments; trk does not substitute pi-host.
+Select the matching standard harness (`std.harnesses.omp`, `.claude-code`,
+`.codex` or `.pi`) or its legacy equivalent. The compiled native command
+preserves configured model, reasoning, environment, instruction files and
+briefing arguments; trk does not substitute an embedded runtime.
 Later `send`, condition wakes and human resume type marked text and Enter into
 the pinned Rex endpoint and registered block. Success means launcher delivery
-only, not harness acknowledgement or completion. Direct OMP has no pi-host
-mutation fencing, live-instance grants or inbox receipts.
+only, not harness acknowledgement or completion.
 
-The separately selected `std.harnesses.pi-host` / `pi-host` adapter uses a durable
-inbox, never terminal `send`, and remains subject to its qualification restrictions.
-Native pi and arbitrary wrappers are not supported for fresh managed Rex launches.
-See [runtime setup and mutation boundaries](sessions.md#rex-pi-host-boundary).
-Legacy tmux, hc and Herdr behavior is unchanged. Existing sessions retain their
-recorded launcher, endpoint, block and delivery path; changing configuration
-does not migrate them.
+Legacy tmux, hc and Herdr behavior and launcher defaults are unchanged. Existing
+sessions retain their recorded launcher, endpoint, block and delivery path;
+changing configuration does not migrate them. Historical pi-host runs and inbox
+records remain readable, but the removed runtime cannot be launched or restored.
+Their delivery is never redirected to terminal input.
 
 Rex reap and manual/queued GC re-attest the recorded local server and resolve only
 the run's full owned block ID, even after its tab moves or is renamed. GC closes

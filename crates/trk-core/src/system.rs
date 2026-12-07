@@ -140,48 +140,6 @@ pub fn process_identity(_pid: i64) -> Option<ProcessIdentity> {
     None
 }
 
-/// Parent observed from the kernel, used only with exact birth identities.
-#[cfg(target_os = "macos")]
-pub fn process_parent(pid: i64) -> Option<i64> {
-    let pid = positive_pid(pid)?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
-    // SAFETY: the kernel receives the exact size of this writable buffer.
-    let read = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size as libc::c_int,
-        )
-    };
-    if read != size as libc::c_int {
-        return None;
-    }
-    // SAFETY: the complete buffer was initialized above.
-    let info = unsafe { info.assume_init() };
-    (info.pbi_pid == pid as u32 && info.pbi_status != libc::SZOMB)
-        .then_some(i64::from(info.pbi_ppid))
-}
-
-#[cfg(target_os = "linux")]
-pub fn process_parent(pid: i64) -> Option<i64> {
-    let pid = positive_pid(pid)?;
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    let mut fields = fields.split_whitespace();
-    if matches!(fields.next()?, "Z" | "X" | "x") {
-        return None;
-    }
-    fields.next()?.parse().ok()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn process_parent(_pid: i64) -> Option<i64> {
-    None
-}
-
 /// Probe a process group by its positive group ID. This includes zombies.
 pub fn group_liveness(pgid: i64) -> Liveness {
     match positive_pid(pgid) {

@@ -257,21 +257,7 @@ pub(super) fn run(
         target.availability = source.availability;
     }
     if !args.dry_run && !args.print {
-        use trk_core::config_v2::Reasoning;
-        let thinking = plan.reasoning.map(|reasoning| match reasoning {
-            Reasoning::None => "off",
-            Reasoning::Minimal => "minimal",
-            Reasoning::Low => "low",
-            Reasoning::Medium => "medium",
-            Reasoning::High => "high",
-            Reasoning::Xhigh => "xhigh",
-        });
-        qualify_launch(
-            &harness_name,
-            selected.as_ref(),
-            plan.model.as_deref(),
-            thinking,
-        )?;
+        qualify_launch(&harness_name, selected.as_ref())?;
     }
     if !args.dry_run && !args.print {
         let available = executable(&plan.execution.argv[0], &plan);
@@ -434,10 +420,6 @@ pub(super) fn run(
             RexInput {
                 argv: &plan.execution.argv,
                 environment: &plan.execution.env,
-                session_dir: &session_dir,
-                instructions: &plan.instructions,
-                briefing: &plan.briefing,
-                source_actor: human,
             },
         )?;
         (String::new(), None)
@@ -512,7 +494,7 @@ pub(super) fn run(
     }
     vars.insert("name", terminal.clone());
     let mut sent = false;
-    if launcher.is_rex() && harness_name == "omp" && plan.execution.send_briefing {
+    if launcher.is_rex() && plan.execution.send_briefing {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
         let record = store
             .read(None, |c| c.rex_run(&run.id))?

@@ -5,7 +5,6 @@ pub(super) struct Rex {
     pub(super) e: Env,
     pub(super) project: PathBuf,
     bin: PathBuf,
-    endpoint: Option<String>,
 }
 
 impl Rex {
@@ -82,6 +81,7 @@ use = ["local-rex"]
 [launcher.profiles.local-rex]
 driver = "rex"
 server = "unix:///fixture/rex.sock"
+send_delay = 1
 "#,
             )
             .unwrap()
@@ -105,7 +105,7 @@ server = "unix:///fixture/rex.sock"
         } else {
             config["launcher"] = toml::Value::try_from(json!({
                 "use": ["local-rex", "fallback"],
-                "local-rex": {"driver": "rex", "server": "unix:///fixture/rex.sock"},
+                "local-rex": {"driver": "rex", "server": "unix:///fixture/rex.sock", "send_delay": 1},
                 "fallback": {"start": ["sh", "-c", "exit 99"]}
             }))
             .unwrap();
@@ -124,26 +124,27 @@ server = "unix:///fixture/rex.sock"
             std::fs::write(type_path, toml::to_string(&typ).unwrap()).unwrap();
         }
         std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
-        Self {
-            e,
-            project,
-            bin,
-            endpoint: None,
-        }
-    }
-
-    pub(super) fn enable_runtime(&mut self, endpoint: &str) {
-        self.endpoint = Some(endpoint.to_owned());
-        std::fs::write(
-            self.e.dir.path().join("provider-auth.json"),
-            r#"{"openai":{"type":"api_key","key":"fixture-non-secret"}}"#,
-        )
-        .unwrap();
+        Self { e, project, bin }
     }
 
     fn native(schema2: bool, nested: bool, worktree: bool, send_briefing: bool) -> Self {
+        Self::native_harness(schema2, nested, worktree, send_briefing, "omp")
+    }
+
+    fn native_harness(
+        schema2: bool,
+        nested: bool,
+        worktree: bool,
+        send_briefing: bool,
+        harness: &str,
+    ) -> Self {
         let rex = Self::new(schema2, nested, worktree);
-        let script = rex.bin.join("omp");
+        let binary = if harness == "claude-code" {
+            "claude"
+        } else {
+            harness
+        };
+        let script = rex.bin.join(binary);
         std::fs::write(
             &script,
             r#"#!/usr/bin/env python3
@@ -154,16 +155,20 @@ import signal
 import sys
 root = Path(__file__).resolve().parent.parent
 args = sys.argv[1:]
+session = Path(os.environ['TRK_NATIVE_SESSION'])
 capture = {
     'argv': args,
     'cwd': os.getcwd(),
     'env': {key: os.environ.get(key) for key in [
         'TRK_DIR', 'TRK_ACTOR', 'TRK_RUN_ID', 'OMP_SENTINEL']},
-    'instructions': Path(args[args.index('--append-system-prompt') + 1]).read_text(),
-    'file': Path(args[args.index('--fixture-file') + 1]).read_text(),
+    'instructions': (session / 'instructions.md').read_text(),
+    'file': (session / 'native.txt').read_text(),
+    'adapter_files': {str(path.relative_to(session)): path.read_text()
+                      for path in [session / 'trk/.mcp.json', session / 'trk-mcp.js',
+                                   session / 'mcp.json'] if path.exists()},
 }
 with (root / 'executions').open('a') as output:
-    output.write('omp\n')
+    output.write(Path(__file__).name + '\n')
 temporary = root / 'native.tmp'
 temporary.write_text(json.dumps(capture))
 temporary.replace(root / 'native.json')
@@ -176,53 +181,83 @@ while True:
         let path = rex.project.join(".trk/config.toml");
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let mut args = vec![
-            "--append-system-prompt",
-            "{{ instructions_file }}",
+        let mut profile = if schema2 {
+            let adapters: toml::Value =
+                toml::from_str(include_str!("../../../../bundles/standard/compute.toml")).unwrap();
+            adapters["harnesses"][harness].clone()
+        } else {
+            config["harness"][harness].clone()
+        };
+        let reasoning = match harness {
+            "claude-code" => vec!["--effort", "high"],
+            "codex" => vec!["-c", "model_reasoning_effort=\"high\""],
+            _ => vec!["--thinking", "high"],
+        };
+        let args = profile["args"].as_array_mut().unwrap();
+        if send_briefing {
+            args.retain(|arg| arg.as_str() != Some("{{ briefing }}"));
+        }
+        let position = args
+            .iter()
+            .position(|arg| matches!(arg.as_str(), Some("--" | "{{ briefing }}")))
+            .unwrap_or(args.len());
+        let mut extra = vec![
             "--fixture-file",
             "{{ session_dir }}/native.txt",
-            "{model_args}",
+            "--label",
+            "literal ' \" $HOME ; 雪 {name}",
         ];
+        if !schema2 {
+            // Legacy adapters express reasoning through ordinary argv.
+            extra.extend(reasoning);
+        }
+        args.splice(position..position, extra.into_iter().map(toml::Value::from));
+        profile["command"] = script.to_string_lossy().into_owned().into();
+        profile.as_table_mut().unwrap().insert(
+            "env".into(),
+            toml::Value::try_from(json!({
+                "OMP_SENTINEL": "env ' \" $HOME ; 雪 {name}",
+                "TRK_NATIVE_SESSION": "{{ session_dir }}"
+            }))
+            .unwrap(),
+        );
+        profile
+            .as_table_mut()
+            .unwrap()
+            .entry("files")
+            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "{{ session_dir }}/native.txt".into(),
+                "private native file {{ model }}".into(),
+            );
+        profile.as_table_mut().unwrap().insert(
+            "briefing".into(),
+            if send_briefing { "send" } else { "arg" }.into(),
+        );
         if schema2 {
-            args.push("{reasoning_args}");
+            profile["models"] = toml::Value::try_from(json!({"fixture-model": ["high"]})).unwrap();
             let compute = config["compute"]["profiles"]["normal"]
                 .as_table_mut()
                 .unwrap();
-            compute.insert("harness".into(), "harnesses.omp".into());
+            compute.insert("harness".into(), format!("harnesses.{harness}").into());
             compute.insert("model".into(), "fixture-model".into());
             compute.insert("reasoning".into(), "high".into());
-        } else {
-            // Legacy profiles express reasoning through their ordinary argv.
-            args.extend(["--thinking", "high"]);
-            config["harness"]["prefer"] = toml::Value::try_from(["omp"]).unwrap();
-        }
-        args.extend(["--label", "literal ' \" $HOME ; 雪 {name}"]);
-        if !send_briefing {
-            args.push("{{ briefing }}");
-        }
-        let mut profile = json!({
-            "command": script,
-            "args": args,
-            "model_args": ["--model", "{{ model }}"],
-            "env": {"OMP_SENTINEL": "env ' \" $HOME ; 雪 {name}"},
-            "files": {"{{ session_dir }}/native.txt": "private native file {{ model }}"},
-            "briefing": if send_briefing { "send" } else { "arg" }
-        });
-        if schema2 {
-            profile["tool_policy"] = json!({"unrestricted": []});
-            profile["reasoning_args"] = json!({"high": ["--thinking", "high"]});
-            profile["models"] = json!({"fixture-model": ["high"]});
             config["harnesses"]
                 .as_table_mut()
                 .unwrap()
-                .insert("omp".into(), toml::Value::try_from(profile).unwrap());
+                .insert(harness.into(), profile);
         } else {
-            profile["model"] = "fixture-model".into();
-            profile["builtin_tools"] = json!({"read-only": [], "unrestricted": []});
+            profile
+                .as_table_mut()
+                .unwrap()
+                .insert("model".into(), "fixture-model".into());
+            config["harness"]["prefer"] = toml::Value::try_from([harness]).unwrap();
             config["harness"]
                 .as_table_mut()
                 .unwrap()
-                .insert("omp".into(), toml::Value::try_from(profile).unwrap());
+                .insert(harness.into(), profile);
         }
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
         rex
@@ -230,7 +265,7 @@ while True:
 
     fn native_capture(&self) -> Value {
         let path = self.e.dir.path().join("native.json");
-        check_wait_until("native OMP execution", || path.exists());
+        check_wait_until("native harness execution", || path.exists());
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -264,39 +299,11 @@ while True:
             .env("TRK_DIR", self.project.join(".trk"))
             .env_remove("TRK_NOW")
             .env_remove("REX_BLOCK")
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
             .env("TRK_TEST_REX", self.e.dir.path())
             .env(
                 "PATH",
                 format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
             );
-        if let Some(endpoint) = &self.endpoint {
-            command
-                .env(
-                    "TRK_PI_HOST_NODE",
-                    std::env::var("TRK_TEST_PI_HOST_NODE")
-                        .unwrap_or_else(|_| "/opt/homebrew/bin/node".into()),
-                )
-                .env(
-                    "TRK_PI_HOST_MODULES",
-                    std::env::var("TRK_TEST_PI_HOST_MODULES").unwrap_or_else(|_| {
-                        "/Users/rodrigosetti/.pi/agent/install/releases/1.5.2/node_modules".into()
-                    }),
-                )
-                .env("TRK_PI_HOST_PROVIDER", "openai")
-                .env("TRK_PI_HOST_MODEL", "gpt-4.1")
-                .env("TRK_PI_HOST_BASE_URL", endpoint)
-                .env(
-                    "TRK_PI_HOST_AUTH",
-                    self.e.dir.path().join("provider-auth.json"),
-                )
-                .env_remove("OPENAI_API_KEY");
-        } else {
-            command
-                .env_remove("TRK_PI_HOST_NODE")
-                .env_remove("TRK_PI_HOST_MODULES");
-        }
         command
     }
 
@@ -378,8 +385,8 @@ while True:
     }
 
     pub(super) fn launch_claim(&self, worker: bool, phase: &str) -> String {
-        // Lifecycle tests start at the persisted Rex boundary. They do not
-        // pretend a shell fixture is a qualified managed host.
+        // Historical lifecycle tests begin at the persisted Rex boundary,
+        // without reviving the removed embedded host.
         let id = self.issue();
         let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
         std::fs::create_dir_all(
@@ -448,6 +455,25 @@ while True:
         }));
         self.save_state(&state);
         id
+    }
+
+    fn historical_message(&self, run: &str, actor: &str) -> Vec<Value> {
+        let store = self.store();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO run_inbox
+                 (message_id,run_id,generation,source,actor,text,state,created_at)
+                 VALUES (?1,?2,1,'trk-send',?3,'Historical pending input','staged',?4)",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    run,
+                    actor,
+                    "2026-01-01T00:00:00Z"
+                ],
+            )
+            .unwrap();
+        store.read(None, |c| c.inbox_messages(run)).unwrap()
     }
 
     fn close_claim(&self, id: &str) {
@@ -559,7 +585,6 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
     let block = initial["runs"][0]["rex"]["block_id"].as_str().unwrap();
     rex.close_claim(&id);
     let before = rex.history(&id);
-    let inbox = rex.ok(&["inbox", &id]);
     let (_, survivors) = rex.move_with_user_blocks();
     let mut state = rex.state();
     state["focused_block"] = survivors[1]["block_id"].clone();
@@ -584,7 +609,6 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
             .any(|args| args[0] == "focus" && args[1] == block)
     }));
     assert_eq!(rex.history(&id), before);
-    assert_eq!(rex.ok(&["inbox", &id]), inbox);
     assert!(rex.requests("block.close").is_empty());
 }
 
@@ -596,35 +620,11 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
     let run = &history["runs"][0];
     let run_id = run["id"].as_str().unwrap();
     let actor = run["actor"].as_str().unwrap();
-    let mut store = rex.store();
-    store.opts.host_qualification = Some(trk_core::inbox::HostQualification {
-        adapter: "receipt-component-fixture".into(),
-        version: "1".into(),
-        capabilities: trk_core::inbox::HostCapabilities {
-            admission_consumption: true,
-            provenance: true,
-            pending_revocation: true,
-            cancellation_settlement: true,
-            restore: true,
-            provider_admission: true,
-            tools: true,
-            mutation_fencing: true,
-        },
-    });
-    store
-        .write(actor, false, |c| {
-            c.inbox_stage(
-                run_id,
-                "trk-send",
-                actor,
-                "Still awaiting harness consumption",
-            )?;
-            c.rex_started(run_id)?;
-            Ok(())
-        })
+    let inbox = rex.historical_message(run_id, actor);
+    rex.store()
+        .write(actor, false, |c| c.rex_started(run_id))
         .unwrap();
     let before = rex.history(&id);
-    let inbox = rex.ok(&["inbox", &id]);
     for status in ["done", "error", "blocked"] {
         let mut state = rex.state();
         state["blocks"][0]["program_status"] = status.into();
@@ -635,7 +635,7 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
         assert_eq!(runs[0]["terminal_presence"], true, "{status}: {runs}");
         assert_ne!(runs[0]["harness_ready"], true, "{status}: {runs}");
         assert_eq!(runs[0]["claim_authority"], "claimed", "{status}: {runs}");
-        assert_eq!(runs[0]["delivery"]["inbox"], inbox["messages"]);
+        assert_eq!(runs[0]["delivery"]["inbox"], json!(inbox));
         let sessions = rex.ok(&["sessions"]);
         let session = sessions
             .as_array()
@@ -650,7 +650,13 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
         let attached = rex.ok(&["attach", &id, "--run", run_id]);
         assert_eq!(attached["run_id"], run_id);
         assert_eq!(rex.history(&id), before, "{status}");
-        assert_eq!(rex.ok(&["inbox", &id]), inbox, "{status}");
+        assert_eq!(
+            rex.store()
+                .read(None, |c| c.inbox_messages(run_id))
+                .unwrap(),
+            inbox,
+            "{status}"
+        );
     }
     assert!(rex.requests("session.new_window").is_empty());
     assert!(rex.requests("block.close").is_empty());
@@ -670,7 +676,6 @@ fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losin
         assert_eq!(runs.as_array().unwrap().len(), 1, "{mode}: {runs}");
         assert_eq!(runs[0]["id"], run_id);
         assert!(runs[0]["terminal_presence"].is_null(), "{mode}: {runs}");
-        assert!(runs[0]["harness_ready"].is_null(), "{mode}: {runs}");
         assert_eq!(runs[0]["claim_authority"], "claimed", "{mode}: {runs}");
         assert!(rex.ok(&["sessions"])[0]["terminal_presence"].is_null());
         let (success, response) = rex.response(&["attach", &id, "--run", run_id]);
@@ -686,7 +691,7 @@ fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losin
     }
 }
 
-// Durable admission component checks complement real managed-process acceptance.
+// Durable admission component checks complement native process acceptance.
 #[test]
 fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
     let rex = Rex::new(false, false, false);
@@ -700,7 +705,7 @@ fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
             let cwd = rex.project.canonicalize().unwrap();
             let barrier = barrier.clone();
             std::thread::spawn(move || {
-                let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
+                let actor = format!("agent:omp:{}", uuid::Uuid::new_v4());
                 let mut store = trk_core::Store::open(&database, Default::default()).unwrap();
                 barrier.wait();
                 store
@@ -801,45 +806,7 @@ fn rex_uncertain_admissions_preserve_claim_and_worker_capacity_after_expiry() {
 }
 
 #[test]
-fn rex_missing_explicit_runtime_refuses_before_claim_or_spawn() {
-    for schema2 in [false, true] {
-        // Worker settings are a legacy configuration surface; schema-2 has no
-        // top-level workers table. Exercise its manual launch separately.
-        for worker in if schema2 {
-            &[false][..]
-        } else {
-            &[false, true][..]
-        } {
-            let rex = Rex::new(schema2, false, false);
-            if *worker {
-                rex.worker();
-            }
-            let id = rex.issue();
-            let args = if *worker {
-                vec!["worker", "tick", "research"]
-            } else {
-                vec!["run", &id]
-            };
-            let (success, response) = rex.response(&args);
-            assert!(!success, "{response:#}");
-            assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
-            let shown = rex.history(&id);
-            assert_eq!(shown["state"], "open");
-            assert!(shown["claim"].is_null());
-            assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-            if *worker {
-                assert_eq!(
-                    rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-                    0
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn rex_unqualified_runtime_cannot_create_nested_worktrees_or_session_artifacts() {
+fn rex_removed_host_cannot_create_nested_worktrees_or_session_artifacts() {
     for nested in [false, true] {
         for worktree in [false, true] {
             let rex = Rex::new(false, nested, worktree);
@@ -861,7 +828,7 @@ fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
     let ids = [rex.issue(), rex.issue()];
     let mut runs = Vec::new();
     for id in ids {
-        let actor = format!("agent:pi-host:{}", uuid::Uuid::new_v4());
+        let actor = format!("agent:omp:{}", uuid::Uuid::new_v4());
         let run = rex
             .store()
             .write(&actor, false, |c| {
@@ -895,46 +862,154 @@ fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
 }
 
 #[test]
-fn rex_unqualified_harnesses_are_refused_before_launch_or_lease_handoff() {
+fn rex_unsupported_harnesses_are_refused_before_launch_or_lease_handoff() {
     for schema2 in [false, true] {
-        for harness in ["pi", "codex", "arbitrary"] {
-            let rex = Rex::new(schema2, false, false);
-            let path = rex.project.join(".trk/config.toml");
-            let mut config: toml::Value =
-                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            if schema2 {
-                config["compute"]["profiles"]["normal"]["harness"] =
-                    format!("harnesses.{harness}").into();
-                let profile = config["harnesses"]
-                    .as_table_mut()
-                    .unwrap()
-                    .remove("pi-host")
-                    .unwrap();
-                config["harnesses"]
-                    .as_table_mut()
-                    .unwrap()
-                    .insert(harness.into(), profile);
-                config["harnesses"][harness]["command"] = "sh".into();
+        for harness in ["pi-host", "opencode", "omp-wrapper"] {
+            for worker in if schema2 {
+                &[false][..]
             } else {
-                config["harness"]["prefer"] = toml::Value::try_from(vec![harness]).unwrap();
-                let profile = config["harness"]["pi-host"].clone();
-                config["harness"]
-                    .as_table_mut()
-                    .unwrap()
-                    .insert(harness.into(), profile);
-                config["harness"][harness]["command"] = "sh".into();
+                &[false, true][..]
+            } {
+                let rex = Rex::native(schema2, false, false, false);
+                let path = rex.project.join(".trk/config.toml");
+                let mut config: toml::Value =
+                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                if schema2 {
+                    config["compute"]["profiles"]["normal"]["harness"] =
+                        format!("harnesses.{harness}").into();
+                    let compute = config["compute"]["profiles"]["normal"]
+                        .as_table_mut()
+                        .unwrap();
+                    compute.remove("model");
+                    compute.remove("reasoning");
+                    let profile = config["harnesses"]["pi-host"].clone();
+                    config["harnesses"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert(harness.into(), profile);
+                    config["harnesses"][harness]["command"] = if harness == "omp-wrapper" {
+                        rex.bin.join("omp").to_string_lossy().into_owned()
+                    } else {
+                        "sh".into()
+                    }
+                    .into();
+                } else {
+                    config["harness"]["prefer"] = toml::Value::try_from(vec![harness]).unwrap();
+                    let profile = config["harness"]["pi-host"].clone();
+                    config["harness"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert(harness.into(), profile);
+                    config["harness"][harness]["command"] = if harness == "omp-wrapper" {
+                        rex.bin.join("omp").to_string_lossy().into_owned()
+                    } else {
+                        "sh".into()
+                    }
+                    .into();
+                }
+                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+                if *worker {
+                    rex.worker();
+                }
+                let issue = rex.issue();
+                let args = if *worker {
+                    vec!["worker", "tick", "research"]
+                } else {
+                    vec!["run", &issue]
+                };
+                let (success, response) = rex.response(&args);
+                assert!(!success, "{harness}: {response}");
+                assert_eq!(response["error"]["code"], "not_permitted");
+                assert!(rex.executions().is_empty());
+                assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
+                assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+                assert!(!rex.project.join(".trk/sessions").exists());
+                let view = rex.history(&issue);
+                assert_eq!(view["state"], "open");
+                assert!(view["claim"].is_null());
+                assert_eq!(view["runs"], json!([]));
+                if *worker {
+                    assert_eq!(
+                        rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+                        0
+                    );
+                }
             }
-            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-            let issue = rex.issue();
-            let (success, response) = rex.response(&["run", &issue]);
-            assert!(!success, "{response}");
-            assert_eq!(response["error"]["code"], "not_permitted");
-            assert!(rex.executions().is_empty());
-            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-            let view = rex.history(&issue);
-            assert_eq!(view["state"], "open");
-            assert!(view["claim"].is_null());
-            assert_eq!(view["runs"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery() {
+    for schema2 in [false, true] {
+        for replaced in [false, true] {
+            for operation in ["send", "resume", "wake"] {
+                let rex = Rex::native(schema2, false, false, false);
+                let id = rex.launch_claim(false, "started");
+                let initial = rex.history(&id);
+                let run = initial["runs"][0]["id"].as_str().unwrap();
+                let actor = initial["runs"][0]["actor"].as_str().unwrap();
+                rex.historical_message(run, actor);
+                rex.move_with_user_blocks();
+                let path = rex.project.join(".trk/config.toml");
+                let mut config: toml::Value =
+                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                let harnesses = if schema2 { "harnesses" } else { "harness" };
+                if replaced {
+                    config[harnesses]["pi-host"] = config[harnesses]["omp"].clone();
+                    if schema2 {
+                        config["launcher"]["profiles"]["local-rex"]["server"] =
+                            "unix:///different/rex.sock".into();
+                    } else {
+                        config["launcher"]["local-rex"] = config["launcher"]["fallback"].clone();
+                    }
+                } else {
+                    config[harnesses].as_table_mut().unwrap().remove("pi-host");
+                    config["launcher"]["use"] = toml::Value::Array(vec![]);
+                    let profiles = if schema2 {
+                        config["launcher"]["profiles"].as_table_mut().unwrap()
+                    } else {
+                        config["launcher"].as_table_mut().unwrap()
+                    };
+                    profiles.remove("local-rex");
+                }
+                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+                if operation != "send" {
+                    let args = if operation == "wake" {
+                        vec!["wait", &id, "-c", "exit 1"]
+                    } else {
+                        vec!["wait", &id, "-r", "Historical human decision"]
+                    };
+                    rex.actor_ok(actor, &args);
+                }
+                let before = rex.history(&id);
+                let inbox = rex.store().read(None, |c| c.inbox_messages(run)).unwrap();
+                assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
+                if operation == "wake" {
+                    let checked = rex.ok(&["queue", "run", &id]);
+                    assert_eq!(checked["results"][0]["result"], "failed", "{checked:#}");
+                    assert_ne!(rex.history(&id)["state"], "claimed");
+                } else {
+                    let args = if operation == "send" {
+                        vec!["send", &id, "Do not redirect historical input"]
+                    } else {
+                        vec!["resume", &id, "--message", "Do not revive the removed host"]
+                    };
+                    let (success, response) = rex.response(&args);
+                    assert!(!success, "{operation}: {response:#}");
+                    assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
+                    assert_eq!(rex.history(&id), before);
+                }
+                assert_eq!(
+                    rex.store().read(None, |c| c.inbox_messages(run)).unwrap(),
+                    inbox
+                );
+                assert!(rex.terminal_inputs().is_empty());
+                assert!(rex.executions().is_empty());
+                assert!(rex.requests("session.new_window").is_empty());
+                assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
+                assert_eq!(rex.history(&id)["runs"][0]["id"], run);
+            }
         }
     }
 }
@@ -1162,8 +1237,6 @@ fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
                 session["terminal_presence"], presence,
                 "{mode}: {sessions:#}"
             );
-            assert!(session["harness_ready"].is_null(), "{mode}: {sessions:#}");
-            assert!(session["recovery"].is_null(), "{mode}: {sessions:#}");
             assert_eq!(rex.ok(&["reap"]), json!([]), "{mode}");
             assert_eq!(rex.history(&id)["claim"], claim, "{mode}");
             rex.close_claim(&id);
@@ -1343,7 +1416,7 @@ fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
 impl Drop for Rex {
     fn drop(&mut self) {
         // Each fixture supervisor owns a new process group. Kill only groups
-        // recorded by this fixture, including stopped hosts on assertion failure.
+        // recorded by this fixture, including paused harnesses on assertion failure.
         if let Some(pids) = self.state()["pids"].as_array() {
             for pid in pids {
                 if let Some(pid) = pid.as_i64() {
@@ -1354,47 +1427,14 @@ impl Drop for Rex {
     }
 }
 
-#[test]
-fn rex_production_launches_legacy_and_schema2_nested_owned_workspaces() {
+fn native_launch_contract(harness: &str) {
     for (schema2, nested, worktree) in [
         (false, false, false),
         (false, true, true),
         (true, false, true),
         (true, true, false),
     ] {
-        let host = super::managed_fixture::Managed::new(schema2, nested, worktree, false);
-        host.finish_briefing();
-        let history = host.history();
-        let run = &history["runs"][0];
-        assert_eq!(history["claim"]["actor"], host.actor);
-        assert_eq!(run["id"], host.run);
-        assert!(std::path::Path::new(&host.binding().cwd).is_dir());
-        assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
-        assert_eq!(host.ledger()["messages"][0]["state"], "completed");
-    }
-}
-
-#[test]
-fn rex_production_worker_uses_managed_inbox_and_preserves_slot_ownership() {
-    let host = super::managed_fixture::Managed::new(false, false, false, true);
-    host.finish_briefing();
-    assert_eq!(
-        host.rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-        1
-    );
-    assert_eq!(host.rex.state()["windows"].as_array().unwrap().len(), 1);
-    assert_eq!(host.ledger()["messages"][0]["source"], "briefing");
-}
-
-#[test]
-fn rex_native_omp_launch_preserves_compiled_inputs_in_legacy_and_schema2_workspaces() {
-    for (schema2, nested, worktree) in [
-        (false, false, false),
-        (false, true, true),
-        (true, false, true),
-        (true, true, false),
-    ] {
-        let rex = Rex::native(schema2, nested, worktree, false);
+        let rex = Rex::native_harness(schema2, nested, worktree, false, harness);
         let id = rex.issue();
         let launched = rex.ok(&["run", &id]);
         let capture = rex.native_capture();
@@ -1410,15 +1450,67 @@ fn rex_native_omp_launch_preserves_compiled_inputs_in_legacy_and_schema2_workspa
             argv.windows(2)
                 .any(|pair| pair == [json!("--model"), json!("fixture-model")])
         );
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair == [json!("--thinking"), json!("high")])
-        );
+        let reasoning = match harness {
+            "claude-code" => [json!("--effort"), json!("high")],
+            "codex" => [json!("-c"), json!("model_reasoning_effort=\"high\"")],
+            _ => [json!("--thinking"), json!("high")],
+        };
+        assert!(argv.windows(2).any(|pair| pair == reasoning));
+        if schema2 || harness == "claude-code" {
+            assert_eq!(argv[argv.len() - 2], "--");
+        }
+        let session = session.to_string_lossy();
+        match harness {
+            "omp" => {
+                assert!(
+                    argv.windows(2).any(
+                        |pair| pair == [json!("--plugin-dir"), json!(format!("{session}/trk"))]
+                    )
+                );
+                let mcp: Value = serde_json::from_str(
+                    capture["adapter_files"]["trk/.mcp.json"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert!(mcp["mcpServers"].is_object());
+            }
+            "claude-code" => {
+                assert!(
+                    argv.windows(2).any(|pair| pair
+                        == [json!("--mcp-config"), json!(format!("{session}/mcp.json"))])
+                );
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == [json!("--permission-mode"), json!("dontAsk")])
+                );
+            }
+            "codex" if schema2 => {
+                assert!(argv.windows(2).any(|pair| pair
+                    == [json!("--add-dir"), capture["env"]["TRK_DIR"].clone()]));
+            }
+            "pi" if schema2 => {
+                assert!(
+                    argv.windows(2).any(|pair| pair
+                        == [json!("--extension"), json!(format!("{session}/trk-mcp.js"))])
+                );
+                assert!(
+                    capture["adapter_files"]["trk-mcp.js"]
+                        .as_str()
+                        .unwrap()
+                        .contains("export default function (pi)")
+                );
+            }
+            _ => {}
+        }
         assert!(argv.contains(&json!("literal ' \" $HOME ; 雪 {name}")));
         assert_eq!(capture["file"], "private native file fixture-model");
         assert_eq!(capture["env"]["OMP_SENTINEL"], "env ' \" $HOME ; 雪 {name}");
         assert_eq!(capture["env"]["TRK_ACTOR"], run["actor"]);
-        assert!(run["actor"].as_str().unwrap().starts_with("agent:omp:"));
+        assert!(
+            run["actor"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("agent:{harness}:"))
+        );
         assert_eq!(capture["env"]["TRK_RUN_ID"], run["id"]);
         assert_eq!(
             Path::new(capture["env"]["TRK_DIR"].as_str().unwrap())
@@ -1438,17 +1530,21 @@ fn rex_native_omp_launch_preserves_compiled_inputs_in_legacy_and_schema2_workspa
         }
         assert_eq!(history["state"], "claimed");
         assert_eq!(history["claim"]["terminal"], run["rex"]["block_id"]);
-        assert_eq!(rex.executions(), ["omp"]);
+        let binary = if harness == "claude-code" {
+            "claude"
+        } else {
+            harness
+        };
+        assert_eq!(rex.executions(), [binary]);
         assert!(rex.terminal_inputs().is_empty());
         assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
         rex.assert_native_unfenced(run["id"].as_str().unwrap());
     }
 }
 
-#[test]
-fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only() {
-    for schema2 in [false, true] {
-        let rex = Rex::native(schema2, false, false, false);
+fn native_delivery_contract(harness: &str) {
+    for (schema2, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
+        let rex = Rex::native_harness(schema2, false, false, false, harness);
         let id = rex.issue();
         rex.ok(&["run", &id]);
         rex.native_capture();
@@ -1466,7 +1562,11 @@ fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only(
         } else {
             config["launcher"].as_table_mut().unwrap()
         };
-        profiles.remove("local-rex");
+        if replaced {
+            profiles.get_mut("local-rex").unwrap()["server"] = "unix:///different/rex.sock".into();
+        } else {
+            profiles.remove("local-rex");
+        }
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
 
         let text = "Keep ' \" $HOME $(touch injected) ; 雪\n{name} --verbatim";
@@ -1510,7 +1610,8 @@ fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only(
             actor,
             &["wait", &id, "-r", "Choose the native implementation"],
         );
-        let resumed = rex.ok(&["resume", &id, "--message", "Continue with native OMP"]);
+        let message = format!("Continue with native {harness}");
+        let resumed = rex.ok(&["resume", &id, "--message", &message]);
         assert_eq!(resumed["delivered"], true);
         assert_ne!(resumed["acknowledged"], true);
         assert_ne!(resumed["completed"], true);
@@ -1550,13 +1651,13 @@ fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only(
                 .unwrap()
                 .contains("source=human-resume")
         );
-        assert!(
-            inputs[8]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Continue with native OMP")
-        );
-        assert_eq!(rex.executions(), ["omp"]);
+        assert!(inputs[8]["text"].as_str().unwrap().contains(&message));
+        let binary = if harness == "claude-code" {
+            "claude"
+        } else {
+            harness
+        };
+        assert_eq!(rex.executions(), [binary]);
         assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 2);
         assert!(
             survivors
@@ -1568,9 +1669,12 @@ fn rex_native_omp_send_wake_and_human_resume_use_the_pinned_moved_terminal_only(
 }
 
 #[test]
-fn rex_native_omp_explicit_send_briefing_uses_terminal_delivery_instead_of_argv() {
-    for schema2 in [false, true] {
-        let rex = Rex::native(schema2, false, false, true);
+fn rex_native_harness_explicit_send_briefing_uses_terminal_delivery_instead_of_argv() {
+    for (harness, schema2) in ["omp", "claude-code", "codex", "pi"]
+        .into_iter()
+        .flat_map(|harness| [(harness, false), (harness, true)])
+    {
+        let rex = Rex::native_harness(schema2, false, false, true, harness);
         let id = rex.issue();
         let launched = rex.ok(&["run", &id]);
         let capture = rex.native_capture();
@@ -1714,31 +1818,80 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
 }
 
 #[test]
-fn rex_native_omp_worker_keeps_its_slot_while_waiting_without_spawning_a_replacement() {
-    let rex = Rex::native(false, false, false, false);
-    rex.worker();
-    let ids = [rex.issue(), rex.issue()];
-    let tick = rex.ok(&["worker", "tick", "research"]);
-    assert_eq!(tick["results"][0]["status"], "started", "{tick:#}");
-    rex.native_capture();
-    let launched = tick["results"][0]["issue"].as_str().unwrap();
-    let other = ids.iter().find(|id| id.as_str() != launched).unwrap();
-    let history = rex.history(launched);
-    rex.actor_ok(
-        history["claim"]["actor"].as_str().unwrap(),
-        &[
-            "wait",
+fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume() {
+    for schema2 in [false, true] {
+        let rex = Rex::native(schema2, true, true, false);
+        rex.worker();
+        let ids = [rex.issue(), rex.issue()];
+        let tick = rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(tick["results"][0]["status"], "started", "{tick:#}");
+        let capture = rex.native_capture();
+        let launched = tick["results"][0]["issue"].as_str().unwrap();
+        let other = ids.iter().find(|id| id.as_str() != launched).unwrap();
+        let history = rex.history(launched);
+        let actor = history["claim"]["actor"].as_str().unwrap();
+        let run = history["runs"][0]["id"].as_str().unwrap();
+        let terminal = history["claim"]["terminal"].clone();
+        assert_eq!(history["runs"][0]["branch"], launched);
+        assert_eq!(capture["cwd"], history["runs"][0]["rex"]["cwd"]);
+        assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
+        assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
+        assert!(Path::new(capture["cwd"].as_str().unwrap()).is_dir());
+        rex.actor_ok(
+            actor,
+            &[
+                "wait",
+                launched,
+                "-r",
+                "Await the native session's decision",
+            ],
+        );
+        let waiting_tick = rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(waiting_tick["occupied"], 1);
+        assert_eq!(waiting_tick["results"], json!([]));
+        assert_eq!(rex.history(other)["state"], "open");
+        assert_eq!(rex.executions(), ["omp"]);
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+
+        let resumed = rex.ok(&[
+            "resume",
             launched,
-            "-r",
-            "Await the native session's decision",
-        ],
-    );
-    let waiting_tick = rex.ok(&["worker", "tick", "research"]);
-    assert_eq!(waiting_tick["occupied"], 1);
-    assert_eq!(waiting_tick["results"], json!([]));
-    assert_eq!(rex.history(other)["state"], "open");
-    assert_eq!(rex.executions(), ["omp"]);
-    assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+            "--message",
+            "Continue the owned worktree",
+        ]);
+        assert_eq!(resumed["delivered"], true);
+        let continued = rex.history(launched);
+        assert_eq!(continued["claim"]["actor"], actor);
+        assert_eq!(continued["claim"]["terminal"], terminal);
+        assert_eq!(continued["runs"][0]["id"], run);
+        assert_eq!(continued["runs"].as_array().unwrap().len(), 1);
+        let resumed_tick = rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(resumed_tick["occupied"], 1);
+        assert_eq!(resumed_tick["results"], json!([]));
+        assert_eq!(rex.executions(), ["omp"]);
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+
+        rex.close_claim(launched);
+        std::fs::remove_file(rex.e.dir.path().join("native.json")).unwrap();
+        let replacement = rex.ok(&["worker", "tick", "research"]);
+        assert_eq!(
+            replacement["results"][0]["status"], "started",
+            "{replacement:#}"
+        );
+        assert_eq!(replacement["results"][0]["issue"], other.as_str());
+        let next = rex.native_capture();
+        assert_eq!(rex.history(launched)["state"], "closed");
+        assert_eq!(rex.history(other)["state"], "claimed");
+        assert_eq!(rex.history(other)["runs"][0]["branch"], other.as_str());
+        assert_ne!(next["env"]["TRK_RUN_ID"], capture["env"]["TRK_RUN_ID"]);
+        assert_ne!(next["cwd"], capture["cwd"]);
+        assert_eq!(rex.executions(), ["omp", "omp"]);
+        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+            1
+        );
+    }
 }
 
 #[test]
@@ -1756,3 +1909,25 @@ fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying
         assert_eq!(rex.executions(), ["omp"]);
     }
 }
+
+macro_rules! native_contract_tests {
+    ($launch:ident, $delivery:ident, $harness:literal) => {
+        #[test]
+        fn $launch() {
+            native_launch_contract($harness);
+        }
+        #[test]
+        fn $delivery() {
+            native_delivery_contract($harness);
+        }
+    };
+}
+
+native_contract_tests!(rex_native_omp_launch, rex_native_omp_delivery, "omp");
+native_contract_tests!(
+    rex_native_claude_launch,
+    rex_native_claude_delivery,
+    "claude-code"
+);
+native_contract_tests!(rex_native_codex_launch, rex_native_codex_delivery, "codex");
+native_contract_tests!(rex_native_pi_launch, rex_native_pi_delivery, "pi");

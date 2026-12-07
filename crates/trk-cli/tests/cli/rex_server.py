@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process-level Rex rev31 fixture: real bootstrap, bounded replay, lost replies."""
+"""Process-level Rex rev31 fixture: native harness bootstrap and lost replies."""
 import fcntl
 import json
 import os
@@ -36,34 +36,14 @@ def bootstrap(window):
         else:
             environment[key] = str(value)
     environment['REX_BLOCK'] = window['block_id']
-    if mode == 'wrong-cwd':
-        cwd = root
-    else:
-        cwd = options['cwd']
+    cwd = options['cwd']
     with (root / 'bootstrap.log').open('ab') as output:
         child = subprocess.Popen(options['command'], cwd=cwd, env=environment,
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                  start_new_session=True)
     mutate(lambda state: state.setdefault('pids', []).append(child.pid))
-    # Production supervisors remain alive to own the Node host and restore it.
+    # Native interactive harnesses remain alive under the supervisor.
     # Waiting for exit here would turn a successful launch into a Rex timeout.
-    return child
-
-if args[:1] == ['fixture-replay']:
-    state = json.loads((root / 'state').read_text())
-    prior = state['windows'][0]
-    if args[1] == 'inside':
-        # Same principal/key inside the server replay interval creates nothing.
-        emit(prior['reply'])
-    elif args[1] == 'same':
-        bootstrap(prior)
-        emit(prior['reply'])
-    else:
-        # The cache expired: same intent can create a new block, but trk fences it.
-        window = dict(prior, block_id=ident('block'))
-        bootstrap(window)
-        emit({'block_ids': [window['block_id']], 'window_id': ident('window'), 'revision': 2})
-    sys.exit(0)
 
 mutate(lambda state: state['calls'].append(args))
 assert '--server' in args and '--autostart=false' in args, args
@@ -160,9 +140,7 @@ elif 'call' in args:
                                     'window_id': reply['window_id'],
                                     'label': payload.get('label', '')})
         mutate(create_window)
-        if mode == 'reordered-reply':
-            bootstrap(dict(window, block_id=ident('block')))
-        elif mode not in ['before-registration', 'lost-before-registration', 'after-registration']:
+        if mode != 'lost-before-registration':
             bootstrap(window)
         if mode in ['lost-reply', 'lost-before-registration']:
             sys.stderr.write('successful window creation reply dropped\n')

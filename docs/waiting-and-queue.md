@@ -388,30 +388,16 @@ sending the message. It never launches a replacement.
 Human resume neither consumes nor resets the automatic `wake_count` or `[queue] max_wakes`
 budget. The timeline records the human's authorization, message and delivery outcome.
 
-Direct native OMP on Rex uses the recorded endpoint and block for terminal text
-plus Enter, as do its later sends and condition wakes. This preserves the
-original session, not today's launcher configuration. It has no pi-host inbox
-receipts or mutation fencing.
+Native OMP, Claude, Codex and pi on Rex use the recorded endpoint and block for
+terminal text plus Enter, as do later sends and condition wakes. This preserves
+the original session, not today's launcher configuration.
 
-The separate Rex pi-host path requires its qualified live inbox. A visible
-terminal alone does not establish host readiness or claim authority.
-Unqualified or unavailable pi-host sessions do not fall back to terminal input.
-
-For direct OMP on Rex and legacy launchers, success contains `issue`, `actor`,
+For native Rex and legacy launchers, success contains `issue`, `actor`,
 `terminal`, `claim`, `resumed_from`, `message` and `delivered: true`: this confirms
 launcher delivery, not that the agent read or completed the request.
-Rex pi-host instead reports
-`delivery: "queued"`, `acknowledged: false`, `completed: false`, `delivered: false`,
-and the `run_id` and `message_id`. Claim restoration and the new inbox intent
-commit atomically. A failed enqueue restores neither. `trk send` never restores
-a waiting claim and refuses that delivery for pi-host.
-
-Rex pi-host condition wakes likewise report `wake.status: "queued"` when their intent
-is saved. Acknowledgement and completion happen later; a queued wake is not
-proof of either. Fresh claim authority still expires normally. Expiry before
-consumption revokes the queued message; expiry after acknowledgement prevents
-further effects and leaves unsettled work uncertain, without replay. Failed
-delivery cleanup never rolls back a newer claim or a replacement run.
+Historical pi-host runs and inbox receipts remain readable, but the removed
+runtime cannot resume or accept delivery. These sessions never fall back to
+terminal input.
 
 CLI resume refuses agent actors with `not_permitted`; agents must request human
 authorization for this path, never impersonate a human. Empty messages return `bad_args`.
@@ -452,9 +438,6 @@ agent-generated text do not. Legacy tracker terminal deliveries are wrapped as:
 Sources include `trk-send`, `condition-wake`, `condition-pass-wake`, `human-resume`,
 `condition-notification` and briefing when relevant. Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
-Rex pi-host has no direct human-chat or terminal-prompt ingress. Its inbox retains
-source and authenticated actor separately from message text; text claiming to be
-a human reply cannot change that provenance. Use human CLI resume for a decision.
 
 A condition wait always refuses CLI chat resume with `not_permitted` and a hint to ask
 for human `trk resume`, protecting `[queue] max_wakes` from a chat-resume bypass.

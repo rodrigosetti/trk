@@ -403,18 +403,13 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Legacy claimant writes extend leases; hosted leases belong to the supervisor.
+    /// Claimant writes extend only their current managed authority.
     pub fn touch_lease(&self, issue_id: &str) -> Result<()> {
         let Some(claim) = self.active_claim(issue_id)? else {
             return Ok(());
         };
         // Maintenance stays available, but never renews a different authority.
         if claim.actor != self.actor_str() || !self.run_authority_matches(&claim)? {
-            return Ok(());
-        }
-        if let Some(run_id) = &claim.run_id
-            && self.host_managed(run_id)?
-        {
             return Ok(());
         }
         let until = fmt_ts(self.now + self.opts.agent_lease);
@@ -1076,24 +1071,21 @@ impl Ctx<'_> {
                 None
             };
             let session = claim.as_ref().or(waiting_claim.as_ref());
-            let host_route = if let Some(run_id) = session.and_then(|claim| claim.run_id.as_deref())
-            {
-                if self.host_managed(run_id)? {
-                    Some(self.host_route_ready(run_id)?)
+            let retired_host =
+                if let Some(run_id) = session.and_then(|claim| claim.run_id.as_deref()) {
+                    self.host_managed(run_id)? || self.omp_binding(run_id)?.is_some()
                 } else {
-                    None
-                }
-            } else {
-                None
-            };
-            // Direct OMP has a durable Rex terminal route, not a configured
-            // send template or a qualified pi-host inbox.
+                    false
+                };
+            // Native Rex sessions have a durable terminal route, not a configured send template.
             let direct_rex_route = if let Some(session) = session
                 && let Some(run_id) = session.run_id.as_deref()
             {
                 let run = self.run_record(run_id)?;
-                run.harness.as_deref() == Some("omp")
-                    && run.omp.is_none()
+                matches!(
+                    run.harness.as_deref(),
+                    Some("omp" | "claude" | "claude-code" | "codex" | "pi")
+                ) && run.omp.is_none()
                     && run
                         .rex
                         .as_ref()
@@ -1103,10 +1095,9 @@ impl Ctx<'_> {
             };
             let route_error = match session {
                 None => Some("the selected waiting session has no claim"),
-                Some(_) if host_route == Some(true) => None,
-                Some(_) if host_route == Some(false) => {
-                    Some("the selected host has no qualified live inbox route")
-                }
+                Some(_) if retired_host => Some(
+                    "the selected session used the removed embedded host; start a new native run",
+                ),
                 Some(c) if c.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) => {
                     Some("the selected session has no terminal")
                 }

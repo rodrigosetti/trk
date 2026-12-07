@@ -81,17 +81,15 @@ The type of `data` depends on the command:
 | `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |
 | `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
-| Direct OMP on Rex `send` / human `resume` | Launcher delivery only, as for legacy terminal launchers; resume reports `delivered: true`. Text and Enter target the pinned endpoint/block. No pi-host inbox receipt, acknowledgement or completion is implied. |
-| Rex pi-host `send` | `{issue, run_id, message_id, delivery: "queued", acknowledged: false, completed: false}`. Durable intent only; not an acknowledgement or completed turn. Waiting claims are not restored. |
-| Rex pi-host human `resume` | Restored claim and resume context, with the same inbox receipt fields and `delivered: false`. Restoration and enqueue are atomic. Legacy launcher resume retains `delivered: true`. |
+| Native Rex `send` / human `resume` | Launcher delivery only, as for legacy terminal launchers; resume reports `delivered: true`. Text and Enter target the pinned endpoint/block. No harness acknowledgement or completion is implied. |
 | `inbox ID` | Read-only `{issue, run_id, messages}` history. Each row retains IDs, generation, source, actor, text, state, timestamps and reason; a staged row can have a null grant. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 
-Pi-host receipts report durable delivery state, not continuing claim authority.
-Queued or acknowledged input may expire before work; it cannot authorize a stale
-mutation. Unqualified or unavailable pi-host sessions fail closed. Direct native
-OMP on Rex and legacy launchers use terminal delivery without pi-host mutation
-fencing or inbox receipts. Historical sessions retain their recorded delivery path.
+Native OMP, Claude, Codex and pi on Rex and legacy launchers use terminal
+delivery, without inbox receipts. Historical pi-host runs, messages and receipts
+remain readable, but the removed runtime cannot launch, restore or accept input.
+Historical sessions retain their recorded delivery path and are never redirected
+to terminal delivery.
 
 `--fields` changes object keys as well as pretty table columns. Saved views can
 also supply fields. For example, `--fields id,claimed-by,ready` emits exactly

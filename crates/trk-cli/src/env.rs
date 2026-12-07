@@ -38,8 +38,6 @@ pub struct Env {
     pub git: Option<GitInfo>,
     /// The repository containing the project root, independent of the cwd.
     pub project_git: Option<GitInfo>,
-    pub omp_context: Option<crate::omp::Manifest>,
-    pub omp_instance: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -250,8 +248,6 @@ impl Env {
             schema2,
             actor,
             git: loc.git,
-            omp_context: g.omp_context.as_deref().map(crate::omp::load).transpose()?,
-            omp_instance: g.omp_instance.clone(),
         })
     }
 
@@ -269,22 +265,12 @@ impl Env {
 
     pub fn store_opts(&self) -> Result<StoreOpts> {
         Ok(StoreOpts {
-            omp_instance: self.omp_instance.clone(),
-            host_qualification: Some(crate::inbox::qualification()),
-            host_process: None,
-            host_instance: None,
-            run_authority: self
-                .omp_context
-                .as_ref()
-                .map(|context| context.run_id.clone())
-                .or_else(|| std::env::var("TRK_RUN_ID").ok())
+            run_authority: std::env::var("TRK_RUN_ID")
+                .ok()
                 .filter(|id| !id.is_empty())
                 .map(|run_id| -> Result<_> {
-                    let generation = self
-                        .omp_context
-                        .is_none()
-                        .then(|| std::env::var("TRK_AUTHORITY_GENERATION").ok())
-                        .flatten()
+                    let generation = std::env::var("TRK_AUTHORITY_GENERATION")
+                        .ok()
                         .filter(|value| !value.is_empty())
                         .map(|value| {
                             value.parse::<i64>().map_err(|_| {
@@ -550,8 +536,6 @@ kit = "bundle.toml"
                 &Global {
                     actor: Some(HUMAN.into()),
                     dir: None,
-                    omp_context: None,
-                    omp_instance: None,
                     format: None,
                     json: true,
                     no_color: true,

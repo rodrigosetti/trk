@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use trk_core::error::{Code, Result};
 use trk_core::model::State;
 use trk_core::run::RunRecord;
-use trk_core::system::hostname;
 use trk_core::view::WaitingView;
 
 use crate::env::Env;
@@ -84,35 +83,17 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
             Err(error) => return Err(error),
         }
     };
-    let hosted = c.host_managed(&record.id)?;
-    let (harness_ready, mut recovery) = if hosted {
-        let binding = c.host_binding(&record.id)?;
-        let ready = match binding {
-            Some(binding) if hostname() != Some(binding.host.as_str()) => None,
-            Some(_) => Some(crate::inbox::ready(env, &record.id)?),
-            None => Some(false),
-        };
-        let recovery = (ready != Some(true)).then(|| format!(
-            "Managed host is unavailable or unverified; terminal text is never a recovery route. Inspect `trk runs {} --json` for uncertain delivery receipts; a human may start a tracked replacement for {} when open.",
-            record.issue_id, record.issue_id,
-        ));
-        (ready, recovery)
-    } else if let Some(binding) = &record.omp {
-        let ready = if binding.instance.is_none() || terminal_presence == Some(false) {
-            Some(false)
-        } else {
-            record.rex.as_ref().and_then(|rex| {
-                crate::rex::verify_omp_current(rex)
-                    .and_then(|()| crate::omp::probe(binding))
-                    .ok()
-                    .map(|_| true)
-            })
-        };
-        let recovery = (ready != Some(true)).then(|| format!(
-            "Terminal is inspection-only. Restore access to the pinned Rex server and the trusted original omp conversation; if gone, ask a human to reopen/release {} and run a tracked replacement. Do not repeat bootstrap or send terminal text.",
-            record.issue_id,
-        ));
-        (ready, recovery)
+    let retired = c.host_managed(&record.id)?
+        || record.harness.as_deref() == Some("pi-host")
+        || record.omp.is_some();
+    let (harness_ready, mut recovery) = if retired {
+        (
+            Some(false),
+            Some(format!(
+                "This run used a removed embedded host or OMP extension. Its history is inspection-only; terminal text cannot restore it. Inspect retained delivery receipts before asking a human to reopen/release {} and start a tracked replacement.",
+                record.issue_id,
+            )),
+        )
     } else {
         let recovery = launcher_recovery.or_else(|| {
             (terminal_presence == Some(false)).then(|| format!(
@@ -172,6 +153,7 @@ mod tests {
     use super::*;
     use trk_core::config::{ConfigDir, UserConfig};
     use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+    use trk_core::system::hostname;
     use trk_core::wake::{WakeDisposition, WakeStatus};
     use trk_core::{Store, StoreOpts};
 
@@ -233,8 +215,6 @@ mod tests {
             actor: Some(HUMAN.into()),
             git: None,
             project_git: None,
-            omp_context: None,
-            omp_instance: None,
         };
         (dir, store, env, run)
     }

@@ -807,70 +807,17 @@ fn pass_locked(
         } else {
             None
         };
-        let mut queued = None;
-        let mut enqueue_failure = None;
         let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
-            let mut result = c.check_record(
+            let result = c.check_record(
                 &i.id,
                 &check,
                 revision,
                 &run,
                 session.as_ref().map(|s| s.claim),
             )?;
-            if let CheckResult::Woken { claim } | CheckResult::PassWoken { claim } = result {
-                let source = if result == (CheckResult::PassWoken { claim }) {
-                    "condition-pass-wake"
-                } else {
-                    "condition-wake"
-                };
-                let message = inbox_wake_message(
-                    i,
-                    &run,
-                    &check,
-                    c.issue(&i.id)?.wake_count,
-                    env.user.check.max_wakes,
-                    source,
-                );
-                match session
-                    .as_ref()
-                    .expect("restoration requires session")
-                    .enqueue(c, source, &actor, &message)
-                {
-                    Ok(message) => queued = message,
-                    Err(error) => {
-                        enqueue_failure = Some(error.to_string());
-                        let reopened = c.check_wake_failed(&i.id, claim)?;
-                        result = if !reopened {
-                            CheckResult::Skipped
-                        } else if source == "condition-pass-wake" {
-                            CheckResult::PassReopened
-                        } else {
-                            CheckResult::Failed
-                        };
-                    }
-                }
-            }
             Ok((result, c.issue_revision(&i.id)?))
         })?;
-        if let Some(message) = queued {
-            wake = WakeDisposition {
-                status: WakeStatus::Queued,
-                detail: format!(
-                    "Wake {} durably queued for run {}; not acknowledged by the harness or completed.",
-                    message.grant.message_id, message.grant.run_id
-                ),
-                next_action: None,
-            };
-        } else if let Some(error) = enqueue_failure {
-            wake = WakeDisposition {
-                status: WakeStatus::DeliveryFailed,
-                detail: format!("Could not enqueue wake: {error}"),
-                next_action: Some(format!(
-                    "Inspect `trk show {} --with notes --json`; no terminal fallback was attempted.",
-                    i.id
-                )),
-            };
-        } else if let CheckResult::PassWoken { claim } = result {
+        if let CheckResult::PassWoken { claim } = result {
             let message = format!(
                 "The waiting condition passed for {}. Your claim has been restored with a fresh lease. \
                  Complete the post-pass work, then close the issue. It is not closed yet and \
@@ -1008,56 +955,6 @@ fn pass_locked(
     }
     let gc = collect_gc.then(|| sweep(env, a)).flatten();
     Ok(Ok(Pass { results: out, gc }))
-}
-
-fn inbox_wake_message(
-    issue: &Issue,
-    run: &CheckRun,
-    check: &str,
-    wakes: u32,
-    max_wakes: u32,
-    source: &str,
-) -> String {
-    if source == "condition-pass-wake" {
-        return format!(
-            "The waiting condition passed for {}. Your claim has been restored with a fresh lease. \
-             Complete the pending work; this is not completion. A later passing wait closes normally, not another pass-wake.\n\n\
-             Pending work: {}\n\nCondition:\n{check}",
-            issue.id,
-            issue
-                .waiting_reason
-                .as_deref()
-                .unwrap_or("(no reason supplied)")
-        );
-    }
-    let reason = if run.timed_out {
-        "timed out".to_owned()
-    } else {
-        run.exit
-            .map(|code| format!("exited with status {code}"))
-            .unwrap_or_else(|| "could not run".to_owned())
-    };
-    let output = run.output.trim_end();
-    let mut start = output.len().saturating_sub(CHECK_OUTPUT_TAIL);
-    while !output.is_char_boundary(start) {
-        start += 1;
-    }
-    format!(
-        "The waiting condition failed for {} ({reason}; wake {wakes} of {max_wakes}). \
-         Your claim has been restored. Inspect the failure and pending reason, repair within authority, \
-         then end with wait or release. This message's immutable grant expires with its claim.\n\n\
-         Pending work: {}\n\nCondition:\n{check}\n\nOutput:\n{}",
-        issue.id,
-        issue
-            .waiting_reason
-            .as_deref()
-            .unwrap_or("(no reason supplied)"),
-        if output.is_empty() {
-            "(no output)"
-        } else {
-            &output[start..]
-        }
-    )
 }
 
 fn delivered_wake() -> WakeDisposition {

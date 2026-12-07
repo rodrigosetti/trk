@@ -89,8 +89,7 @@ fn herdr_launch_error(
         .with_hint(hint))
 }
 
-/// Rex owns the terminal; direct OMP keeps the compiled CLI contract while
-/// pi-host alone replaces it with its qualified durable inbox transport.
+/// Rex owns the terminal; native harnesses keep their compiled CLI contracts.
 fn rex_start(
     env: &Env,
     store: &mut trk_core::Store,
@@ -99,49 +98,6 @@ fn rex_start(
     cwd: &Path,
     input: RexInput<'_>,
 ) -> Result<String> {
-    let hosted = run.harness.as_deref() == Some("pi-host");
-    let argv = (|| -> Result<_> {
-        if !hosted {
-            return Ok(input.argv.to_vec());
-        }
-        store.opts.host_qualification = Some(crate::inbox::qualification());
-        let mut argv = crate::inbox::launch_argv(input.session_dir, Path::new(&trk_bin()))?;
-        argv.extend_from_slice(&input.argv[1..]);
-        let text = format!("{}\n\n{}", input.instructions, input.briefing);
-        store.write(input.source_actor, false, |c| {
-            c.inbox_stage(&run.id, "briefing", input.source_actor, &text)
-        })?;
-        Ok(argv)
-    })()
-    .inspect_err(|error| {
-        let _ = store.write(&run.actor, false, |c| {
-            c.run_launch_failed(&run.id, &error.to_string())?;
-            if c.active_claim(&run.issue_id)?.is_some_and(|claim| {
-                claim.run_id.as_deref() == Some(run.id.as_str())
-                    && claim.authority_generation == Some(run.authority_generation)
-            }) {
-                c.release_claim(&run.issue_id, false, Some(&error.to_string()))?;
-            }
-            Ok(())
-        });
-    })?;
-    let mut environment = std::borrow::Cow::Borrowed(input.environment);
-    for &key in if hosted {
-        &[
-            "TRK_PI_HOST_NODE",
-            "TRK_PI_HOST_MODULES",
-            "TRK_PI_HOST_PROVIDER",
-            "TRK_PI_HOST_MODEL",
-            "TRK_PI_HOST_AUTH",
-            "TRK_PI_HOST_BASE_URL",
-        ][..]
-    } else {
-        &[]
-    } {
-        if let Ok(value) = std::env::var(key) {
-            environment.to_mut().insert(key.to_owned(), value);
-        }
-    }
     let mut bootstrap = vec![
         "env".into(),
         "-u".into(),
@@ -158,7 +114,7 @@ fn rex_start(
         run.actor.clone(),
         "--".into(),
     ];
-    bootstrap.extend(argv);
+    bootstrap.extend_from_slice(input.argv);
     match crate::rex::start(
         env,
         store,
@@ -166,7 +122,7 @@ fn rex_start(
         launcher.server.as_deref().unwrap_or_default(),
         cwd,
         &bootstrap,
-        &environment,
+        input.environment,
     ) {
         Ok(block) => Ok(block),
         Err(failure) => {
@@ -208,29 +164,17 @@ fn rex_start(
 struct RexInput<'a> {
     argv: &'a [String],
     environment: &'a BTreeMap<String, String>,
-    session_dir: &'a Path,
-    instructions: &'a str,
-    briefing: &'a str,
-    source_actor: &'a str,
 }
 
 fn unsupported_rex_harness() -> Error {
-    Error::new(Code::NotPermitted, "this harness has no qualified Rex managed ingress and execution boundary")
-        .with_hint("Rex supports direct omp with legacy terminal delivery, or the explicitly selected pi-host adapter with its pinned embedded SDK runtime. Other harnesses are unsupported on Rex; existing tmux/hc/Herdr launches are unchanged.")
+    Error::new(Code::NotPermitted, "unsupported Rex harness; pi-host has been removed")
+        .with_hint("Select native omp, claude, codex or pi for a new Rex managed run. Historical pi-host runs cannot receive instructions or be redirected to another harness; inspect their history and explicitly start a new run. Other launchers and defaults are unchanged.")
 }
 
-fn qualify_launch(
-    harness: &str,
-    launcher: Option<&Launcher>,
-    model: Option<&str>,
-    thinking: Option<&str>,
-) -> Result<()> {
+fn qualify_launch(harness: &str, launcher: Option<&Launcher>) -> Result<()> {
     let rex = launcher.is_some_and(Launcher::is_rex);
-    if (harness == "pi-host" && !rex) || (rex && !matches!(harness, "omp" | "pi-host")) {
+    if rex && !matches!(harness, "omp" | "claude" | "claude-code" | "codex" | "pi") {
         return Err(unsupported_rex_harness());
-    }
-    if rex && harness == "pi-host" {
-        crate::inbox::preflight(model, thinking)?;
     }
     Ok(())
 }
@@ -749,12 +693,7 @@ pub(crate) fn run_one(
         Some(launcher::choose(env)?)
     };
     if !a.dry_run && !a.print {
-        qualify_launch(
-            &hname,
-            selected.as_ref(),
-            profile.resolve_model(&agent, &hname, a.model.as_deref()),
-            None,
-        )?;
+        qualify_launch(&hname, selected.as_ref())?;
     }
 
     // 3. Actor.
@@ -1055,10 +994,6 @@ pub(crate) fn run_one(
             RexInput {
                 argv: &spec.argv,
                 environment: &spec.env,
-                session_dir: &session_dir,
-                instructions: &spec.instructions,
-                briefing: &spec.briefing,
-                source_actor: &human,
             },
         )?;
         vars.insert("name", terminal.clone());
@@ -1144,7 +1079,7 @@ pub(crate) fn run_one(
         warnings.push(warning);
     }
     let mut sent = false;
-    if l.is_rex() && hname == "omp" && spec.send_briefing {
+    if l.is_rex() && spec.send_briefing {
         std::thread::sleep(std::time::Duration::from_secs(l.send_delay.unwrap_or(5)));
         let record = store
             .read(None, |c| c.rex_run(&run.id))?
@@ -1256,26 +1191,24 @@ pub fn sessions(env: &Env) -> Result<Out> {
                     })
                 })
                 .transpose()?;
-            let (terminal_presence, harness_ready, recovery, session_alive) = if let Some(status) =
-                &diagnostics
-            {
-                let verified = status.record.omp.is_some()
-                    || store.read(None, |c| Ok(c.host_binding(&status.record.id)?.is_some()))?;
-                let alive = if verified {
-                    status.harness_ready
+            let (terminal_presence, harness_ready, recovery, session_alive) =
+                if let Some(status) = &diagnostics {
+                    let verified = status.record.omp.is_some();
+                    let alive = if verified {
+                        status.harness_ready
+                    } else {
+                        status.terminal_presence
+                    };
+                    (
+                        status.terminal_presence,
+                        status.harness_ready,
+                        status.recovery.clone(),
+                        alive,
+                    )
                 } else {
-                    status.terminal_presence
+                    let presence = claim_session_alive(env, &run.claim)?;
+                    (presence, None, None, presence)
                 };
-                (
-                    status.terminal_presence,
-                    status.harness_ready,
-                    status.recovery.clone(),
-                    alive,
-                )
-            } else {
-                let presence = claim_session_alive(env, &run.claim)?;
-                (presence, None, None, presence)
-            };
             Ok(RunStatus {
                 session_alive,
                 terminal_presence,
@@ -1515,63 +1448,6 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
     ))
 }
 
-pub(crate) fn inbox_messages(env: &Env, id: &str) -> Result<Out> {
-    env.store()?.read(None, |c| {
-        let id = c.resolve_id(id)?;
-        let run = c
-            .latest_claim(&id)?
-            .and_then(|claim| claim.run_id)
-            .ok_or_else(|| Error::new(Code::NotFound, "issue has no latest managed run"))?;
-        Ok(Out::Data(
-            json!({"issue":id,"run_id":run,"messages":c.inbox_messages(&run)?}),
-        ))
-    })
-}
-
-/// Restoration is human-requested cleanup, not another execution grant.
-pub(crate) fn restore_host(env: &Env, id: &str) -> Result<Out> {
-    if ActorId::parse(env.actor()?)?.is_agent() {
-        return Err(Error::new(
-            Code::NotPermitted,
-            "only a human may request a managed host restore",
-        ));
-    }
-    let (id, claim, launcher) = terminal_of(env, id)?;
-    let run = claim
-        .run_id
-        .as_deref()
-        .ok_or_else(unsupported_rex_harness)?;
-    if !launcher.is_rex() || !crate::inbox::ready(env, run)? {
-        return Err(unsupported_rex_harness());
-    }
-    let binding = env.store()?.write(env.actor()?, false, |c| {
-        let binding = c.host_binding(run)?.ok_or_else(unsupported_rex_harness)?;
-        c.inbox_revoke(run, "human-requested host restore")?;
-        Ok(binding)
-    })?;
-    // Revocation has committed. A signal is cleanup only; a failed signal never
-    // restores these grants or claims that an external effect was cancelled.
-    if trk_core::system::process_identity(binding.pid)
-        .is_none_or(|process| process.birth != binding.birth)
-    {
-        return Err(Error::new(
-            Code::InvalidState,
-            "host changed after revocation; no restore signal sent",
-        )
-        .with_hint("inspect trk sessions; revoked instructions were not rearmed"));
-    }
-    let pid = i32::try_from(binding.pid)
-        .map_err(|_| Error::new(Code::InvalidState, "invalid host process identity"))?;
-    if unsafe { libc::kill(pid, libc::SIGUSR1) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(Out::Text(
-        "host restore requested; old grants revoked. Wait for a new ready instance, then explicitly send or resume new work.".into(),
-        json!({"issue":id,"run_id":run,"instance_id":binding.instance_id,
-            "restore_requested":true,"grants_revoked":true,"completed":false}),
-    ))
-}
-
 pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let (id, claim, l) = terminal_of(env, id)?;
     if let Some(record) = direct_rex(env, claim.run_id.as_deref())? {
@@ -1582,24 +1458,7 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
         ));
     }
     if l.is_rex() {
-        let run_id = claim
-            .run_id
-            .as_deref()
-            .ok_or_else(unsupported_rex_harness)?;
-        if !crate::inbox::ready(env, run_id)? {
-            return Err(unsupported_rex_harness());
-        }
-        let message = env.store()?.write(env.actor()?, false, |c| {
-            c.inbox_enqueue(run_id, "trk-send", env.actor()?, text)
-        })?;
-        return Ok(Out::Text(
-            format!(
-                "queued {} for run {run_id}; not acknowledged or completed",
-                message.grant.message_id
-            ),
-            json!({"issue":id,"run_id":run_id,"message_id":message.grant.message_id,
-                "delivery":"queued","acknowledged":false,"completed":false}),
-        ));
+        return Err(unsupported_rex_harness());
     }
     let name = claim.terminal.expect("filtered terminal");
     let Some(tmpl) = l.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
@@ -1665,6 +1524,11 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
         {
             return Err(unavailable());
         }
+        if let Some(run) = previous.run_id.as_deref()
+            && store.read(None, |c| c.host_managed(run))?
+        {
+            return Err(unsupported_rex_harness().with_issue(&id));
+        }
         let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
         let session = live_waiting_session(env, &previous, launcher).ok_or_else(unavailable)?;
         let instructions = format!(
@@ -1672,20 +1536,9 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
              This manual resume does not consume or reset the automatic failed-condition wake budget.\n\n{message}"
         );
-        let (claim, queued) = store.write(&actor, false, |c| {
-            let claim = c.resume(&id, previous.id, revision, message)?;
-            let queued = session.enqueue(c, "human-resume", &actor, &instructions)?;
-            Ok((claim, queued))
+        let claim = store.write(&actor, false, |c| {
+            c.resume(&id, previous.id, revision, message)
         })?;
-        if let Some(queued) = queued {
-            return Ok(Out::Text(
-                format!("resumed {id}; instructions queued, not acknowledged or completed"),
-                json!({"issue":id,"actor":claim.actor,"terminal":claim.terminal,
-                    "claim":claim.id,"resumed_from":previous.id,"message":message,
-                    "run_id":queued.grant.run_id,"message_id":queued.grant.message_id,
-                    "delivery":"queued","delivered":false,"acknowledged":false,"completed":false}),
-            ));
-        }
         if let Err(error) = session.send("human-resume", &actor, &instructions) {
             let reopened = store.write(&actor, false, |c| {
                 c.resume_failed(&id, claim.id, &error.to_string())
@@ -1714,41 +1567,11 @@ pub struct WaitingSession {
     pub claim: i64,
     terminal: String,
     launcher: Launcher,
-    inbox: Option<(String, String)>,
     rex: Option<trk_core::rex::RexRun>,
 }
 
 impl WaitingSession {
-    /// Called in the SAME transaction as claim restoration. An instance change
-    /// must not redirect a wake selected for the old live consumer.
-    pub(crate) fn enqueue(
-        &self,
-        c: &trk_core::Ctx<'_>,
-        source: &str,
-        actor: &str,
-        text: &str,
-    ) -> Result<Option<trk_core::inbox::InboxMessage>> {
-        let Some((run, instance)) = &self.inbox else {
-            return Ok(None);
-        };
-        if c.host_binding(run)?
-            .is_none_or(|host| host.instance_id != *instance)
-        {
-            return Err(Error::new(
-                Code::InvalidState,
-                "waiting run's harness instance changed before enqueue",
-            ));
-        }
-        c.inbox_enqueue(run, source, actor, text).map(Some)
-    }
-
     pub fn send(&self, source: &str, actor: &str, text: &str) -> Result<()> {
-        if self.inbox.is_some() {
-            return Err(Error::new(
-                Code::NotPermitted,
-                "Pi-host delivery requires an atomic inbox intent; terminal send is forbidden",
-            ));
-        }
         if let Some(record) = &self.rex {
             return crate::rex::send(record, &delivery(source, actor, text));
         }
@@ -1882,7 +1705,12 @@ fn direct_rex(env: &Env, run: Option<&str>) -> Result<Option<trk_core::rex::RexR
     env.store()?.read(None, |c| {
         let record = c.run_record(run)?;
         Ok(
-            if record.harness.as_deref() == Some("omp") && record.omp.is_none() {
+            if matches!(
+                record.harness.as_deref(),
+                Some("omp" | "claude" | "claude-code" | "codex" | "pi")
+            ) && record.omp.is_none()
+                && !c.host_managed(run)?
+            {
                 record.rex
             } else {
                 None
@@ -1892,7 +1720,13 @@ fn direct_rex(env: &Env, run: Option<&str>) -> Result<Option<trk_core::rex::RexR
 }
 
 fn session_launcher(env: &Env, claim: &Claim) -> Result<Option<Launcher>> {
-    if direct_rex(env, claim.run_id.as_deref())?.is_some() {
+    let pinned_rex = claim
+        .run_id
+        .as_deref()
+        .map(|run| env.store()?.read(None, |c| c.rex_run(run)))
+        .transpose()?
+        .flatten();
+    if pinned_rex.is_some() {
         return Ok(Some(Launcher {
             name: claim.launcher.clone(),
             driver: Some("rex".into()),
@@ -1934,31 +1768,15 @@ fn routed_session(
             claim: claim.id,
             terminal: name.to_owned(),
             launcher,
-            inbox: None,
             rex: Some(record),
         });
     }
     if launcher.is_rex() {
-        let binding = (|| -> Result<_> {
-            let run = claim
-                .run_id
-                .as_deref()
-                .ok_or_else(unsupported_rex_harness)?;
-            if !crate::inbox::ready(env, run)? {
-                return Err(unsupported_rex_harness());
-            }
-            env.store()?
-                .read(None, |c| c.host_binding(run))?
-                .ok_or_else(unsupported_rex_harness)
-        })()
-        .map_err(|error| wake_problem(issue, WakeStatus::SendUnavailable, error.to_string()))?;
-        return Ok(WaitingSession {
-            claim: claim.id,
-            terminal: name.to_owned(),
-            launcher,
-            inbox: Some((binding.run_id, binding.instance_id)),
-            rex: None,
-        });
+        return Err(wake_problem(
+            issue,
+            WakeStatus::SendUnavailable,
+            unsupported_rex_harness().to_string(),
+        ));
     }
     if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
         return Err(wake_problem(
@@ -1972,7 +1790,6 @@ fn routed_session(
         claim: claim.id,
         terminal: name.to_owned(),
         launcher,
-        inbox: None,
         rex: None,
     })
 }
@@ -2064,8 +1881,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
         let title = env.store()?.read(None, |c| Ok(c.issue(issue)?.title))?;
         let _ = launcher.rename(env, &claim, name, &format!("[closed] {title}"));
     }
-    // Pi-host observes revocation without injecting an informational prompt.
-    // Direct OMP follows the legacy best-effort notification contract.
+    // Historical unsupported Rex runs never receive terminal input.
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
         && let Some(session) = live_waiting_session(env, &claim, launcher)
     {

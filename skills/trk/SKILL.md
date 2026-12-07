@@ -25,27 +25,16 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
-Explicit Rex profiles support direct native OMP (`std.harnesses.omp` / `omp`),
-preserving compiled model, reasoning, environment, instruction files and briefing
-arguments. Later send, wake and human resume deliver marked terminal text plus
-Enter to the pinned endpoint and block. Success means launcher delivery only;
-direct OMP has no pi-host mutation fencing, live-instance grants or inbox receipts.
-Historical sessions retain their pinned launcher and delivery path.
-
-The separate Rex pi-host adapter requires explicit selection and version
-qualification (Node v26.12.1 and pinned pi 1.5.2 SDK). Native pi and arbitrary
-wrappers remain refused for fresh managed Rex launches; legacy tmux, hc and Herdr
-remain unchanged. Pi-host provider admission gates do not promise remote inference
-or billing cancellation. Already-dispatched inference may finish, but stale output
-cannot authorize workspace/tracker mutations. Each supported pi-host mutation is
-fenced at its execution owner using the original run/message/generation/live-instance grant.
-
-Pi-host tools expose only scoped workspace read/write and tracker
-note/wait/release/close operations. There is no arbitrary shell, network tool,
-external extension, terminal/chat prompt ingress or alternate RPC input.
-Instructions, briefing and later requests enter a durable run inbox; prompt text
-is not authority. Keep the inherited run and actor unchanged. A ready restored
-host still needs a current claim; waiting does not grant a lease.
+Explicit Rex profiles support only native `omp`, `claude`, `codex` and `pi`
+invocations through their matching standard harnesses or legacy configuration.
+Compiled model, reasoning, environment, instruction files and briefing arguments
+are preserved. Arbitrary commands and shell wrappers are refused.
+Later send, wake and human resume deliver marked terminal text plus Enter to the
+pinned endpoint and block. Success means launcher delivery only, not harness
+acknowledgement or completion. Other launchers and defaults are unchanged.
+Historical pi-host runs and inbox records remain readable, but the removed
+runtime cannot launch, restore or accept input. Their recorded delivery path is
+never redirected to terminal input.
 
 In an unmanaged agent session, `TRK_ACTOR` may be absent and the CLI would otherwise
 default to the configured human. Do not accept that default as your identity.
@@ -369,25 +358,15 @@ Without a condition, the issue waits until a human closes it if nothing remains,
 
 Have the human run `trk resume <ID> --message "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously use CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`; ask the human to authorize this path. The separate conditionless CLI chat-report path is described below.
 
-Resume requires the original local session to remain available. Direct OMP on
-Rex uses its pinned endpoint/block; legacy launchers require their pinned `send`.
-The separate Rex pi-host path requires its qualified live inbox.
+Resume requires the original local session to remain available. Native Rex
+uses its pinned endpoint/block; legacy launchers require their pinned `send`.
 It restores the original actor and session with a fresh claim and lease, never a
 replacement, preserving `wake_count` and the automatic wake budget.
-
-Pi-host receipts below describe experimental component contracts, not available
-production delivery while the provider-owner boundary is unqualified.
-Direct OMP on Rex and legacy success report `delivered: true`, meaning launcher delivery only.
-Pi-host atomically commits restoration and inbox intent and reports
-`delivery: "queued"`, `acknowledged: false`, `completed: false`, `delivered: false`,
-plus `run_id` and `message_id`. Failed enqueue restores neither claim nor intent.
-`trk send` never restores a waiting claim and refuses that delivery for pi-host.
-`trk inbox ID --json` inspects retained message state and provenance. Queued is not
-acknowledged; acknowledged is not completed; completed does not close the issue.
-No exactly-once effects are promised. Expired/revoked grants cannot write, and
-acknowledged but unsettled work is uncertain, never automatically replayed.
-Human `trk session host-restore ID --json` revokes before controlled restoration;
-inspect uncertain effects and send fresh instructions afterward.
+Success reports `delivered: true`, meaning launcher delivery only, not harness
+acknowledgement or completion. Historical pi-host sessions cannot resume through
+the removed runtime and never fall back to terminal input.
+`trk inbox ID --json` inspects retained historical message state and provenance;
+queued, acknowledged and completed remain distinct historical facts.
 
 An empty message is `bad_args`; an agent actor is `not_permitted`. `invalid_state` for an in-flight condition means retry after it finishes, never delete the queue lock. A gone or unknown terminal/session (including a remote or unknown host), missing terminal or missing send configuration is also `invalid_state`: ask the human to run `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed send after restoration returns nonzero `internal`, ends only that exact restored claim and opens the issue, and records a failure note without overriding later session actions; inspect `trk show <ID> --json` before recovery.
 
@@ -520,8 +499,8 @@ trk run <ID> --dry-run --json             # preview: agent, harness, worktree, b
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
-trk send <ID> "Wrap up and finish" --json # pi-host inbox; direct OMP/legacy terminal delivery
-trk inbox <ID> --json                    # inspect pi-host message state and provenance
+trk send <ID> "Wrap up and finish" --json # native Rex/legacy terminal delivery
+trk inbox <ID> --json                    # inspect retained historical inbox records
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
 
@@ -530,10 +509,9 @@ Only ready issues can be run. A session ends its claim by closing, waiting or re
 The waiting session is the actor of the latest claim ended with reason `waiting`.
 Waiting ends the claim, not the terminal; restore it through eligible resume or wake
 before continuing assigned work. Related issue maintenance remains available via
-the CLI with agent attribution. Direct OMP on Rex and legacy `send` and `attach`
-use the waiting terminal when no active claim exists; pi-host requires human
-resume to restore and enqueue.
-Pi-host has no human chat ingress, so `trk send` text cannot authorize chat resume.
+the CLI with agent attribution. Native Rex and legacy `send` and `attach`
+use the waiting terminal when no active claim exists. Historical pi-host delivery
+never falls back to terminal input. `trk send` text cannot authorize chat resume.
 `sessions` marks waiting leases as historical and `reap` skips them.
 
 Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
