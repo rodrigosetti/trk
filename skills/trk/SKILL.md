@@ -642,6 +642,12 @@ block dispatch, and full worker slots do not block checks or eligible wakes.
 Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
 timing survive restart. After supervisor loss, ask a human to start again.
 
+Humans can define and start one worker with
+`trk worker start NAME --query QUERY --slots N`. Both flags are required together;
+the validated definition persists in project config for subsequent commands.
+Identical starts are idempotent; different definitions under the same name fail
+without replacement. This remains human-only; agents must not invoke it.
+
 Capacity follows durable worker attempts, including waiting sessions and their
 same-session wakes. Manual launches do not count; changing an owned issue so it
 no longer matches does not free its slot. Closing, releasing, session exit or

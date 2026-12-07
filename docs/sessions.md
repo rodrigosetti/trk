@@ -385,6 +385,22 @@ trk worker status backend --json         # inspect intent, occupancy and retry t
 trk worker list --json                   # all definitions, persisted intent and retained ownership
 ```
 
+To define and start a worker in one human command, without editing config first:
+
+```sh
+trk worker start waiting-gates --query "epic=waiting-gates" --slots 1
+```
+
+Both flags are required together, with exactly one nonblank name and positive
+integer slots. The query is validated before any definition or enablement is
+written. The definition is saved atomically in the project's `.trk/config.toml`,
+so supervision and normal list/status/stop/tick commands retain it after the CLI
+exits. Stop leaves the definition and existing sessions intact; name-only start
+can enable it again. Repeating the same query and slots is idempotent. A name
+already defined with different query text or slots is rejected without overwriting
+it, even when stopped; edit project config explicitly to change a definition.
+Name-only starts of one or more configured workers remain supported.
+
 Configuration alone never starts sessions. A tick fills slots once without
 changing worker or waiting-queue intent; no matches or full capacity succeeds
 with empty `results`. Humans can opt workers into continuous admission with

@@ -1708,3 +1708,322 @@ fn worker_read_models_empty_invalid_paused_and_enabled_down_states() {
     assert_eq!(list["queue"]["enabled"], false);
     assert!(launches(&e).is_empty());
 }
+
+#[test]
+fn inline_worker_persists_and_repeatedly_admits_only_ready_epic_matches() {
+    let e = Env::new();
+    configure(&e, "# Preserve this project comment.\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["waiting-gates"],
+    };
+    e.ok(&["epic", "create", "waiting-gates"]);
+    let other = e.create(&["Outside epic", "-p", "P0"]);
+    let blocked = e.create(&[
+        "Blocked",
+        "--epic",
+        "waiting-gates",
+        "--blocked-by",
+        &other,
+        "-p",
+        "P0",
+    ]);
+    let first = e.create(&["First", "--epic", "waiting-gates", "-p", "P1"]);
+    let second = e.create(&["Second", "--epic", "waiting-gates", "-p", "P2"]);
+    let args = [
+        "worker",
+        "start",
+        "waiting-gates",
+        "--query",
+        "epic=waiting-gates",
+        "--slots",
+        "1",
+    ];
+    let started = e.ok(&args);
+    await_launches(&e, 1);
+    assert_eq!(launches(&e), [format!("trk-{first}")]);
+    let original = worker_status(&e, "waiting-gates");
+    assert_eq!(original["query"], "epic=waiting-gates");
+    assert_eq!(original["slots"], 1);
+    let config = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap();
+    assert!(config.contains("# Preserve this project comment."));
+    assert_eq!(e.ok(&args)["supervisor_pid"], started["supervisor_pid"]);
+    assert_eq!(
+        worker_status(&e, "waiting-gates")["set_at"],
+        original["set_at"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    let first_actor = actor(&e, &first);
+    as_actor(
+        &e,
+        &first_actor,
+        &["wait", &first, "--reason", "Human decision"],
+    );
+    let waiting = worker_status(&e, "waiting-gates");
+    assert_eq!(waiting["occupied"], 1);
+    assert_eq!(waiting["attempts"][0]["state"], "waiting");
+    assert_eq!(waiting["selection"]["decision"], "full");
+    // Exercise repeated supervised admissions while waiting, not merely a preview.
+    for _ in 0..2 {
+        assert_eq!(
+            e.ok(&["worker", "admit", "waiting-gates"])["decision"],
+            "full"
+        );
+    }
+    assert_eq!(e.ok(&["show", &second])["state"], "open");
+    e.ok(&["worker", "stop", "waiting-gates"]);
+    assert_eq!(worker_status(&e, "waiting-gates")["occupied"], 1);
+    assert_eq!(e.ok(&["worker", "list"])["workers"][0]["enabled"], false);
+    e.ok(&["close", &first]);
+    e.ok(&["worker", "start", "waiting-gates"]);
+    await_launches(&e, 2);
+    assert_eq!(
+        launches(&e),
+        [format!("trk-{first}"), format!("trk-{second}")]
+    );
+    assert_eq!(worker_status(&e, "waiting-gates")["occupied"], 1);
+    for id in [&other, &blocked] {
+        assert_eq!(e.ok(&["show", id])["state"], "open");
+    }
+    assert_eq!(e.ok(&["queue", "status"])["enabled"], false);
+}
+
+#[test]
+fn inline_worker_invalid_inputs_and_agent_controls_have_no_durable_side_effects() {
+    let e = Env::new();
+    configure(&e, "");
+    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    for args in [
+        vec!["worker", "start", "new", "--query", "type=bug"],
+        vec!["worker", "start", "new", "--slots", "1"],
+        vec![
+            "worker", "start", "new", "--query", "type=bug", "--slots", "0",
+        ],
+        vec![
+            "worker", "start", "new", "--query", "type=bug", "--slots", "-1",
+        ],
+        vec![
+            "worker", "start", "new", "--query", "type=bug", "--slots", "1.5",
+        ],
+        vec![
+            "worker",
+            "start",
+            "new",
+            "--query",
+            "type=bug",
+            "--slots",
+            "18446744073709551615",
+        ],
+        vec!["worker", "start", "new", "--query", "", "--slots", "1"],
+        vec![
+            "worker", "start", " ", "--query", "type=bug", "--slots", "1",
+        ],
+        vec![
+            "worker", "start", "a", "b", "--query", "type=bug", "--slots", "1",
+        ],
+        vec![
+            "worker",
+            "start",
+            "new",
+            "--query",
+            "priority<=",
+            "--slots",
+            "1",
+        ],
+        vec![
+            "worker", "start", "new", "--query", "@missing", "--slots", "1",
+        ],
+    ] {
+        let output = e.std_cmd().args(["--json"]).args(&args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(
+            std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+            config
+        );
+        assert!(
+            e.ok(&["worker", "list"])["workers"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
+        assert!(launches(&e).is_empty());
+    }
+    let output = e
+        .std_cmd()
+        .env("TRK_ACTOR", "agent:omp:inline-worker")
+        .args([
+            "--json", "worker", "start", "new", "--query", "type=bug", "--slots", "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["error"]["code"], "not_permitted");
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    assert!(
+        e.ok(&["worker", "list"])["workers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn inline_worker_conflicts_and_concurrent_definitions_do_not_replace_policy() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[workers.existing]\nquery = '@empty'\nslots = 1\n[views.empty]\nquery = 'type=bug'\nlimit = 0\n",
+    );
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["existing", "new"],
+    };
+    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    assert!(
+        e.run(&[
+            "worker",
+            "start",
+            "existing",
+            "--query",
+            "type=change",
+            "--slots",
+            "1"
+        ])
+        .0 != 0
+    );
+    assert!(
+        e.run(&[
+            "worker", "start", "existing", "--query", "@empty", "--slots", "2"
+        ])
+        .0 != 0
+    );
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(worker_status(&e, "existing")["enabled"], false);
+    let children: Vec<_> = ["1", "2"]
+        .into_iter()
+        .map(|slots| {
+            e.std_cmd()
+                .args([
+                    "--json", "worker", "start", "new", "--query", "@empty", "--slots", slots,
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let results: Vec<_> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    assert_eq!(
+        results
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    let status = worker_status(&e, "new");
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["selection"]["decision"], "view_limit");
+    assert!(launches(&e).is_empty());
+    e.ok(&["worker", "stop", "new"]);
+    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    let other_slots = if status["slots"] == 1 { "2" } else { "1" };
+    assert!(
+        e.run(&[
+            "worker",
+            "start",
+            "new",
+            "--query",
+            "@empty",
+            "--slots",
+            other_slots
+        ])
+        .0 != 0
+    );
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(worker_status(&e, "new")["enabled"], false);
+    e.ok(&["worker", "start", "new"]);
+    assert_eq!(worker_status(&e, "new")["slots"], status["slots"]);
+}
+
+#[test]
+fn inline_worker_preserves_inline_tables_and_quoted_names_in_both_config_schemas() {
+    for schema2 in [false, true] {
+        let rex = super::rex_launch::Rex::new(schema2, false, false);
+        let e = &rex.e;
+        let name = if schema2 {
+            "quoted-worker"
+        } else {
+            "quoted.worker \"x\""
+        };
+        let _cleanup = SupervisedWorkers {
+            env: e,
+            names: &[name],
+        };
+        let path = e.trk_dir().join("config.toml");
+        let previous = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("workers = {{ existing = {{ query = 'type=research', slots = 2 }} }} # retained\n{previous}")).unwrap();
+        if schema2 {
+            let before = std::fs::read(&path).unwrap();
+            assert_ne!(
+                e.run(&[
+                    "worker",
+                    "start",
+                    "bad.name",
+                    "--query",
+                    "type=research",
+                    "--slots",
+                    "1"
+                ])
+                .0,
+                0
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
+        }
+        let args = [
+            "worker",
+            "start",
+            name,
+            "--query",
+            "type=research",
+            "--slots",
+            "1",
+        ];
+        let (code, result) = e.run(&args);
+        assert_eq!(
+            code,
+            0,
+            "schema2={schema2}: {result}; log: {}",
+            std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default()
+        );
+        let status = worker_status(e, name);
+        assert_eq!(status["query"], "type=research");
+        assert_eq!(status["slots"], 1);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(worker_status(e, "existing")["slots"], 2);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# retained"));
+        assert!(saved.ends_with(&previous));
+        e.ok(&args);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        e.ok(&["worker", "stop", name]);
+        assert_eq!(worker_status(e, name)["enabled"], false);
+    }
+}

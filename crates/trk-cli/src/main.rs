@@ -705,6 +705,12 @@ enum WorkerCmd {
     Start {
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
+        /// Define one project worker; requires --slots
+        #[arg(long, requires = "slots")]
+        query: Option<String>,
+        /// Positive owned-session capacity; requires --query
+        #[arg(long, requires = "query")]
+        slots: Option<std::num::NonZeroUsize>,
     },
     /// Disable new admissions without stopping sessions or waiting checks (human only)
     Stop {

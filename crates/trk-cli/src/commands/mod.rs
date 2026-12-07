@@ -230,8 +230,13 @@ pub(super) fn dispatch(
             cmd: crate::WorkerCmd::Tick { name, dry_run },
         } => crate::worker::tick(&env, &name, dry_run),
         Cmd::Worker {
-            cmd: crate::WorkerCmd::Start { names },
-        } => crate::worker::start(&env, &names),
+            cmd:
+                crate::WorkerCmd::Start {
+                    names,
+                    query,
+                    slots,
+                },
+        } => crate::worker::start(&env, &names, query.as_deref(), slots),
         Cmd::Worker {
             cmd: crate::WorkerCmd::Stop { names },
         } => crate::worker::stop(&env, &names),
