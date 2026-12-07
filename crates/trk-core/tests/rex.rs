@@ -811,7 +811,11 @@ fn migration_preserves_existing_runs_without_inventing_rex_bindings() {
     store
         .conn()
         .execute_batch(
-            "DROP TRIGGER run_inbox_claim_end;
+            "DROP TABLE wait_delivery;
+             DROP TABLE legacy_wait_result;
+             DROP TABLE gate_result;
+             DROP TABLE accepted_wait;
+             DROP TRIGGER run_inbox_claim_end;
              DROP TRIGGER run_inbox_generation;
              DROP TRIGGER run_inbox_replacement;
              DROP TABLE run_inbox;
