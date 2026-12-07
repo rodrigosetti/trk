@@ -508,8 +508,24 @@ impl App<'_> {
             self.ui.automation = !self.ui.automation;
             return Ok(());
         }
-        if self.ui.automation && !matches!(key.code, KeyCode::Char('S' | 'X' | 'L' | '?' | 'q')) {
-            self.automation_key(key.code);
+        if self.ui.automation {
+            match key.code {
+                KeyCode::Char('S') if self.ui.automation_focus == AutomationFocus::Checks => {
+                    self.background(
+                        "starting queue".into(),
+                        vec!["queue".into(), "start".into()],
+                        "queue started".into(),
+                    );
+                }
+                KeyCode::Char('X') if self.ui.automation_focus == AutomationFocus::Checks => {
+                    self.ui.mode = Mode::Confirm(Confirm::StopQueue);
+                }
+                KeyCode::Char('L') if self.ui.automation_focus == AutomationFocus::Checks => {
+                    self.shell(terminal, &["queue", "log", "-f"])?;
+                }
+                KeyCode::Char('?' | 'q') => {}
+                code => self.automation_key(code),
+            }
             return Ok(());
         }
         let page = (terminal.size()?.height / 2).max(1) as i32;
@@ -562,13 +578,6 @@ impl App<'_> {
                 self.scroll(-page)
             }
             KeyCode::Char('R') => self.ui.mode = Mode::Confirm(Confirm::Reap),
-            KeyCode::Char('S') => self.background(
-                "starting queue".into(),
-                vec!["queue".into(), "start".into()],
-                "queue started".into(),
-            ),
-            KeyCode::Char('X') => self.ui.mode = Mode::Confirm(Confirm::StopQueue),
-            KeyCode::Char('L') => self.shell(terminal, &["queue", "log", "-f"])?,
             KeyCode::Char('c') => {
                 self.shell(terminal, &["create"])?;
             }
@@ -592,12 +601,6 @@ impl App<'_> {
                         }
                     }
                     KeyCode::Char('a' | 's') => self.fail(format!("{id} has no session terminal")),
-                    KeyCode::Char('v') if state == State::Waiting => {
-                        self.ui.mode = Mode::Input {
-                            kind: Input::Resume { id },
-                            text: String::new(),
-                        }
-                    }
                     KeyCode::Char('v') => {
                         self.fail(format!("{id} is {state}: only waiting issues can resume"))
                     }
@@ -1002,7 +1005,7 @@ mod tests {
     use trk_core::{Store, StoreOpts};
     use unicode_width::UnicodeWidthStr;
 
-    use super::ui::{self, Focus, Mode, Node, Ui};
+    use super::ui::{self, AutomationFocus, Focus, Mode, Node, Ui};
     use trk_core::dashboard::Group;
 
     const HUMAN: &str = "human:alice@example.com";
@@ -2670,12 +2673,15 @@ mod tests {
         );
         ui.mode = Mode::Help;
         let help = screen(&mut ui, 100, 40);
-        for hint in [
-            "start the queue",
-            "stop the queue (confirm)",
-            "queue log: follow",
-        ] {
-            assert!(help.contains(hint), "{help}");
+        for shortcut in ["S", "X", "L"] {
+            assert!(!help.contains(shortcut), "{help}");
+        }
+        ui.automation = true;
+        ui.mode = Mode::Normal;
+        ui.automation_focus = AutomationFocus::Checks;
+        let automation = screen(&mut ui, 100, 30);
+        for hint in ["S start queue", "X stop queue", "L queue log"] {
+            assert!(automation.contains(hint), "{automation}");
         }
         ui.mode = Mode::Confirm(ui::Confirm::StopQueue);
         assert!(screen(&mut ui, 100, 20).contains("Disable the queue and stop its local runner?"));
