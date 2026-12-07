@@ -1495,7 +1495,7 @@ fn lifecycle_missing_project_ends_supervisor() {
 }
 
 /// Drive an isolated controlling terminal, never the test runner's/user's tty.
-struct DashboardTerminal {
+pub(super) struct DashboardTerminal {
     master: std::fs::File,
     child: std::process::Child,
     output: String,
@@ -1512,6 +1512,12 @@ impl DashboardTerminal {
     }
 
     fn with_actor(e: &Env, width: u16, height: u16, actor: &str) -> Self {
+        let mut command = e.std_cmd();
+        command.env("TRK_ACTOR", actor);
+        Self::with_command(command, width, height)
+    }
+
+    pub(super) fn with_command(mut command: StdCommand, width: u16, height: u16) -> Self {
         use std::os::fd::FromRawFd;
 
         let (mut master, mut slave) = (-1, -1);
@@ -1539,16 +1545,8 @@ impl DashboardTerminal {
                 std::fs::File::from_raw_fd(slave),
             )
         };
-        let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
         command
-            .current_dir(e.repo())
-            .env("HOME", e.dir.path().join("home"))
-            .env("TRK_USER_DIR", e.user_dir())
-            .env("TRK_ACTOR", actor)
-            .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env("TERM", "xterm-256color")
-            .env_remove("TRK_DIR")
-            .env_remove("TRK_FORMAT")
             .arg("dashboard")
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
@@ -1592,7 +1590,7 @@ impl DashboardTerminal {
         }
     }
 
-    fn send(&mut self, keys: &[u8]) {
+    pub(super) fn send(&mut self, keys: &[u8]) {
         self.output.clear();
         self.master.write_all(keys).unwrap();
     }
@@ -1601,7 +1599,7 @@ impl DashboardTerminal {
         self.wait_for(text, false);
     }
 
-    fn expect_frame(&mut self, text: &str) {
+    pub(super) fn expect_frame(&mut self, text: &str) {
         self.wait_for(text, true);
     }
 

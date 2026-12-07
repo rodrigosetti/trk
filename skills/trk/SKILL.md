@@ -25,13 +25,14 @@ steal claims or change actor identity to bypass lifecycle rules.
 Managed launches also inherit `TRK_RUN_ID`; keep it intact. It identifies the run
 but is not proof of the caller's original session.
 
-Explicit Rex profiles support only native `omp`, `claude`, `codex` and `pi`
+Rex profiles support only native `omp`, `claude`, `codex` and `pi`
 invocations through their matching standard harnesses or legacy configuration.
 Compiled model, reasoning, environment, instruction files and briefing arguments
 are preserved. Arbitrary commands and shell wrappers are refused.
-Later send, wake and human resume deliver marked terminal text plus Enter to the
-pinned endpoint and block. Success means launcher delivery only, not harness
-acknowledgement or completion. Other launchers and defaults are unchanged.
+Later send, wake and human resume deliver marked text as an explicit paste plus
+Enter to the pinned endpoint and block. Success means launcher delivery only, not
+harness conversation identity, acknowledgement or completion. tmux, hc and Herdr
+remain selectable for new runs, not only historical sessions.
 Historical pi-host runs and inbox records remain readable, but the removed
 runtime cannot launch, restore or accept input. Their recorded delivery path is
 never redirected to terminal input.
@@ -89,13 +90,26 @@ With no WAL-index file, snapshot locking needs read/write database permission,
 but never writes target bytes. Missing projects, installations and issues report
 errors; never install another project's tracker implicitly.
 
-New normal installs detect launchers (Herdr, `hc`, tmux) and harness commands
-(`omp`, `claude`, `codex`, `opencode`, `pi`) in order. Schema-2 configuration
-stores available launcher profiles and selects `[compute] default` for the first
-detected harness; it does not copy harness adapters or write `[harness] prefer`.
-With no harness detected, the composition's compute default remains and install
-warns to edit `[compute] default`. Legacy/minimal configs retain harness preferences.
-If no launcher is usable, install one, edit `[launcher] use`, or run foreground.
+Fresh built-in installs without an explicit launcher choice prefer an already-running,
+qualified local Rex for the first detected native harness (`omp`, `claude`, `codex`
+or `pi`). Read-only capability probes pin its explicit Unix endpoint; they do not
+install/start Rex or establish provider authentication, trust or harness readiness.
+Herdr, `hc` and tmux remain supported alternatives. Set `[launcher] use = ["tmux"]`
+or `["hc"]` while keeping the corresponding profile to select it for new CLI, batch,
+worker and dashboard runs, regardless of Rex availability.
+Ordinary upgrades preserve existing profiles/order; fresh installs inherit authored
+shared launcher choices and profile records. A failed explicitly selected Rex endpoint
+never silently falls through to another launcher/server.
+
+Schema-2 installs select `[compute] default` for the first detected harness
+(`omp`, `claude`, `codex`, `opencode`, `pi`); they do not copy adapters or write
+`[harness] prefer`. OpenCode is not a native Rex harness. With no harness detected,
+the composition default remains and install warns to edit `[compute] default`.
+If no launcher is usable, select/configure a supported profile before launch, or
+use attended `trk run --foreground`. `--print` only prepares and claims; neither
+path promises unattended attach/wake/resume. Tracking workflows need no launcher.
+See the optional [first managed run](https://rodrigosetti.github.io/trk/first-managed-run.html)
+for authentication, headless PATH/endpoint, qualified versions and local landing.
 
 New `trk install` uses `--bundle local` implicitly; `--bundle github` selects PR
 delivery and requires authenticated `gh`. `--list-bundles` lists choices without

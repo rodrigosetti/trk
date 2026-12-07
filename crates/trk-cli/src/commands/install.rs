@@ -96,14 +96,17 @@ fn read_install_files(root: &Path, dir: &Path, files: &mut InstallFiles) -> Resu
 struct DetectedProfiles {
     launchers: Vec<String>,
     harnesses: Vec<String>,
+    #[serde(skip)]
+    rex_server: Option<String>,
 }
 
 /// Filter the built-in seed without reserializing its comments and templates.
-fn detect_seed_profiles(config: &mut String) -> DetectedProfiles {
+fn detect_seed_profiles(config: &mut String, prefer_rex: bool) -> DetectedProfiles {
     let source: toml::Table = toml::from_str(config).expect("rendered seed is valid TOML");
     let mut detected = DetectedProfiles {
         launchers: Vec::new(),
         harnesses: Vec::new(),
+        rex_server: None,
     };
     for (section, key, found) in [
         ("launcher", "use", &mut detected.launchers),
@@ -132,7 +135,101 @@ fn detect_seed_profiles(config: &mut String) -> DetectedProfiles {
             &format!("{key} = {value}"),
         );
     }
+    if prefer_rex
+        && detected
+            .harnesses
+            .first()
+            .is_some_and(|name| native_rex_harness(name))
+        && let Some(server) = crate::rex::discover_local()
+    {
+        detected.launchers.insert(0, "rex".into());
+        set_rex_profile(config, &server, false);
+        guided::set(
+            config,
+            "launcher",
+            "use",
+            &toml::Value::try_from(&detected.launchers).expect("launcher names"),
+        );
+        detected.rex_server = Some(server);
+    }
     detected
+}
+
+fn native_rex_harness(name: &str) -> bool {
+    matches!(name, "omp" | "claude-code" | "codex" | "pi")
+}
+
+fn set_rex_profile(config: &mut String, server: &str, schema2: bool) {
+    let section = if schema2 {
+        "launcher.profiles.rex"
+    } else {
+        "launcher.rex"
+    };
+    guided::set(config, section, "driver", &"rex".into());
+    guided::set(config, section, "server", &server.into());
+}
+
+fn shared_launcher() -> Result<Option<toml::Table>> {
+    let Some(dir) = trk_core::config::user_dir() else {
+        return Ok(None);
+    };
+    let path = dir.join("config.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut source: toml::Table =
+        toml::from_str(&text).map_err(|error| bad_args(format!("{}: {error}", path.display())))?;
+    Ok(source
+        .remove("launcher")
+        .and_then(|value| value.as_table().cloned()))
+}
+
+fn has_launcher_choice(launcher: &toml::Table) -> bool {
+    launcher.contains_key("use")
+        || launcher.contains_key("rex")
+        || launcher
+            .get("profiles")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|profiles| profiles.contains_key("rex"))
+}
+
+/// Do not shadow authored shared settings or whole launcher records with seeds.
+/// This edits only the generated built-in config; user files are never rewritten.
+fn inherit_launcher(config: &mut String, launcher: &toml::Table, schema2: bool) {
+    let profiles = launcher
+        .get("profiles")
+        .and_then(toml::Value::as_table)
+        .unwrap_or(launcher);
+    let prefix = if schema2 {
+        "launcher.profiles."
+    } else {
+        "launcher."
+    };
+    let source = std::mem::take(config);
+    config.reserve(source.len());
+    let mut section = "";
+    for line in source.split_inclusive('\n') {
+        if let Some(header) = line
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            section = header;
+        }
+        if section
+            .strip_prefix(prefix)
+            .is_some_and(|name| profiles.contains_key(name))
+            || (section == "launcher"
+                && line
+                    .split_once('=')
+                    .is_some_and(|(key, _)| launcher.contains_key(key.trim())))
+        {
+            continue;
+        }
+        config.push_str(line);
+    }
 }
 
 /// Keep machine choices local while the adapters and compute profiles stay in the bundle.
@@ -162,12 +259,12 @@ fn select_compute(config: &mut String, harness: &str) {
     guided::set(config, "compute", "default", &profile.into());
 }
 
-fn detect_bundle_profiles(config: &mut String) -> DetectedProfiles {
+fn detect_bundle_profiles(config: &mut String, prefer_rex: bool) -> DetectedProfiles {
     let mut legacy = seed::CONFIG_TOML
         .replace("{{EMAIL_LINE}}", "# email not set")
         .replace("{{BASE}}", "\"main\"")
         .replace("{{LANDING}}", "\"merge\"");
-    let detected = detect_seed_profiles(&mut legacy);
+    let detected = detect_seed_profiles(&mut legacy, prefer_rex);
     guided::set(
         config,
         "launcher",
@@ -181,6 +278,9 @@ fn detect_bundle_profiles(config: &mut String) -> DetectedProfiles {
                 .collect(),
         ),
     );
+    if let Some(server) = &detected.rex_server {
+        set_rex_profile(config, server, true);
+    }
     if let Some(harness) = detected.harnesses.first() {
         select_compute(config, harness);
     }
@@ -390,12 +490,23 @@ fn install(
                 "{{LANDING}}",
                 &toml::Value::String(landing.to_owned()).to_string(),
             );
+        let inherited_launcher = if !minimal && from.is_none() && (!config_path.exists() || force) {
+            shared_launcher()?
+        } else {
+            None
+        };
+        let prefer_rex = inherited_launcher
+            .as_ref()
+            .is_none_or(|launcher| !has_launcher_choice(launcher));
         if !minimal && from.is_none() && (!config_path.exists() || force) && guided.is_none() {
             detected = Some(if legacy {
-                detect_seed_profiles(&mut rendered)
+                detect_seed_profiles(&mut rendered, prefer_rex)
             } else {
-                detect_bundle_profiles(&mut rendered)
+                detect_bundle_profiles(&mut rendered, prefer_rex)
             });
+        }
+        if let Some(launcher) = &inherited_launcher {
+            inherit_launcher(&mut rendered, launcher, !legacy);
         }
         if let Some(setup) = guided
             && !config_path.exists()
@@ -587,7 +698,7 @@ fn install(
     {
         if detected.launchers.is_empty() {
             warnings.push(
-                "no launcher detected: install Herdr, hc, or tmux and edit [launcher] use in config.toml, or run `trk run --foreground`".to_owned(),
+                "no launcher detected: make qualified local Rex, Herdr, hc, or tmux available and select [launcher] use in config.toml (for example [\"tmux\"] or [\"hc\"]), or run `trk run --foreground`".to_owned(),
             );
         }
         if detected.harnesses.is_empty() {

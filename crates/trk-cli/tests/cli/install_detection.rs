@@ -24,6 +24,208 @@ fn install(e: &Env, bin: &Path, args: &[&str]) -> Value {
     resume::success(command, args)
 }
 
+pub(super) fn fake_rex(bin: &Path, mode: &str) {
+    if mode == "absent" {
+        return;
+    }
+    let endpoint = if mode == "remote" {
+        "https://remote.invalid"
+    } else {
+        "unix:///fixture/rex.sock"
+    };
+    let identity = json!({
+        "api_revision": if mode == "old-api" { 30 } else { 31 },
+        "endpoint": endpoint,
+        "host_id": "11111111-1111-4111-8111-111111111111",
+        "instance_id": "22222222-2222-4222-8222-222222222222",
+        "principal": {"kind": "peer", "transport": if mode == "unattested" { "tcp" } else { "unix" }}
+    });
+    let mut body = format!(
+        "printf '%s\\n' \"$*\" >> '{}'\n[ -z \"$REX_SERVER$REX_BLOCK$REX_CLIENT\" ] || exit 92\n",
+        bin.join("rex-probes").display()
+    );
+    if mode == "unavailable" {
+        body.push_str("exit 7\n");
+    }
+    body.push_str(&format!(
+        "case \"$*\" in\n*whoami*) printf '%s\\n' '{identity}';;\n"
+    ));
+    for method in [
+        "session.create",
+        "session.new_window",
+        "target.resolve",
+        "block.event",
+        "block.close",
+    ] {
+        if mode == "missing-paste" && method == "block.event" {
+            body.push_str("*'api describe block.event'*) exit 3;;\n");
+            continue;
+        }
+        let description = json!({
+            "name": method, "invoke": {"method": method},
+            "input_schema": {"properties": {
+                "idempotency_key": {"type": "string"},
+                "session_id": {"type": "string"},
+                "focus": {"type": ["null", "boolean"]},
+                "layout": {"type": ["null", "object"]},
+                "initial_windows": {"type": ["null", "array"]}
+            }},
+            "output_schema": {
+                "required": ["window_id", "block_ids", "session_id"],
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "window_id": {"type": "string"},
+                    "block_ids": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        });
+        body.push_str(&format!(
+            "*'api describe {method}'*) printf '%s\\n' '{description}';;\n"
+        ));
+    }
+    let creators = json!({"creators": [{
+        "host_id": "11111111-1111-4111-8111-111111111111",
+        "flavors": [{
+            "flavor": "com.superlogical.terminal.shell",
+            "options_schema": {"properties": {
+                "command": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"}, "env": {"type": "object"},
+                "shell": {"type": "string", "enum": ["none"]}
+            }}
+        }]
+    }]});
+    body.push_str(&format!(
+        "*'api call block_creator.list'*) printf '%s\\n' '{creators}';;\n*) exit 93;;\nesac"
+    ));
+    executable(bin, "rex", &body);
+}
+
+#[test]
+fn install_prefers_qualified_local_rex_for_each_native_default() {
+    for harness in ["omp", "claude", "codex", "pi"] {
+        let (e, bin) = isolated();
+        fake_rex(&bin, "qualified");
+        executable(&bin, harness, "exit 91");
+        executable(&bin, "hc", "[ \"$1\" = ls ]");
+        executable(&bin, "tmux", "[ \"$1\" = -V ]");
+        let mut command = e.cmd();
+        command
+            .env("PATH", &bin)
+            .env("REX_SERVER", "https://context.invalid")
+            .env("REX_BLOCK", "unrelated-block")
+            .env("REX_CLIENT", "unrelated-client");
+        let result = resume::success(command, &["install"]);
+        assert_eq!(
+            result["detected"]["launchers"],
+            json!(["rex", "hc", "tmux"])
+        );
+        let config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
+        assert_eq!(
+            config["launcher"]["profiles"]["rex"]["server"].as_str(),
+            Some("unix:///fixture/rex.sock")
+        );
+        for profile in ["herdr", "hc", "tmux"] {
+            assert!(config["launcher"]["profiles"].get(profile).is_some());
+        }
+        let probes = std::fs::read_to_string(bin.join("rex-probes")).unwrap();
+        assert!(!probes.contains("api call session."), "{probes}");
+    }
+}
+
+#[test]
+fn install_offers_supported_profiles_without_qualified_rex() {
+    for mode in [
+        "absent",
+        "unavailable",
+        "old-api",
+        "remote",
+        "unattested",
+        "missing-paste",
+    ] {
+        let (e, bin) = isolated();
+        fake_rex(&bin, mode);
+        executable(&bin, "omp", "exit 91");
+        executable(&bin, "hc", "exit 0");
+        executable(&bin, "tmux", "exit 0");
+        let result = install(&e, &bin, &["install"]);
+        assert_eq!(
+            result["detected"]["launchers"],
+            json!(["hc", "tmux"]),
+            "{mode}"
+        );
+        let config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap())
+                .unwrap();
+        assert_eq!(config["launcher"]["use"][0].as_str(), Some("hc"), "{mode}");
+        assert!(
+            config["launcher"]["profiles"].get("rex").is_none(),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn install_does_not_prefer_rex_for_an_unsupported_native_harness() {
+    let (e, bin) = isolated();
+    fake_rex(&bin, "qualified");
+    executable(&bin, "opencode", "exit 91");
+    executable(&bin, "tmux", "exit 0");
+    let result = install(&e, &bin, &["install"]);
+    assert_eq!(result["detected"]["launchers"], json!(["tmux"]));
+    assert!(!bin.join("rex-probes").exists());
+}
+
+#[test]
+fn fresh_install_inherits_explicit_launcher_order_and_custom_profiles() {
+    for mode in ["absent", "qualified"] {
+        for names in [vec!["tmux"], vec!["hc"], vec!["hc", "tmux"], vec![]] {
+            let (e, bin) = isolated();
+            fake_rex(&bin, mode);
+            executable(&bin, "omp", "exit 91");
+            let shared = format!(
+                "schema = 2\n[launcher]\nuse = {}\n[launcher.profiles.hc]\nstart = [\"sh\", \"-c\", \"printf custom-hc\"]\n[launcher.profiles.tmux]\nstart = [\"sh\", \"-c\", \"printf custom-tmux\"]\n",
+                toml::Value::try_from(&names).unwrap()
+            );
+            std::fs::create_dir_all(e.user_dir()).unwrap();
+            std::fs::write(e.user_dir().join("config.toml"), &shared).unwrap();
+            install(&e, &bin, &["install"]);
+            assert_eq!(
+                std::fs::read_to_string(e.user_dir().join("config.toml")).unwrap(),
+                shared
+            );
+            assert!(!bin.join("rex-probes").exists());
+            let id = e.create(&[
+                "Inherited launcher",
+                "--field",
+                "scope=Launch once",
+                "--field",
+                "acceptance_criteria=Retain the selected profile",
+            ]);
+            let output = e
+                .cmd()
+                .env("PATH", &bin)
+                .args(["run", &id, "--json"])
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let issue = e.ok(&["show", &id]);
+            if let Some(name) = names.first() {
+                assert!(output.status.success(), "{response}");
+                assert_eq!(response["data"]["launcher"], *name);
+                assert_eq!(issue["claim"]["terminal"], format!("custom-{name}"));
+            } else {
+                assert!(!output.status.success());
+                assert_eq!(response["error"]["code"], "config_invalid");
+                assert_eq!(issue["state"], "open");
+                assert!(issue["claim"].is_null());
+            }
+        }
+    }
+}
+
 #[test]
 fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() {
     let cases: &[(&[&str], &[&str])] = &[
@@ -118,6 +320,7 @@ fn install_keeps_existing_preferences_until_forced() {
     std::fs::remove_file(bin.join("claude")).unwrap();
     executable(&bin, "hc", "exit 0");
     executable(&bin, "omp", "exit 91");
+    fake_rex(&bin, "qualified");
     let kept = install(&e, &bin, &["install"]);
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(kept["differ"], json!([]));
@@ -125,10 +328,10 @@ fn install_keeps_existing_preferences_until_forced() {
     let replaced = install(&e, &bin, &["install", "--force"]);
     assert_eq!(
         replaced["detected"],
-        json!({"launchers": ["hc"], "harnesses": ["omp"]})
+        json!({"launchers": ["rex", "hc"], "harnesses": ["omp"]})
     );
     let config: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(config["launcher"]["use"][0].as_str(), Some("hc"));
+    assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
     assert_eq!(
         config["compute"]["default"].as_str(),
         Some("std.compute.normal")

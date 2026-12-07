@@ -1,5 +1,10 @@
 ## Agent sessions
 
+New to managed execution? Start with the optional
+[first managed run](first-managed-run.md): local Rex/native harness prerequisites,
+human authentication and trust, then one real change landed through the queue.
+Tracking issues alone requires none of this setup.
+
 ```sh
 trk run                          # start the highest-priority ready issue
 trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
@@ -115,6 +120,8 @@ inspect the per-issue error's hint before retrying.
 `--dry-run` previews the ordered selection and launch specs without persisting
 claims, creating worktrees, writing session files, or launching sessions.
 `--print` instead prepares and claims each issue without starting its session.
+Neither mode proves harness authentication, receipt of a briefing, or an
+unattended lifecycle; a prepared run is not a running session.
 With `--limit` greater than one, JSON returns ordered `results`, each with `issue`,
 `status` (`preview`, `prepared`, `started`, or `failed`), and either launch `data`
 or an `error`. Any failed attempt makes the command exit nonzero using the first
@@ -187,6 +194,8 @@ up to two seconds for it to exit, then kills it if necessary before ending
 its claim. SIGKILL or a process crash cannot run this cleanup; normal lease
 expiry remains the fallback for those terminal-less claims, which `trk reap`
 cannot classify.
+Foreground is an attended alternative, not a promise of durable launcher-based
+attach, send, resume or automatic wake support after the harness exits.
 
 Managed and unmanaged sessions use the same [trk skill](#agent-skill) and CLI.
 The briefing carries the issue description, notes, epic membership and active epic
@@ -223,6 +232,16 @@ and command errors or a
 missing/empty operation mean unknown. Unknown sessions are neither automatically
 woken nor CLI-resumed or reaped; a failed condition instead reopens. Wakes and CLI
 resume require the pinned profile's `send`. CLI chat resume does not probe terminal liveness.
+For native Rex, liveness and delivery instead use the recorded local endpoint
+and registered owned block. Neither that address nor successful terminal delivery
+proves harness conversation identity or receipt. Resolve harness onboarding,
+authentication, trust and modal prompts through human interaction.
+
+If an operation is unsupported, inspect the pinned profile and retained run;
+do not switch today's default to redirect the old session. Restore access or
+repair the original profile where possible. A human may reopen a waiting issue
+for a new tracked run after reconciling the old session; an uncertain launch
+must be reconciled before releasing its claim or starting a replacement.
 
 For legacy tmux, hc and Herdr delivery, `[launcher] send_delay` waits before the
 initial briefing (default 5 seconds). Sends use `send_retries` total attempts
@@ -230,7 +249,7 @@ initial briefing (default 5 seconds). Sends use `send_retries` total attempts
 failed attempts (default 3).
 Native OMP, Claude, Codex and pi on Rex receive their initial briefing as compiled
 command arguments, not delayed terminal input. Later send, wake and human resume
-use marked terminal text plus Enter at the pinned endpoint and registered block.
+use marked terminal text as an explicit paste plus Enter at the pinned endpoint and registered block.
 These are launcher-delivery results only, not acknowledgements or completed turns.
 Native Rex and legacy terminal delivery are wrapped in `[trk-delivery source=<source> actor=<actor>]`
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
@@ -421,6 +440,13 @@ Dry-run is read-only: it reports selected issue IDs and outstanding attempts,
 without resolving launch specs, claiming issues, creating worktrees or session
 files, or invoking launchers. A real tick uses the normal type, agent, harness,
 launcher and worktree configuration.
+Single runs, batches, workers and dashboard starts share launcher selection.
+Explicit tmux and hc profiles remain valid choices for new runs; existing runs
+retain their pinned routing. Headless supervisors need executable `trk`, launcher,
+harness and verification tools on their PATH, plus the local user's credentials.
+Interactive shell aliases and a successful dry-run establish neither. Native Rex
+workers require the explicit local Unix endpoint; remote viewing is supported,
+not distributed execution.
 
 ### Two-worker operator walkthrough
 

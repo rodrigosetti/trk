@@ -73,7 +73,7 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     Err(
         Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
             .with_detail("plan", plan.inspection())
-            .with_hint("configure an available launcher or use `trk run --foreground`"),
+            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher"),
     )
 }
 

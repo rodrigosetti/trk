@@ -880,3 +880,347 @@ fn removed_recorded_profile_keeps_run_diagnostics_visible_without_control() {
     assert_eq!(response["error"]["code"], "config_invalid");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
 }
+
+/// An isolated PATH makes both Rex installation states independent of the host.
+fn legacy_profile(profile: &str, rex_installed: bool) -> Tmux {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let fixture = match profile {
+        "tmux" => Tmux::new(),
+        "hc" => {
+            let fixture = hc_with_output(r#"{"address":"worker/t147"}"#);
+            fixture
+                .e
+                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"hc\"]");
+            fixture
+        }
+        _ => unreachable!(),
+    };
+    for name in ["sh", "env", "cat", "rm", "git"] {
+        let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("test prerequisite {name} is missing"));
+        symlink(executable, fixture.bin.join(name)).unwrap();
+    }
+    if rex_installed {
+        let executable = fixture.bin.join("rex");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$TRK_TEST_LAUNCHER/rex-calls\"\n[ \"$1\" = --version ] || exit 91\nprintf 'rex 1.0.1\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fixture.e.set_config(
+        "[launcher]",
+        "[workers.legacy]\nquery = 'type=research'\nslots = 1\n\n[launcher]",
+    );
+    fixture
+}
+
+fn compatibility_profile(profile: &str, rex_installed: bool, schema2: bool) -> Tmux {
+    let fixture = legacy_profile(profile, rex_installed);
+    if schema2 {
+        let path = fixture.e.trk_dir().join("config.toml");
+        let legacy: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut config: toml::Value = toml::from_str(
+            r#"
+schema = 2
+[issues]
+prefix = "orch"
+default_type = "research"
+[types.research]
+fields = []
+[routes.research]
+agent = "agents.worker"
+workflow = "workflows.work"
+[agents.worker]
+instructions = ["prompts.role"]
+tools = { mode = "unrestricted" }
+[prompts.role]
+source = "inline"
+text = "Exercise explicit legacy terminal adapters."
+[workflows.work]
+workspace = "project_root"
+deliverable = "notes"
+[compute]
+default = "compute.normal"
+[compute.profiles.normal]
+harness = "harnesses.local"
+[harnesses.local]
+command = "sh"
+args = []
+tool_policy = { unrestricted = [] }
+briefing = "send"
+[workers.legacy]
+query = "type=research"
+slots = 1
+"#,
+        )
+        .unwrap();
+        let mut adapter = legacy["launcher"][profile].clone();
+        for (key, value) in [
+            ("send_delay", 0),
+            ("send_retries", 1),
+            ("send_retry_delay", 0),
+        ] {
+            adapter
+                .as_table_mut()
+                .unwrap()
+                .insert(key.into(), value.into());
+        }
+        let mut profiles = toml::map::Map::new();
+        profiles.insert(profile.into(), adapter);
+        profiles.insert(
+            "rex".into(),
+            toml::Value::try_from(json!({
+                "driver": "rex",
+                "server": "unix:///fixture/rex.sock"
+            }))
+            .unwrap(),
+        );
+        config.as_table_mut().unwrap().insert(
+            "launcher".into(),
+            toml::Value::try_from(json!({"use": [profile], "profiles": profiles})).unwrap(),
+        );
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    }
+    fixture
+}
+
+fn legacy_command(fixture: &Tmux) -> Command {
+    let mut command = fixture.cmd();
+    command.env("PATH", &fixture.bin);
+    command
+}
+
+fn assert_legacy_claim(fixture: &Tmux, id: &str, profile: &str) {
+    let issue = fixture.e.ok(&["show", id, "--with", "runs"]);
+    assert_eq!(issue["state"], "claimed", "{issue}");
+    assert_eq!(issue["claim"]["launcher"], profile, "{issue}");
+    let address = if profile == "tmux" {
+        "$41"
+    } else {
+        "worker/t147"
+    };
+    assert_eq!(issue["claim"]["terminal"], address, "{issue}");
+    let runs = issue["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{issue}");
+    assert_eq!(runs[0]["launcher"], profile);
+    assert_eq!(runs[0]["terminal"], address);
+    assert_eq!(fixture.text("rex-calls"), "");
+}
+
+#[test]
+fn explicit_legacy_profiles_start_single_and_batch_with_or_without_rex() {
+    for profile in ["tmux", "hc"] {
+        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            for batch in [false, true] {
+                let fixture = compatibility_profile(profile, rex_installed, schema2);
+                let first = fixture
+                    .e
+                    .create(&["First legacy run", "--type", "research"]);
+                let second = fixture
+                    .e
+                    .create(&["Second legacy run", "--type", "research"]);
+                if batch {
+                    let result =
+                        resume::success(legacy_command(&fixture), &["run", "--limit", "2"]);
+                    let rows = result["results"].as_array().unwrap();
+                    assert_eq!(rows.len(), 2, "{result}");
+                    for row in rows {
+                        assert_eq!(row["status"], "started", "{result}");
+                    }
+                    assert_legacy_claim(&fixture, &second, profile);
+                } else {
+                    resume::success(legacy_command(&fixture), &["run", &first]);
+                    assert!(fixture.e.ok(&["show", &second])["claim"].is_null());
+                }
+                assert_legacy_claim(&fixture, &first, profile);
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_legacy_workers_keep_capacity_and_pinned_routes_when_defaults_change() {
+    for profile in ["tmux", "hc"] {
+        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let fixture = compatibility_profile(profile, rex_installed, schema2);
+            let id = fixture.e.create(&["Legacy worker", "--type", "research"]);
+            let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+            assert_eq!(tick["results"][0]["status"], "started", "{tick}");
+            assert_eq!(tick["occupied_after"], 1, "{tick}");
+            assert_legacy_claim(&fixture, &id, profile);
+            let before = fixture.e.ok(&["show", &id])["claim"].clone();
+            fixture
+                .e
+                .set_config(&format!("use = [\"{profile}\"]"), "use = [\"rex\"]");
+            fixture
+                .e
+                .ok(&["wait", &id, "--force", "-r", "human decision"]);
+            let queued = fixture.e.create(&["Do not admit", "--type", "research"]);
+            let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+            assert_eq!(tick["occupied"], 1, "{tick}");
+            assert!(tick["results"].as_array().unwrap().is_empty(), "{tick}");
+            assert!(fixture.e.ok(&["show", &queued])["claim"].is_null());
+            let waiting = resume::success(legacy_command(&fixture), &["runs", &id]);
+            assert_eq!(waiting[0]["launcher"], profile);
+            assert_eq!(waiting[0]["terminal"], before["terminal"]);
+            resume::success(legacy_command(&fixture), &["attach", &id]);
+            resume::success(
+                legacy_command(&fixture),
+                &["send", &id, "pinned legacy route"],
+            );
+            let (attachments, messages) = if profile == "tmux" {
+                ("attachments", "messages")
+            } else {
+                ("hc-attachments", "hc-messages")
+            };
+            assert!(
+                fixture
+                    .text(attachments)
+                    .contains(before["terminal"].as_str().unwrap())
+            );
+            assert!(fixture.text(messages).contains("pinned legacy route"));
+            assert_eq!(fixture.text("rex-calls"), "");
+        }
+    }
+}
+
+#[test]
+fn unavailable_explicit_legacy_profiles_do_not_strand_batch_or_worker_admission() {
+    for profile in ["tmux", "hc"] {
+        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            for entry in ["single", "batch", "worker"] {
+                let fixture = compatibility_profile(profile, rex_installed, schema2);
+                let executable = fixture.bin.join(profile);
+                let script = std::fs::read(&executable).unwrap();
+                std::fs::write(&executable, "#!/bin/sh\nexit 3\n").unwrap();
+                let id = fixture
+                    .e
+                    .create(&["Unadmitted legacy run", "--type", "research"]);
+                let args = match entry {
+                    "worker" => vec!["worker", "tick", "legacy"],
+                    "batch" => vec!["run", "--limit", "2"],
+                    _ => vec!["run", &id],
+                };
+                let output = legacy_command(&fixture)
+                    .arg("--json")
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success(), "{output:?}");
+                let issue = fixture.e.ok(&["show", &id, "--with", "runs"]);
+                assert_eq!(issue["state"], "open", "{issue}");
+                assert!(issue["claim"].is_null(), "{issue}");
+                assert!(issue["runs"].as_array().unwrap().is_empty(), "{issue}");
+                assert_eq!(fixture.text("rex-calls"), "");
+                std::fs::write(executable, script).unwrap();
+                let retried = resume::success(legacy_command(&fixture), &args);
+                if entry != "single" {
+                    assert_eq!(retried["results"][0]["status"], "started", "{retried}");
+                }
+                if entry == "worker" {
+                    assert_eq!(retried["occupied"], 0, "{retried}");
+                    assert_eq!(retried["occupied_after"], 1, "{retried}");
+                }
+                assert_legacy_claim(&fixture, &id, profile);
+            }
+        }
+    }
+}
+
+#[test]
+fn foreground_and_prepared_runs_do_not_require_a_usable_launcher() {
+    for schema2 in [false, true] {
+        for rex_installed in [false, true] {
+            for foreground in [false, true] {
+                let fixture = compatibility_profile("tmux", rex_installed, schema2);
+                fixture.e.set_config("use = [\"tmux\"]", "use = []");
+                if schema2 {
+                    fixture
+                        .e
+                        .set_config("args = []", "args = [\"-c\", \"exit 0\"]");
+                } else {
+                    fixture.e.set_config(
+                        "[harness]",
+                        "[harness.local]\ncommand = \"sh\"\nargs = [\"-c\", \"exit 0\"]\n[harness.local.builtin_tools]\nread-only = []\n\n[harness]",
+                    );
+                }
+                let id = fixture.e.create(&["Local entry", "--type", "research"]);
+                let mut args = vec!["run", &id];
+                if !schema2 {
+                    args.extend(["--harness", "local"]);
+                }
+                args.push(if foreground {
+                    "--foreground"
+                } else {
+                    "--print"
+                });
+                let result = resume::success(legacy_command(&fixture), &args);
+                let issue = fixture.e.ok(&["show", &id, "--with", "runs"]);
+                assert_eq!(issue["runs"][0]["id"], result["run_id"]);
+                assert!(issue["runs"][0]["launcher"].is_null(), "{issue}");
+                assert!(issue["runs"][0]["terminal"].is_null(), "{issue}");
+                if foreground {
+                    assert_eq!(result["exit_code"], 0);
+                    assert_eq!(issue["state"], "open");
+                    assert!(issue["claim"].is_null());
+                } else {
+                    assert_eq!(issue["state"], "claimed");
+                    assert!(issue["claim"]["launcher"].is_null());
+                    assert!(issue["claim"]["terminal"].is_null());
+                }
+                assert_eq!(fixture.text("trace"), "");
+                assert_eq!(fixture.text("rex-calls"), "");
+            }
+        }
+    }
+}
+
+#[test]
+fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
+    for profile in ["tmux", "hc"] {
+        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let fixture = compatibility_profile(profile, rex_installed, schema2);
+            let id = fixture
+                .e
+                .create(&["Dashboard legacy launch", "--type", "research"]);
+            let executable = fixture.bin.join(profile);
+            let script = std::fs::read(&executable).unwrap();
+            std::fs::write(&executable, "#!/bin/sh\nexit 3\n").unwrap();
+            let mut command = fixture.e.std_cmd();
+            command
+                .env("PATH", &fixture.bin)
+                .env("TRK_TEST_LAUNCHER", fixture.e.dir.path())
+                .env("TRK_TEST_START", "normal")
+                .env_remove("HC_TERMINAL_ID")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE");
+            let mut terminal = queue::DashboardTerminal::with_command(command, 140, 40);
+            terminal.expect_frame("Dashboard legacy launch");
+            // The only issue is the last selectable row, including grouped views.
+            terminal.send(b"Gr");
+            terminal.expect_frame("Start");
+            terminal.send(b"y");
+            terminal.expect_frame("no available launcher");
+            let unadmitted = fixture.e.ok(&["show", &id, "--with", "runs"]);
+            assert_eq!(unadmitted["state"], "open");
+            assert!(unadmitted["claim"].is_null());
+            assert!(unadmitted["runs"].as_array().unwrap().is_empty());
+            assert_eq!(fixture.text("rex-calls"), "");
+            std::fs::write(executable, script).unwrap();
+            terminal.send(b"Gr");
+            terminal.expect_frame("Start");
+            terminal.send(b"y");
+            terminal.expect_frame(&format!("session started on {id}"));
+            assert_legacy_claim(&fixture, &id, profile);
+        }
+    }
+}

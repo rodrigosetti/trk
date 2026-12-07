@@ -27,9 +27,11 @@ the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing
   Git to clone the source checkout.
 - Tracking only: no launcher or agent harness required; projects can live outside Git.
   Set `[user] email` in configuration or configure Git `user.email` for your identity.
-- Agent runs: an installed, authenticated harness, such as Claude Code (`claude`),
-  omp, Codex, OpenCode, or pi. Use tmux, [Herdr](https://herdr.dev), or `hc` as a
-  launcher, or `trk run ID --foreground` without one.
+- Agent runs: an installed, authenticated harness. The optional
+  [first managed run](docs/first-managed-run.md) walks through qualified local Rex
+  with native omp, human onboarding, and verified landing. Explicit tmux, Herdr
+  or `hc` profiles remain valid; foreground execution is attended, not an
+  unattended lifecycle guarantee.
 - Git-backed workflows: Git with `user.name` and `user.email` configured.
 
 ## Install
@@ -65,6 +67,11 @@ Installation detects available launchers and harnesses. `--run` saves the issue 
 starts its agent in a dedicated worktree. Leave `trk queue run --watch` running in a spare
 terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
+
+For a first agent launch, follow [Your first managed run](docs/first-managed-run.md)
+before enabling a watcher. It covers local Rex prerequisites, authentication,
+configuration, and one inspected queue-driven merge. Tracking alone needs none
+of those integrations; see [Issues and CLI basics](docs/issues.md#quick-start).
 
 New normal installs write full project and machine settings plus explicit schema-2
 activation: `use = "std.compositions.local"` and an `[imports]` entry
@@ -115,6 +122,7 @@ or browse the chapter sources below.
 - [Glossary](docs/glossary.md)
 - [Queries and saved views](docs/queries.md)
 - [Installation and upgrades](docs/install-upgrade.md)
+- [Your first managed run (optional)](docs/first-managed-run.md)
 - [Waiting, queue, and session resume](docs/waiting-and-queue.md)
 - [Sessions and the agent skill](docs/sessions.md)
 - [Launcher profiles](docs/launchers.md)

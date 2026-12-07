@@ -2,7 +2,7 @@
 
 A local issue tracker and agent launcher in one Rust binary. Each project has its own SQLite
 database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
-an agent session on one issue through a named launcher profile (Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
+an agent session on one issue through a named launcher profile (Rex, Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
 An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
 
@@ -37,6 +37,9 @@ trk note orch-4kq "Lease expiry is processed at the start of every write"
 trk close orch-4kq -m "Merged in 9f2c1e0"   # or leave it waiting, below
 trk log orch-4kq
 ```
+
+Managed agents are optional. For prerequisites and the qualified path from a first
+tracked run through local landing, see [your first managed run](first-managed-run.md).
 
 Add `--run` to a valid `trk create` command to create an issue and
 immediately launch its agent, equivalent to `trk run <new-ID>` with default routing

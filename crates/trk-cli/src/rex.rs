@@ -191,6 +191,42 @@ impl Rex<'_> {
     }
 }
 
+/// Read-only local capability qualification; never creates a session or a block.
+pub(crate) fn qualify_local(server: &str) -> Result<()> {
+    local_endpoint(server)?;
+    let rex = Rex { server };
+    rex.preflight()?;
+    for method in ["target.resolve", "block.event", "block.close"] {
+        let description = rex.describe(method)?;
+        if description["name"] != method || description["invoke"]["method"] != method {
+            return Err(invalid(format!(
+                "Rex lacks the qualified {method} operation"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Discover only the local default for a fresh install, not a caller's pane,
+/// remote host or contextual server. The returned endpoint is subsequently pinned.
+pub(crate) fn discover_local() -> Option<String> {
+    let output = Command::new("rex")
+        .args(["--autostart=false", "--timeout", "2s", "whoami", "--json"])
+        .env_remove("REX_SERVER")
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_CLIENT")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let identity: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let endpoint = identity["endpoint"].as_str()?;
+    qualify_local(endpoint).ok()?;
+    Some(endpoint.to_owned())
+}
+
 /// Re-attest the server before the bootstrap consumes its durable admission.
 pub(crate) fn verify_bootstrap(record: &RexRun) -> Result<()> {
     local_endpoint(&record.endpoint)?;
@@ -320,8 +356,17 @@ pub(crate) fn send(record: &RexRun, text: &str) -> Result<()> {
         "Terminal input may have arrived partially or completely; inspect the owned Rex block before retrying. Delivery does not acknowledge an agent turn."
     )
     };
-    rex.output(&["send", "-s", &session, "-b", block, "--", text])
-        .map_err(uncertain)?;
+    // Raw typing triggers native paste-burst heuristics that can swallow Enter.
+    // Let Rex deliver an explicit paste instead of guessing a settling delay.
+    rex.call(
+        "block.event",
+        &json!({
+            "session_id": session,
+            "block_id": block,
+            "event": {"type": "paste", "payload": {"text": text}},
+        }),
+    )
+    .map_err(uncertain)?;
     rex.output(&["send-key", "-s", &session, "-b", block, "enter"])
         .map_err(uncertain)?;
     Ok(())

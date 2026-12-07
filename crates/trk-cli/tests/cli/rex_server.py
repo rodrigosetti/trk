@@ -86,21 +86,16 @@ elif 'focus' in args:
     assert any(item['block_id'] == block for item in json.loads((root / 'state').read_text())['blocks']), block
     mutate(lambda state: state.update(focused_block=block))
     emit({'block_id': block})
-elif 'send' in args or 'send-key' in args:
-    operation = 'send-key' if 'send-key' in args else 'send'
+elif 'send-key' in args:
+    operation = 'send-key'
     session = args[args.index('-s') + 1]
     block = args[args.index('-b') + 1]
     state = json.loads((root / 'state').read_text())
     assert any(item['block_id'] == block and item['session_id'] == session
                for item in state['blocks']), (session, block)
-    event = {'operation': operation, 'session_id': session, 'block_id': block}
-    if operation == 'send':
-        assert args[args.index('-b') + 2] == '--', args
-        assert len(args[args.index('--') + 1:]) == 1, args
-        event['text'] = args[args.index('--') + 1]
-    else:
-        assert args[-1] == 'enter', args
-        event['key'] = 'enter'
+    assert args[-1] == 'enter', args
+    event = {'operation': operation, 'session_id': session, 'block_id': block,
+             'key': 'enter'}
     mutate(lambda state: state.setdefault('terminal_inputs', []).append(event))
     if mode == 'lost-' + operation:
         sys.stderr.write('terminal input accepted but reply dropped\n')
@@ -112,7 +107,23 @@ elif 'call' in args:
     raw = args[args.index('call') + 2]
     payload = json.load(sys.stdin) if raw == '-' else json.loads(raw)
     mutate(lambda state: state['requests'].append({'method': method, 'payload': payload}))
-    if method == 'session.create':
+    if method == 'block.event':
+        assert set(payload) == {'session_id', 'block_id', 'event'}, payload
+        event = payload['event']
+        assert event['type'] == 'paste', event
+        assert set(event['payload']) == {'text'}, event
+        state = json.loads((root / 'state').read_text())
+        assert any(item['block_id'] == payload['block_id']
+                   and item['session_id'] == payload['session_id']
+                   for item in state['blocks']), payload
+        mutate(lambda state: state.setdefault('terminal_inputs', []).append({
+            'operation': 'paste', 'session_id': payload['session_id'],
+            'block_id': payload['block_id'], 'text': event['payload']['text']}))
+        if mode == 'lost-paste':
+            sys.stderr.write('terminal paste accepted but reply dropped\n')
+            sys.exit(1)
+        emit({})
+    elif method == 'session.create':
         session = ident('session')
         mutate(lambda state: state['sessions'].append({'id': session, 'payload': payload}))
         if mode == 'lost-session':

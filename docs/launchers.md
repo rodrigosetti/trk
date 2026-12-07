@@ -1,18 +1,39 @@
 ### Launcher profiles
 
-`[launcher] use` tries named profiles in order and selects the first available one.
-When writing a built-in config, `trk install` probes Herdr's UI, `hc ls` and
-`tmux -V`, then keeps available profiles in that order, including tmux automatically.
-All three profile definitions remain in the config. An `available` argv must succeed;
-without it a non-Herdr profile passes the availability check (the Herdr driver probes
-its UI). Selection skips unavailable profiles, not invalid configurations: the first
-available non-Herdr profile must have a nonempty `start` argv, otherwise launch fails
-with `config_invalid` rather than trying the next profile. If no profile is available,
-launch fails before claiming or starting a session; the hint lists profiles tried and
-suggests installing a launcher, editing `[launcher] use`, or `trk run --foreground`.
-The selected name is recorded on the claim, and attach/focus, send, resume, conditions and
-GC keep using that profile even after `use` changes. Keep profiles needed by historical
-sessions in the config.
+`[launcher] use` selects named profiles in order before a run claims an issue or
+reserves worker capacity. Fresh built-in installs without an explicit shared
+launcher choice prefer a qualified, already-running local Rex when the detected
+default harness is native OMP, Claude, Codex or Pi. Discovery does not install or
+start Rex: it ignores contextual Rex pane/server variables, discovers the local
+default, re-attests its explicit Unix endpoint, and checks the required API,
+creation and lifecycle capabilities. It writes a named `rex` profile with that
+endpoint. Authentication, trust and harness readiness are not installation probes.
+
+Herdr's UI, `hc ls` and `tmux -V` are also probed, retaining usable profiles in that
+order after Rex. All three legacy definitions remain available for new runs.
+Existing project configuration and profile order are preserved on ordinary
+installation; authored shared launcher settings and profiles are inherited
+instead of shadowed by generated seeds. Guided agent setup offers a choice;
+guided tracking-only setup does not probe launchers.
+
+Selection skips unavailable legacy profiles, not invalid configurations. The
+first available non-driver profile must have a nonempty `start` argv or launch
+fails with `config_invalid`. Rex is different: selecting its pinned endpoint is
+binding, so a failed Rex probe never falls through to another profile or server.
+No usable profile produces an actionable error without stranding a claim.
+
+To start new CLI, batch, worker or dashboard runs on tmux or hc even when Rex is
+installed, keep that profile definition and set:
+
+```toml
+[launcher]
+use = ["tmux"] # or ["hc"]; this is a choice, not a fallback for an existing run
+```
+
+The selected profile name and actual address are recorded on each attempt.
+Attach/focus, send, resume, conditions and GC never reselect from today's `use`
+order. Keep profiles needed by historical sessions. Changing defaults does not
+migrate active, waiting or historical attempts.
 
 Profiles accept `available`, `start`, `attach`, `send`, `exists`, `focus`,
 `close` and `rename` argv arrays. Herdr's driver supplies start; other profiles
@@ -66,13 +87,13 @@ Observation timeout warns without ending the session. An uncertain creation
 response retains the claim and never starts a duplicate session. When Herdr is
 unavailable, selection tries the next profile in `[launcher] use`.
 
-#### Opt-in local Rex
+#### Qualified local Rex
 
 Explicit Rex profiles support only native `omp`, `claude`, `codex` and `pi`
 invocations. Arbitrary commands and shell wrappers are not supported.
 
-Rex is not selected or installed by default. To opt manual runs and worker dispatch
-into Rex, choose a profile with `driver = "rex"` and an explicit local Unix endpoint:
+To select Rex explicitly for manual runs and worker dispatch, choose a profile
+with `driver = "rex"` and an explicit local Unix endpoint:
 
 ```toml
 [launcher]
@@ -86,7 +107,10 @@ server = "unix:///absolute/path/to/rex/server.sock"
 Legacy configs use `[launcher.local-rex]` instead of `[launcher.profiles.local-rex]`.
 Copy the endpoint from `rex whoami --json`; keep percent-encoding in the URI.
 Rex must already be running and support API revision 31 or later, window
-idempotency keys, background focus, and terminal command/cwd/environment options.
+idempotency keys, background focus, terminal command/cwd/environment options,
+full-ID resolution, paste events and owned-block close. The bounded real
+four-harness qualification matrix and optional setup walkthrough are in
+[your first managed run](first-managed-run.md).
 A missing CLI, unavailable endpoint or unsupported capability is an actionable
 failure, never permission to launch on another server or fall through to another
 profile. `--dry-run` performs no Rex calls and creates no claims, bindings or files.
@@ -116,12 +140,15 @@ Select the matching standard harness (`std.harnesses.omp`, `.claude-code`,
 `.codex` or `.pi`) or its legacy equivalent. The compiled native command
 preserves configured model, reasoning, environment, instruction files and
 briefing arguments; trk does not substitute an embedded runtime.
-Later `send`, condition wakes and human resume type marked text and Enter into
-the pinned Rex endpoint and registered block. Success means launcher delivery
-only, not harness acknowledgement or completion.
+Later `send`, condition wakes and human resume paste marked text through Rex's
+explicit paste event, then send Enter to the pinned endpoint and registered block.
+This avoids native paste-burst heuristics swallowing Enter; it is not a timing
+guess or a harness-setting override. Success means launcher delivery only, not
+harness acknowledgement, conversation identity or completion.
 
-Legacy tmux, hc and Herdr behavior and launcher defaults are unchanged. Existing
-sessions retain their recorded launcher, endpoint, block and delivery path;
+Legacy tmux, hc and Herdr remain supported for new runs. Existing configurations
+keep their launcher selection; only unconfigured fresh installs gain the preference.
+Existing sessions retain their recorded launcher, endpoint, block and delivery path;
 changing configuration does not migrate them. Historical pi-host runs and inbox
 records remain readable, but the removed runtime cannot be launched or restored.
 Their delivery is never redirected to terminal input.
@@ -133,4 +160,32 @@ Missing identities, unreachable or changed servers and ambiguous replies remain
 unknown, never proof of absence. Dry-run probes but does not close resources.
 Pending launches retain their claims and worker reservations. Unconfigured
 lifecycle operations remain unavailable.
+
+#### Guarantees and unsupported operations
+
+| Launcher/path | Harness support | Wake and human resume | Cleanup boundary |
+| --- | --- | --- | --- |
+| Qualified local Rex | Native OMP, Claude, Codex and Pi; see the versioned qualification matrix above | Re-attested original local server and registered live block; no creation or uncertain-input retries | Only the owned full block ID; unrelated splits and moved tabs are preserved |
+| Seeded tmux | Configured terminal harnesses, including the four native harnesses | Pinned session ID, `exists` and `send`; still only terminal delivery | Recorded tmux session; keep unrelated work outside that session |
+| Seeded hc | Configured terminal harnesses, including the four native harnesses | Seed supplies start/attach/send, not `exists`; automatic wake, CLI resume and reap require a configured trustworthy liveness operation | Seed has no close operation; unsupported cleanup is skipped |
+| Herdr driver | Configured terminal harnesses | Exact terminal discovery plus pinned send operation | Ownership-aware native pane/space cleanup |
+| Foreground / `--print` | Configured executable in the current terminal / preparation only | No durable launcher destination or unattended wake guarantee | No launcher resource established |
+
+For every launcher, a terminal address or successful paste/send is **not** proof
+of conversation identity, receipt, acknowledgement or completion. Native Rex
+qualification is not a new unattended guarantee for tmux, hc, custom adapters or
+future harness versions. Legacy send retries can repeat input after an ambiguous
+failure; native Rex never retries uncertain input.
+
+Missing operations cannot be borrowed from another profile. Inspect the original
+terminal directly, restore the recorded endpoint/profile, and resolve any native
+authentication, trust or modal prompt yourself. A changed Rex server instance is
+not authority to restart a conversation in a surviving block. Reconcile uncertain
+resources before release or replacement; use the reported recovery hint rather
+than changing `use` to redirect an old attempt. Remote viewing of local sessions
+is supported; distributed execution is not.
+
+Tracking (`install`, `create`, `list`, notes and manual lifecycle) needs no launcher.
+`--foreground` is attended execution; `--print` claims and prepares but starts
+nothing. Neither is proof that a managed harness can receive later deliveries.
 

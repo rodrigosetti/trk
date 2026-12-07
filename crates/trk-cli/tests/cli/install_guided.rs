@@ -822,3 +822,74 @@ fn selected_launcher_is_saved_for_subsequent_runs() {
         "omp"
     );
 }
+
+#[test]
+fn qualified_rex_remains_a_choice_alongside_tmux_and_foreground() {
+    for (answer, expected) in [("1\n", Some("rex")), ("2\n", Some("tmux")), ("3\n", None)] {
+        let project = Project::fresh();
+        install_detection::fake_rex(&project.bin, "qualified");
+        let mut session = Session::start(&project);
+        session.answer("Setup mode", "2\n");
+        session.answer("Harness", "1\n");
+        let choices = session.answer("Launcher", answer);
+        for choice in ["rex", "tmux", "Foreground"] {
+            assert!(choices.contains(choice), "{choices}");
+        }
+        session.answer("Landing", "1\n");
+        session.answer("Verification command (empty skips verification):", "\n");
+        session.confirm("y\n");
+        session.success();
+        let config = project.config();
+        let names = config["launcher"]["use"].as_array().unwrap();
+        match expected {
+            Some(name) => assert_eq!(names, &[toml::Value::from(name)]),
+            None => assert!(names.is_empty()),
+        }
+        if expected == Some("rex") {
+            assert_eq!(
+                config["launcher"]["profiles"]["rex"]["server"].as_str(),
+                Some("unix:///fixture/rex.sock")
+            );
+        }
+    }
+}
+
+#[test]
+fn tracker_only_guided_setup_never_probes_rex() {
+    let project = Project::fresh();
+    install_detection::fake_rex(&project.bin, "qualified");
+    let mut session = Session::start(&project);
+    session.answer("Setup mode", "1\n");
+    session.confirm("y\n");
+    session.success();
+    assert!(!project.bin.join("rex-probes").exists());
+    let created = project.data(&["create", "Track without a launcher"]);
+    assert_eq!(created["state"], "open");
+}
+
+#[test]
+fn guided_rex_qualification_uses_the_chosen_native_harness() {
+    let project = Project::fresh();
+    std::fs::remove_file(project.bin.join("omp")).unwrap();
+    for name in ["opencode", "pi"] {
+        let path = project.bin.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 91\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    install_detection::fake_rex(&project.bin, "qualified");
+    let mut session = Session::start(&project);
+    session.answer("Setup mode", "2\n");
+    session.answer("Harness", "2\n");
+    let choices = session.answer("Launcher", "1\n");
+    assert!(choices.contains("1. rex"), "{choices}");
+    session.answer("Landing", "1\n");
+    session.answer("Verification command (empty skips verification):", "\n");
+    session.confirm("y\n");
+    session.success();
+    let config = project.config();
+    assert_eq!(
+        config["compute"]["default"].as_str(),
+        Some("std.compute.normal_pi")
+    );
+    assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
+}

@@ -15,6 +15,7 @@ pub(super) struct Setup {
     pub agents: bool,
     existing: bool,
     settings: Vec<(&'static str, &'static str, toml::Value)>,
+    rex_server: Option<String>,
 }
 
 fn answer(prompt: &str) -> Result<Option<String>> {
@@ -81,9 +82,16 @@ fn available(user: &UserConfig) -> Result<DetectedProfiles> {
                     .clone()
                     .try_into()
                     .map_err(|e| bad_args(format!("invalid launcher profile {name}: {e}")))?;
-                if (profile.is_herdr() || profile.start.as_ref().is_some_and(|v| !v.is_empty()))
-                    && profile.is_available()
-                {
+                let available = if profile.is_rex() {
+                    profile
+                        .server
+                        .as_deref()
+                        .is_some_and(|server| crate::rex::qualify_local(server).is_ok())
+                } else {
+                    (profile.is_herdr() || profile.start.as_ref().is_some_and(|v| !v.is_empty()))
+                        && profile.is_available()
+                };
+                if available {
                     launchers.push(name.to_owned());
                 }
             }
@@ -92,6 +100,7 @@ fn available(user: &UserConfig) -> Result<DetectedProfiles> {
     Ok(DetectedProfiles {
         launchers,
         harnesses,
+        rex_server: None,
     })
 }
 
@@ -172,6 +181,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         agents,
         existing,
         settings: Vec::new(),
+        rex_server: None,
     };
     if existing {
         let env = Env::at(loc, g)?;
@@ -200,7 +210,11 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         } else {
             println!("No usable shared agent resources; selecting the built-in bundle.");
         }
-        let detected = if setup.minimal {
+        let prefer_rex = !setup.minimal
+            && super::shared_launcher()?
+                .as_ref()
+                .is_none_or(|launcher| !super::has_launcher_choice(launcher));
+        let mut detected = if setup.minimal {
             inherited.expect("shared choice requires usable resources")
         } else {
             let files = trk_core::seed::preset("local").expect("local preset exists");
@@ -209,7 +223,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
                 .replace("{{EMAIL_LINE}}", "# email not set")
                 .replace("{{BASE}}", "\"main\"")
                 .replace("{{LANDING}}", "\"merge\"");
-            super::detect_seed_profiles(&mut source)
+            super::detect_seed_profiles(&mut source, false)
         };
         if detected.harnesses.is_empty() {
             println!(
@@ -220,11 +234,21 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         let Some(harness) = choose("Harness", &detected.harnesses)? else {
             return Ok(cancelled());
         };
+        if !super::native_rex_harness(&detected.harnesses[harness]) {
+            detected.launchers.retain(|name| name != "rex");
+            detected.rex_server = None;
+        } else if prefer_rex && let Some(server) = crate::rex::discover_local() {
+            detected.launchers.insert(0, "rex".into());
+            detected.rex_server = Some(server);
+        }
         let mut launchers = detected.launchers;
         launchers.push("Foreground (use trk run --foreground)".into());
         let Some(launcher) = choose("Launcher", &launchers)? else {
             return Ok(cancelled());
         };
+        if launchers[launcher] == "rex" {
+            setup.rex_server = detected.rex_server;
+        }
         let Some(landing) = choose(
             "Landing",
             &[
@@ -335,6 +359,9 @@ impl Setup {
             } else if !(schema2 && *section == "run" && *key == "landing") {
                 set(config, section, key, value);
             }
+        }
+        if let Some(server) = &self.rex_server {
+            super::set_rex_profile(config, server, schema2);
         }
     }
 

@@ -58,7 +58,8 @@ landing = {{LANDING}}
 path = ".agents/skills/trk"
 links = []
 
-# Install keeps available launchers in this order: Herdr, hc, tmux.
+# Install prefers qualified local Rex for native harnesses without an explicit choice.
+# Other detected launchers follow in this order: Herdr, hc, tmux.
 # Commands are argv arrays, not shell strings. Placeholders: {name}, {cwd},
 # {shell_command} (cd + env + harness argv), {text}, {title}.
 # Every operation is optional; missing operations are skipped. A missing

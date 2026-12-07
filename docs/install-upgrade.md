@@ -100,6 +100,11 @@ that keeps all of it out of git. To install a project in a monorepo subdirectory
 Commands find the project from its subdirectories and corresponding paths in git worktrees.
 Other project commands fail with `not_installed` until it has been installed.
 
+Tracking only requires no launcher or authenticated harness. When you choose to
+add agent execution, follow [Your first managed run](first-managed-run.md) for
+the qualified local Rex/native harness path, human onboarding and an inspected,
+verified local landing. This is optional; installation alone starts no agent.
+
 Choose explicit bundle activation for a new project:
 
 ```sh
@@ -125,6 +130,20 @@ Detection persists available `[launcher] use` and profiles, and selects
 without reasoning). With no detected harness, the composition default remains
 and installation warns to edit `[compute] default`. Legacy configs retain
 `[harness] prefer`; minimal inherits shared settings.
+
+For a fresh built-in install with a detected native default harness and no shared
+launcher choice, setup can discover an already-running local Rex without
+starting it. After re-attesting its explicit Unix endpoint and checking API 31+
+and required creation/lifecycle capabilities, it places profile `rex` first and
+retains supported legacy profiles. Shared `launcher.use` and profiles are
+inherited rather than shadowed by generated seeds. Existing project configuration
+and launcher order stay unchanged.
+
+Before enabling managed runs or workers, inspect the selected launcher profile,
+the explicit local endpoint for Rex, and the headless process environment.
+Capability detection is not harness authentication or permission approval.
+Changing selection affects new runs, not historical sessions. See
+[launcher profiles](launchers.md).
 
 A new schema-2 project cannot be combined with a nonempty unversioned user
 `config.toml`. Setup reports that conflict before writing project files. Use
@@ -233,6 +252,13 @@ skips the new-configuration questions and goes to preview and confirmation.
 Reruns also avoid adding project resources that would shadow inherited shared files.
 Successful setup ends with one `Next:` command to create an issue
 (`trk create ...`).
+
+Choosing an agent and launcher is setup, not proof of an unattended lifecycle.
+Complete the [first managed run](first-managed-run.md) before enabling workers
+or automatic landing. Foreground is an attended alternative; `--print` only
+prepares a claimed run and does not start it.
+Guided agent setup offers launcher choices explicitly; tracking-only setup does
+not probe launchers.
 
 ### Upgrading existing projects
 

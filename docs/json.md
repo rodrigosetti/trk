@@ -81,7 +81,7 @@ The type of `data` depends on the command:
 | `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |
 | `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
-| Native Rex `send` / human `resume` | Launcher delivery only, as for legacy terminal launchers; resume reports `delivered: true`. Text and Enter target the pinned endpoint/block. No harness acknowledgement or completion is implied. |
+| Native Rex `send` / human `resume` | Launcher delivery only, as for legacy terminal launchers; resume reports `delivered: true`. An explicit paste and Enter target the pinned endpoint/block. No harness conversation identity, acknowledgement or completion is implied. |
 | `inbox ID` | Read-only `{issue, run_id, messages}` history. Each row retains IDs, generation, source, actor, text, state, timestamps and reason; a staged row can have a null grant. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
 

@@ -1615,7 +1615,7 @@ fn native_delivery_contract(harness: &str) {
         let inputs = rex.terminal_inputs();
         assert_eq!(inputs.len(), 10, "{inputs:#?}");
         for pair in inputs.chunks_exact(2) {
-            assert_eq!(pair[0]["operation"], "send");
+            assert_eq!(pair[0]["operation"], "paste");
             assert_eq!(pair[1]["operation"], "send-key");
             assert_eq!(pair[1]["key"], "enter");
             for input in pair {
@@ -1686,6 +1686,7 @@ fn rex_native_harness_explicit_send_briefing_uses_terminal_delivery_instead_of_a
         );
         let inputs = rex.terminal_inputs();
         assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0]["operation"], "paste");
         assert_eq!(
             inputs[0]["text"],
             format!(
@@ -1763,7 +1764,7 @@ fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creatio
 
 #[test]
 fn rex_native_omp_uncertain_input_is_not_replayed_and_failed_resume_reopens() {
-    for mode in ["lost-send", "lost-send-key"] {
+    for mode in ["lost-paste", "lost-send-key"] {
         let rex = Rex::native(false, false, false, false);
         let id = rex.issue();
         rex.ok(&["run", &id]);
@@ -1775,7 +1776,7 @@ fn rex_native_omp_uncertain_input_is_not_replayed_and_failed_resume_reopens() {
             !rex.response(&["send", &id, "Do not replay uncertain input"])
                 .0
         );
-        let per_attempt = if mode == "lost-send" { 1 } else { 2 };
+        let per_attempt = if mode == "lost-paste" { 1 } else { 2 };
         assert_eq!(rex.terminal_inputs().len(), per_attempt);
         assert_eq!(rex.history(&id)["claim"], history["claim"]);
         rex.actor_ok(actor, &["wait", &id, "-r", "Human decision"]);

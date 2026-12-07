@@ -35,7 +35,8 @@ base = {{BASE}}
 path = ".agents/skills/trk"
 links = []
 
-# Install selects available launchers in this order.
+# Fresh install prepends qualified local Rex for native harnesses, unless chosen explicitly.
+# Other detected launchers remain available in this order.
 [launcher]
 use = ["herdr", "hc", "tmux"]
 send_delay = 5
