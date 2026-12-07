@@ -136,7 +136,7 @@ fn snapshot_tree(root: &Path, key: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>
 /// observe the CLI's output, not the answers sent by the test. Every wait has a
 /// deadline, and unwinding always reaps the child.
 struct Session {
-    terminal: std::fs::File,
+    terminal: Option<std::fs::File>,
     child: Child,
     output: Vec<u8>,
     deadline: Instant,
@@ -181,7 +181,7 @@ impl Session {
             .spawn()
             .unwrap();
         Self {
-            terminal,
+            terminal: Some(terminal),
             child,
             output: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(10),
@@ -191,7 +191,7 @@ impl Session {
     fn read_output(&mut self) {
         let mut buffer = [0; 4096];
         loop {
-            match self.terminal.read(&mut buffer) {
+            match self.terminal.as_mut().unwrap().read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => self.output.extend_from_slice(&buffer[..count]),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -237,7 +237,11 @@ impl Session {
             let offset = text.find(prompt).unwrap();
             text = self.until_from("Choice [1] (q cancels):", offset);
         }
-        self.terminal.write_all(answer.as_bytes()).unwrap();
+        self.terminal
+            .as_mut()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
         text
     }
 
@@ -270,6 +274,8 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // A killed child's final slave close can wait for pending PTY output.
+        drop(self.terminal.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

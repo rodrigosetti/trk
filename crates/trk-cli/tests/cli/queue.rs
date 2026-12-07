@@ -1496,7 +1496,7 @@ fn lifecycle_missing_project_ends_supervisor() {
 
 /// Drive an isolated controlling terminal, never the test runner's/user's tty.
 pub(super) struct DashboardTerminal {
-    master: std::fs::File,
+    master: Option<std::fs::File>,
     child: std::process::Child,
     output: String,
     transcript: String,
@@ -1552,7 +1552,7 @@ impl DashboardTerminal {
             });
         }
         Self {
-            master,
+            master: Some(master),
             child: command.spawn().unwrap(),
             output: String::new(),
             transcript: String::new(),
@@ -1570,7 +1570,11 @@ impl DashboardTerminal {
         // SAFETY: the PTY master is live, and size points to an initialized winsize.
         unsafe {
             assert_eq!(
-                libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size),
+                libc::ioctl(
+                    self.master.as_ref().unwrap().as_raw_fd(),
+                    libc::TIOCSWINSZ,
+                    &size
+                ),
                 0
             );
             assert_eq!(
@@ -1582,7 +1586,7 @@ impl DashboardTerminal {
 
     pub(super) fn send(&mut self, keys: &[u8]) {
         self.output.clear();
-        self.master.write_all(keys).unwrap();
+        self.master.as_mut().unwrap().write_all(keys).unwrap();
     }
 
     fn expect(&mut self, text: &str) {
@@ -1600,7 +1604,7 @@ impl DashboardTerminal {
         let mut answered = 0;
         loop {
             let mut buffer = [0; 8192];
-            match self.master.read(&mut buffer) {
+            match self.master.as_mut().unwrap().read(&mut buffer) {
                 Ok(n) => {
                     let text = String::from_utf8_lossy(&buffer[..n]);
                     self.output.push_str(&text);
@@ -1612,7 +1616,11 @@ impl DashboardTerminal {
             // Behave like a terminal when ratatui queries the cursor on resume.
             while let Some(position) = self.output[answered..].find("\x1b[6n") {
                 answered += position + 4;
-                self.master.write_all(b"\x1b[1;1R").unwrap();
+                self.master
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"\x1b[1;1R")
+                    .unwrap();
             }
             let found = if frame {
                 dashboard_screen(&self.transcript).contains(text)
@@ -1710,9 +1718,84 @@ fn dashboard_screen(transcript: &str) -> String {
 
 impl Drop for DashboardTerminal {
     fn drop(&mut self) {
+        // Closing the last slave can drain pending output even after SIGKILL on
+        // macOS. Hang up the master before waiting, rather than retaining the
+        // unread terminal until after the child has exited.
+        drop(self.master.take());
         check_signal(-i64::from(self.child.id()), "-KILL");
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn dashboard_terminal_drop_reaps_pending_output() {
+    const CHILD: &str = "TRK_TEST_PENDING_PTY_OUTPUT";
+    if std::env::var_os(CHILD).is_some() {
+        use std::os::fd::AsRawFd;
+
+        let mut command = StdCommand::new("sh");
+        command.args(["-c", "exec /usr/bin/head -c 1048576 /dev/zero"]);
+        let terminal = DashboardTerminal::with_command(command, 80, 24);
+        check_wait_until("the PTY writer to queue output", || {
+            let mut queued = 0;
+            // Darwin exposes the pending slave output queue through the master;
+            // other platforms expose unread master input.
+            let request = if cfg!(target_os = "macos") {
+                libc::TIOCOUTQ
+            } else {
+                libc::FIONREAD
+            };
+            // SAFETY: the descriptor is live and queued is writable.
+            assert_eq!(
+                unsafe {
+                    libc::ioctl(
+                        terminal.master.as_ref().unwrap().as_raw_fd(),
+                        request,
+                        &mut queued,
+                    )
+                },
+                0
+            );
+            queued > 0
+        });
+        drop(terminal);
+        return;
+    }
+
+    // Isolate the teardown so a regression fails promptly instead of hanging
+    // the entire test binary. Killing this process also closes its PTY master.
+    struct Runner(std::process::Child);
+    impl Drop for Runner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut runner = Runner(
+        StdCommand::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "queue::dashboard_terminal_drop_reaps_pending_output",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(status) = runner.0.try_wait().unwrap() {
+            assert!(status.success(), "pending-output teardown failed: {status}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "terminal teardown blocked while output remained queued"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
