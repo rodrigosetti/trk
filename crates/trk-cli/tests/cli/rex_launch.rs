@@ -865,11 +865,7 @@ fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
 fn rex_unsupported_harnesses_are_refused_before_launch_or_lease_handoff() {
     for schema2 in [false, true] {
         for harness in ["pi-host", "opencode", "omp-wrapper"] {
-            for worker in if schema2 {
-                &[false][..]
-            } else {
-                &[false, true][..]
-            } {
+            for worker in &[false, true] {
                 let rex = Rex::native(schema2, false, false, false);
                 let path = rex.project.join(".trk/config.toml");
                 let mut config: toml::Value =
