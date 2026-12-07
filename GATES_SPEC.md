@@ -1,8 +1,8 @@
 # First-class waiting gates — proposed contract
 
 **Status: normative proposal for review, not shipped behavior.** This is the
-trk-hky document-only deliverable, informed by trk-hyt and the alignment note on
-trk-71k. MUST, MUST NOT and SHOULD specify a future implementation. New TOML fields,
+trk-hky design, revised by trk-z1a for fully configurable gates and generic rendering.
+MUST, MUST NOT and SHOULD specify a future implementation. New TOML fields,
 CLI flags and JSON fields below are proposed; the current binary rejects them.
 No runtime, standard bundle, database or existing behavior is changed by this file.
 There is no dependency on fixing trk-71k, Rex, a terminal runtime or a new service.
@@ -31,11 +31,11 @@ Three distinct records MUST exist:
 
 | Record | Identity and contents | Lifetime |
 | --- | --- | --- |
-| Gate definition | Trusted typed resource: description, input contract, handler, capabilities, defaults and origin | Reusable; importing does not activate it |
+| Gate definition | Trusted typed resource: description, input schema/constraints, display schema, handler, capabilities, defaults and origin | Reusable; importing does not activate it |
 | Accepted wait (shared) | Unique `wait_id`, lifecycle `revision`, nonblank `pending_work` reason, acceptance time and original claim/session identity; selected workflow/landing obligations remain bound | Immutable acceptance snapshot; replacement of either kind creates a new ID |
 | Manual wait payload | `kind = manual`; no gate-specific payload or execution state | Waits for explicit human action; never scheduled |
 | Gated wait payload | `kind = gated`; selected definition fingerprint, validated inputs, trusted execution context, schedule and `on_pass` | Exactly one gate pinned at acceptance |
-| Gate result | Unique `result_id`, exact gated `wait_id`, attempt ID, observed time, outcome and bounded evidence | Immutable observation; a gate-restored claim references this exact cause |
+| Gate result | Unique `result_id`, exact gated `wait_id`, attempt ID, runner-observed time, handler payload or classified runner error, and bounded evidence | Immutable observation; a gate-restored claim references this exact cause |
 
 These are three record families; the accepted-wait rows describe its shared fields
 and mutually exclusive variants. Human resume/reply events are separate lifecycle
@@ -56,33 +56,53 @@ Add `gates` as a typed resource kind, with `gates.NAME`, `alias.gates.NAME` and
 current schema-2 name grammar. References resolve in their defining bundle;
 transitive imports remain private unless explicitly re-exported. Canonical manifest
 identity, source spans, import/re-export hops and inheritance provenance are retained.
-Built-ins retain embedded bundle version, binary identity and manifest identity;
-filesystem resources retain canonical declaring-manifest identity. Never search
-PATH, user directories, ancestors or issue worktrees for a similarly named gate.
+Packaged resources retain embedded bundle version, binary identity and manifest
+identity; filesystem resources retain canonical declaring-manifest identity. Both
+use the same resource and handler contract. Never search PATH, user directories,
+ancestors or issue worktrees for a similarly named gate.
 
 Proposed resource fields:
 
 | Resource | Added fields and rules |
 | --- | --- |
-| `gates.NAME` | `extends?` same-kind ref; required effective `description`, `parameters`, `handler`, `purpose`, `permissions`; optional `interval`, `timeout` |
+| `gates.NAME` | `extends?` same-kind ref; required effective `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `interval`, `timeout` |
 | `workflows.NAME` | `gates` list of optional gate refs; omission inherits, explicit list replaces whole list; default empty |
 | `landings.NAME` | `gate` single compatible branch-completion gate ref; required for gate-based branch delivery |
 
-Executable `handler` contains `kind = "executable"`, fixed `argv`, required
-`protocol = "exit-v1"` and optional trusted `context` (nonsecret JSON-compatible
-data). Embedded handlers use `kind = "builtin"` and a fixed implementation name.
-Context is minimized per handler and cannot replace runner-owned identity fields.
-Permissions declare required authority; they do not themselves grant it.
+Every handler uses `kind = "executable"`, fixed `argv`, required
+`protocol = "gate-v1"` and optional trusted `context` (nonsecret JSON-compatible
+data). Packaged bundles supply pinned executable artifacts through the same
+origin-relative artifact mechanism as project bundles, not a privileged built-in
+handler kind or result path. Context is minimized per handler and cannot replace
+runner-owned identity fields. Permissions declare required capabilities, not grants.
+
+The bundle owns the input schema, defaults, display field definitions, handler,
+provider queries/retries and outcome/blocking policy. trk MUST NOT dispatch on gate
+name, provider, packaged origin or standard export identity, nor use special
+validators for them. Replacing GitHub with GitLab, changing review-thread policy
+or selecting different display facts changes trusted bundle resources, not trk.
+trk owns generic eligibility/schema validation, pinning/revocation, capability
+enforcement, bounded execution, provenance, scheduling, lifecycle and safe rendering.
 
 `purpose` is `completion` or `prerequisite`. Parameters are a small typed map:
-`integer` (with bounds), `string` (with byte limit), `duration`, `instant`, or
-`script` (immutable submission); each declares `required` and a description.
-Unknown/duplicate inputs, wrong types and violated constraints are errors. This
-is gate input validation, not a change to issue types' named text creation fields.
-Definition validators also enforce handler-specific constraints; e.g. timer's
-exactly-one-of rule. Lists, maps, handler argv and permissions inherit or replace
-whole fields, never merge privileges. Config/imports are trusted executable policy,
-not a sandbox; editing them requires existing project authority.
+`integer` (with bounds), `string` (with byte limit), `duration` (positive, bounded,
+checked for overflow), `instant` (RFC3339 with explicit offset), or `script`
+(immutable submission); each declares `required`, description and optional typed
+`default`. Defaults are validated and included in the acceptance snapshot.
+Unknown/duplicate inputs, wrong types and violated constraints are errors. Generic
+`constraints.exactly_one` is a list of parameter-name groups, each requiring exactly
+one supplied/effective value. These rules apply to every gate, not special timer
+validation. No executable validator runs during discovery or acceptance.
+
+Generic `schedule` may declare `deadline_from = { after = "PARAM", at = "PARAM" }`:
+the referenced optional duration/instant parameters must have an exactly-one
+constraint; compute one UTC deadline at acceptance using checked arithmetic.
+`first = "deadline"` schedules there (past deadlines immediately); otherwise first
+check is immediate. `repeat = false` rejects `--every` and rechecks an early pending
+observation at the same deadline. These declarative operations are available to
+any gate; they are not an expression DSL. Lists, maps, argv, schemas and permissions
+inherit or replace whole fields, never merge privileges. Config/imports are trusted
+executable policy, not a sandbox; editing them requires existing project authority.
 
 Eligibility is the workflow's explicit optional list **plus** the single gate
 contributed by its composition's compatible landing policy. Existing
@@ -116,10 +136,24 @@ A prerequisite MUST use `on_pass = wake`; a completion gate defaults to `close`
 and MAY use `wake` for specifically recorded work after landing. Reject `close`
 on a prerequisite rather than silently changing intent. Timers, custom prerequisites,
 manual waits and human resume cannot discharge required branch landing. A completion
-receipt binds the accepted revision and intended destination; additional branch
-changes invalidate its sufficiency for closing. Human resume authorizes continuation,
-not fabrication of a landing receipt. Manual close retains its existing human
-policy/authority boundary; gate-based automatic completion MUST enforce landing.
+definition declares a generic `receipt` contract: `bindings` lists required names
+from runner-owned context (wait/revision, destination and operation identities);
+`evidence` maps names to the same types used for facts; `attestations` lists required
+capabilities. A result receipt is `{bindings: {...}, evidence: {...},
+attestations: [...]}`: bindings exactly equal accepted context values, evidence
+contains non-null typed values, and attestations are runner/broker-issued opaque
+references bound to this attempt, policy and evidence digest, never handler-created
+claims of authority. Read-capability attestations bind the authenticated observation;
+mutation attestations additionally bind the durable operation ledger/stage.
+The landing selects that contract, not a gate name or provider. Acceptance pins it.
+The runner checks receipt shape, exact bindings and attestation provenance; the
+trusted handler verifies provider-specific semantics and supplies their evidence.
+Any eligible completion handler must meet the same contract; ordinary display facts
+or a bare `satisfied` cannot substitute for a receipt. A receipt discharges only its
+accepted revision/destination; additional branch changes invalidate its sufficiency.
+Human resume authorizes continuation, not fabrication of a landing receipt. Manual
+close retains its existing human policy/authority boundary; gate-based automatic
+completion MUST enforce the selected landing contract.
 
 ### Worked schema-2 extension
 
@@ -168,13 +202,17 @@ purpose = "prerequisite"
 permissions = ["report:read"]
 interval = "5m"
 timeout = "30s"
-handler = { kind = "executable", argv = ["./bin/report-ready"], protocol = "exit-v1", context = { report_service = "approved-reports" } }
+handler = { kind = "executable", argv = ["./bin/report-ready"], protocol = "gate-v1", context = { report_service = "approved-reports" } }
 
 [gates.report_ready.parameters.report]
 type = "string"
 required = true
 max_bytes = 64
 description = "Report ID, not a URL or command"
+
+[gates.report_ready.display]
+fields = [{ key = "ready", label = "Ready", type = "boolean" }]
+link_hosts = ["reports.example.org"]
 ```
 
 The standard landing resources would add, respectively,
@@ -184,11 +222,12 @@ are `std.gates.local-merged` and `std.gates.pr-merged`. This is a proposed bundl
 addition, not a claim those definitions currently exist. Re-exported definitions
 resolve their internal handler dependencies in the defining bundle.
 
-The custom gate needs no change to trk: the trusted executable parses the two JSON
-data objects described below, validates report IDs against its read-only API,
-returns 75 while generating, 0 when ready, and an error with a bounded diagnostic
-if cancelled or unauthorized. It MUST NOT construct a shell command or fetch an
-agent-supplied URL. The selected role must already permit the report read.
+The custom gate needs no change to trk: the trusted executable parses the versioned
+JSON request below, validates report IDs against its read-only API, and returns a
+`gate-v1` result: `pending` while generating, `satisfied` when ready, or
+`needs_attention` with a bounded diagnostic if cancelled or unauthorized. It MUST
+NOT construct a shell command or fetch an agent-supplied URL. The selected role
+must already permit the report read.
 
 ## 3. Discovery and atomic acceptance
 
@@ -316,70 +355,131 @@ Proposed accepted-wait JSON projections use the same shared fields and explicit
 This section applies only to `kind = gated`. A manual wait never constructs a
 handler request, attempt or gate result.
 
-A handler receives a versioned request with separate `inputs` and trusted `context`
-objects. All agent-controlled strings are literal data, never templated into argv,
-environment names, resource paths or shell source. The trusted runner supplies issue,
-wait/attempt IDs, selected workflow/landing, actor authority, repository/worktree/
-branch/base identities as applicable, accepted revision, policy fingerprint and
-limits. Gate-specific allowlists minimize context; secrets are opaque executor
-handles, never serialized credentials. A caller cannot override context using inputs.
+### One request/result protocol
 
-For example, the custom executable receives one JSON request on stdin:
+All standard and custom handlers receive exactly one UTF-8 JSON request on stdin,
+emit exactly one JSON result on stdout and exit 0. `gate-v1` is the wire version;
+unsupported versions reject, never fall back to exit-code interpretation.
+Requests separate literal agent `inputs`, read-only trusted `context` and
+runner-owned `execution`. No input is templated into argv, environment names,
+resource paths or shell source; inputs cannot override context or execution.
 
 ```json
 {
-  "protocol": "exit-v1",
+  "protocol": "gate-v1",
   "inputs": {"report": "rpt-42"},
-  "context": {"issue": "trk-demo", "wait_id": "wait-17", "attempt_id": "attempt-1", "workflow": "workflows.repository_change", "report_service": "approved-reports", "timeout_ms": 30000}
+  "context": {"workflow": "workflows.repository_change", "report_service": "approved-reports"},
+  "execution": {"issue": "trk-demo", "wait_id": "wait-17", "revision": 9, "attempt_id": "attempt-1", "definition_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "started_at": "2026-12-05T20:05:00Z", "timeout_ms": 30000}
 }
 ```
 
-`report_service` is trusted handler policy, not a CLI option. A malicious report
-value such as `$(touch /tmp/x)` stays JSON text and is rejected as an invalid ID;
-no shell parses it. Shell syntax has no meaning for normal gates.
+Matching result for the report manifest:
 
-Project handlers use fixed `argv`, with a required explicit executable path (no
-PATH search). Relative executables resolve against their canonical owning manifest
-directory, contained there like prompt resources; cwd is that origin directory,
-not the caller's cwd. Additional argv elements are fixed literals. Embedded gates
-use named embedded handlers; they never fall back to checkout files. A trusted
-executable script may declare its interpreter as part of its pinned execution
-contract, but normal inputs never become interpreter source. There is no generic
-`sh -c` adapter for gate inputs.
+```json
+{
+  "protocol": "gate-v1",
+  "outcome": "satisfied",
+  "summary": "rpt-42 ready",
+  "primary_link": {"label": "rpt-42", "url": "https://reports.example.org/reports/rpt-42"},
+  "facts": {"ready": {"type": "boolean", "value": true}}
+}
+```
 
-Acceptance pins definition identity and effective digest, protocol/input schema,
-handler argv and executable/content digest, interpreter/runtime identity, trusted
-execution policy/context, workflow/landing binding, verification command and limits.
-Trusted handler dependencies must be included in its declared artifact fingerprint;
-pinning a mutable wrapper alone is insufficient. Before each attempt recheck those
-identities. Removed or changed code/policy, missing executable or unavailable pinned
-built-in version produces `needs_attention` with `handler_missing` or
-`definition_changed`; never run a newer same-named handler silently. A permitted
-recovery explicitly rebinds under current policy through a new accepted wait, after
-inspection. Security revocation always wins over a pin: old snapshots grant no
-right to keep executing a disabled credential/executor policy.
+`execution` also carries effective output limits and operation/capability handles
+when applicable. Trusted context binds selected workflow/landing, repository/
+worktree/branch/base identities, accepted revision, policy fingerprint and minimized
+handler policy. It includes acceptance time and persisted deadline when declared;
+each request's `execution.started_at` supplies current runner time for comparisons.
+Secrets are opaque executor handles, never serialized credentials.
+A malicious report value such as `$(touch /tmp/x)` stays JSON text; the trusted
+handler rejects it as an invalid ID. Shell syntax has no meaning for normal gates.
 
-Executable adapter `exit-v1` is sufficient; no SDK or service is required:
+| Result member | Generic contract |
+| --- | --- |
+| `protocol` | Required exact `gate-v1` |
+| `outcome` | Required `pending`, `satisfied` or `needs_attention`: respectively reschedule, apply accepted continuation, or bounded failure wake/reopen |
+| `summary` | Required bounded plain text; no executable instructions/markup |
+| `primary_link` | Optional `{label, url}` validated by the renderer policy below |
+| `facts` | Required map, keys declared in pinned `display.fields`; each value has declared `type` and `value` |
+| `receipt` | Optional generic contract-bound completion/operation evidence; required for satisfying a landing |
 
-| Exit/result | Outcome | Evidence and behavior |
-| --- | --- | --- |
-| 75 | `pending` | Bounded diagnostic; schedule next check, do not wake |
-| 0 | `satisfied` | Bounded diagnostic/receipt; apply accepted continuation |
-| Other exit, signal, timeout, missing handler | `needs_attention` | Preserve classified failure and bounded redacted diagnostic; bounded failure wake or reopen |
+Display field types are `string`, `integer`, `number` (finite), `boolean`,
+`instant` (RFC3339) and `link` (`{label,url}`). Values are type-checked, never coerced.
+Every declared field must be returned; `value: null` means unknown/unavailable,
+not zero, false, empty string, no conflicts or no threads. Optional bounded
+`unknown_reason` explains null. Undeclared keys, wrong types, duplicate JSON keys,
+missing fields, unknown envelope members or malformed receipts are protocol errors.
+Display definitions fix ordered keys, plain-text labels and types, not templates,
+HTML, scripts or provider-aware widgets.
 
-Built-in handlers may produce structured evidence directly. Executables' stdout
-and stderr are untrusted evidence, not commands or instructions. Default combined
-capture is 16 KiB, summary 2 KiB, with explicit truncation flags and original byte
-counts; at most 20 evidence entries, each at most 1 KiB. Strip terminal control
-sequences; redact secrets before durable storage. Durable result IDs and identity
-receipts cannot be truncated away. Invalid protocol output is a non-transient
-handler error, not pending. Permission/authentication errors, wrong identities,
-conflicts and verification failures MUST NOT become indefinite 75 retries.
+The runner records `started_at`, `finished_at` and `last_checked_at = finished_at`
+from its own clock for each completed attempt, including failed attempts; a handler
+cannot set them. Handler facts may include provider observation instants under
+different labels, never impersonate last checked. Before any check, last checked
+is unknown. When retaining earlier successful facts after an error, label their
+own observation time/staleness separately from the latest attempted check.
+
+Runner errors are a separate result variant with `outcome = null`, no fabricated
+handler payload and `error = {kind, code, diagnostic}`. `kind = execution` covers
+spawn failure, nonzero exit (including 75), signal, timeout, missing/revoked handler
+or denied capability; `kind = protocol` covers malformed/oversized/version/schema
+invalid results. Both take the bounded failure-wake/reopen path, not pending.
+Handler-observed auth/query/verification failures are valid `needs_attention`
+observations with diagnostics in the summary/facts; they are not runner errors.
+Delivery errors remain lifecycle dispositions, distinct from both variants.
+
+### Trusted artifacts, pinning and bounded capture
+
+Fixed argv requires an explicit executable path, never PATH search. Relative paths
+resolve against the canonical owning manifest directory, contained there like
+prompt resources; cwd is that origin, not the caller's cwd. Packaged artifacts obey
+the same containment, runtime and digest checks; no fallback to checkout files.
+An executable script may declare its pinned interpreter; inputs never become
+interpreter source. No generic `sh -c` adapter exists for gate inputs.
+
+Acceptance pins definition identity/effective digest, protocol, input/display/
+receipt schemas, defaults/constraints/schedule, handler argv and artifact digests,
+runtime identity, trusted context/capabilities, workflow/landing binding,
+verification command and limits. All handler dependencies must be fingerprinted;
+a mutable wrapper alone is insufficient. Recheck before every attempt. Missing
+code yields execution error `handler_missing`; changed code/policy yields
+`definition_changed`, never silently run a newer same-named handler. Explicit
+recovery rebinds through a new accepted wait after inspection. Security revocation
+always wins over pins, including packaged artifacts and credential/executor policy.
+
+Default stdout protocol cap is 16 KiB and stderr capture cap 16 KiB; project policy
+may lower them. Terminate over-limit protocol output with a protocol error, never
+parse truncated JSON as success. Summary is at most 2 KiB; at most 20 display facts,
+each encoded value at most 1 KiB; labels at most 128 UTF-8 bytes and URLs at most
+2 KiB, within the total envelope cap. Reject over-limit structured values.
+Diagnostics are bounded/truncated with original byte counts and truncation flags.
+Identity fields and receipts are validated whole, never silently truncated.
+Redact secrets before durable storage; strip terminal controls (including OSC),
+unsafe direction controls and nonprinting characters from human-facing text.
+Treat stdout/stderr/provider text as untrusted data, never commands or instructions.
+
+### Safe generic rendering
+
+Persist the pinned display schema with sanitized typed facts, summary and links;
+CLI, JSON, dashboard and recovery views read these snapshots without executing
+handlers or consulting provider APIs. Render fields in manifest order, null as
+“unknown”, zero as `0`, false as `false`, and last checked from the runner record.
+Use plain escaped text, bounded layout and no raw HTML/Markdown/ANSI interpretation.
+Hyperlinks are opt-in renderer output after URL validation, never handler-supplied OSC.
+Allow only absolute HTTPS URLs with a normalized hostname in the pinned trusted
+`display.link_hosts` allowlist; reject userinfo, control characters (including
+encoded controls), malformed escapes and non-HTTPS schemes such as `javascript`,
+`data` or `file`. No URL fetching/redirect following occurs to render a link.
+Unsafe links are removed, their sanitized labels remain plain text with a warning;
+they neither execute nor alter the outcome. Escape labels/URLs for each surface
+and use safe external-link attributes in web views. No gate/provider-specific
+rendering branch or privileged built-in evidence path is permitted.
 
 Schedule uses existing `[queue] interval` (default 5m), per-wait `--every` override
 where meaningful, and `[queue] timeout` (default 10m). Definition timeout may only
-lower the project ceiling; no input can raise it. First ordinary check is due
-immediately. Pending schedules from completion of the last attempt; a retry does
+lower the project ceiling; no input can raise it. First check is immediate unless
+the generic pinned deadline schedule specifies otherwise. Pending schedules from
+completion of the last attempt unless the deadline schedule applies; a retry does
 not re-accept inputs. All attempts are noninteractive and bounded; no watch command
 or handler sleep until a distant deadline. The runner exposes due time, last result,
 next check, stalled reason and estimated starts through the existing schedule;
@@ -396,10 +496,14 @@ must reconcile a persisted operation receipt before retrying. Production scripts
 have the stricter replay rule below. Dry-run executes no handler, script, credential
 probe, verification or side effect, and computes no new accepted deadline.
 
-## 5. Standard export: `pr-merged`
+## 5. Standard bundle resource: `pr-merged`
 
 **Description:** observe the intended issue PR until it is merged to its intended
 base; report actionable failures without acquiring merge authority.
+
+Sections 5–8 specify proposed standard bundle policy, not core gate-name rules. Each resource
+uses section 4 unchanged. Bundles may replace providers, outcome policy, inputs and
+display fields, subject to generic authority, landing and security contracts.
 
 - Parameters: required `pr`, positive integer PR number; no repo, base, branch,
   query, script or credential parameters. Default completion disposition `close`;
@@ -410,21 +514,85 @@ base; report actionable failures without acquiring merge authority.
   records current head OID and verifies checks belong to it. Retargeted/replaced head
   or base identity needs attention. A deleted head after merge is acceptable only
   with provider-backed retained identity/merge evidence; uncertainty is not success.
-- Authority: read PR, merge and current-head check metadata only. Existing provider
-  authentication is selected by trusted project policy with minimum read scopes.
-  Tracking grants no approval, review submission, CI rerun, push or merge permission.
+- Authority: read PR, merge, review-thread and current-head check metadata only.
+  Trusted project policy selects existing provider authentication with minimum
+  read scopes. Tracking grants no approval, review submission, CI rerun, push or
+  merge permission.
 - Defaults: 5m interval and 10m project attempt ceiling unless lowered by policy.
-  Retry transient connection/TLS/read failures at most three lookups per attempt,
-  two seconds apart within that ceiling. Exhaustion needs attention; authentication,
-  permission, not-found or malformed response fails immediately. Rate limiting may
-  use a server retry hint only within this same bounded lookup budget.
-- Results: merge to bound base with verified issue head identity is satisfied;
-  open with review/CI pending, unresolved threads, approval without merge or unknown
-  mergeability is pending. Closed unmerged, conflict, wrong destination, or failing
-  **current-head** CI is needs attention. Old-head failures do not poison a new head.
-- Evidence: PR URL/number, repository/base/head identities and observed OID, state,
-  merge commit/time when satisfied, or bounded failing job names/statuses/URLs and
-  observation time. No tokens or complete provider payloads.
+  Handler retries transient connection/TLS/read failures at most three lookups per
+  attempt, two seconds apart within that ceiling. Exhaustion needs attention;
+  authentication, permission, not-found or malformed provider response fails
+  immediately. Rate hints fit within that same bounded budget.
+- Default bundle outcomes: merge to bound base with verified issue head identity
+  is satisfied; open with review/CI pending, unresolved threads, approval without
+  merge or unknown mergeability is pending. Closed unmerged, conflict, wrong
+  destination or failing **current-head** CI needs attention. Old-head failures
+  do not poison a new head. Review-thread wake/blocking policy is configurable
+  trusted handler policy, NOT a trk rule: a bundle may wake on unresolved threads
+  via `needs_attention`, or leave them informational. It must still meet the
+  selected landing receipt contract before automatic completion.
+- Display: clickable `owner/repo#N`, PR state, mergeability/conflict, current-head
+  CI, unresolved review-thread count and runner last checked. Unknown provider
+  data is null, never an invented zero/clean state. Persist bound repository/base/
+  head/OID evidence and merge commit/time for a satisfied receipt, plus bounded
+  failing job facts/links as declared by the display schema; no complete payloads.
+
+Illustrative trusted GitHub bundle definition (receipt bindings refer to immutable
+runner context; `context.policy` is opaque to trk and interpreted only by the handler):
+
+```toml
+[exports.gates]
+pr-merged = "gates.pr_merged"
+
+[gates.pr_merged]
+description = "Observe the bound PR until merged"
+purpose = "completion"
+permissions = ["provider:read"]
+interval = "5m"
+timeout = "30s"
+handler = { kind = "executable", argv = ["./bin/github-pr"], protocol = "gate-v1", context = { policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" } } }
+receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], evidence = { head_oid = "string", merge_oid = "string", merged_at = "instant" }, attestations = ["provider:read"] }
+
+[gates.pr_merged.parameters.pr]
+type = "integer"
+min = 1
+required = true
+description = "PR number in the trusted bound repository"
+
+[gates.pr_merged.display]
+link_hosts = ["github.com"]
+fields = [
+  { key = "state", label = "State", type = "string" },
+  { key = "mergeability", label = "Mergeability / conflict", type = "string" },
+  { key = "head_ci", label = "Current-head CI", type = "string" },
+  { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" },
+]
+```
+
+The request has `inputs: {"pr":42}` only; read-only `context` supplies trusted
+`repository`, `base`, `head` and accepted revision from the selected landing, plus
+the policy above. These identities are not user parameters or mutable handler
+configuration substitutes. A matching pending result (no completion receipt yet):
+
+```json
+{
+  "protocol": "gate-v1",
+  "outcome": "pending",
+  "summary": "Waiting for PR 42 to merge",
+  "primary_link": {"label": "owner/repo#42", "url": "https://github.com/owner/repo/pull/42"},
+  "facts": {
+    "state": {"type": "string", "value": "OPEN"},
+    "mergeability": {"type": "string", "value": null, "unknown_reason": "Provider still computing"},
+    "head_ci": {"type": "string", "value": "passed at current head abc123"},
+    "unresolved_threads": {"type": "integer", "value": 0}
+  }
+}
+```
+
+The generic renderer adds runner last checked; no handler timestamp is trusted for
+that column. Changing the handler to GitLab, host allowlist, PR label/field schema
+and blocking policy requires only a new trusted bundle acceptance, not a binary
+change or provider adapter in trk. Existing accepted waits remain pinned.
 
 Proposed GitHub-composition CLI (not the worked local route):
 
@@ -438,11 +606,17 @@ unmerged PR needs an explicit replacement decision/new PR input; do not merge or
 switch repositories automatically. An unavailable observer reopens with the query
 failure rather than claiming that CI failed.
 
-## 6. Standard export: `local-merged`
+## 6. Standard bundle resource: `local-merged`
 
 **Description:** reconcile guarded, verified landing of the accepted issue revision
 through the existing serialized local delivery policy. This handler mutates Git;
 it is not merely an ancestry observer and introduces no secret approval step.
+
+Its generic receipt contract requires the operation ledger attestation and bindings
+described in section 2. The capability broker journals/reserves mutations and
+attests exact execution/verification/publication evidence; the bundle handler owns
+the Git reconciliation algorithm below. trk never selects this algorithm by name.
+These operation/receipt primitives are equally available to authorized custom gates.
 
 - Parameters: none. Reject all user path, repo, branch, base and verification inputs.
 - Trusted context: canonical primary repository identity, actual recorded issue
@@ -502,18 +676,20 @@ Recovery: primary dirty state reopens/wakes without touching it. Owner records t
 diagnostic and obtains cleanup by its owner, then submits a new wait. Conflict repairs
 or additional issue commits require new accepted revision/context; no hidden reset.
 
-## 7. Standard export: `production-check`
+## 7. Standard bundle resource: `production-check`
 
 **Description:** evaluate an agent-submitted immutable script against an explicitly
-authorized, isolated, read-only production observation context. This is the deliberate
-exception to normal gates' data-only inputs. It is not a general shell execution gate.
+authorized, isolated, read-only production observation context. Its bundle schema
+declares code-bearing input using the generic `script` type; any gate requesting
+that capability must meet the same security contract. It is not a general shell gate.
 
 Proposed trusted project-only configuration adds `gate_execution` as a typed map
-keyed by gate reference, resolved to defining identity. Each entry has `enabled`
-(default false), `workflows` (explicit eligible workflow refs) and `context`
-(operator-provisioned executor profile identifier, not a script-selected target).
-Profiles are fixed execution policy, not another queue or plugin service. The
-operator must independently provision and attest the isolation contract below.
+keyed by any gate reference, resolved to defining identity. Each entry has `enabled`
+(default false for privileged capabilities), `workflows` (explicit eligible refs)
+and `context` (operator-provisioned executor profile ID, never script-selected).
+Capability checks depend on requested authority, never on a gate's spelling or
+standard origin. Profiles are fixed execution policy, not another queue/service.
+The operator independently provisions/attests the isolation contract below.
 The whole entry replaces; imports cannot enable a project executor implicitly.
 For example, these additions to a standard composition explicitly opt ops in:
 
@@ -550,7 +726,7 @@ observation capability, not production operations beyond it.
   trusted project policy both listing it for an eligible workflow (initially ops)
   and binding an operator-selected execution context. Shipping/importing the
   definition grants nothing. Missing, revoked or unverifiable isolation rejects
-  admission without releasing claim; later loss produces needs attention, not a
+  admission without releasing claim; later loss produces an execution error, not a
   silent local privileged `sh -c` fallback.
 - Disposition: prerequisite, `wake` only; passing means pending operational work can
   continue, never that an operation or issue is complete. Default interval 5m;
@@ -589,11 +765,13 @@ are not substitutes for it. Disabling the executor revokes future attempts immed
 ### Execution, results and recovery
 
 The pinned script interpreter executes bytes without runner-side interpolation.
-Exit 0 = observation passed, 75 = healthy observation not yet at threshold, other
-exit/signal/timeout = needs attention. Malformed broker data/auth failure is an error,
-not pending. Evidence contains script digest, executor/policy identity, observation
-time, bounded sanitized metrics and exit classification, never secrets or raw data
-dumps. Script output remains untrusted evidence; it cannot request extra tools.
+The bundle handler translates its isolated script's exit 0 to `satisfied`, 75 to
+`pending` and other exits to `needs_attention`, using `gate-v1` for every result.
+This script convention is bundle policy, not the handler wire protocol. Executor
+transport/timeout/capability failures are runner execution errors. Malformed broker
+data/auth failure is attention, not pending. Declared facts/receipts include script
+digest, executor/policy identity and bounded sanitized metrics/exit classification,
+never secrets or raw dumps. Script output cannot request extra tools or grant authority.
 
 A pending result authorizes a later **scheduled** attempt only under the same
 accepted read-only policy, with a new attempt ID and fresh bounded workload identity.
@@ -635,9 +813,24 @@ An unavailable executor requires operator repair or an explicitly different elig
 wait, never execution on the queue host. An untrusted script can lie about success;
 its result is not an independent attestation, merge receipt or authorization.
 
-## 8. Standard export: `timer`
+## 8. Standard bundle resource: `timer`
 
 **Description:** wake for stated pending work at or after one persisted deadline.
+
+The bundle declares generic constraints and scheduling, and a fixed `gate-v1`
+handler compares runner-provided current time with the persisted deadline:
+
+```toml
+[gates.timer]
+description = "Wake for pending work at or after one deadline"
+purpose = "prerequisite"
+permissions = ["clock:read"]
+parameters = { after = { type = "duration", required = false, description = "Positive delay" }, at = { type = "instant", required = false, description = "Absolute RFC3339 deadline" } }
+constraints = { exactly_one = [["after", "at"]] }
+schedule = { deadline_from = { after = "after", at = "at" }, first = "deadline", repeat = false }
+handler = { kind = "executable", argv = ["./bin/deadline"], protocol = "gate-v1" }
+display = { fields = [{ key = "deadline", label = "Deadline", type = "instant" }], link_hosts = [] }
+```
 
 - Parameters: offer both `after` (positive duration, e.g. `20m`) and `at` (RFC3339
   instant with explicit offset), requiring **exactly one**; nonblank wait reason
@@ -655,7 +848,7 @@ its result is not an independent attestation, merge receipt or authorization.
   overdue deadline makes it eligible immediately, but serialization/down runners can
   delay delivery. Forced early queue runs remain pending without moving the deadline.
   Evidence includes acceptance time, deadline, observation time and pending reason.
-  Clock/read/storage failure is needs attention, not success.
+  Clock/read/storage failure is a classified runner error, never success.
 
 ```sh
 trk wait trk-notes --gate timer --param after=20m --reason "inspect report after cooldown" --on-pass wake --json
@@ -754,10 +947,11 @@ an agent resuming pending repository work still owes the selected verified landi
 ### Gated recovery and disposition
 
 For gated waits, a result snapshot sufficient for replacement work MUST survive
-normal short-lived execution-history pruning: definition/handler identity, bound nonsecret inputs and
-context, outcome, failure class, evidence/truncation, pending reason, intended
-continuation, actual disposition, wake diagnostic and supported next action. Script
-contents use their access-controlled immutable artifact/digest, not secrets in notes.
+normal short-lived execution-history pruning: pinned definition/handler/display
+identity, bound nonsecret inputs/context, typed facts, safe links, runner timestamps,
+outcome or distinct execution/protocol error, evidence/truncation, pending reason,
+intended continuation, actual disposition, wake diagnostic and supported next action.
+Script contents use their access-controlled immutable artifact/digest, not secrets in notes.
 No old terminal is required to read this handoff or distinguish a condition failure
 from lost delivery. Reading recovery data never executes a handler.
 
@@ -773,8 +967,11 @@ Example result projection after `report-ready` satisfied:
     "attempt_id": "attempt-1",
     "gate": "team.gates.report-ready",
     "outcome": "satisfied",
-    "failure": null,
-    "evidence": [{"summary": "rpt-42 ready", "truncated": false}],
+    "error": null,
+    "summary": "rpt-42 ready",
+    "primary_link": {"label": "rpt-42", "url": "https://reports.example.org/reports/rpt-42"},
+    "facts": {"ready": {"type": "boolean", "value": true}},
+    "last_checked_at": "2026-12-05T20:05:01Z",
     "pending_work": "read report and finish analysis",
     "disposition": "pass_woken",
     "wake": {"status": "delivered", "detail": "restored original eligible claim", "next_action": "read report and finish analysis"},
@@ -784,9 +981,9 @@ Example result projection after `report-ready` satisfied:
 ```
 
 A pass wake consumes the independent session guard but not failure `wake_count`,
-even with `max_wakes = 0`. A needs-attention restoration increments the existing
-failure counter, including failed delivery; new waits preserve that counter. At the
-cap or without an eligible route/session, reopen with evidence. Do not launch a
+even with `max_wakes = 0`. A needs-attention or runner-error restoration increments
+the existing failure counter, including failed delivery; new waits preserve that
+counter. At the cap or without an eligible route/session, reopen with evidence. Do not launch a
 replacement automatically. Eligibility, liveness and launcher checks retain existing
 rules; the gate protocol itself requires no terminal or Rex, and direct completion
 can run headlessly. Wake needs the existing delivery route; unavailable wake opens
@@ -817,8 +1014,9 @@ The standard bundle exports **exactly four initial gates**: `pr-merged`,
 wait kind, not a fifth gate. Another issue's completion belongs to blocker edges.
 PR review, CI and mergeability are states of the PR handler, not separate chained gates.
 A separate CI/build-complete gate for non-PR jobs is the strongest future candidate
-when a real workflow needs it; it is not a built-in in this proposal. Small custom
-gates use the explicit executable contract in section 2 without extending trk.
+when a real workflow needs it; it is not an initial standard export. All gates,
+including the four standard resources, use the same executable contract without
+extending trk. Packaged artifacts are delivery convenience, not compiled dispatch.
 
 Legacy conditionless waits migrate to `kind = manual`, preserving reason, original
 claim/session, history and attribution. Retain an existing stable wait identity or
@@ -868,17 +1066,17 @@ Document review validates examples and consistency only.
 | Workflow eligibility | Local change exposes local completion plus optional timer; GitHub change exposes PR completion; notes/ops get no landing; no actual worktree refuses local merge |
 | Shared discovery | Briefing and `gates --issue` show the same always-available manual path plus eligible gates with descriptions, typed inputs, origin and commands; zero eligible gates still shows reason-only manual admission |
 | Bad requests | Wrong gate, two gates, gate plus shell condition, unknown/wrong/duplicate inputs, path to local merge, timer both/neither forms and prerequisite close all fail with original claim intact |
-| PR pass/pending | Correct PR merged to intended base satisfies; review/CI pending, unknown mergeability or approved-but-open retries without claim/close |
-| PR failures | Closed-unmerged, wrong repo/base/head, conflict and failing current-head CI need attention; old-head failure ignored; auth fails immediately, three transient lookups exhaust to attention |
+| PR pass/pending | Default bundle: correct PR merged to intended base satisfies with receipt; review/CI pending, unknown mergeability or approved-but-open retries; only `pr` is an input, repo/base/head remain trusted context |
+| PR failures and policy | Default bundle: closed-unmerged, wrong repo/base/head, conflict and failing current-head CI need attention; old-head failure ignored; auth fails immediately, three transient lookups exhaust to attention; changing unresolved-thread policy to attention changes wake behavior without core changes |
 | Local landing | Integrate current base, verify combined result and guarded fast-forward; empty verify still lands; verify 75 fails; conflict/dirty primary leaves primary unchanged |
 | Concurrent local writer | Base advances or primary dirties during verification: guarded publication refuses, reverify current combined result before any later publish; no overwrite/reset |
 | Local crash | Crash after publish before ack reconciles exact stored OID/receipt; changed issue branch cannot land unrelated revision; ambiguous receipt needs inspection |
 | Disabled production | Export/import alone cannot submit; missing or noncompliant executor rejects before release; revoked executor after acceptance fails closed without local fallback |
 | Production code boundary | Script metacharacters are transported unchanged as immutable data; attempts to select target, read host files, fetch credentials or mutate production are denied by executor/broker, not string filtering |
-| Production results/replay | 75 reschedules bounded read, 0 wakes for findings, timeout/error preserves evidence; lost attempt queries receipt only; expired claim never replays script; dry-run runs nothing |
+| Production results/replay | Bundle maps script 75/0/error into gate-v1 pending/satisfied/attention; runner timeout stays execution error; lost attempt queries receipt only; expired claim never replays script; dry-run runs nothing |
 | Timer acceptance | Relative `20m` computes one UTC deadline; timezone normalization and past absolute time work; invalid/overflow duration rejects; forced early run does not move deadline |
 | Timer restart and guard | Restart overdue wakes once at/after original deadline; subsequent timer refused after guard consumption; explicit human one-shot authorization permits exactly one more, never auto-renews |
-| Custom executable | Fixed origin/argv receives separate inputs/context; shell metacharacters in report ID never execute; 75/0/error mapping, missing/changed handler and bounded output behave as specified |
+| Uniform executable protocol | Standard and unknown custom handlers use fixed origin/argv, separate inputs/context/execution and gate-v1 JSON; shell metacharacters never execute; handler exit 75 is execution error, not pending; missing/changed artifacts, invalid output and caps fail distinctly |
 | Crash/ownership | Two runners cannot execute same attempt; unknown/live previous process group prevents takeover; stale lifecycle result is skipped without touching later claim |
 | Same-gate causality | A passes and wakes; B with identical gate/inputs fails and wakes; B lease expiry or delivery failure names B/result B, never ancestral A; repeated B waits have distinct IDs |
 | Human-resume causality | Human CLI resume between gate wakes records exact human authorization/event/message; eligible manual chat resume records the agent's verbatim report as a distinct cause; expiry/delivery failure identifies that event, never an ancestral gate result; neither bypasses the guard |
@@ -891,6 +1089,11 @@ Document review validates examples and consistency only.
 | Manual restoration and landing | Claim references exact human-resume/chat-reply event with verbatim message and distinct attribution, never `result_id`; restoration failure grants no claim; expired restoration names pending human work; required branch landing remains owed |
 | Manual replacement | Authorized manual→gated and gated→manual replacements get new IDs/revisions and preserve prior snapshots/counters/guard; in-flight mutating attempt blocks replacement until reconciled |
 | Legacy migration | Conditionless waits become explicit manual snapshots with original identity/history and no execution defaults; shell waits (including stopped/held/empty-looking) never do; inspect/drain/replace/hold preserves legacy execution label and requires explicit authority |
+| Unchanged-binary extension qualification | Record binary digest; install/activate a previously unknown project gate with new typed inputs and display schema; discover inputs in briefing and JSON, accept wait, run through the queue, persist result, restart/prune transient history, then render its primary/fact links and typed facts in CLI/JSON/dashboard/recovery without handler execution or provider lookup on reads; digest unchanged, no name registration or special validator |
+| Bundle-only replacement | With that same binary, replace provider (GitHub→GitLab), query/handler artifact, blocking policy and displayed fields/labels/host allowlist through trusted bundle alone; explicitly accept a new wait, discover/run/persist/render changed behavior; old wait stays pinned or refuses changed artifacts, never silently upgrades |
+| Generic display and safety | Both standard and custom results render declared ordered facts, clickable safe primary/fact links and runner last checked; null remains unknown while 0/false remain real values; reject wrong/undeclared/missing facts, malformed/oversized JSON, duplicate keys and unsupported versions as protocol errors; redact secrets/controls and truncate bounded diagnostics; malicious URL schemes/userinfo/encoded controls and injected markup/OSC never execute or become links |
+| Distinct observations/errors | Pending/attention/satisfied are handler observations; spawn/nonzero/signal/timeout/revocation are execution errors, invalid result is protocol error, delivery failure is disposition; preserve exact cause/time; latest failed check never makes older facts appear fresh |
+| Generic scheduling/receipts/capabilities | A differently named custom resource can use exactly-one/deadline scheduling, immutable script isolation and operation-ledger receipts under the same capability rules; neither standard spelling nor packaged origin bypasses constraints, revocation, required landing bindings or replay reconciliation |
 
 Implementation must add tests at the resolver, acceptance transaction, runner and
 claim-recovery boundaries, including controlled clocks and fault injection around
