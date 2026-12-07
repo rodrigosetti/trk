@@ -143,6 +143,7 @@ fn compile(
             terminal: "test-session",
             trk_bin: Path::new("/usr/local/bin/trk"),
             trk_env: &env,
+            gate_discovery: None,
         },
     });
     assert!(
@@ -416,4 +417,53 @@ fn inspection_retains_origins_but_never_integration_secrets() {
         inspection["integrations"]["search"]["environment_keys"],
         json!(["FROM_ENV", "TOKEN"])
     );
+}
+
+#[test]
+fn waiting_choices_project_generic_gate_contract_and_preserve_manual_path() {
+    let config = CONFIG.replace(
+        "[workflows.notes]\nworkspace",
+        "[workflows.notes]\ngates = [\"gates.report\"]\nworkspace",
+    ) + r#"
+[gates.report]
+description = "Observe a report without completing the issue"
+parameters = { report = { type = "string", required = true, description = "Immutable report ID", max_bytes = 64 } }
+handler = { kind = "executable", argv = ["./report-handler"], protocol = "gate-v1" }
+purpose = "prerequisite"
+permissions = ["report:read"]
+display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], link_hosts = [] }
+"#;
+    let plan = compile(
+        &config,
+        &issue("research"),
+        Overrides::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(plan.gates.manual.available);
+    let gate = &plan.gates.gates[0];
+    assert_eq!(gate.reference, "gates.report");
+    assert_eq!(gate.availability, "unprobed");
+    assert!(plan.briefing.contains("Immutable report ID"));
+    assert!(plan.briefing.contains("Wake only"));
+    assert!(plan.briefing.contains(&gate.example));
+    assert!(plan.briefing.contains(&plan.gates.manual.example));
+    assert_eq!(plan.execution.argv.last(), Some(&plan.briefing));
+}
+
+#[test]
+fn no_eligible_gates_still_produces_a_reason_only_manual_choice() {
+    let plan = compile(
+        CONFIG,
+        &issue("research"),
+        Overrides::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(plan.gates.gates.is_empty());
+    assert!(plan.gates.manual.available);
+    assert!(plan.briefing.contains("trk wait trk-test --reason"));
+    assert!(!plan.gates.manual.example.contains("--gate"));
 }

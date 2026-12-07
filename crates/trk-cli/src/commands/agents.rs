@@ -303,6 +303,13 @@ fn schema2_plan(
             terminal: &terminal,
             trk_bin: &trk_bin,
             trk_env: &trk_env,
+            gate_discovery: Some(
+                if issue["claim"].is_object() || issue["state"] == "waiting" {
+                    crate::gates::for_issue(env, id)?
+                } else {
+                    crate::gates::current(env, issue, Some(&worktree))?
+                },
+            ),
         },
     })?;
     Ok(plan.inspection())

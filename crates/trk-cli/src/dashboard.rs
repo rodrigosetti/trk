@@ -1008,6 +1008,15 @@ mod tests {
     const AGENT: &str = "agent:omp:0123456789";
 
     #[test]
+    fn epic_grouping_is_enabled_by_default() {
+        let (_dir, store) = sample();
+        let snap = store
+            .read(None, |c| c.dashboard(super::ACTIVITY, &|_, _, _| None))
+            .unwrap();
+        let ui = Ui::new("house".into(), snap, store.now());
+        assert!(ui.group_epics);
+    }
+    #[test]
     fn long_poll_timeout_stays_below_remote_exec_deadline() {
         for value in ["301s", "10m", "1h", "1d"] {
             assert_eq!(
@@ -1097,6 +1106,7 @@ mod tests {
             .read(None, |c| c.dashboard(super::ACTIVITY, &|_, _, _| None))
             .unwrap();
         let mut ui = Ui::new("house".into(), snap, s.now());
+        ui.group_epics = false;
         let id = ui.issue().unwrap().id.clone();
         let detail = s.read(None, |c| c.dashboard_detail(&id)).unwrap();
         ui.detail = Some((id, detail));

@@ -407,7 +407,7 @@ fn render_briefing(
     input: &PromptInput,
     fold: Option<&str>,
 ) -> Result<String> {
-    match &input.agent.briefing {
+    let mut briefing = match &input.agent.briefing {
         Some(p) => {
             let mut briefing = render(env, p, &input.context(fold))?;
             if let Some(instructions) = fold
@@ -416,7 +416,7 @@ fn render_briefing(
                 briefing.push_str("\n\n## Instructions\n\n");
                 briefing.push_str(instructions);
             }
-            Ok(briefing)
+            briefing
         }
         None => {
             let issue = input.issue;
@@ -430,7 +430,16 @@ fn render_briefing(
                 s.push_str("\n## Instructions\n\n");
                 s.push_str(i);
             }
-            Ok(s)
+            s
         }
-    }
+    };
+    briefing.push_str("\n\n");
+    briefing.push_str(
+        &trk_core::config_v2::gate_discovery::GateDiscovery::manual_only(
+            input.issue["id"].as_str().unwrap_or_default(),
+            "Named gates require schema-2 configuration",
+        )
+        .briefing(),
+    );
+    Ok(briefing)
 }

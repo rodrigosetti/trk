@@ -34,7 +34,11 @@ issues with agent claims are made eligible for one more automatic cleanup pass.
 Sessions use each historical claim's pinned launcher, never today's selection order.
 Terminals without a recorded launcher profile are normally skipped, including during
 `trk queue run --watch` cleanup passes; their independently owned Git resources remain eligible.
-GC invokes the profile's optional `close` operation. Herdr retains dedicated-space
+GC invokes a generic profile's optional `close` operation only after its recorded
+`exists` operation confirms the terminal is present. Missing probes or command
+errors leave liveness unknown: GC skips the terminal, not treating it as absent
+or trying another profile. Restore that profile's liveness probe and retry
+`trk gc ID --dry-run` before cleanup. Herdr retains dedicated-space
 cleanup for worktree sessions, protecting your current space and other issues'
 active or waiting sessions. Shared project-space sessions record their ownership:
 closing marks only the issue tab, and GC closes only the recorded issue terminal's
