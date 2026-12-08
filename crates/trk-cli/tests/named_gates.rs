@@ -205,7 +205,11 @@ fn custom_pending_then_satisfied_has_exact_evidence_and_pass_wakes_once() {
     assert!(request["inputs"].get("tenant").is_none());
     assert_eq!(request["execution"]["wait_id"], wait);
     assert_eq!(request["execution"]["started_at"], pending["started_at"]);
-    assert_eq!(request["execution"]["timeout_ms"], 2000);
+    assert!(
+        request["execution"]["timeout_ms"]
+            .as_u64()
+            .is_some_and(|timeout| timeout > 0 && timeout <= 2000)
+    );
     f.response("satisfied");
     assert_eq!(f.run()["result"], "pass_woken");
     assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");

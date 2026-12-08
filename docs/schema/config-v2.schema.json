@@ -1434,6 +1434,13 @@
               "type": "object",
               "additionalProperties": true,
               "default": {}
+            },
+            "brokers": {
+              "description": "Explicit trusted capability executors, never selected from agent inputs.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/GateBroker"
+              }
             }
           },
           "additionalProperties": false,
@@ -1449,6 +1456,26 @@
       "type": "string",
       "enum": [
         "gate-v1"
+      ]
+    },
+    "GateBroker": {
+      "type": "object",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recoverable": {
+          "description": "A durable operation reconciler may inspect an interrupted attempt.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "argv"
       ]
     },
     "GatePurpose": {

@@ -327,7 +327,19 @@ pub enum GateHandler {
         protocol: GateProtocol,
         #[serde(default)]
         context: BTreeMap<String, Value>,
+        /// Explicit trusted capability executors, never selected from agent inputs.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        brokers: BTreeMap<String, GateBroker>,
     },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GateBroker {
+    pub argv: Vec<String>,
+    /// A durable operation reconciler may inspect an interrupted attempt.
+    #[serde(default)]
+    pub recoverable: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -456,7 +468,12 @@ impl EffectiveGate {
         for (name, parameter) in parameters {
             parameter.validate_declaration(&format!("parameters.{}", name.as_str()))?;
         }
-        let GateHandler::Executable { argv, context, .. } = required("handler", &self.handler)?;
+        let GateHandler::Executable {
+            argv,
+            context,
+            brokers,
+            ..
+        } = required("handler", &self.handler)?;
         let executable = argv
             .first()
             .ok_or_else(|| invalid("handler", "argv must contain an explicit executable path"))?;
@@ -471,11 +488,38 @@ impl EffectiveGate {
                 "argv requires an explicit executable path without parent traversal or NUL bytes; PATH search is forbidden",
             ));
         }
-        for name in RECEIPT_BINDINGS
-            .iter()
-            .copied()
-            .chain(["execution", "inputs", "started_at"])
-        {
+        for (capability, broker) in brokers {
+            if !permissions.contains(capability) {
+                return Err(invalid(
+                    "handler",
+                    "broker capability must be a declared permission",
+                ));
+            }
+            let executable = broker
+                .argv
+                .first()
+                .ok_or_else(|| invalid("handler", "broker argv is empty"))?;
+            let path = Path::new(executable);
+            if (!path.is_absolute() && !executable.contains('/'))
+                || path.components().any(|c| matches!(c, Component::ParentDir))
+                || broker.argv.iter().any(|arg| arg.contains('\0'))
+            {
+                return Err(invalid(
+                    "handler",
+                    "broker requires an explicit executable path without traversal or NUL",
+                ));
+            }
+        }
+        for name in RECEIPT_BINDINGS.iter().copied().chain([
+            "execution",
+            "inputs",
+            "started_at",
+            "primary_worktree",
+            "head_oid",
+            "provider",
+            "verify",
+            "operation_dir",
+        ]) {
             if context.contains_key(name) {
                 return Err(invalid(
                     "handler",

@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Read-only GitHub observation broker and gate-v1 presentation policy."""
+
+import datetime
+import json
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+
+
+PR_QUERY = """query GatePullRequest($owner:String!,$name:String!,$number:Int!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      number state merged mergedAt mergeable baseRefName headRefName headRefOid
+      repository { nameWithOwner }
+      headRepository { nameWithOwner }
+      mergeCommit { oid }
+      reviewThreads(first:100) {
+        nodes { isResolved }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"""
+THREAD_QUERY = """query GateReviewThreads($owner:String!,$name:String!,$number:Int!,$cursor:String!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      number headRefOid
+      reviewThreads(first:100,after:$cursor) {
+        nodes { isResolved }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"""
+COMMIT_QUERY = """query GateHeadChecks($owner:String!,$name:String!,$oid:GitObjectID!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    object(oid:$oid) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          state
+          contexts(first:100) {
+            nodes {
+              __typename
+              ... on CheckRun { status conclusion }
+              ... on StatusContext { state }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  }
+}"""
+HISTORY_QUERY = """query GateHeadAncestry($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    object(oid:$oid) {
+      ... on Commit {
+        oid
+        history(first:100,after:$cursor) {
+          nodes { oid }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+  }
+}"""
+FIELDS = {"state": "string", "mergeability": "string", "head_ci": "string",
+          "unresolved_threads": "integer", "head_oid": "string"}
+DEFAULT_POLICY = {"unresolved_threads": "pending", "conflict": "needs_attention",
+                  "failed_head_ci": "needs_attention"}
+OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+
+
+class ObservationError(Exception):
+    pass
+
+
+def text(value, limit=700):
+    # Provider diagnostics are data, never terminal escapes or instructions.
+    clean = "".join(c for c in str(value) if not unicodedata.category(c).startswith("C"))
+    return clean.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
+
+
+def bindings(request):
+    context, execution = request["context"], request["execution"]
+    return {"wait_id": execution["wait_id"], "revision": execution["revision"],
+            **{key: context[key] for key in ("repository", "base", "head")}}
+
+
+def validate(request):
+    if not isinstance(request, dict) or request.get("protocol") != "gate-v1":
+        raise ObservationError("Unsupported request protocol")
+    inputs = request.get("inputs")
+    if not isinstance(inputs, dict) or set(inputs) != {"pr"} or type(inputs["pr"]) is not int or inputs["pr"] <= 0:
+        raise ObservationError("Only a positive integer pr input is accepted")
+    context, execution = request.get("context"), request.get("execution")
+    if not isinstance(context, dict) or not isinstance(execution, dict):
+        raise ObservationError("Missing trusted execution context")
+    provider = context.get("provider")
+    if not isinstance(provider, dict) or provider.get("host") != "github.com":
+        raise ObservationError("Trusted provider must be github.com")
+    for key in ("repository", "head_repository"):
+        value = provider.get(key)
+        if not isinstance(value, str) or not REPOSITORY.fullmatch(value) or any(part in (".", "..") for part in value.split("/")):
+            raise ObservationError("Invalid trusted provider repository")
+    for key in ("repository", "base", "head"):
+        if not isinstance(context.get(key), str) or not context[key]:
+            raise ObservationError("Missing trusted " + key)
+    if not isinstance(context.get("head_oid"), str) or not OID.fullmatch(context["head_oid"]):
+        raise ObservationError("Missing accepted commit identity")
+    if not isinstance(execution.get("wait_id"), str) or not execution["wait_id"] or type(execution.get("revision")) is not int:
+        raise ObservationError("Missing wait identity")
+    if type(execution.get("timeout_ms")) is not int or execution["timeout_ms"] <= 0:
+        raise ObservationError("Invalid execution timeout")
+    policy = context.get("policy", {})
+    if not isinstance(policy, dict) or any(key not in DEFAULT_POLICY or value not in ("pending", "needs_attention", "informational") for key, value in policy.items()):
+        raise ObservationError("Invalid trusted PR policy")
+
+
+class GitHub:
+    def __init__(self, timeout_ms):
+        self.deadline = time.monotonic() + timeout_ms / 1000
+        self.retries_left = 2
+
+    def query(self, query, **variables):
+        # A JSON GraphQL envelope prevents gh's field/file/endpoint interpretation.
+        payload = json.dumps({"query": query, "variables": variables})
+        argv = ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"]
+        for attempt in range(3):
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise ObservationError("Provider observation timeout exhausted")
+            try:
+                result = subprocess.run(argv, input=payload, text=True, capture_output=True,
+                                        timeout=remaining, check=False)
+            except subprocess.TimeoutExpired as error:
+                raise ObservationError("Provider observation timeout exhausted") from error
+            except OSError as error:
+                raise ObservationError("Cannot start authenticated provider client: " + text(error)) from error
+            if result.returncode == 0:
+                try:
+                    response = json.loads(result.stdout, object_pairs_hook=unique_object)
+                except (ValueError, TypeError) as error:
+                    raise ObservationError("Malformed provider JSON") from error
+                if not isinstance(response, dict) or response.get("errors") or not isinstance(response.get("data"), dict):
+                    raise ObservationError("Provider query denied or malformed")
+                return response["data"]
+            diagnostic = result.stderr or result.stdout or "provider query failed"
+            lower = diagnostic.lower()
+            permanent = any(word in lower for word in ("http 401", "http 403", "http 404", "unauthorized", "forbidden", "not found", "authentication", "permission", "bad credentials", "graphql"))
+            transient = any(word in lower for word in ("dial tcp", "connection reset", "connection refused", "connection timed out", "tls", "i/o timeout", "unexpected eof", "read: ", "network is unreachable", "temporary failure in name resolution"))
+            if permanent or not transient or attempt == 2 or self.retries_left == 0:
+                raise ObservationError("Provider lookup failed: " + text(diagnostic))
+            if self.deadline - time.monotonic() <= 2:
+                raise ObservationError("Provider retry exceeds execution timeout")
+            self.retries_left -= 1
+            time.sleep(2)
+        raise AssertionError("unreachable")
+
+
+def same_repository(value, expected):
+    return isinstance(value, dict) and isinstance(value.get("nameWithOwner"), str) and value["nameWithOwner"].casefold() == expected.casefold()
+
+
+def repository(data, expected):
+    repo = data.get("repository")
+    if not same_repository(repo, expected):
+        raise ObservationError("Provider repository is missing or differs from bound destination")
+    return repo
+
+
+def commit(client, query, expected_repo, oid, **variables):
+    owner, name = expected_repo.split("/")
+    obj = repository(client.query(query, owner=owner, name=name, oid=oid, **variables), expected_repo).get("object")
+    if not isinstance(obj, dict) or obj.get("oid") != oid:
+        raise ObservationError("Provider commit does not match the observed head OID")
+    return obj
+
+
+def ancestry(client, expected_repo, current, accepted):
+    cursor, seen = None, set()
+    while True:
+        history = commit(client, HISTORY_QUERY, expected_repo, current, cursor=cursor).get("history")
+        if not isinstance(history, dict) or not isinstance(history.get("nodes"), list):
+            raise ObservationError("Accepted-head ancestry is unavailable")
+        nodes = history["nodes"]
+        if any(not isinstance(node, dict) or not isinstance(node.get("oid"), str) or not OID.fullmatch(node["oid"]) for node in nodes):
+            raise ObservationError("Malformed accepted-head ancestry")
+        if any(node["oid"] == accepted for node in nodes):
+            return
+        page = history.get("pageInfo")
+        if not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
+            raise ObservationError("Incomplete accepted-head ancestry")
+        if not page["hasNextPage"]:
+            raise ObservationError("Current issue head does not contain the accepted commit")
+        next_cursor = page.get("endCursor")
+        if not nodes or not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+            raise ObservationError("Incomplete accepted-head ancestry pagination")
+        seen.add(next_cursor)
+        cursor = next_cursor
+
+
+def threads(client, pr, expected_repo, number, oid):
+    connection, total, seen = pr.get("reviewThreads"), 0, set()
+    while True:
+        if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
+            return None
+        nodes, page = connection["nodes"], connection.get("pageInfo")
+        if any(not isinstance(node, dict) or type(node.get("isResolved")) is not bool for node in nodes):
+            return None
+        total += sum(not node["isResolved"] for node in nodes)
+        if not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
+            return None
+        if not page["hasNextPage"]:
+            return total
+        cursor = page.get("endCursor")
+        if not nodes or not isinstance(cursor, str) or not cursor or cursor in seen:
+            return None
+        seen.add(cursor)
+        owner, name = expected_repo.split("/")
+        next_pr = repository(client.query(THREAD_QUERY, owner=owner, name=name, number=number, cursor=cursor), expected_repo).get("pullRequest")
+        if not isinstance(next_pr, dict) or next_pr.get("number") != number or next_pr.get("headRefOid") != oid:
+            return None
+        connection = next_pr.get("reviewThreads")
+
+
+def head_checks(head):
+    rollup = head.get("statusCheckRollup")
+    if rollup is None:
+        return None
+    if not isinstance(rollup, dict) or rollup.get("state") not in (None, "SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"):
+        raise ObservationError("Malformed current-head check state")
+    failed = pending = unknown = False
+    contexts = rollup.get("contexts")
+    complete = False
+    if isinstance(contexts, dict) and isinstance(contexts.get("nodes"), list):
+        page = contexts.get("pageInfo")
+        complete = isinstance(page, dict) and page.get("hasNextPage") is False
+        for node in contexts["nodes"]:
+            outcome = None
+            if isinstance(node, dict) and node.get("__typename") == "CheckRun":
+                status, conclusion = node.get("status"), node.get("conclusion")
+                if status not in (None, "COMPLETED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"):
+                    raise ObservationError("Malformed current-head CheckRun status")
+                if conclusion in ("ACTION_REQUIRED", "CANCELLED", "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "STALE"):
+                    outcome = "failure"
+                elif conclusion in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+                    outcome = "success" if status == "COMPLETED" else "pending"
+                elif conclusion is None:
+                    outcome = "pending" if status not in (None, "COMPLETED") else None
+                else:
+                    raise ObservationError("Malformed current-head CheckRun conclusion")
+            elif isinstance(node, dict) and node.get("__typename") == "StatusContext":
+                state = node.get("state")
+                if state not in (None, "ERROR", "FAILURE", "EXPECTED", "PENDING", "SUCCESS"):
+                    raise ObservationError("Malformed current-head status context")
+                outcome = {"ERROR": "failure", "FAILURE": "failure", "EXPECTED": "pending",
+                           "PENDING": "pending", "SUCCESS": "success"}.get(state)
+            failed = failed or outcome == "failure"
+            pending = pending or outcome == "pending"
+            unknown = unknown or outcome is None
+    # A known failure is actionable even when other contexts are unavailable.
+    if rollup.get("state") in ("FAILURE", "ERROR") or failed:
+        return "failure"
+    if not complete or unknown:
+        return None
+    if rollup.get("state") in ("PENDING", "EXPECTED") or pending:
+        return "pending"
+    return "success" if rollup.get("state") == "SUCCESS" else None
+
+
+def merged_time(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)", value):
+        return False
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def observe(request):
+    observation = {key: None for key in FIELDS}
+    try:
+        validate(request)
+        context, number = request["context"], request["inputs"]["pr"]
+        provider = context["provider"]
+        expected_repo = provider["repository"]
+        owner, name = expected_repo.split("/")
+        client = GitHub(request["execution"]["timeout_ms"])
+        pr = repository(client.query(PR_QUERY, owner=owner, name=name, number=number), expected_repo).get("pullRequest")
+        if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] != number:
+            raise ObservationError("PR not found in bound repository")
+        state, oid = pr.get("state"), pr.get("headRefOid")
+        if state not in ("OPEN", "CLOSED", "MERGED") or type(pr.get("merged")) is not bool or pr["merged"] != (state == "MERGED"):
+            raise ObservationError("Malformed provider PR state")
+        if not isinstance(oid, str) or not OID.fullmatch(oid):
+            raise ObservationError("Provider has no retained head commit identity")
+        observation.update(state=state.lower(), head_oid=oid)
+        mergeable = pr.get("mergeable")
+        if mergeable not in (None, "UNKNOWN", "MERGEABLE", "CONFLICTING"):
+            raise ObservationError("Malformed provider mergeability")
+        observation["mergeability"] = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(mergeable)
+        destination, source = pr.get("repository"), pr.get("headRepository")
+        if not same_repository(destination, expected_repo) or pr.get("baseRefName") != context["base"]:
+            raise ObservationError("PR destination/base differs from the accepted landing")
+        if not same_repository(source, provider["head_repository"]) or pr.get("headRefName") != context["head"]:
+            raise ObservationError("PR head repository/branch identity differs or is unavailable")
+        if oid != context["head_oid"]:
+            ancestry(client, provider["head_repository"], oid, context["head_oid"])
+        # Query this exact commit, never PR.commits(last:1) or a mutable branch ref.
+        head = commit(client, COMMIT_QUERY, provider["head_repository"], oid)
+        observation["head_ci"] = head_checks(head)
+        observation["unresolved_threads"] = threads(client, pr, expected_repo, number, oid)
+        evidence = {}
+        if state == "MERGED":
+            merge = pr.get("mergeCommit")
+            if not isinstance(merge, dict) or not isinstance(merge.get("oid"), str) or not OID.fullmatch(merge["oid"]) or not merged_time(pr.get("mergedAt")):
+                raise ObservationError("Merged PR lacks retained merge commit/time evidence")
+            evidence = {"head_oid": oid, "merge_oid": merge["oid"], "merged_at": pr["mergedAt"]}
+        return {"bindings": bindings(request), "evidence": evidence,
+                "operation": {"observation": observation}}
+    except ObservationError as error:
+        return {"error": text(error), "facts": observation}
+
+
+def facts(observation):
+    result = {}
+    for key, kind in FIELDS.items():
+        value = observation.get(key)
+        if kind == "string":
+            value = text(value) if isinstance(value, str) else None
+        elif type(value) is not int or value < 0:
+            value = None
+        result[key] = {"type": kind, "value": value}
+    return result
+
+
+def handle(request):
+    observation = {}
+    result = {"protocol": "gate-v1", "outcome": "needs_attention", "summary": "Provider observation unavailable", "facts": facts(observation)}
+    try:
+        validate(request)
+        provider = request["context"]["provider"]
+        label = provider["repository"] + "#" + str(request["inputs"]["pr"])
+        result["primary_link"] = {"label": label, "url": "https://github.com/" + provider["repository"] + "/pull/" + str(request["inputs"]["pr"])}
+        capability = request["execution"].get("capabilities", {}).get("provider:read")
+        if not isinstance(capability, dict):
+            raise ObservationError("Authenticated provider observation is unavailable")
+        if "error" in capability:
+            if isinstance(capability.get("facts"), dict):
+                result["facts"] = facts(capability["facts"])
+            raise ObservationError(text(capability["error"]))
+        operation = capability.get("operation")
+        if not isinstance(operation, dict) or not isinstance(operation.get("observation"), dict):
+            raise ObservationError("Provider observation is missing")
+        observation = operation["observation"]
+        result["facts"] = facts(observation)
+        if capability.get("bindings") != bindings(request) or not isinstance(capability.get("reference"), str) or not capability["reference"]:
+            raise ObservationError("Provider capability does not match this wait")
+        state = observation.get("state")
+        if state not in ("open", "closed", "merged"):
+            raise ObservationError("Provider PR state is unknown")
+        if state == "closed":
+            raise ObservationError("PR closed without merging")
+        if state == "merged":
+            evidence = capability.get("evidence")
+            if not isinstance(evidence, dict) or set(evidence) != {"head_oid", "merge_oid", "merged_at"} or evidence["head_oid"] != observation.get("head_oid") or not isinstance(evidence["head_oid"], str) or not OID.fullmatch(evidence["head_oid"]) or not isinstance(evidence["merge_oid"], str) or not OID.fullmatch(evidence["merge_oid"]) or not merged_time(evidence["merged_at"]):
+                raise ObservationError("Merged PR has no authenticated completion evidence")
+            result.update(outcome="satisfied", summary="PR merged to the bound base")
+            result["receipt"] = {"bindings": bindings(request), "evidence": {key: {"type": "instant" if key == "merged_at" else "string", "value": value} for key, value in evidence.items()}, "attestations": [capability["reference"]]}
+            return result
+        policy = {**DEFAULT_POLICY, **request["context"].get("policy", {})}
+        conditions = [(observation.get("mergeability") == "conflicting", "conflict", "PR has merge conflicts"),
+                      (observation.get("head_ci") == "failure", "failed_head_ci", "Current-head CI failed"),
+                      (type(observation.get("unresolved_threads")) is int and observation["unresolved_threads"] > 0, "unresolved_threads", "PR has unresolved review threads")]
+        # Attention wins over pending; informational never satisfies an open PR.
+        for active, key, diagnostic in conditions:
+            if active and policy[key] == "needs_attention":
+                raise ObservationError(diagnostic)
+        result.update(outcome="pending", summary="PR is open; waiting for merge")
+    except ObservationError as error:
+        result.update(outcome="needs_attention", summary=text(error))
+    return result
+
+
+def main():
+    observer = sys.argv[1:] == ["--observe"]
+    try:
+        if sys.argv[1:] not in ([], ["--observe"]):
+            raise ObservationError("Unsupported executable arguments")
+        request = json.load(sys.stdin, object_pairs_hook=unique_object)
+        result = observe(request) if observer else handle(request)
+    except (ValueError, ObservationError) as error:
+        result = {"error": text(error)} if observer else {"protocol": "gate-v1", "outcome": "needs_attention", "summary": text(error), "facts": facts({})}
+    json.dump(result, sys.stdout, ensure_ascii=True, separators=(",", ":"))
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()

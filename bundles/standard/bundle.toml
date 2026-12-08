@@ -8,6 +8,7 @@ local = "local.toml"
 github = "github.toml"
 workflows = "workflows.toml"
 landings = "landings.toml"
+gates = "gates.toml"
 
 [exports.compositions]
 local = "local.compositions.local"
@@ -65,6 +66,10 @@ project_configuration = "workflows.workflows.project_configuration"
 [exports.landings]
 local_merge = "landings.landings.local_merge"
 github_pr = "landings.landings.github_pr"
+
+[exports.gates]
+pr-merged = "gates.gates.pr-merged"
+local-merged = "gates.gates.local-merged"
 
 [exports.prompts]
 change_contract = "catalog.prompts.change_contract"

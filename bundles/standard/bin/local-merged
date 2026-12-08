@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Guarded local Git landing broker and gate-v1 presentation handler."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import uuid
+
+
+class Attention(Exception):
+    pass
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def fingerprint(value):
+    return "sha256:" + hashlib.sha256(encoded(value)).hexdigest()
+
+
+def bounded(value):
+    return "".join(c for c in str(value) if c.isprintable())[:1400]
+
+
+def facts(ledger=None):
+    ledger = ledger or {}
+    return {key: {"type": "string", "value": ledger.get(key, "blocked" if key == "stage" else None)}
+            for key in ("stage", "base_oid", "verified_oid", "published_oid")}
+
+
+def bindings(request):
+    return {"wait_id": request["execution"]["wait_id"],
+            "revision": request["execution"]["revision"],
+            **{key: request["context"][key] for key in ("repository", "base", "head")}}
+
+
+def validate(request):
+    if not isinstance(request, dict) or request.get("protocol") != "gate-v1":
+        raise Attention("Unsupported gate protocol")
+    if request.get("inputs") != {}:
+        raise Attention("Local landing accepts no inputs")
+    context, execution = request.get("context"), request.get("execution")
+    if not isinstance(context, dict) or not isinstance(execution, dict):
+        raise Attention("Missing trusted execution context")
+    for key in ("repository", "primary_worktree", "worktree", "branch", "base", "head", "head_oid", "operation_dir"):
+        if not isinstance(context.get(key), str) or not context[key]:
+            raise Attention("Missing recorded " + key)
+    if not isinstance(context.get("verify"), str) or "policy" not in context:
+        raise Attention("Missing pinned verification or landing policy")
+    if context["branch"] != context["head"] or context["base"] == context["head"]:
+        raise Attention("Issue branch does not match the bound landing head")
+    if not isinstance(execution.get("wait_id"), str) or not execution["wait_id"] or type(execution.get("revision")) is not int:
+        raise Attention("Missing accepted wait identity")
+    if not isinstance(execution.get("definition_fingerprint"), str):
+        raise Attention("Missing definition fingerprint")
+    return context, execution
+
+
+def git_environment(extra=None):
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_")}
+    environment.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    environment.update(extra or {})
+    return environment
+
+
+def git(worktree, *args, check=True, env=None):
+    process = subprocess.run(["git", "-C", str(worktree), *args],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=git_environment(env))
+    if check and process.returncode:
+        raise Attention("Git " + args[0] + ": " + bounded(process.stderr.decode(errors="replace")))
+    return process
+
+
+def text(worktree, *args):
+    return git(worktree, *args).stdout.decode().strip()
+
+
+def oid(worktree, ref):
+    return text(worktree, "rev-parse", "--verify", ref + "^{commit}")
+
+
+def ancestor(worktree, old, new):
+    result = git(worktree, "merge-base", "--is-ancestor", old, new, check=False)
+    if result.returncode not in (0, 1):
+        raise Attention("Cannot establish recorded commit ancestry")
+    return result.returncode == 0
+
+
+def check_workspace(path, repository, branch):
+    path = Path(path)
+    if not path.is_absolute() or not path.is_dir() or str(path.resolve()) != str(path):
+        raise Attention("Recorded worktree must be an actual canonical Git worktree")
+    if text(path, "rev-parse", "--show-toplevel") != str(path):
+        raise Attention("Recorded path is not the Git worktree root")
+    common = text(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if str(Path(common).resolve()) != repository:
+        raise Attention("Worktree belongs to a different repository")
+    if text(path, "symbolic-ref", "--quiet", "HEAD") != "refs/heads/" + branch:
+        raise Attention("Wrong branch checked out in " + str(path))
+    return path
+
+
+def clean(worktree):
+    if git(worktree, "status", "--porcelain=v1", "--untracked-files=all").stdout:
+        raise Attention("Dirty index or worktree: " + str(worktree))
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+        if Path(text(worktree, "rev-parse", "--path-format=absolute", "--git-path", marker)).exists():
+            raise Attention("Existing Git operation in " + str(worktree))
+
+
+def save(directory, ledger):
+    descriptor, temporary = tempfile.mkstemp(prefix="operation-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded(ledger))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, directory / "operation.json")
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def record(directory, ledger, stage, **values):
+    ledger.update(values)
+    ledger["stage"] = stage
+    save(directory, ledger)
+
+
+def run_verification(command, issue):
+    if not command:
+        return 0, ""
+    tail = bytearray()
+    total = 0
+    with subprocess.Popen(["sh", "-c", command], cwd=issue, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, env=git_environment()) as process:
+        while True:
+            chunk = process.stdout.read(4096)
+            if not chunk:
+                break
+            total += len(chunk)
+            tail.extend(chunk)
+            if len(tail) > 1024:
+                del tail[:-1024]
+        result = process.wait()
+    output = bounded(tail.decode(errors="replace"))
+    if total > 1024:
+        output = "[last 1024 of " + str(total) + " output bytes] " + output
+    return result, output
+
+
+def evidence(ledger):
+    return {key: ledger[key] for key in ("accepted_oid", "base_oid", "verified_oid", "published_oid", "operation_id", "verification")}
+
+
+def successful(request, ledger):
+    return {"bindings": bindings(request), "evidence": evidence(ledger),
+            "operation": {"id": ledger["operation_id"], "stage": ledger["stage"],
+                          "identity": ledger["identity"], "verification_result": ledger["verification_result"]}}
+
+
+def lock_identity(path):
+    metadata = path.lstat()
+    return {"path": str(path), "device": metadata.st_dev, "inode": metadata.st_ino}
+
+
+def remove_owned_locks(primary, locks):
+    allowed = {text(primary, "rev-parse", "--path-format=absolute", "--git-path", name) + ".lock"
+               for name in ("HEAD", "index")}
+    for recorded in reversed(locks):
+        if not isinstance(recorded, dict) or recorded.get("path") not in allowed:
+            continue
+        path = Path(recorded["path"])
+        try:
+            if lock_identity(path) == recorded:
+                path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def publish(context, directory, ledger):
+    primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
+    clean(primary)
+    old, new = ledger["base_oid"], ledger["verified_oid"]
+    if oid(primary, "HEAD") != old or oid(primary, "refs/heads/" + context["base"]) != old:
+        raise Attention("Base moved since integration; refusing stale verification")
+    if not ancestor(primary, old, new):
+        raise Attention("Verified result is not a fast-forward of the observed base")
+    index = Path(text(primary, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    head = Path(text(primary, "rev-parse", "--path-format=absolute", "--git-path", "HEAD"))
+    locks = []
+    transaction = None
+    committed = False
+    try:
+        # Keep primary HEAD and index identity reserved through publication.
+        # Run the ref transaction from the issue worktree: update-ref itself
+        # locks its current worktree's HEAD, so using primary here would
+        # conflict with our deliberately longer-lived primary HEAD lock.
+        for path in (Path(str(head) + ".lock"), Path(str(index) + ".lock")):
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            locks.append(lock_identity(path))
+            with os.fdopen(descriptor, "wb") as stream:
+                if path == Path(str(index) + ".lock") and index.exists():
+                    stream.write(index.read_bytes())
+                stream.flush()
+                os.fsync(stream.fileno())
+        index_lock = Path(str(index) + ".lock")
+        transaction = subprocess.Popen(["git", "-C", context["worktree"], "update-ref", "--stdin"],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       env=git_environment())
+
+        def command(value, expected):
+            transaction.stdin.write((value + "\n").encode())
+            transaction.stdin.flush()
+            if not select.select([transaction.stdout], [], [], 10)[0]:
+                raise Attention("Timed out acquiring Git reference transaction")
+            if transaction.stdout.readline().decode().strip() != expected:
+                raise Attention("Git reference transaction refused publication")
+
+        command("start", "start: ok")
+        transaction.stdin.write(("update refs/heads/" + context["base"] + " " + new + " " + old + "\n").encode())
+        transaction.stdin.write(("verify refs/heads/" + context["head"] + " " + new + "\n").encode())
+        command("prepare", "prepare: ok")
+        check_workspace(primary, context["repository"], context["base"])
+        clean(primary)
+        if oid(primary, "HEAD") != old:
+            raise Attention("Base moved before publication")
+        issue = check_workspace(context["worktree"], context["repository"], context["head"])
+        clean(issue)
+        if oid(issue, "HEAD") != new:
+            raise Attention("Issue branch changed after verification")
+        record(directory, ledger, "publishing", owned_locks=locks)
+        environment = {"GIT_INDEX_FILE": str(index_lock)}
+        git(primary, "read-tree", "-u", "-m", old, new, env=environment)
+        # read-tree atomically replaces its index file; durably bind that new
+        # inode before the ref can commit, rather than retaining the old inode.
+        locks[-1] = lock_identity(index_lock)
+        record(directory, ledger, "publishing", owned_locks=locks)
+        # Keep the checkout locks through the ref commit, and refuse concurrent
+        # working-file changes rather than discarding or stashing them.
+        if (git(primary, "diff-files", "--quiet", check=False, env=environment).returncode or
+                git(primary, "diff-index", "--cached", "--quiet", new, "--", check=False, env=environment).returncode or
+                git(primary, "ls-files", "--others", "--exclude-standard", env=environment).stdout):
+            raise Attention("Primary checkout changed during publication")
+        check_workspace(primary, context["repository"], context["base"])
+        descriptor = os.open(index_lock, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        # Install the new index without dropping index.lock. The alias makes
+        # replacement atomic while retaining Git's cooperating-writer lock.
+        alias = Path(str(index_lock) + ".publish")
+        os.link(index_lock, alias)
+        try:
+            os.replace(alias, index)
+        finally:
+            if alias.exists():
+                alias.unlink()
+        command("commit", "commit: ok")
+        committed = True
+        descriptor = os.open(index.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if transaction is not None:
+            if not committed and transaction.poll() is None:
+                try:
+                    transaction.stdin.write(b"abort\n")
+                    transaction.stdin.flush()
+                except BrokenPipeError:
+                    pass
+            transaction.stdin.close()
+            transaction.wait()
+            transaction.stdout.close()
+            transaction.stderr.close()
+        remove_owned_locks(primary, locks)
+    clean(primary)
+    published = oid(primary, "refs/heads/" + context["base"])
+    if not ancestor(primary, new, published):
+        raise Attention("Published reference no longer contains the verified result")
+    record(directory, ledger, "published", published_oid=published)
+
+
+def reconcile_locked(request, context, directory, identity, ledger):
+    issue = check_workspace(context["worktree"], context["repository"], context["head"])
+    if Path(context["worktree"]) == Path(context["primary_worktree"]):
+        raise Attention("Landing requires a distinct recorded issue worktree")
+    for branch in (context["base"], context["head"]):
+        git(issue, "check-ref-format", "refs/heads/" + branch)
+    accepted = oid(issue, context["head_oid"])
+    if accepted != context["head_oid"]:
+        raise Attention("Accepted head must be an exact committed OID")
+    if ledger:
+        if ledger.get("identity") != identity:
+            raise Attention("Operation ledger identity or policy changed")
+        if ledger.get("verified_oid") and ledger.get("verification_result") == 0 and ledger.get("verification_valid") is True:
+            current_base = oid(issue, "refs/heads/" + context["base"])
+            if ancestor(issue, ledger["verified_oid"], current_base):
+                primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
+                clean(primary)
+                remove_owned_locks(primary, ledger.get("owned_locks", []))
+                record(directory, ledger, "published", published_oid=current_base)
+                return successful(request, ledger)
+        if ledger["stage"] == "failed":
+            raise Attention(ledger.get("error", "Previous landing attempt failed"))
+        if request["execution"].get("recovery"):
+            raise Attention("Interrupted operation has no confirmed publication; inspection required")
+    else:
+        if request["execution"].get("recovery"):
+            raise Attention("Interrupted operation has no durable ledger; inspection required")
+        clean(issue)
+        if oid(issue, "HEAD") != accepted:
+            raise Attention("Unexpected issue head; accepted revision changed")
+        primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
+        clean(primary)
+        base = oid(primary, "refs/heads/" + context["base"])
+        if oid(primary, "HEAD") != base:
+            raise Attention("Primary checkout diverges from the configured base")
+        ledger.update(identity=identity, operation_id=str(uuid.uuid4()), accepted_oid=accepted,
+                      base_oid=base, verification=fingerprint(context["verify"]))
+        record(directory, ledger, "accepted")
+    stage = ledger["stage"]
+    if stage == "integrating":
+        # A recorded intent alone cannot attribute an unacknowledged merge commit.
+        # Inspect exact old/new identities, but never guess or merge a second time.
+        current = oid(issue, "HEAD")
+        merge_head = Path(text(issue, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+        if current == accepted and merge_head.exists() and merge_head.read_text().strip() == ledger["base_oid"]:
+            git(issue, "merge", "--abort")
+            raise Attention("Interrupted integration conflict was aborted")
+        if current != accepted:
+            ancestor(issue, accepted, current)
+            raise Attention("Interrupted integration changed the issue head; ownership needs inspection")
+        clean(issue)
+    else:
+        clean(issue)
+    expected = ledger.get("combined_oid", accepted)
+    if oid(issue, "HEAD") != expected:
+        raise Attention("Unexpected issue head; refusing additional issue commits")
+    if stage in ("accepted", "integrating"):
+        if oid(issue, "refs/heads/" + context["base"]) != ledger["base_oid"]:
+            raise Attention("Base moved before integration")
+        record(directory, ledger, "integrating")
+        merged = git(issue, "-c", "core.hooksPath=/dev/null", "merge", "--no-edit", ledger["base_oid"], check=False)
+        if merged.returncode:
+            merge_head = Path(text(issue, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+            if merged.returncode == 1 and merge_head.exists() and merge_head.read_text().strip() == ledger["base_oid"] and oid(issue, "HEAD") == accepted:
+                git(issue, "merge", "--abort")
+            diagnostic = "Integration conflict or failure: " + bounded(merged.stderr.decode(errors="replace"))
+            record(directory, ledger, "failed", error=diagnostic)
+            raise Attention(diagnostic)
+        combined = oid(issue, "HEAD")
+        if not ancestor(issue, accepted, combined) or not ancestor(issue, ledger["base_oid"], combined):
+            raise Attention("Integrated result lacks the accepted head or observed base")
+        clean(issue)
+        record(directory, ledger, "integrated", combined_oid=combined)
+    if ledger["stage"] in ("integrated", "verifying"):
+        record(directory, ledger, "verifying")
+        # The command is pinned trusted policy, never reconstructed from inputs.
+        # Drain output continuously, retaining only a bounded diagnostic tail.
+        result, output = run_verification(context["verify"], issue)
+        valid = result == 0
+        diagnostic = None if valid else "Verification exited " + str(result) + (": " + output if output else "")
+        if valid:
+            try:
+                clean(issue)
+                if oid(issue, "HEAD") != ledger["combined_oid"]:
+                    raise Attention("Verification changed the issue revision")
+            except Attention as error:
+                valid, diagnostic = False, bounded(error)
+        record(directory, ledger, "verified" if valid else "failed",
+               verified_oid=ledger["combined_oid"], verification_result=result,
+               verification_valid=valid, error=diagnostic)
+        if not valid:
+            raise Attention(diagnostic)
+    if ledger["stage"] not in ("verified", "publishing", "published"):
+        raise Attention("Operation ledger has an unrecoverable stage")
+    clean(issue)
+    if oid(issue, "HEAD") != ledger["verified_oid"]:
+        raise Attention("Verification changed the issue revision; refusing unverified commits")
+    publish(context, directory, ledger)
+    return successful(request, ledger)
+
+
+def reconcile(request):
+    ledger = {}
+    directory = None
+    try:
+        context, execution = validate(request)
+        directory = Path(context["operation_dir"])
+        if not directory.is_absolute() or str(directory.resolve()) != str(directory):
+            raise Attention("Operation directory must be canonical and private")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        identity = fingerprint({"context": context, "bindings": bindings(request),
+                                "definition": execution["definition_fingerprint"], "issue": execution.get("issue")})
+        descriptor = os.open(directory / "operation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "r+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Attention("Another reconciliation owns this operation")
+            path = directory / "operation.json"
+            if path.is_symlink():
+                raise Attention("Operation ledger must not be a symbolic link")
+            if path.exists():
+                ledger = json.loads(path.read_text())
+            try:
+                return reconcile_locked(request, context, directory, identity, ledger)
+            except Attention as error:
+                if ledger and ledger.get("identity") == identity:
+                    ledger["error"] = bounded(error)
+                    save(directory, ledger)
+                raise
+    except (Attention, OSError, ValueError, KeyError, TypeError) as error:
+        return {"error": bounded(error), "facts": facts(ledger)}
+
+
+def present(request):
+    try:
+        validate(request)
+        capability = request["execution"].get("capabilities", {}).get("branch:land")
+        if not isinstance(capability, dict):
+            raise Attention("Branch landing capability is unavailable")
+        if "error" in capability:
+            result_facts = capability.get("facts", facts())
+            return {"protocol": "gate-v1", "outcome": "needs_attention",
+                    "summary": bounded(capability["error"]), "facts": result_facts}
+        if capability.get("bindings") != bindings(request):
+            raise Attention("Branch landing capability has different bindings")
+        proof, operation = capability.get("evidence"), capability.get("operation")
+        required = {"accepted_oid", "base_oid", "verified_oid", "published_oid", "operation_id", "verification"}
+        if not isinstance(proof, dict) or set(proof) != required or any(not isinstance(v, str) or not v for v in proof.values()):
+            raise Attention("Missing exact landing evidence")
+        if proof["accepted_oid"] != request["context"]["head_oid"] or proof["verification"] != fingerprint(request["context"]["verify"]):
+            raise Attention("Landing evidence does not match accepted verification")
+        if (not isinstance(operation, dict) or operation.get("id") != proof["operation_id"] or
+                operation.get("stage") != "published" or operation.get("verification_result") != 0):
+            raise Attention("Landing operation is not durably published")
+        reference = capability.get("reference")
+        if not isinstance(reference, str) or not reference:
+            raise Attention("Missing broker attestation")
+        return {"protocol": "gate-v1", "outcome": "satisfied", "summary": "Accepted issue revision verified and landed",
+                "facts": facts({"stage": "published", **proof}),
+                "receipt": {"bindings": capability["bindings"],
+                            "evidence": {key: {"type": "string", "value": value} for key, value in proof.items()},
+                            "attestations": [reference]}}
+    except (Attention, KeyError, TypeError, ValueError) as error:
+        return {"protocol": "gate-v1", "outcome": "needs_attention", "summary": bounded(error), "facts": facts({"stage": "blocked"})}
+
+
+def main():
+    try:
+        request = json.load(sys.stdin)
+        if sys.argv[1:] == ["--reconcile"]:
+            result = reconcile(request)
+        elif not sys.argv[1:]:
+            result = present(request)
+        else:
+            raise Attention("Unsupported handler mode")
+    except (ValueError, Attention) as error:
+        result = {"error": bounded(error)} if "--reconcile" in sys.argv else {
+            "protocol": "gate-v1", "outcome": "needs_attention", "summary": bounded(error), "facts": facts({"stage": "blocked"})}
+    print(json.dumps(result, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

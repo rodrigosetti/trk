@@ -14,6 +14,7 @@ pub mod omp;
 pub mod ops;
 pub mod query;
 pub mod queue;
+pub mod receipt;
 mod recovery;
 pub mod rex;
 pub mod run;

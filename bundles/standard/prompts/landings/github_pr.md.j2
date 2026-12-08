@@ -1,66 +1,16 @@
 ## GitHub PR branch landing
 
-This policy applies only to the selected repository-change workflow's issue branch/worktree. Finish and commit the scoped change, verify the affected behavior and record the evidence. Push the issue branch to the project's intended GitHub remote without overwriting unrelated remote work. Inspect for an existing PR for this issue branch and base `{{ base }}` before creating one; reuse and update that PR instead of opening duplicates when resuming. Check the lookup's exit status: authentication, permission, transport and other query failures are errors, NOT proof that no PR exists. A closed-unmerged PR is a reported failure, not authority to silently create a replacement.
+Finish and commit the scoped change in the recorded issue worktree, verify the affected behavior and record its evidence. Push the issue branch to the intended GitHub remote without overwriting unrelated work. Inspect for an existing PR for this branch and base `{{ base }}` before creating one; reuse it on recovery. Authentication, permission, transport and lookup errors are not evidence that no PR exists. A closed-unmerged PR requires an explicit replacement decision.
 
-If no PR exists after a successful lookup, use `gh pr create` targeting `{{ base }}` and the issue branch, with a title and body explaining the scoped change, issue, evidence and limitations. Preserve an existing PR's human-authored content when updating it. Record its actual number/URL with `trk link {{ issue.id }} URL -l "PR #<number>" --json`. PR creation or linking is not completion: wait for the merged result. This policy grants NO merge approval or authority to merge. Do not merge a PR, resolve review threads or treat an independent review as approval unless a person explicitly asks and grants the applicable authority.
-
-The complete link/wait example below uses PR 12. Replace BOTH the link URL/label and `gh pr view 12` with the actual PR before submitting it; keep that identifier fixed in the stored condition so a later branch or launch change cannot monitor a different PR. Run `trk link` with the actual URL and require success before waiting:
+If no PR exists after a successful lookup, create it with `gh pr create` targeting `{{ base }}` and the issue branch. Preserve human-authored content when updating it. Link the actual PR, then submit its number to the selected gate:
 
 ```sh
-trk link {{ issue.id }} https://github.com/OWNER/REPO/pull/12 -l "PR #12" --json
+trk link {{ issue.id }} https://github.com/OWNER/REPO/pull/12 -l "OWNER/REPO#12" --json
+trk wait {{ issue.id }} --gate pr-merged --param pr=12 --reason "deliver the issue branch through PR 12" --json
 ```
 
-```sh
-pr_condition=$(cat <<'CONDITION'
-error_file=$(mktemp) || exit 1
-trap 'rm -f "$error_file"' 0
-attempt=1
-while :; do
-  if result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
-  if .state == "MERGED" then "merged"
-  elif .state == "CLOSED" then "PR closed without merging"
-  elif .mergeable == "CONFLICTING" then "PR conflicts with base branch \(.baseRefName)"
-  else
-    .headRefOid as $head |
-    [.statusCheckRollup[]? |
-      select(
-        (.__typename == "CheckRun" and .status == "COMPLETED" and
-          (.conclusion | IN("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))) or
-        (.__typename == "StatusContext" and (.state | IN("FAILURE", "ERROR")))
-      ) |
-      "\(.name // .context): \(.conclusion // .state) \(.detailsUrl // .targetUrl // "")"
-    ] |
-    if length > 0 then "CI failed on head \($head):\n" + join("\n")
-    else "waiting" end
-  end
-  ' 2>"$error_file"); then
-    break
-  fi
-  case "$(cat "$error_file")" in
-    *"error connecting to "*|*"i/o timeout"*|*"TLS handshake timeout"*|*"connection refused"*|*"connection reset by peer"*)
-      if [ "$attempt" -lt 3 ]; then
-        attempt=$((attempt + 1))
-        sleep 2
-        continue
-      fi
-      ;;
-  esac
-  printf "%s\n" "could not read PR status" >&2
-  cat "$error_file" >&2
-  exit 1
-done
-case "$result" in
-  merged) exit 0 ;;
-  waiting) exit 75 ;;
-  *) printf "%s\n" "$result"; exit 1 ;;
-esac
-CONDITION
-)
-trk wait {{ issue.id }} --json --reason "PR 12 merged" --every 10m --condition "$pr_condition"
-```
+Replace the example repository and number with the actual PR. Only the PR number is an input: trusted acceptance binds provider, repository, base, head branch and accepted commit. Do not author a polling command or select a different destination through gate inputs.
 
-`gh`'s built-in jq filter reads `statusCheckRollup`, the HEAD commit's check runs and commit statuses, not failures on older commits. A merge passes (exit 0). Closure without merging, conflicting base, or failed head CI errors (exit 1); diagnostics identify the conflicting base or head commit and failed jobs with URLs. CI pending, awaiting review, unresolved threads, approved but unmerged, and unknown mergeability retry (exit 75) unless one of those failures is present.
+The gate observes only; it grants NO merge, approval, review submission, thread resolution, push or CI-rerun authority. A correct merge discharges the bound revision. Open/review/CI pending and unknown mergeability remain pending; conflicts, closed-unmerged, wrong destination and failing current-head CI need attention by default. Unresolved-thread policy belongs to the trusted bundle. Unknown observations are not zero or clean.
 
-Each condition run attempts the status lookup at most three times, two seconds apart, only for the listed connection failures and dial/read (`i/o timeout`) or TLS handshake timeouts. Authentication, permission and other query errors fail immediately. Exhausted transport retries print `could not read PR status` and the actual error, then fail rather than returning 75 indefinitely. Keep the condition noninteractive and nonblocking; do not use `--watch`.
-
-The default passing wait closes the issue only after merge. When woken for a reported base conflict or failed head CI, inspect the restored claim, repair that failure in the issue worktree, update the same PR and its evidence, then wait again. Do not resolve review threads or merge autonomously. Release with evidence if a failure persists rather than evading the wake cap. Notes, planning, service operations, project configuration and opt-in review never receive this branch landing recipe.
+On attention, inspect the restored claim and recorded PR/head/check evidence, repair only the reported issue within existing branch authority, update the same PR and wait again. Release persistent failures with evidence rather than evading the wake cap. Do not close as done before the intended merge.

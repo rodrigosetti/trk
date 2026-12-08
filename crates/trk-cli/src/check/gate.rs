@@ -5,6 +5,9 @@ use trk_core::gate::{
 };
 use trk_core::waits::{AcceptedWait, GateEvidence, GatedWait};
 
+#[path = "gate_receipt.rs"]
+mod receipt;
+
 #[derive(serde::Serialize)]
 struct Request<'a> {
     protocol: trk_core::gate::GateProtocol,
@@ -25,6 +28,8 @@ struct Execution<'a> {
     timeout_ms: u128,
     stdout_bytes: usize,
     stderr_bytes: usize,
+    capabilities: &'a Value,
+    recovery: bool,
 }
 
 pub(super) fn failure(kind: RunnerErrorKind, code: &str, detail: &str) -> GateEvidence {
@@ -79,16 +84,26 @@ impl Capture {
     }
 }
 
-pub(super) fn execute(
-    env: &Env,
-    issue: &Issue,
-    accepted: &AcceptedWait,
-    gate: &GatedWait,
-    attempt: &str,
-    started_at: &str,
+#[derive(Clone, Copy)]
+struct Attempt<'a> {
+    env: &'a Env,
+    issue: &'a Issue,
+    accepted: &'a AcceptedWait,
+    gate: &'a GatedWait,
+    attempt: &'a str,
+    started_at: &'a str,
+    recovery: bool,
+}
+
+fn execute(
+    context: &Attempt<'_>,
+    attestations: &mut Value,
     lock: &mut Lock<'_>,
     interrupt: &Interrupt,
 ) -> Result<GateEvidence> {
+    let Attempt {
+        env, issue, gate, ..
+    } = *context;
     if let Err(error) = crate::gates::revalidate(env, &issue.id, gate) {
         return Ok(failure(
             RunnerErrorKind::Execution,
@@ -96,7 +111,7 @@ pub(super) fn execute(
             &error.to_string(),
         ));
     }
-    let result = execute_inner(env, accepted, gate, attempt, started_at, lock, interrupt);
+    let result = execute_inner(context, attestations, lock, interrupt);
     // Cleanup is mandatory even when spawn, capture, or request authorization fails.
     lock.finish()?;
     interrupt.check()?;
@@ -118,17 +133,25 @@ pub(super) fn execute(
     }
 }
 
-fn execute_inner(
-    env: &Env,
-    accepted: &AcceptedWait,
-    gate: &GatedWait,
-    attempt: &str,
-    started_at: &str,
+fn invoke(
+    context: &Attempt<'_>,
     lock: &mut Lock<'_>,
+    handler: &Value,
+    capabilities: &Value,
+    deadline: Instant,
     interrupt: &Interrupt,
-) -> std::io::Result<GateEvidence> {
+) -> std::io::Result<std::result::Result<Vec<u8>, GateEvidence>> {
+    let Attempt {
+        env,
+        accepted,
+        gate,
+        attempt,
+        started_at,
+        recovery,
+        ..
+    } = *context;
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
-    let argv = gate.handler["argv"]
+    let argv = handler["argv"]
         .as_array()
         .ok_or_else(|| invalid("missing pinned handler argv"))?;
     let argv: Vec<&str> = argv
@@ -138,22 +161,32 @@ fn execute_inner(
                 .ok_or_else(|| invalid("non-string handler argument"))
         })
         .collect::<std::io::Result<_>>()?;
-    if argv.is_empty() || gate.handler["protocol"] != "gate-v1" {
-        return Err(invalid("unsupported pinned handler protocol"));
+    if argv.is_empty() {
+        return Err(invalid("empty pinned executable argv"));
     }
-    let cwd = gate.handler["cwd"]
+    let cwd = handler["cwd"]
         .as_str()
         .ok_or_else(|| invalid("missing pinned handler working directory"))?;
-    let timeout = Duration::from_millis(gate.schedule.timeout_ms)
-        .min(env.check_timeout().map_err(std::io::Error::other)?);
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Ok(Err(failure(
+            RunnerErrorKind::Execution,
+            "timeout",
+            "gate attempt deadline exhausted",
+        )));
+    }
     std::fs::create_dir_all(env.checks_dir())?;
+    std::fs::create_dir_all(env.checks_dir().join("operations"))?;
     let mut request = tempfile::NamedTempFile::new_in(env.checks_dir())?;
+    let mut context = gate.context.clone();
+    context["operation_dir"] =
+        json!(std::fs::canonicalize(env.checks_dir().join("operations"))?.join(&accepted.wait_id));
     serde_json::to_writer(
         &mut request,
         &Request {
             protocol: trk_core::gate::GateProtocol::V1,
             inputs: &gate.inputs,
-            context: &gate.context,
+            context: &context,
             execution: Execution {
                 issue: gate.context["issue"]
                     .as_str()
@@ -167,16 +200,18 @@ fn execute_inner(
                 timeout_ms: timeout.as_millis(),
                 stdout_bytes: MAX_STDOUT_BYTES,
                 stderr_bytes: MAX_STDERR_BYTES,
+                capabilities,
+                recovery,
             },
         },
     )?;
     request.flush()?;
     if request.as_file().metadata()?.len() > trk_core::gate::MAX_REQUEST_BYTES {
-        return Ok(failure(
+        return Ok(Err(failure(
             RunnerErrorKind::Protocol,
             "request_limit",
             "gate-v1 request exceeds 128 KiB",
-        ));
+        )));
     }
     let (mut stdout, out) = Capture::new(MAX_STDOUT_BYTES)?;
     let (mut stderr, err) = Capture::new(MAX_STDERR_BYTES)?;
@@ -222,18 +257,18 @@ fn execute_inner(
     stdout.drain()?;
     stderr.drain()?;
     if timed_out {
-        return Ok(failure(
+        return Ok(Err(failure(
             RunnerErrorKind::Execution,
             "timeout",
             "named gate handler exceeded its pinned timeout",
-        ));
+        )));
     }
     if stdout.overflow() || stderr.overflow() {
-        return Ok(failure(
+        return Ok(Err(failure(
             RunnerErrorKind::Protocol,
             "output_limit",
             "named gate handler exceeded the gate-v1 output bounds",
-        ));
+        )));
     }
     if !status.as_ref().is_some_and(|status| status.success()) {
         let secrets: Vec<String> = std::env::vars()
@@ -257,20 +292,105 @@ fn execute_inner(
         );
         error.diagnostic =
             trk_core::gate::BoundedDiagnostic::capture(&diagnostic, MAX_STDERR_BYTES, &secrets);
-        return Ok(GateEvidence::RunnerError { error });
+        return Ok(Err(GateEvidence::RunnerError { error }));
     }
-    match GateObservation::from_bytes(&gate.display, &stdout.bytes) {
-        Ok(observation) => {
-            // Handler-supplied receipts are claims, not independent broker proof.
-            // No handler (including packaged handlers) may self-authorize landing.
-            if observation.outcome == GateOutcome::Satisfied && gate.on_pass == OnPass::Close {
+    Ok(Ok(stdout.bytes))
+}
+
+fn execute_inner(
+    context: &Attempt<'_>,
+    attestations: &mut Value,
+    lock: &mut Lock<'_>,
+    interrupt: &Interrupt,
+) -> std::io::Result<GateEvidence> {
+    let Attempt {
+        env,
+        accepted,
+        gate,
+        attempt,
+        ..
+    } = *context;
+    let deadline = Instant::now()
+        + Duration::from_millis(gate.schedule.timeout_ms)
+            .min(env.check_timeout().map_err(std::io::Error::other)?);
+    let mut capabilities = json!({});
+    if let Some(brokers) = gate.handler["brokers"].as_object() {
+        let expected = if brokers.is_empty() {
+            json!({})
+        } else {
+            match receipt::bindings(accepted, gate, attempt) {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    return Ok(failure(
+                        RunnerErrorKind::Protocol,
+                        "unbound_receipt",
+                        &error,
+                    ));
+                }
+            }
+        };
+        for (capability, broker) in brokers {
+            // Revocation is checked immediately before every executor, not just
+            // before the whole multi-process attempt.
+            if let Err(error) =
+                crate::gates::revalidate(env, gate.context["issue"].as_str().unwrap_or(""), gate)
+            {
                 return Ok(failure(
-                    RunnerErrorKind::Protocol,
-                    "unverified_completion",
-                    "completion requires independently verified receipt bindings and broker attestations",
+                    RunnerErrorKind::Execution,
+                    "handler_revoked",
+                    &error.to_string(),
                 ));
             }
-            Ok(GateEvidence::Observation { observation })
+            let output = match invoke(context, lock, broker, &json!({}), deadline, interrupt)? {
+                Ok(output) => output,
+                Err(failure) => return Ok(failure),
+            };
+            let payload = match serde_json::from_slice(&output) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    return Ok(failure(
+                        RunnerErrorKind::Protocol,
+                        "invalid_attestation",
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match receipt::attest(payload, &expected) {
+                Ok(proof) => capabilities[capability] = proof,
+                Err(error) => {
+                    return Ok(failure(
+                        RunnerErrorKind::Protocol,
+                        "invalid_attestation",
+                        &error,
+                    ));
+                }
+            }
+        }
+    }
+    let output = match invoke(
+        context,
+        lock,
+        &gate.handler,
+        &capabilities,
+        deadline,
+        interrupt,
+    )? {
+        Ok(output) => output,
+        Err(failure) => return Ok(failure),
+    };
+    match GateObservation::from_bytes(&gate.display, &output) {
+        Ok(observation) => {
+            match receipt::validate(&observation, accepted, gate, attempt, &capabilities) {
+                Ok(()) => {
+                    *attestations = capabilities;
+                    Ok(GateEvidence::Observation { observation })
+                }
+                Err(error) => Ok(failure(
+                    RunnerErrorKind::Protocol,
+                    "unverified_completion",
+                    &error,
+                )),
+            }
         }
         Err(error) => Ok(failure(
             RunnerErrorKind::Protocol,
@@ -338,9 +458,26 @@ pub(super) fn observe(
     let Some((attempt, started, fresh)) = reservation else {
         return Ok(None);
     };
-    let evidence = if fresh {
+    let recoverable = pinned.handler["brokers"]
+        .as_object()
+        .is_some_and(|brokers| {
+            !brokers.is_empty() && brokers.values().all(|broker| broker["recoverable"] == true)
+        });
+    let mut attestations = Value::Null;
+    let evidence = if fresh || recoverable {
         execute(
-            env, issue, accepted, pinned, &attempt, &started, lock, interrupt,
+            &Attempt {
+                env,
+                issue,
+                accepted,
+                gate: pinned,
+                attempt: &attempt,
+                started_at: &started,
+                recovery: !fresh,
+            },
+            &mut attestations,
+            lock,
+            interrupt,
         )?
     } else {
         failure(
@@ -350,6 +487,13 @@ pub(super) fn observe(
         )
     };
     store.write(actor, false, |c| {
-        c.record_gate_result(&issue.id, &accepted.wait_id, &attempt, &started, evidence)
+        c.record_attested_gate_result(
+            &issue.id,
+            &accepted.wait_id,
+            &attempt,
+            &started,
+            evidence,
+            attestations,
+        )
     })
 }

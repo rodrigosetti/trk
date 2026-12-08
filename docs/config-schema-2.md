@@ -320,20 +320,41 @@ Deadline schedules name duration/instant parameters constrained to exactly one.
 
 Handlers declare `kind = "executable"`, fixed explicit-path `argv`,
 `protocol = "gate-v1"` and optional trusted JSON-compatible `context`.
-Their declaring-manifest origins anchor future artifact resolution; discovery
-never searches PATH or executes validation hooks. Display fields declare a
-`key`, `label` and `type` (`string`, `integer`, `number`, `boolean`, `instant`,
-`link`), with allowed link hosts. Permissions declare requirements, not grants.
-Script gates remain disabled without a verified isolated executor. Branch
-completion requires an actual issue Git worktree and bound repository/base/branch.
+Origin-relative executables work in file and embedded bundles; accepted artifacts
+are content-pinned. Discovery never materializes artifacts, searches PATH or runs
+validation hooks. Display fields declare a `key`, `label` and `type` (`string`,
+`integer`, `number`, `boolean`, `instant`, `link`), with allowed link hosts.
+Unknown values are null, not zero or clean.
+
+Permissions declare requirements, not grants. A trusted handler's `brokers` map
+explicitly selects fixed capability-executor argv by capability name. Executors
+are independently pinned and run by the serialized runner before presentation;
+their accepted bindings/evidence receive opaque attempt-bound references through
+`execution.capabilities`. A completion receipt must match those references, exact
+accepted identities and typed evidence. A handler cannot self-attest completion,
+including completion with `on_pass = wake`. A broker may declare `recoverable = true`
+only when it implements durable reconciliation: interrupted attempts then receive
+`execution.recovery = true`, never ordinary blind replay.
+
+The standard local landing contributes `std.gates.local-merged` with no inputs.
+It journals integration, verification and guarded publication of the accepted
+revision. `[run] verify` is pinned at acceptance; empty skips only the command,
+and any nonzero verification exit (including 75) needs attention. Dirty/wrong
+checkouts, unexpected commits and base movement never authorize stale publication.
+The GitHub landing contributes `std.gates.pr-merged`; its only input is a positive
+integer `pr`. Trusted acceptance binds origin provider/repository, base, issue head
+and accepted commit. It observes only; it cannot approve or merge. The bundle's
+trusted `handler.context.policy` decides whether conflicts, failed head CI and
+unresolved threads need attention or remain pending/informational.
+Both executables require Python 3; the GitHub observer also requires authenticated
+`gh` with read access. Script gates remain disabled without an isolated executor.
+Branch completion requires the actual recorded issue Git worktree; no directory
+or primary-checkout fallback can substitute.
 
 Live managed sessions retain their recorded selection. Missing or changed
 workflow, landing or gate contracts disable gated discovery instead of silently
-using a new route; manual waiting remains available.
-
-Named wait admission/execution and the four standard handler resources are
-separate from this discovery API. The standard bundle currently adds no named
-gates; CLI examples describe declared contracts, not a shell-condition fallback.
+using a new route; manual waiting remains available. Existing legacy shell waits
+remain a separate compatibility path.
 
 ### Prompt inputs and trust boundaries
 

@@ -337,6 +337,61 @@ pub(crate) fn accept(
         .map(str::to_owned)
         .or_else(|| env.user.run.base.clone());
     let workspace = workspace(worktree, base, &discovery.issue);
+    // Completion requires the recorded workspace, never the discovery fallback.
+    let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
+    let mut branch_context = json!({});
+    if completion {
+        let recorded = claim
+            .as_ref()
+            .and_then(|claim| claim.worktree.as_deref())
+            .ok_or_else(|| {
+                admission_error("branch completion requires the recorded issue Git worktree")
+            })?;
+        let recorded = Path::new(recorded);
+        let primary = env
+            .project_git
+            .as_ref()
+            .ok_or_else(|| admission_error("branch completion requires a primary Git checkout"))?;
+        let git = |cwd: &Path, args: &[&str]| -> Result<String> {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env_clear()
+                .envs(
+                    std::env::vars_os()
+                        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
+                )
+                .output()?;
+            if !output.status.success() {
+                return Err(admission_error(String::from_utf8_lossy(&output.stderr)));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        if git(recorded, &["branch", "--show-current"])? != discovery.issue
+            || !git(
+                recorded,
+                &["status", "--porcelain", "--untracked-files=all"],
+            )?
+            .is_empty()
+        {
+            return Err(admission_error(
+                "branch completion requires the clean recorded issue branch",
+            ));
+        }
+        let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let provider = git(&primary.primary, &["remote", "get-url", "origin"])
+            .ok().and_then(|url| github_repository(&url)).map(|repository| {
+                let head_repository = git(recorded, &["remote", "get-url", "origin"])
+                    .ok().and_then(|url| github_repository(&url));
+                json!({"host":"github.com", "repository":repository, "head_repository":head_repository})
+            });
+        branch_context = json!({
+            "primary_worktree": std::fs::canonicalize(&primary.primary)?,
+            "worktree": std::fs::canonicalize(recorded)?,
+            "head": workspace.branch, "head_oid":head_oid,
+            "verify":env.user.run.verify, "provider":provider,
+        });
+    }
     let GateHandler::Executable { context, .. } = &selected.handler;
     let mut context = serde_json::to_value(context)?;
     let trusted = json!({
@@ -347,6 +402,11 @@ pub(crate) fn accept(
         "definition_fingerprint": selected.definition_fingerprint,
         "deadline": deadline.map(|deadline| deadline.to_string()),
     });
+    let mut trusted = trusted;
+    trusted
+        .as_object_mut()
+        .expect("trusted context")
+        .extend(branch_context.as_object().expect("branch context").clone());
     context
         .as_object_mut()
         .expect("declared context object")
@@ -383,7 +443,7 @@ pub(crate) fn accept(
         definition_fingerprint: selected.definition_fingerprint.clone(),
         inputs: serde_json::to_value(inputs)?,
         context,
-        handler: pin_handler(definition)?,
+        handler: pin_handler(definition, &env.checks_dir().join("artifacts"))?,
         display,
         schedule: GateSchedule {
             interval_seconds: i64::try_from(interval_ms / 1000)
@@ -414,19 +474,87 @@ pub(crate) fn accept(
     Ok(gate)
 }
 
-fn pin_handler(definition: &trk_core::config_v2::effective::EffectiveGate) -> Result<Value> {
+fn pin_handler(
+    definition: &trk_core::config_v2::effective::EffectiveGate,
+    artifacts: &Path,
+) -> Result<Value> {
     let field = definition.handler.as_ref().expect("validated handler");
-    let GateHandler::Executable { argv, protocol, .. } = &field.value;
+    let GateHandler::Executable {
+        argv,
+        protocol,
+        brokers,
+        ..
+    } = &field.value;
+    let origin = &field.origins.last().expect("handler origin").bundle;
+    let mut handler = pin_executable(argv, origin, artifacts)?;
+    handler["kind"] = json!("executable");
+    handler["protocol"] = serde_json::to_value(protocol)?;
+    let mut pinned_brokers = serde_json::Map::new();
+    for (capability, broker) in brokers {
+        let mut pinned = pin_executable(&broker.argv, origin, artifacts)?;
+        pinned["recoverable"] = json!(broker.recoverable);
+        pinned_brokers.insert(capability.clone(), pinned);
+    }
+    handler["brokers"] = Value::Object(pinned_brokers);
+    Ok(handler)
+}
+
+fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Result<Value> {
     let path = Path::new(&argv[0]);
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
-        match &field.origins.last().expect("handler origin").bundle {
+        match origin {
             BundleId::File(manifest) => manifest.parent().expect("manifest directory").join(path),
-            BundleId::Builtin { .. } => {
-                return Err(admission_error(
-                    "embedded handlers require an explicit installed executable path",
-                ));
+            BundleId::Builtin {
+                identifier,
+                manifest,
+                ..
+            } => {
+                use trk_core::config_v2::resources::{
+                    BuiltinResources, ResourceContext, read_asset,
+                };
+                let asset = read_asset(
+                    &ResourceContext::Embedded {
+                        identifier: identifier.clone(),
+                        manifest: manifest.clone(),
+                    },
+                    &BuiltinResources,
+                    &argv[0],
+                )
+                .map_err(admission_error)?;
+                use std::fmt::Write as _;
+                let mut digest = String::with_capacity(64);
+                for byte in Sha256::digest(asset.text.as_bytes()) {
+                    write!(digest, "{byte:02x}").expect("writing to string");
+                }
+                let directory = artifacts.join(digest);
+                std::fs::create_dir_all(&directory)?;
+                let executable =
+                    directory.join(path.file_name().expect("explicit artifact filename"));
+                if !executable.exists() {
+                    use std::io::Write;
+                    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+                    file.write_all(asset.text.as_bytes())?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        file.as_file()
+                            .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+                    }
+                    file.as_file().sync_all()?;
+                    match file.persist_noclobber(&executable) {
+                        Ok(_) => {}
+                        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error.error.into()),
+                    }
+                }
+                if std::fs::read(&executable)? != asset.text.as_bytes() {
+                    return Err(admission_error(
+                        "materialized gate artifact differs from pinned bundle bytes",
+                    ));
+                }
+                executable
             }
         }
     };
@@ -436,14 +564,17 @@ fn pin_handler(definition: &trk_core::config_v2::effective::EffectiveGate) -> Re
             path.display()
         ))
     })?;
-    let cwd = match &field.origins.last().expect("handler origin").bundle {
+    let cwd = match origin {
         BundleId::File(manifest) => {
             std::fs::canonicalize(manifest.parent().expect("manifest directory"))
                 .map_err(admission_error)?
         }
         BundleId::Builtin { .. } => executable.parent().expect("absolute executable").to_owned(),
     };
-    if !Path::new(&argv[0]).is_absolute() && !executable.starts_with(&cwd) {
+    if matches!(origin, BundleId::File(_))
+        && !Path::new(&argv[0]).is_absolute()
+        && !executable.starts_with(&cwd)
+    {
         return Err(admission_error(
             "relative gate handler escapes its declaring manifest directory",
         ));
@@ -480,10 +611,10 @@ fn pin_handler(definition: &trk_core::config_v2::effective::EffectiveGate) -> Re
     let executable = executable
         .to_str()
         .ok_or_else(|| admission_error("gate handler path must be valid UTF-8"))?;
-    let mut argv = argv.clone();
+    let mut argv = argv.to_vec();
     argv[0] = executable.to_owned();
     Ok(json!({
-        "kind": "executable", "argv": argv, "protocol": protocol, "cwd": cwd,
+        "argv": argv, "cwd": cwd,
         "pin": {"path": executable, "sha256": fingerprint},
     }))
 }
@@ -522,10 +653,32 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
         .catalog
         .resources
         .gates[identity];
-    if pin_handler(definition)? != gate.handler {
+    if pin_handler(definition, &env.checks_dir().join("artifacts"))? != gate.handler {
         return Err(admission_error("accepted gate executable changed"));
     }
     Ok(())
+}
+
+fn github_repository(url: &str) -> Option<String> {
+    let repository = url
+        .strip_prefix("git@github.com:")
+        .or_else(|| url.strip_prefix("https://github.com/"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let repository = repository
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(repository.trim_end_matches('/'));
+    let (owner, name) = repository.split_once('/')?;
+    if owner.is_empty()
+        || name.is_empty()
+        || name.contains('/')
+        || !repository
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/-._".contains(&c))
+    {
+        return None;
+    }
+    Some(repository.to_owned())
 }
 
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,

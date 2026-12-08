@@ -13,6 +13,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Packaged `builtin:standard@1` with embedded contracts, roles, adapters, workflows and local/GitHub compositions: eleven shared active types, opt-in review, normal default compute, and branch-only verified merge or PR tracking. Legacy installation and final difficulty activation remain separate.
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
+- Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.

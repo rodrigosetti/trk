@@ -1,5 +1,8 @@
 schema = 2
 
+[imports]
+gates = "gates.toml"
+
 [exports.landings]
 local_merge = "landings.local_merge"
 github_pr = "landings.github_pr"
@@ -12,11 +15,13 @@ github_pr_landing = "prompts.github_pr_landing"
 description = "Land the issue branch by serialized base integration and worktree verification, then guarded primary-checkout fast-forward"
 kind = "local_merge"
 guidance = ["prompts.local_merge_landing"]
+gate = "gates.gates.local-merged"
 
 [landings.github_pr]
 description = "Create or reuse and link a GitHub PR, then wait for merge while surfacing conflicts, failed head CI and query errors; no merge authority"
 kind = "github_pr"
 guidance = ["prompts.github_pr_landing"]
+gate = "gates.gates.pr-merged"
 
 [prompts.local_merge_landing]
 source = "file"

@@ -126,6 +126,9 @@ pub struct GateResultRecord {
     /// Includes the exact accepted definition, display schema and pending reason.
     pub accepted: AcceptedWait,
     pub evidence: GateEvidence,
+    /// Runner-captured independent capability evidence, never handler input.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub attestations: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +295,20 @@ impl Ctx<'_> {
         started_at: &str,
         evidence: GateEvidence,
     ) -> Result<Option<GateResultRecord>> {
+        self.record_attested_gate_result(id, wait_id, attempt_id, started_at, evidence, Value::Null)
+    }
+
+    /// Trusted runner entry point: capabilities must come from independently
+    /// pinned executors, not from the presentation handler's result.
+    pub fn record_attested_gate_result(
+        &self,
+        id: &str,
+        wait_id: &str,
+        attempt_id: &str,
+        started_at: &str,
+        evidence: GateEvidence,
+        attestations: Value,
+    ) -> Result<Option<GateResultRecord>> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
@@ -340,6 +357,7 @@ impl Ctx<'_> {
             last_checked_at: self.now.to_string(),
             accepted,
             evidence,
+            attestations,
             disposition: None,
             wake: None,
         };

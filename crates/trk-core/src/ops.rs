@@ -2571,9 +2571,9 @@ mod tests {
 }
 
 impl Ctx<'_> {
-    /// Apply a prerequisite/continuation result to its exact accepted wait.
+    /// Apply an exact gate result. Completion additionally requires the durable
+    /// independent capability evidence captured by the trusted runner.
     /// Session liveness is established by the runner before supplying a claim.
-    /// Completion/receipt verification is separate; this method cannot close.
     pub fn restore_gate_result(
         &self,
         id: &str,
@@ -2645,11 +2645,34 @@ impl Ctx<'_> {
             return Ok(CheckResult::Retry);
         }
         let passed = outcome == Some(GateOutcome::Satisfied);
-        if passed && gate.on_pass != OnPass::Wake {
-            return Err(Error::new(
-                Code::InvalidState,
-                "completion results require verified landing receipt application, not claim restoration",
-            ));
+        if passed {
+            if let GateEvidence::Observation { observation } = &record.evidence {
+                crate::receipt::validate(
+                    observation,
+                    &accepted,
+                    gate,
+                    &record.attempt_id,
+                    &record.attestations,
+                )
+                .map_err(|error| Error::new(Code::InvalidState, error))?;
+            }
+            if gate.on_pass != OnPass::Wake {
+                issue.state = State::Closed;
+                issue.close_reason = Some("done".into());
+                issue.closed_at = Some(self.ts());
+                Self::clear_waiting(&mut issue);
+                self.save_issue(&issue)?;
+                self.record_gate_disposition(id, result_id, "passed", None, "")?;
+                self.event(
+                    Some(id),
+                    "close",
+                    json!({
+                        "from":"waiting", "reason":"done", "by_gate":true,
+                        "result_id":result_id, "wait_id":accepted.wait_id,
+                    }),
+                )?;
+                return Ok(CheckResult::Passed);
+            }
         }
         let capped = !passed && issue.wake_count >= self.opts.max_wakes;
         let previous = match resume_claim.filter(|_| !capped) {

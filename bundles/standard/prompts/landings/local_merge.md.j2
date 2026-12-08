@@ -1,27 +1,15 @@
 ## Verified local branch landing
 
-This policy applies only to the selected repository-change workflow's actual issue branch/worktree. Finish and commit the scoped change and record its evidence first. The deliverable is the verified branch landed on `{{ base }}`, not a commit alone. No review or approval gate is added: `[run] verify` is the sole configured landing verification command, and empty verification skips that command, NOT merging.
+Finish and commit the scoped change in the recorded issue worktree, verify the affected behavior and record its evidence. The deliverable is the verified accepted revision landed on `{{ base }}`, not a commit alone.
 
-Submit the following repeat-safe condition through `trk wait`; do not run the primary-checkout merge yourself outside the serialized queue. `trk queue run` executes conditions one at a time, so cooperating issue landings do not race. Each run integrates the CURRENT base into the issue worktree, aborts merge conflicts, verifies the combined result there, and only then fast-forwards the guarded primary checkout. The environment values below are supplied when the condition runs, not expanded while recording it:
+Submit the selected completion gate, not an agent-authored polling or merge command:
 
 ```sh
-local_condition=$(cat <<'CONDITION'
-cd "$TRK_WORKTREE" || exit 1
-[ "$(git branch --show-current)" = "$TRK_BRANCH" ] || exit 1
-git merge --no-edit "$TRK_BASE" || { git merge --abort 2>/dev/null; exit 1; }
-if [ -n "$TRK_VERIFY" ]; then
-  sh -c "$TRK_VERIFY" || exit 1
-fi
-cd "$TRK_REPO" || exit 1
-[ "$(git branch --show-current)" = "$TRK_BASE" ] || exit 1
-git merge --ff-only "$TRK_BRANCH" || exit 1
-CONDITION
-)
-trk wait {{ issue.id }} --json --reason "verify merged result and fast-forward configured base" --condition "$local_condition"
+trk wait {{ issue.id }} --gate local-merged --reason "land the verified issue revision" --json
 ```
 
-`TRK_BASE` is the resolved configured base, not an assumed branch named main. `TRK_REPO` is the primary checkout and `TRK_WORKTREE` the issue worktree. Never substitute a reset, force merge, checkout switch or direct source write in the primary checkout when the guard or fast-forward fails. An already integrated branch can safely run through this condition again; verification still runs when configured.
+The serialized queue integrates the current configured base into the clean accepted issue branch, runs the pinned `[run] verify` command in that worktree, and guardedly fast-forwards the clean primary checkout to the exact verified revision. Empty verification skips only the command, never landing. Any verification nonzero exit, including 75, needs attention. Dirty or unexpected checkouts, conflicts and concurrent base movement cannot bypass verification or overwrite unrelated work.
 
-`[run] verify` is an opaque shell command, also available to templates as `verify`. Include dependency setup in it when needed. The command runs inside the issue worktree; do not redirect artifacts into the primary checkout. Verification and both merges share the serialized queue's timeout (configured `{{ config.queue.timeout }}`); use an appropriate fast subset or have the project explicitly configure a sufficient timeout. A verification failure, INCLUDING exit 75, is normalized to a condition error, not a pending retry. Empty verification still integrates and lands the branch.
+The gate journals its operation and verification evidence before publication. If acknowledgement is interrupted after publication, recovery checks the exact verified revision and durable receipt; it does not land a later branch tip or rerun arbitrary verification to invent a receipt.
 
-Condition success closes the issue as done by default. On failure, the shared tracker rules restore an eligible session or reopen with the output. Repair the reported problem in the issue workspace within your authority and submit the wait again; preserve unrelated primary-checkout work. Do not start/stop the human-controlled queue or delete its lock. Do not close as done before the merge passes.
+On attention, inspect the restored claim and reported stage/OIDs, repair only the reported failure within issue-worktree authority, update evidence and submit a new wait for the new accepted revision. Never reset, stash, force merge, switch the primary branch or write directly to the primary checkout. Do not start/stop the human-controlled queue. Release persistent failures with evidence; never close as done before landing.

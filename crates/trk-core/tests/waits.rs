@@ -75,7 +75,11 @@ fn gate(on_pass: OnPass) -> GatedWait {
             deadline: None,
         },
         on_pass,
-        purpose: GatePurpose::Completion,
+        purpose: if on_pass == OnPass::Wake {
+            GatePurpose::Prerequisite
+        } else {
+            GatePurpose::Completion
+        },
         obligations: json!({"workflow":"research", "required_delivery":"findings"}),
     }
 }
