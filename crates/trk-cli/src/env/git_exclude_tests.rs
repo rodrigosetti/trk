@@ -142,9 +142,15 @@ fn serializes_processes_across_worktrees_and_preserves_distinct_and_duplicate_en
             .is_some()
         );
     }
-    let exclude = exclude_file(root).unwrap();
-    assert_eq!(exclude_file(&left).unwrap(), exclude);
-    assert_eq!(exclude_file(&right).unwrap(), exclude);
+    let exclude = exclude_file(root).unwrap().canonicalize().unwrap();
+    assert_eq!(
+        exclude_file(&left).unwrap().canonicalize().unwrap(),
+        exclude
+    );
+    assert_eq!(
+        exclude_file(&right).unwrap().canonicalize().unwrap(),
+        exclude
+    );
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
