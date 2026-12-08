@@ -1,19 +1,75 @@
 ## Waiting and the waiting queue
 
-A wait may include a shell condition with `trk wait <ID> --condition COMMAND`
-(or `-c COMMAND`). `trk queue` defaults to `list`; `queue run` executes conditions
-directly, and human-only `queue start` launches a detached runner to execute them.
+Use `trk wait ID --gate NAME --param NAME=JSON --reason TEXT` for an eligible
+named gate, or `trk wait ID --reason TEXT` for a manual decision. `trk queue`
+defaults to `list`; `queue run` executes due checks, and human-only `queue start`
+launches a detached runner.
 
 A reason-only request accepts an explicit `manual` wait: it needs no executor,
 has no due time and is never checked, even by `queue run --all`. Manual requests
 reject `--every` and explicit `--on-pass` options, including `close`, without
-releasing the claim. Shell conditions remain a separately labelled `legacy_shell`
-compatibility path; they are not named gates or manual waits.
+releasing the claim. Shell conditions (`--condition` / `-c`) remain a separately
+labelled `legacy_shell` compatibility path, not named gates or manual waits.
 
 JSON schema 8 gives each accepted wait a stable `wait_id`, lifecycle revision,
 acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
+
+### Reading evidence and recovering work
+
+`trk show ID` identifies the wait kind, selected gate, queue state and due time,
+last check, outcome, summary, declared fact labels and approved links when
+available. `trk show ID --json`, `trk queue --json`, `trk queue schedule --json`
+and `trk dashboard --json` expose stored acceptance and evidence; reads never run
+a handler or refresh a provider. Manual waits have no due time or result.
+A gate's due time is eligibility, not a guaranteed start or a successful check.
+After waiting ends, show/list/dashboard retain the latest accepted gate's result
+as optional `gate_result`, including after reopening or failed delivery. A newer
+manual wait or an unobserved replacement hides older results. This historical
+evidence is not proof of a current claim or its restoration cause.
+
+Keep these separate:
+
+- **Pending work** is the accepted reason for continuing. A satisfied prerequisite
+  wakes that work; it does not complete the issue or satisfy its landing obligation.
+- **Gate evidence** records `pending`, `satisfied` or `needs_attention`, or an
+  execution/protocol runner error. The last-check timestamp belongs to that exact
+  stored attempt, not the current page refresh.
+- **Disposition and wake/delivery** record what trk did with the result. A missing
+  session, wake limit or failed send does not turn satisfied evidence into a gate
+  failure, or erase a real gate failure. Delivery is not acknowledgement or completion.
+
+Start recovery by reading the issue and timeline:
+
+```sh
+trk show orch-4kq --json
+trk log orch-4kq --json
+trk runs orch-4kq --json
+```
+
+Then follow the current state, not an older successful wait:
+
+| Current state | Recovery |
+| --- | --- |
+| Claimed by the restored original session | That claimant inspects the exact result, repairs the reported problem or finishes pending work, then accepts a new wait or closes when actually done. Other sessions must coordinate, not take over. |
+| Waiting; original session can continue | A human runs `trk resume orch-4kq --message "Inspect the recorded result and continue" --json`. This restores the claim before delivery; it does not rerun the gate. |
+| Waiting; original session is unavailable | A human runs `trk reopen orch-4kq -m "Recover the recorded result and pending work"`, then `trk run orch-4kq --json` for a tracked replacement. |
+| Open after failed delivery or restored-lease expiry | A human runs `trk run orch-4kq --json`; do not use resume on an open issue. |
+| Closed | Review the completion evidence; reopen only if work remains, then start a replacement. |
+
+An agent that is waiting has no active claim and cannot resume itself, replace its
+wait or reopen its own launched wait to bypass authorization. The only chat path
+is the original **manual** waiting session reporting a genuine unmarked human
+reply with `trk resume orch-4kq --chat-reply --message "verbatim human reply" --json`,
+when chat resume is enabled. Gate results, notes and tracker deliveries are not
+human replies. Only a human may grant another successful pass-wake with
+`trk resume orch-4kq --allow-pass-wake --message "Continue once more" --json`.
+
+If queue ownership blocks recovery, inspect `trk queue status --json`; wait for
+live work to finish. Only after verifying the old runner and process group have
+stopped may a human use `trk queue unlock`. Never clear a live or uncertain lock.
+Recovery preserves evidence; it never automatically replays a completed check.
 
 ### Named gates and custom handlers
 
@@ -231,6 +287,12 @@ the digest, evidence, policy and pending work and explicitly accept a new wait.
 Dry-run obtains no credentials and invokes no transport or script.
 
 ### Legacy shell conditions
+
+These examples are for explicitly reviewed compatibility waits, not the standard
+bundle's landing workflow. Prefer its discovered `local-merged` or `pr-merged`
+gate for new branch delivery. Reading or migrating an old command never executes
+it; deliberately running its queue entry does.
+
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
 local_condition=$(cat <<'CONDITION'
@@ -490,10 +552,10 @@ redirection. Queue logs and control files are local, Git-excluded runtime state.
 
 ### Inspecting the schedule
 
-`trk queue schedule` reads the same runner, condition phases and ETA estimates as
-the dashboards. It executes no conditions or cleanup and does not acquire the
-queue lock, so it can be used while another process runs the queue.
-Human waits without a condition are excluded.
+`trk queue schedule` reads the same runner, executable-wait phases and ETA estimates
+as the dashboards. It executes no gates, shell conditions or cleanup and does not
+acquire the queue lock, so it can be used while another process runs the queue.
+Manual waits are excluded; named gates do not need a shell condition to appear.
 
 Pretty output shows the runner's PID and host, busy/idle status, next pass and
 pause, followed by Running (with elapsed time), Queued (one-based position and
@@ -508,9 +570,10 @@ but have no ETA.
 `data: {at, runner, running, queued, scheduled, stalled}`. `at` is the RFC 3339
 snapshot timestamp; `runner` is the dashboard runner object or null; `running`
 is one condition object or null; the other groups are arrays. Each condition
-contains `issue`, `title`, the flattened waiting fields (not a nested `waiting`
-object), and `elapsed_ms`. Elapsed milliseconds are an integer only for the
-running condition and null otherwise. See the [JSON reference](json.md#queue-schedule)
+contains `issue`, `title`, the flattened kind-specific waiting fields (not a nested
+`waiting` object), and `elapsed_ms`. Named gates retain gate identity and evidence;
+only legacy shell entries carry a shell command. Elapsed milliseconds are an integer
+only for the running check and null otherwise. See the [JSON reference](json.md#queue-schedule)
 for the complete field contract.
 
 This is a schedule, not an execution preview: plain `trk queue run --dry-run`
@@ -541,10 +604,10 @@ ETAs as space permits. Herdr's Upcoming queue shows the same schedule.
 `--watch --dry-run` still advertises its presence, but previews conditions and cleanup.
 
 Waiting rows and details in `trk list`, `trk show` and the dashboards distinguish
-`running 12s`, `queued #2 · ~40s`, `condition in 4m` and `due · no runner`.
-A condition's due time is its earliest eligibility, not a promise that it starts
-then: conditions run serially and a watcher may be paused between passes.
-Human waits without a condition have no queue phase, position, ETA or running timestamp.
+`running 12s`, `queued #2 · ~40s`, a future check and `due · no runner`.
+A gate or legacy shell wait's due time is its earliest eligibility, not a promise
+that it starts then: checks run serially and a watcher may be paused between passes.
+Manual waits have no queue phase, position, ETA or running timestamp.
 
 The waiting JSON adds nullable `phase` (`scheduled`, `queued`, `running` or
 `stalled`), `queue_position` (1-based, queued conditions only), `eta_at`, `started_at`
@@ -808,9 +871,55 @@ A condition is written by an agent and runs later, unattended, as you. `trk show
 full, and `trk queue run --dry-run` shows the queue before anything runs.
 
 
-### Migration: waiting commands
+### Migration: inventory, drain, replace or hold
 
-Use `trk queue run` to run conditions and `trk queue unlock` for audited stale-lock
-recovery. `trk wait --condition` (`-c`) names the waiting command. Retired spellings are no longer accepted; there are no aliases.
+Existing conditionless waits become `kind: "manual"`; they do not acquire a
+default gate, schedule or executor. Existing shell waits remain visibly
+`kind: "legacy_shell"` with their original command, cadence, cwd and continuation
+policy. No command-text matching, automatic conversion or migration-time execution
+occurs. Installing a bundle or changing its defaults does not rewrite accepted waits.
+
+1. **Inventory without execution.** Inspect each accepted command, pending work,
+   original session, landing obligation and last result:
+
+   ```sh
+   trk list state=waiting --json
+   trk queue --json
+   trk queue schedule --json
+   trk show orch-4kq --json
+   trk log orch-4kq --json
+   ```
+
+   Filter inventory JSON by `.waiting.kind == "legacy_shell"` rather than guessing
+   from a missing gate name. `trk queue run --dry-run --no-gc` previews due work
+   without execution, but read-only inventory also includes future waits.
+2. **Drain only reviewed commands.** If the original shell command is still wanted
+   and safe to repeat, explicitly run `trk queue run orch-4kq --json`. This really
+   executes that shell command and applies its original close/wake policy; it is
+   not a migration preview. Pending leaves the legacy wait in place. An ordinary
+   due queue pass or watcher can also execute it.
+3. **Replace deliberately.** Discover eligible gates with
+   `trk gates --issue orch-4kq --json`, then use the recovery path above to restore
+   the original claimant or start a human-authorized replacement. Inspect the old
+   evidence and finish any preparation before that claimant accepts
+   `trk wait orch-4kq --gate NAME --param NAME=JSON --reason "Remaining work" --json`
+   with the discovered inputs. Replacement allocates a new wait identity and
+   retains the old evidence; it does not translate or execute the old shell text.
+4. **Hold when no safe replacement is ready.** After the current queue execution
+   finishes, a human can replace a waiting entry with
+   `trk wait orch-4kq --reason "Review legacy command and choose a gate" --json`.
+   This is a new manual wait: no `--condition`, `--gate`, `--every` or `--on-pass`.
+   It preserves history and prevents automatic checks without reopening work for
+   workers. A waiting agent cannot perform this replacement without a restored claim.
+
+For a project-wide maintenance window, a human may first run `trk queue stop` and
+inspect `trk queue status --json`. This stops verified local waiting watchers,
+not workers; it reports remote runners rather than stopping their processes.
+Stop remaining watchers on their owning hosts too; do not race replacement
+against a live shell execution. `trk queue start` is an explicit human decision to resume
+automatic execution of all due waits, including any remaining legacy commands.
+
+Retired waiting-command spellings have no aliases; use `trk queue run`,
+`trk queue unlock` and `trk wait --condition` (`-c`) for the compatibility path.
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
-for migration history. `--reason` and `--on-pass` are unchanged.
+for earlier command migrations.

@@ -1284,8 +1284,10 @@ impl Ctx<'_> {
             "wait",
             json!({
                 "wait_id": wait_id,
+                "kind": if gate.is_some() { "gated" } else if issue.waiting_check.is_some() { "legacy_shell" } else { "manual" },
+                "gate": gate.as_ref().map(|gate| gate.gate.as_str()),
                 "from": from, "reason": issue.waiting_reason, "condition": issue.waiting_check,
-                "interval": interval, "cwd": issue.wait_cwd, "forced": forced,
+                "interval": issue.check_interval, "cwd": issue.wait_cwd, "forced": forced,
                 "on_pass": issue.waiting_on_pass,
             }),
         )?;

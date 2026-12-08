@@ -232,6 +232,9 @@ pub struct IssueView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_count: Option<u32>,
     pub waiting: Option<WaitingView>,
+    /// Latest accepted wait's observation, retained after completion or failed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_result: Option<crate::waits::GateResultRecord>,
     pub claim: Option<ClaimView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deps: Option<Dependencies>,

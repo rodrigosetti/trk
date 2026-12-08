@@ -123,6 +123,9 @@ pub struct DashIssue {
     pub blocks: Vec<Edge>,
     pub session: Option<Session>,
     pub waiting: Option<Waiting>,
+    /// Historical result of the latest accepted wait when no wait is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_result: Option<crate::waits::GateResultRecord>,
     /// Latest wake diagnostic applicable to the current lifecycle revision.
     pub wake: Option<WakeDisposition>,
     /// Pointers the issue carries (a pull request, a preview), oldest first.
@@ -948,6 +951,11 @@ impl Ctx<'_> {
                 }
             };
             let links = links.remove(&i.id).unwrap_or_default();
+            let gate_result = if waiting.is_none() {
+                self.issue_gate_result(&i.id)?
+            } else {
+                None
+            };
             out.push(DashIssue {
                 id: i.id,
                 title: i.title,
@@ -963,6 +971,7 @@ impl Ctx<'_> {
                 blocks,
                 links,
                 session,
+                gate_result,
                 waiting,
                 wake,
                 wake_count: i.wake_count,

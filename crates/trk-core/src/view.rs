@@ -184,6 +184,11 @@ impl Ctx<'_> {
             wake_count: (issue.wake_count > 0
                 && matches!(issue.state, State::Waiting | State::Claimed))
             .then_some(issue.wake_count),
+            gate_result: if waiting.is_none() {
+                self.issue_gate_result(&issue.id)?
+            } else {
+                None
+            },
             waiting,
             claim: claim.map(|claim| self.claim_view(claim)).transpose()?,
             deps: with.deps.then_some(Dependencies {

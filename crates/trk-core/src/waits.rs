@@ -413,6 +413,23 @@ impl Ctx<'_> {
         result.map(|id| self.gate_result(&id)).transpose()
     }
 
+    /// Historical evidence from the latest acceptance only. A newer manual or
+    /// unobserved wait must never inherit an older gate's outcome.
+    pub fn issue_gate_result(&self, id: &str) -> Result<Option<GateResultRecord>> {
+        let wait: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT wait_id FROM accepted_wait WHERE issue_id = ?1
+             ORDER BY revision DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        wait.map(|wait| self.latest_gate_result(&wait))
+            .transpose()
+            .map(Option::flatten)
+    }
+
     /// Persist delivery independently of the observed condition. A late delivery
     /// refers only to its restored claim and cannot rewrite a later observation.
     pub fn record_wait_delivery(

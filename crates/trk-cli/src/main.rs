@@ -6,6 +6,7 @@ mod commands;
 mod dashboard;
 mod editor;
 mod env;
+mod gate_view;
 mod gates;
 mod gc;
 mod herdr;

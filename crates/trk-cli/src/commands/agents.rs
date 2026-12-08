@@ -291,6 +291,7 @@ fn schema2_plan(
     let plan = schema2.compiler().compile(CompileInput {
         issue,
         epics,
+        note: None,
         overrides,
         session: SessionContext {
             project_root: &env.root,

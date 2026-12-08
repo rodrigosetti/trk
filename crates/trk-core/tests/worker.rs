@@ -345,6 +345,98 @@ fn reserved_and_uncertain_launches_survive_expiry_but_started_claims_expire() {
 }
 
 #[test]
+fn child_start_confirmation_without_parent_releases_capacity_on_expiry() {
+    for reap in [false, true] {
+        let (_dir, mut store) = setup();
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        assert!(phase(&mut store, &attempt, "launching"));
+        // The child supervisor confirms the spawn; the dispatching parent
+        // never returns to advance the worker attempt.
+        assert!(
+            store
+                .write(OWNER, false, |ctx| ctx
+                    .run_phase(&attempt.run_id, "started"))
+                .unwrap()
+        );
+        assert_eq!(attempts(&store)[0].phase, "started");
+        // Either side may confirm again without failing or changing ownership.
+        assert!(phase(&mut store, &attempt, "started"));
+        assert!(
+            store
+                .write(OWNER, false, |ctx| ctx
+                    .run_phase(&attempt.run_id, "started"))
+                .unwrap()
+        );
+        if reap {
+            assert!(
+                store
+                    .write(HUMAN, false, |ctx| ctx.reap(&issue, "Supervisor gone"))
+                    .unwrap()
+            );
+        } else {
+            store.opts.now = Some("2026-01-02T00:00:00Z".parse().unwrap());
+            store.write(HUMAN, false, |_| Ok(())).unwrap();
+        }
+        assert!(attempts(&store).is_empty());
+        assert!(
+            store
+                .read(None, |ctx| ctx.active_claim(&issue))
+                .unwrap()
+                .is_none()
+        );
+        let next = create(&mut store);
+        reserve(&mut store, &next);
+    }
+}
+
+#[test]
+fn supervisor_registration_without_spawn_retains_ownership_on_expiry() {
+    let (_dir, mut store) = setup();
+    let issue = create(&mut store);
+    let attempt = reserve(&mut store, &issue);
+    assert!(phase(&mut store, &attempt, "launching"));
+    store
+        .write(OWNER, false, |ctx| ctx.bind_run_session(&attempt.run_id))
+        .unwrap();
+    store.opts.now = Some("2026-01-02T00:00:00Z".parse().unwrap());
+    store.write(HUMAN, false, |_| Ok(())).unwrap();
+    assert!(
+        !store
+            .write(HUMAN, false, |ctx| ctx.reap(&issue, "Supervisor gone"))
+            .unwrap()
+    );
+    assert_eq!(attempts(&store)[0].phase, "launching");
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.run_record(&attempt.run_id))
+            .unwrap()
+            .phase,
+        "launching"
+    );
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.active_claim(&issue))
+            .unwrap()
+            .unwrap()
+            .id,
+        attempt.claim
+    );
+    let next = create(&mut store);
+    assert!(
+        store
+            .write(OTHER, false, |ctx| ctx.reserve_worker(
+                "bugs",
+                1,
+                &next,
+                Default::default()
+            ))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn only_dead_local_reserved_owners_are_reconciled_and_leave_factual_notes() {
     let (_dir, mut store) = setup();
     let issue = create(&mut store);
