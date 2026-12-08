@@ -2679,10 +2679,7 @@ impl Ctx<'_> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(CheckResult::Skipped);
         };
-        if record.wait_id != accepted.wait_id
-            || self.issue_revision(id)? != accepted.revision
-            || self.active_claim(id)?.is_some()
-        {
+        if record.wait_id != accepted.wait_id || self.active_claim(id)?.is_some() {
             return Ok(CheckResult::Skipped);
         }
         if record.disposition.is_some()
