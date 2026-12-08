@@ -1125,12 +1125,13 @@ fn legacy_conditionless_wait_migrates_as_manual_without_automatic_execution() {
     )
     .unwrap();
     store.conn().execute_batch(
-        "DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; PRAGMA user_version = 24;",
+        "DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;",
     ).unwrap();
     drop(store);
     let shown = fixture.ok(&["show", &fixture.id]);
     let identity = shown["waiting"]["wait_id"].as_str().unwrap();
     assert_eq!(shown["waiting"]["kind"], "manual");
+    assert_eq!(shown["tags"], serde_json::json!([]));
     assert_eq!(shown["waiting"]["pending_work"], "Choose the report source");
     assert!(shown["gate_result"].is_null());
     for key in ["condition", "interval", "next_run_at", "result"] {
