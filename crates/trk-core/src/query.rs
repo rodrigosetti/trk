@@ -8,7 +8,7 @@
 //! op     := '=' | '!=' | '<' | '<=' | '>' | '>=' | '~'
 //! flag   := 'ready' | 'blocked' | 'due' | 'stale-lease'
 //! value  := word | quoted | 'me' | '.' | reltime
-//! name   := id | state | priority | type | epic | reason | claimed-by | created-by
+//! name   := id | state | priority | type | epic | tag | reason | claimed-by | created-by
 //!         | title | created | updated | closed | next-run | text | blocks | blocked-by
 //! ```
 
@@ -237,13 +237,14 @@ enum Target {
     Column(&'static str),
     Time(&'static str),
     Text,
+    Tag,
     /// Issues that block the given one.
     Blocks,
     /// Issues blocked by the given one.
     BlockedBy,
 }
 
-const NAMES: &str = "id state priority type epic reason claimed-by created-by title created updated closed next-run text blocks blocked-by";
+const NAMES: &str = "id state priority type epic tag reason claimed-by created-by title created updated closed next-run text blocks blocked-by";
 
 fn target(name: &str) -> Result<Target> {
     Ok(match name {
@@ -252,6 +253,7 @@ fn target(name: &str) -> Result<Target> {
         "priority" => Target::Column("i.priority"),
         "type" => Target::Column("i.type"),
         "epic" => Target::Column("i.epic"),
+        "tag" => Target::Tag,
         "reason" => Target::Column("i.close_reason"),
         "claimed-by" => Target::Column("i.claimant"),
         "created-by" => Target::Column("i.created_by"),
@@ -415,6 +417,25 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
                             cmp(c, *op, sv, params)
                         }
                         Target::Time(c) => cmp(c, *op, resolve_value(v, ctx, time)?, params),
+                        Target::Tag => {
+                            if !matches!(op, Op::Eq | Op::Ne) {
+                                return Err(Error::new(
+                                    Code::BadQuery,
+                                    "tag supports only =, != and in",
+                                ));
+                            }
+                            let sql = if v.text().is_empty() {
+                                "NOT EXISTS (SELECT 1 FROM json_each(i.tags))"
+                            } else {
+                                params.push(SqlValue::Text(v.text().to_owned()));
+                                "EXISTS (SELECT 1 FROM json_each(i.tags) t WHERE t.value = ?)"
+                            };
+                            if *op == Op::Ne {
+                                format!("NOT ({sql})")
+                            } else {
+                                sql.to_string()
+                            }
+                        }
                         Target::Text => {
                             let q = match v {
                                 Val::Quoted(s) => format!("\"{}\"", s.replace('"', "\"\"")),

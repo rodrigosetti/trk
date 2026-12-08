@@ -396,3 +396,88 @@ fn missing_assigned_tag_fails_before_claim_or_session_preparation() {
         }
     }
 }
+
+#[test]
+fn tag_queries_match_exact_stored_membership_including_removed_definitions() {
+    let e = Env::new();
+    let path = e.trk_dir().join("config.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "{original}\n[tags]\na = 'Description only'\nb = 'a'\naa = 'Prefix'\nme = 'Literal'\n"
+        ),
+    )
+    .unwrap();
+    let a = e.create(&["A", "--tag", "a"]);
+    let b = e.create(&["B", "--tag", "b"]);
+    let both = e.create(&["Both", "--tag", "a", "--tag", "b"]);
+    let neither = e.create(&["Neither"]);
+    let prefix = e.create(&["Prefix", "--tag", "aa"]);
+    let literal = e.create(&["Literal", "--tag", "me"]);
+    // Definitions are not needed to query historical membership.
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(e.ok(&["tag", "list"]), json!([]));
+    for command in ["list", "ready"] {
+        for (query, expected) in [
+            ("tag=a", vec![a.clone(), both.clone()]),
+            ("tag=a tag=b", vec![both.clone()]),
+            ("tag in (a,b)", vec![a.clone(), b.clone(), both.clone()]),
+            ("tag in (a,a,b)", vec![a.clone(), b.clone(), both.clone()]),
+            (
+                "tag!=a",
+                vec![b.clone(), neither.clone(), prefix.clone(), literal.clone()],
+            ),
+            (
+                "NOT tag=a",
+                vec![b.clone(), neither.clone(), prefix.clone(), literal.clone()],
+            ),
+            ("tag=\"\"", vec![neither.clone()]),
+            (
+                "tag!=\"\"",
+                vec![
+                    a.clone(),
+                    b.clone(),
+                    both.clone(),
+                    prefix.clone(),
+                    literal.clone(),
+                ],
+            ),
+            (
+                "NOT tag=\"\"",
+                vec![
+                    a.clone(),
+                    b.clone(),
+                    both.clone(),
+                    prefix.clone(),
+                    literal.clone(),
+                ],
+            ),
+            ("NOT tag!=\"\"", vec![neither.clone()]),
+            (
+                "tag in (a,\"\")",
+                vec![a.clone(), both.clone(), neither.clone()],
+            ),
+            ("tag=me", vec![literal.clone()]),
+            ("tag=A", vec![]),
+            ("tag=a*", vec![]),
+            ("tag=Description", vec![]),
+            ("tag=missing", vec![]),
+        ] {
+            let rows = e.ok(&[command, query, "--fields", "id"]);
+            let mut actual = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            let mut expected = expected;
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "{command} {query}");
+        }
+        for query in ["tag~a", "tag<a", "tag<=a", "tag>a", "tag>=a"] {
+            e.err(&[command, query], 2, "bad_query");
+        }
+    }
+}

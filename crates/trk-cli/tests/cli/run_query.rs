@@ -631,3 +631,115 @@ fn run_batch_competing_callers_launch_each_selected_issue_at_most_once() {
     );
     assert!(!e.trk_dir().join("worktrees").join(&fallback).exists());
 }
+
+#[test]
+fn tag_queries_compose_with_views_preserve_readiness_and_limit_distinct_issues() {
+    let e = Env::new();
+    configure(
+        &e,
+        r#"
+[tags]
+a = "First"
+b = "Second"
+[views.tagged]
+query = "tag in (a,b) type=bug"
+limit = 2
+"#,
+    );
+    e.ok(&["epic", "create", "backend"]);
+    let both = e.create(&[
+        "Both", "--tag", "a", "--tag", "b", "--type", "bug", "--epic", "backend", "-p", "P0",
+    ]);
+    let next = e.at(
+        "2026-11-20T11:00:00Z",
+        &[
+            "create", "Next", "--tag", "a", "--type", "bug", "--epic", "backend", "-p", "P1",
+        ],
+    );
+    e.create(&[
+        "Low", "--tag", "b", "--type", "bug", "--epic", "backend", "-p", "P3",
+    ]);
+    e.create(&["Wrong type", "--tag", "a", "--epic", "backend", "-p", "P0"]);
+    e.create(&["Wrong epic", "--tag", "a", "--type", "bug", "-p", "P0"]);
+    let blocker = e.create(&["Blocker"]);
+    e.create(&[
+        "Blocked",
+        "--tag",
+        "a",
+        "--type",
+        "bug",
+        "--epic",
+        "backend",
+        "-p",
+        "P0",
+        "--blocked-by",
+        &blocker,
+    ]);
+    for state in ["claimed", "waiting", "closed"] {
+        let id = e.create(&[
+            state, "--tag", "a", "--type", "bug", "--epic", "backend", "-p", "P0",
+        ]);
+        match state {
+            "claimed" => {
+                e.ok(&["claim", &id]);
+            }
+            "waiting" => {
+                e.ok(&["claim", &id]);
+                e.ok(&["wait", &id, "--reason", "Decision"]);
+            }
+            _ => {
+                e.ok(&["close", &id]);
+            }
+        }
+    }
+    let query = "@tagged epic=backend priority<=P1";
+    let inline = "tag in (a,b) type=bug epic=backend priority<=P1";
+    assert_eq!(
+        e.ok(&["list", query, "--limit", "20"]),
+        e.ok(&["list", inline, "--limit", "20"]),
+    );
+    let expected = json!([{"id": both}, {"id": next["id"]}]);
+    assert_eq!(e.ok(&["ready", query, "--fields", "id"]), expected);
+    assert_eq!(e.ok(&["ready", inline, "--fields", "id"]), expected);
+    assert_eq!(
+        e.ok(&[
+            "list",
+            "tag in (a,b) ready type=bug epic=backend priority<=P1",
+            "--limit",
+            "1",
+            "--fields",
+            "id",
+        ]),
+        json!([{"id": both}]),
+    );
+    let preview = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--limit",
+        "3",
+        "--harness",
+        "omp",
+        "--dry-run",
+    ]);
+    assert_eq!(preview["results"].as_array().unwrap().len(), 2);
+    for (result, issue) in preview["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        assert_eq!(result["issue"], issue["id"]);
+    }
+    let launched = e.ok(&["run", "--query", query, "--limit", "3", "--harness", "omp"]);
+    assert_eq!(launched["results"].as_array().unwrap().len(), 2);
+    for (result, issue) in launched["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        assert_eq!(result["issue"], issue["id"]);
+        assert_eq!(result["status"], "started");
+    }
+}
