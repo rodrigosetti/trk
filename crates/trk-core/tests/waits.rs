@@ -1098,3 +1098,59 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
         Code::NotPermitted
     );
 }
+
+#[test]
+fn latest_gate_evidence_survives_reopen_without_leaking_into_replacement_wait() {
+    let (_dir, mut store, id, _) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "repair report", gate(OnPass::Wake))
+        })
+        .unwrap();
+    let result = observe(
+        &mut store,
+        &id,
+        "attention",
+        "needs_attention",
+        json!(0),
+        Value::Null,
+    );
+    store
+        .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+        .unwrap();
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert!(shown["waiting"].is_null());
+    assert_eq!(shown["gate_result"]["result_id"], result);
+    assert_eq!(
+        shown["gate_result"]["accepted"]["pending_work"],
+        "repair report"
+    );
+    let dashboard = store
+        .read(None, |c| c.dashboard(0, &|_, _, _| None))
+        .unwrap();
+    assert_eq!(
+        dashboard.issues[0].gate_result.as_ref().unwrap().result_id,
+        result
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.claim(&id, ClaimOpts::default())?;
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("human decision".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert_eq!(shown["waiting"]["kind"], "manual");
+    assert!(shown.get("gate_result").is_none());
+    assert!(
+        store
+            .read(None, |c| c.issue_gate_result(&id))
+            .unwrap()
+            .is_none()
+    );
+}

@@ -174,7 +174,6 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             if c.run_record(run_id)?.phase == "reserved" {
                 c.run_phase(run_id, "launching")?;
             }
-            c.run_phase(run_id, "started")?;
         }
         if let Some(run_id) = &run_id {
             c.bind_run_session(run_id)?;
@@ -219,10 +218,16 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             return Ok(127);
         }
     };
-    if let Some(rex) = &rex_run {
+    if let Some(run_id) = &run_id {
         // Registration without a successful spawn stays uncertain. If this
         // commit fails, stop our child rather than running without supervision.
-        let started = store.write(actor, false, |c| c.rex_started(&rex.run_id));
+        let started = store.write(actor, false, |c| {
+            if rex_run.is_some() {
+                c.rex_started(run_id)
+            } else {
+                c.run_phase(run_id, "started").map(|_| ())
+            }
+        });
         if let Err(error) = started {
             let _ = child.kill();
             let _ = child.wait();

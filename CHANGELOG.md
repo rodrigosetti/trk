@@ -14,6 +14,8 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
 - Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
+- Waiting views now identify manual, named-gate and legacy shell waits and show durable gate evidence, last-check times, pending work and separate wake/delivery recovery details without refreshing providers. Existing conditionless waits map to manual; shell waits remain explicit compatibility entries, with an inventory/drain/replace/hold migration procedure and no automatic conversion or execution.
+- Standard-bundle conformance covers generic imported gates, replaceable provider/policy/display contracts, exact-result restart recovery and standard branch delivery through the public CLI, alongside the packaged-consumer trial.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.

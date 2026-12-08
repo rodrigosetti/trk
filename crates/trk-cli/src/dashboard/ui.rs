@@ -490,6 +490,11 @@ pub fn describe(e: &Event) -> String {
             _ if p["reaped"] == true => "reaped, open again".into(),
             _ => "unclaimed, open again".into(),
         },
+        "wait" if p["kind"] == "gated" => format!(
+            "waiting on gate {}: {}",
+            p["gate"].as_str().unwrap_or("unknown"),
+            first_line(reason.unwrap_or(""))
+        ),
         "wait" => match (p["condition"].is_string() || p["check"].is_string(), reason) {
             (true, Some(r)) => format!("waiting on a condition: {}", first_line(r)),
             (true, None) => "waiting on a condition".into(),
@@ -592,7 +597,7 @@ fn link_chip(i: &DashIssue) -> Option<String> {
 }
 
 fn waiting_status(w: &Waiting, now: jiff::Timestamp) -> String {
-    if w.check.is_none() {
+    if w.phase.is_none() {
         return "needs a human".into();
     }
     match w.phase {
@@ -646,7 +651,7 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
         }
         Group::Waiting => match i.waiting.as_ref() {
             Some(w) => {
-                if w.check.is_none() {
+                if w.phase.is_none() {
                     return waiting_status(w, now);
                 }
                 let pass = match w.on_pass {
@@ -823,6 +828,21 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
     let now = ui.now;
     let mut parts: Vec<String> = i.attention.iter().skip(1).cloned().collect();
     if let Some(w) = &i.waiting {
+        if let Some(accepted) = &w.accepted {
+            parts.extend(match &accepted.payload {
+                trk_core::waits::WaitPayload::Manual => Some("manual".into()),
+                trk_core::waits::WaitPayload::LegacyShell { .. } => None,
+                trk_core::waits::WaitPayload::Gated { gate } => {
+                    Some(format!("gated {}", gate.gate))
+                }
+            });
+        }
+        if w.check.is_none() && w.phase.is_some() {
+            parts.push(waiting_status(w, now));
+        }
+        if let Some(result) = &w.result {
+            parts.push(crate::gate_view::record_summary(result));
+        }
         if let Some(r) = &w.reason {
             parts.push(format!("for {}", first_line(r)));
         }
@@ -839,6 +859,9 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
                 });
             }
         }
+    }
+    if let Some(result) = &i.gate_result {
+        parts.push(crate::gate_view::record_summary(result));
     }
     if i.wake_count > 0 {
         parts.push(format!("wakes {}/{}", i.wake_count, ui.snap.max_wakes));
@@ -915,6 +938,9 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
     if !i.blocks.is_empty() {
         let ids: Vec<&str> = i.blocks.iter().map(|b| b.id.as_str()).collect();
         parts.push(format!("blocker for {}", ids.join(", ")));
+    }
+    if i.waiting.as_ref().is_some_and(|wait| wait.check.is_some()) {
+        parts.push("legacy_shell".into());
     }
     parts.join(" · ")
 }
@@ -1149,7 +1175,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
 
 fn field(label: &str, value: impl Into<String>) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("  {label:<10}"), dim()),
+        Span::styled(format!("  {label:<9} "), dim()),
         Span::raw(value.into()),
     ])
 }
@@ -1199,6 +1225,16 @@ fn run_diagnostics(status: &Value) -> Vec<Line<'static>> {
             ),
         ),
     ];
+    if let Some(result) = status
+        .get("result")
+        .filter(|result| result["evidence"].is_object())
+    {
+        lines.extend(
+            crate::gate_view::fields(result)
+                .into_iter()
+                .map(|(label, value)| field(&label, value)),
+        );
+    }
     for receipt in status["delivery"]["inbox"].as_array().into_iter().flatten() {
         lines.push(field(
             "delivery",
@@ -1305,6 +1341,26 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
             out.push(field("next", action.clone()));
         }
     }
+    if let Some(result) = &i.gate_result {
+        out.push(Line::default());
+        out.push(section("Last accepted gate result"));
+        out.extend(
+            crate::gate_view::fields(&serde_json::json!(result))
+                .into_iter()
+                .map(|(label, value)| field(&label, value)),
+        );
+        out.push(field(
+            "recovery",
+            if i.state == State::Open {
+                format!("Inspect evidence before retrying; trk run {} --json", i.id)
+            } else {
+                format!(
+                    "Inspect claim before repair; trk show {} --with runs,claims --json",
+                    i.id
+                )
+            },
+        ));
+    }
 
     if !i.links.is_empty() {
         out.push(Line::default());
@@ -1388,10 +1444,49 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         if let Some(r) = &w.reason {
             out.push(field("for", r.clone()));
         }
-        match &w.check {
+        let gated = w
+            .accepted
+            .as_ref()
+            .and_then(|accepted| match &accepted.payload {
+                trk_core::waits::WaitPayload::Gated { gate } => Some(gate),
+                _ => None,
+            });
+        if let Some(gate) = gated {
+            out.push(field("kind", "gated"));
+            out.push(field("gate", gate.gate.clone()));
+            out.push(field(
+                "pass",
+                match gate.on_pass {
+                    OnPass::Close => "closes the issue",
+                    OnPass::Wake => "wakes the same session",
+                },
+            ));
+            out.push(field("state", waiting_status(w, now)));
+            if let Some(next) = &w.next_check_at {
+                out.push(field("next", next.clone()));
+            }
+            if let Some(result) = &w.result {
+                out.extend(
+                    crate::gate_view::fields(&serde_json::json!(result))
+                        .into_iter()
+                        .map(|(label, value)| field(&label, value)),
+                );
+            } else {
+                out.push(field("last check", "not checked"));
+            }
+        } else {
+            out.push(field(
+                "kind",
+                if w.check.is_some() {
+                    "legacy_shell"
+                } else {
+                    "manual"
+                },
+            ));
+            match &w.check {
             None => out.push(field(
-                "condition",
-                "none: a person decides (x close, o reopen)",
+                "recovery",
+                format!("Human: trk resume {} --message \"<decision>\" --json; or trk close {} --json / trk reopen {} --json", i.id, i.id, i.id),
             )),
             Some(check) => {
                 out.push(field(
@@ -1438,6 +1533,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                     out.push(field("cwd", tilde(cwd)));
                 }
             }
+        }
         }
     }
     if i.wake_count > 0 {
@@ -2590,5 +2686,82 @@ mod automation_tests {
         assert!(!flattened.contains("worker beta?"), "{text}");
         assert!(flattened.contains("not cancelled"), "{text}");
         assert!(flattened.contains("y yes"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use serde_json::json;
+    use trk_core::ops::NewIssue;
+    use trk_core::{Store, StoreOpts};
+
+    #[test]
+    fn unknown_gate_detail_and_rows_render_evidence_not_manual_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                c.create(NewIssue {
+                    title: "External report".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let mut snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        let accepted = json!({
+            "wait_id":"w-report", "revision":1, "accepted_at":"2026-12-08T10:00:00Z",
+            "pending_work":"Read deployment report", "obligations":{}, "kind":"gated",
+            "gate":"project.gates.unknown", "definition_fingerprint":"pinned",
+            "inputs":{}, "context":{}, "handler":{},
+            "display":{"fields":[{"key":"ready", "label":"Report readiness", "type":"boolean"}]},
+            "schedule":{"interval_seconds":60, "timeout_ms":1000, "next_check_at":"2026-12-08T10:00:00Z"},
+            "on_pass":"wake", "purpose":"prerequisite"
+        });
+        let result = json!({
+            "result_id":"result-report", "wait_id":"w-report", "attempt_id":"attempt-report",
+            "started_at":"2026-12-08T10:00:00Z", "finished_at":"2026-12-08T10:00:01Z",
+            "last_checked_at":"2026-12-08T10:00:01Z", "accepted":accepted,
+            "evidence":{"kind":"observation", "observation":{
+                "protocol":"gate-v1", "outcome":"needs_attention", "summary":"Report unavailable",
+                "primary_link":{"label":"Report", "url":"https://reports.example.org/42"},
+                "facts":{"ready":{"type":"boolean", "value":null, "unknown_reason":"provider unavailable"}}
+            }},
+            "wake":{"status":"failed", "detail":"Original terminal gone"}
+        });
+        let mut waiting = accepted;
+        waiting["phase"] = json!("stalled");
+        waiting["due"] = json!(true);
+        waiting["result"] = result;
+        snap.issues[0].state = State::Waiting;
+        snap.issues[0].group = Group::Waiting;
+        snap.issues[0].waiting = Some(serde_json::from_value(waiting).unwrap());
+        let ui = Ui::new("test".into(), snap, store.now());
+        let issue = &ui.snap.issues[0];
+        assert!(row_info(issue, ui.now).contains("due · no runner"));
+        let row = row_more(issue, &ui);
+        assert!(row.contains("gated project.gates.unknown"));
+        assert!(row.contains("needs_attention: Report unavailable"));
+        let text = detail_lines(issue, None, &ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "Report readiness",
+            "unknown: provider unavailable",
+            "https://reports.example.org/42",
+            "2026-12-08T10:00:01Z",
+            "needs_attention",
+            "delivery",
+            "Original terminal gone",
+            "Read deployment report",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert!(!text.contains("a person decides"));
+        assert!(!text.contains("trk resume"));
     }
 }
