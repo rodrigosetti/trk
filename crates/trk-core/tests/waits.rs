@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
 use trk_core::model::OnPass;
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
 use trk_core::{Code, State, Store, StoreOpts};
@@ -478,6 +478,72 @@ fn human_and_chat_causes_reference_their_own_wait_not_an_earlier_gate() {
 }
 
 #[test]
+fn title_edits_preserve_wait_identity_at_each_execution_boundary() {
+    for boundary in ["reservation", "recording", "restoration"] {
+        let (_dir, mut store, id, _) = setup();
+        store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "same pending work", gate(OnPass::Close))
+            })
+            .unwrap();
+        let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+        let rename = |store: &mut Store| {
+            store
+                .write(HUMAN, false, |c| {
+                    c.edit(
+                        &id,
+                        Edit {
+                            title: Some(format!("Renamed before {boundary}")),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+        };
+        if boundary == "reservation" {
+            rename(&mut store);
+        }
+        assert_eq!(
+            store.read(None, |c| c.check_queue(false)).unwrap()[0].id,
+            id
+        );
+        let (attempt, _, fresh) = store
+            .write(HUMAN, false, |c| {
+                c.begin_gate_attempt(&id, &accepted.wait_id)
+            })
+            .unwrap()
+            .expect("the current wait remains runnable after a title edit");
+        assert!(fresh);
+        if boundary == "recording" {
+            rename(&mut store);
+        }
+        let result = observe(&mut store, &id, &attempt, "pending", json!(1), json!(false));
+        if boundary == "restoration" {
+            rename(&mut store);
+        }
+        assert_eq!(
+            store
+                .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+                .unwrap(),
+            CheckResult::Retry,
+            "{boundary}"
+        );
+        let record = store.read(None, |c| c.gate_result(&result)).unwrap();
+        assert_eq!(record.accepted.revision, accepted.revision);
+        assert_eq!(record.wait_id, accepted.wait_id);
+        assert_eq!(record.accepted.obligations, accepted.obligations);
+        assert_eq!(record.accepted.pending_work, "same pending work");
+        assert!(store.read(None, |c| c.issue_revision(&id)).unwrap() > accepted.revision);
+        assert!(
+            store
+                .read(None, |c| c.check_queue(false))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
     let (_dir, mut store, id, _claim) = setup();
     store
@@ -522,6 +588,14 @@ fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
             .write(HUMAN, false, |c| c.restore_gate_result(&id, &newer, None))
             .unwrap(),
         CheckResult::Skipped
+    );
+    assert!(
+        store
+            .write(HUMAN, false, |c| {
+                c.begin_gate_attempt(&id, &first_wait.wait_id)
+            })
+            .unwrap()
+            .is_none()
     );
     assert!(
         store

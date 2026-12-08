@@ -324,7 +324,6 @@ fn invoke(
                 .as_str()
                 .ok_or_else(|| invalid("missing trusted issue identity"))?,
             &accepted.wait_id,
-            accepted.revision,
         )),
     )?;
     drop(command);

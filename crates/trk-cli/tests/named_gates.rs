@@ -241,6 +241,27 @@ fn custom_pending_then_satisfied_has_exact_evidence_and_pass_wakes_once() {
 }
 
 #[test]
+fn renamed_wait_runs_when_due_and_applies_its_exact_result() {
+    let f = Fixture::new();
+    f.accept();
+    let wait = f.wait_id();
+    f.ok(&["edit", &f.id, "-t", "Renamed while waiting"]);
+    assert_eq!(f.ok(&["list", "due"])[0]["id"], f.id);
+    let run = f.ok(&["queue", "run", "--no-gc"])["results"][0].clone();
+    assert_eq!(run["result"], "retry", "{run:#}");
+    assert_eq!(f.calls(), "called\n");
+    assert_eq!(f.wait_id(), wait);
+    assert_eq!(f.result(&wait)["accepted"]["wait_id"], wait);
+    assert_eq!(f.ok(&["list", "due"]), json!([]));
+    f.response("satisfied");
+    assert_eq!(f.run()["result"], "pass_woken");
+    let show = f.ok(&["show", &f.id]);
+    assert_eq!(show["title"], "Renamed while waiting");
+    assert_eq!(show["state"], "claimed");
+    assert_eq!(f.result(&wait)["wake"]["status"], "delivered");
+}
+
+#[test]
 fn attention_and_invalid_or_failed_handlers_cannot_become_successful_observations() {
     for mode in [
         "attention",
@@ -311,6 +332,7 @@ fn revoked_before_execution_and_manual_waits_never_execute() {
         let f = Fixture::new();
         f.accept();
         let wait = f.wait_id();
+        f.ok(&["edit", &f.id, "-t", "Renamed before revocation"]);
         if change == "policy" {
             f.write(
                 "config.toml",
@@ -371,6 +393,7 @@ fn restart_after_reserved_attempt_never_reexecutes_and_unapplied_observation_is_
             Ok(())
         }).unwrap();
         drop(store);
+        f.ok(&["edit", &f.id, "-t", "Renamed before recovery"]);
         assert_eq!(
             f.run()["result"],
             if observed { "pass_woken" } else { "woken" }

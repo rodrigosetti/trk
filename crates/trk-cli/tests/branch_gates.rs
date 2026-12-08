@@ -150,6 +150,7 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
         .store()
         .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap().wait_id))
         .unwrap();
+    f.ok(&["edit", &f.id, "-t", "Renamed before landing"]);
     let result = f.run();
     assert_eq!(result["result"], "passed", "{result:#}");
     assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), head);
@@ -164,6 +165,13 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
         .unwrap();
     assert!(record.to_string().contains("attestation-"), "{record:#}");
     assert!(record.to_string().contains(&head), "{record:#}");
+    let bindings = &record["evidence"]["observation"]["receipt"]["bindings"];
+    assert_eq!(bindings["wait_id"], wait_id);
+    assert_eq!(bindings["revision"], record["accepted"]["revision"]);
+    assert!(
+        store.read(None, |c| c.issue_revision(&f.id)).unwrap()
+            > record["accepted"]["revision"].as_i64().unwrap()
+    );
 }
 
 #[test]
