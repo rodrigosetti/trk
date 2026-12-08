@@ -313,6 +313,24 @@ impl Renderer {
         i["close_reason"].as_str().unwrap_or("").to_string()
     }
 
+    pub fn tags(&self, tags: &std::collections::BTreeMap<String, String>) -> String {
+        if tags.is_empty() {
+            return self.dim("no tags");
+        }
+        let mut t = Table::new();
+        t.load_style(presets::NOTHING);
+        if self.color {
+            t.enforce_styling();
+        } else {
+            t.force_no_tty();
+        }
+        t.set_header(["NAME", "DESCRIPTION"]);
+        for (name, description) in tags {
+            t.add_row([Cell::new(name), Cell::new(description)]);
+        }
+        t.to_string()
+    }
+
     pub fn epics(&self, epics: &[trk_core::model::Epic]) -> String {
         if epics.is_empty() {
             return self.dim("no epics");

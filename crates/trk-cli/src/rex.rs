@@ -281,10 +281,10 @@ pub(crate) fn focus(record: &RexRun) -> Result<()> {
         .ok_or_else(|| invalid("Rex run has no proven full block identity"))?;
     let (session, window) =
         resolve_block(&rex, block)?.ok_or_else(|| invalid("the pinned Rex terminal is gone"))?;
+    // Resolve the invoking pane, never the destination issue's session. A pane
+    // viewed by several apps cannot identify which device invoked the TUI.
+    let client = attach_client(&rex)?;
     rex.output(&["focus", block])?;
-    // Server focus alone does not select a session in a connected Rex app.
-    // Let Rex resolve the sole app, or honor the caller's explicit client.
-    let client = std::env::var("REX_CLIENT").ok().filter(|s| !s.is_empty());
     let mut args = Vec::new();
     if let Some(client) = client.as_deref() {
         args.extend(["--client", client]);
@@ -296,6 +296,62 @@ pub(crate) fn focus(record: &RexRun) -> Result<()> {
         error.with_hint("open Rex.app and enable Remote Control; if several apps are connected, set REX_CLIENT to the intended client from `rex client ls` and retry")
     })?;
     Ok(())
+}
+
+fn attach_client(rex: &Rex<'_>) -> Result<Option<String>> {
+    if let Some(client) = std::env::var("REX_CLIENT").ok().filter(|s| !s.is_empty()) {
+        return Ok(Some(client));
+    }
+    let reply = rex.call("client.list", &json!({"kinds": ["app"]}))?;
+    let clients = match &reply["clients"] {
+        Value::Array(clients) => clients.as_slice(),
+        Value::Null => &[],
+        _ => return Err(invalid("Rex returned an uncertain app client list")),
+    };
+    let apps: Vec<_> = clients
+        .iter()
+        .filter(|client| {
+            client["info"]["kind"] == "app"
+                && client["connection_state"] != "lost"
+                && client["client_id"].as_str().is_some()
+        })
+        .collect();
+    if apps.len() <= 1 {
+        // Preserve Rex's single-app selection and no-app diagnostic.
+        return Ok(apps
+            .first()
+            .and_then(|app| app["client_id"].as_str())
+            .map(str::to_owned));
+    }
+    if let Some(block) = std::env::var("REX_BLOCK")
+        .ok()
+        .filter(|id| full_id(id, "block"))
+        && let Ok(size) = rex.command(&["block", "call", "--block", &block, "size"])
+        && let Some(owner) = size["owner"].as_str()
+        && apps.iter().any(|app| app["client_id"] == owner)
+        && let Some(desired) = size["desired"].as_array()
+        && !desired.iter().any(|viewer| {
+            viewer["client_id"] != owner
+                && apps
+                    .iter()
+                    .any(|app| app["client_id"] == viewer["client_id"])
+        })
+    {
+        return Ok(Some(owner.to_owned()));
+    }
+    let choices = apps
+        .iter()
+        .map(|app| {
+            let id = app["client_id"].as_str().expect("filtered client ID");
+            match app["info"]["label"].as_str() {
+                Some(label) => format!("{label}: {id}"),
+                None => id.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(invalid(format!("multiple Rex apps; caller is ambiguous: {choices}"))
+        .with_hint("set REX_CLIENT to the intended client ID before starting the dashboard or running attach; list clients with `rex client ls`"))
 }
 
 /// Resolve only a durable full block ID on its attested local server. No context

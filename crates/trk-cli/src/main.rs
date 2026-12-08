@@ -536,6 +536,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AgentCmd,
     },
+    /// Inspect project-approved tags without applying their instructions
+    Tag {
+        #[command(subcommand)]
+        cmd: TagCmd,
+    },
     /// The dashboard as a panel in the Herdr app
     #[command(
         after_help = "`trk herdr install` installs both mods and the trk layout without activating it.\n\
@@ -604,6 +609,12 @@ enum QueueCmd {
     },
     /// Human-only recovery after verifying that the old conditions have stopped
     Unlock,
+}
+
+#[derive(Subcommand)]
+enum TagCmd {
+    /// List project tag names and literal descriptions in name order
+    List,
 }
 
 #[derive(Subcommand)]
@@ -705,6 +716,12 @@ enum WorkerCmd {
     Start {
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
+        /// Define one project worker; requires --slots
+        #[arg(long, requires = "slots")]
+        query: Option<String>,
+        /// Positive owned-session capacity; requires --query
+        #[arg(long, requires = "query")]
+        slots: Option<std::num::NonZeroUsize>,
     },
     /// Disable new admissions without stopping sessions or waiting checks (human only)
     Stop {

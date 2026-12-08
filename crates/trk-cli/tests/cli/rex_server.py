@@ -87,7 +87,7 @@ elif 'focus' in args:
     mutate(lambda state: state.update(focused_block=block))
     emit({'block_id': block})
 elif 'session.select' in args:
-    if mode in ('remote-control-disabled', 'no-client', 'multiple-clients'):
+    if mode in ('remote-control-disabled', 'no-client') or (mode == 'multiple-clients' and '--client' not in args):
         sys.stderr.write({
             'remote-control-disabled': 'Remote Control is disabled; enable it in Rex settings\n',
             'no-client': 'no connected Rex app; open Rex.app\n',
@@ -100,7 +100,15 @@ elif 'session.select' in args:
     assert any(block['session_id'] == session and block['window_id'] == window
                and block['block_id'] == state['focused_block'] for block in state['blocks'])
     mutate(lambda state: state.update(selected_session=session, selected_window=window))
+    client = args[args.index('--client') + 1] if '--client' in args else 'sole-app'
+    mutate(lambda state: state.setdefault('client_selections', {}).update({
+        client: {'session': session, 'window': window, 'block': state['focused_block']}}))
     emit(None)
+elif 'size' in args:
+    block = args[args.index('--block') + 1]
+    state = json.loads((root / 'state').read_text())
+    assert block == state.get('caller_block'), block
+    emit(state.get('caller_size', {'owner': None, 'desired': []}))
 elif 'send-key' in args:
     operation = 'send-key'
     session = args[args.index('-s') + 1]
@@ -122,7 +130,15 @@ elif 'call' in args:
     raw = args[args.index('call') + 2]
     payload = json.load(sys.stdin) if raw == '-' else json.loads(raw)
     mutate(lambda state: state['requests'].append({'method': method, 'payload': payload}))
-    if method == 'block.event':
+    if method == 'client.list':
+        state = json.loads((root / 'state').read_text())
+        clients = state.get('clients', [
+            {'client_id': 'sole-app', 'info': {'kind': 'app'}}])
+        if mode == 'multiple-clients' and 'clients' not in state:
+            clients = [{'client_id': name, 'info': {'kind': 'app', 'label': name}}
+                       for name in ['desktop', 'phone']]
+        emit({'clients': clients})
+    elif method == 'block.event':
         assert set(payload) == {'session_id', 'block_id', 'event'}, payload
         event = payload['event']
         assert event['type'] == 'paste', event

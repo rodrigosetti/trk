@@ -14,7 +14,6 @@ fn send_uses_configured_attempts_with_zero_and_normal_defaults() {
                 .map(|n| format!("send_retries = {n}"))
                 .unwrap_or_default(),
         );
-        ui.e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         let id = ui.waiting("exit 75", false);
         let out = ui
             .cmd()
@@ -43,7 +42,6 @@ fn briefing_resume_and_check_delivery_use_configured_attempts() {
             r#"send = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 9"]"#,
         );
         ui.e.set_config("send_retries = 10", "send_retries = 2");
-        ui.e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         if delivery == "briefing" {
             ui.e.set_config("driver = \"herdr\"", "");
             ui.e.set_config(

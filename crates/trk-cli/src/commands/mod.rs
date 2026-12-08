@@ -103,7 +103,7 @@ pub(super) fn dispatch(
         } => return herdr_ui::uninstall(&herdr_ui::app_home(), force),
         cmd => cmd,
     };
-    let env = if matches!(&cmd, Cmd::Gates { .. }) {
+    let env = if matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
         Env::new_readonly(g)?
     } else {
         Env::new(g)?
@@ -121,6 +121,19 @@ pub(super) fn dispatch(
         Cmd::Fields { issue_type } => fields::run(&env, issue_type.as_deref()),
         Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
+        Cmd::Tag {
+            cmd: crate::TagCmd::List,
+        } => {
+            let tags: Vec<_> = env
+                .user
+                .tags
+                .iter()
+                .map(|(name, description)| {
+                    serde_json::json!({ "name": name, "description": description })
+                })
+                .collect();
+            Ok(Out::Text(r.tags(&env.user.tags), serde_json::json!(tags)))
+        }
         Cmd::Claim { .. } | Cmd::Release { .. } | Cmd::Renew { .. } => claims::run(&env, cmd),
         Cmd::Close { .. } | Cmd::Wait { .. } | Cmd::Reopen { .. } => state::run(&env, cmd),
         Cmd::Note { .. } | Cmd::Log { .. } => history::run(&env, cmd),
@@ -230,8 +243,13 @@ pub(super) fn dispatch(
             cmd: crate::WorkerCmd::Tick { name, dry_run },
         } => crate::worker::tick(&env, &name, dry_run),
         Cmd::Worker {
-            cmd: crate::WorkerCmd::Start { names },
-        } => crate::worker::start(&env, &names),
+            cmd:
+                crate::WorkerCmd::Start {
+                    names,
+                    query,
+                    slots,
+                },
+        } => crate::worker::start(&env, &names, query.as_deref(), slots),
         Cmd::Worker {
             cmd: crate::WorkerCmd::Stop { names },
         } => crate::worker::stop(&env, &names),

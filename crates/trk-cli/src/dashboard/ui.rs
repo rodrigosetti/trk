@@ -803,7 +803,7 @@ fn checks_status(ui: &Ui) -> Line<'static> {
             }
         }
         _ if checks > 0 => spans.push(Span::styled(
-            format!(" · no runner, {due} due (S start)"),
+            format!(" · no runner, {due} due"),
             Style::new().fg(Color::Yellow),
         )),
         _ => {}
@@ -1911,7 +1911,7 @@ fn automation(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                 "paused"
             },
         ),
-        Line::from("S start queue · X stop queue · L queue log (separate from workers)"),
+        Line::from("Use w to return to issues."),
     ];
     for issue in &ui.snap.issues {
         if let Some(waiting) = &issue.waiting {
@@ -1948,7 +1948,7 @@ fn hints(ui: &Ui) -> String {
     } else {
         "E group: off"
     });
-    keys.extend(["S start queue", "X stop queue", "L queue log"]);
+    keys.extend(["? help", "q quit"]);
     if let Some(i) = ui.issue() {
         if runnable(i) {
             keys.push("r run");
@@ -2114,9 +2114,6 @@ const HELP: &[(&str, &str)] = &[
     ("R", "reap: end claims whose session has ended"),
     ("p", "set the priority"),
     ("e edit / c create", " ($EDITOR)"),
-    ("S", "start the queue in the background"),
-    ("X", "stop the queue (confirm); disables automatic restarts"),
-    ("L", "queue log: follow; Ctrl-C then Enter returns here"),
     ("", ""),
     ("?", "this help"),
     ("q  Ctrl-C", "quit"),

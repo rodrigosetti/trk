@@ -62,12 +62,14 @@ including **No epic** for an unassigned blocker. `?` and the footer show the tog
 
 The header shows the queue's **running**, **working**, **stopped**, **down**,
 **unmanaged**, or **restarting** status, plus recorded failures and restart backoff.
-Press **`S`** to start the queue, **`X`** to stop it (confirmation required), or
-**`L`** to follow `trk queue log -f`. Start and stop run in the background; errors
-appear in the footer. These controls work even with no issue selected. Stopping
-disables automatic restarts; starting enables the queue, including session-requested
-merges. The log temporarily takes over the terminal: Ctrl-C, then Enter returns to
-the dashboard. See [Waiting and the queue](waiting-and-queue.md) for lifecycle details.
+The header keeps queue health visible; queue controls live in Automation. Press
+**`w`** to open the project's **Automation** overview, then focus **Waiting checks**
+to start the queue with **`S`**, stop it with **`X`** (confirmation required), or
+follow `trk queue log -f` with **`L`**. Start and stop run in the background; errors
+appear in the footer. Stopping disables automatic restarts; starting enables the
+queue, including session-requested merges. The log temporarily takes over the
+terminal: Ctrl-C, then Enter returns to the dashboard. See
+[Waiting and the queue](waiting-and-queue.md) for lifecycle details.
 
 Press **`w`** for the project's **Automation** overview: separate **Workers** and
 **Waiting checks** sections, using the CLI's read-only status model. `Tab` cycles the
@@ -78,12 +80,14 @@ the selector, selected ready issues, occupied-slot ownership and recovery guidan
 Waiting-to-land sessions still occupy slots. Use left/right in worker details to
 select an occupied slot, then `Enter` to open its issue.
 
+In the main dashboard, **`S`**, **`X`** and **`L`** are not queue shortcuts;
+use **`w`** to enter Automation's Waiting checks section to access these actions.
 For the selected worker, **`s`** starts admissions and **`x`** pauses new starts;
 both require confirmation bound to that worker. Pausing never cancels sessions or
 waiting checks. **`p`** previews with `trk worker tick NAME --dry-run` and shows
 selected IDs without launching. Pending actions are not reported as successful
-until the command returns; errors and hints appear in the footer. Queue keys
-**`S`**, **`X`**, **`L`** remain separate. **`w`** returns to issues.
+until the command returns; errors and hints appear in the footer. Queue controls
+are available only in Automation's Waiting checks section. **`w`** returns to issues.
 
 In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
 original session, including when it has no condition. Enter a nonempty resume message
@@ -384,6 +388,22 @@ trk worker stop backend --json           # human-only: stop new admissions only
 trk worker status backend --json         # inspect intent, occupancy and retry timing
 trk worker list --json                   # all definitions, persisted intent and retained ownership
 ```
+
+To define and start a worker in one human command, without editing config first:
+
+```sh
+trk worker start waiting-gates --query "epic=waiting-gates" --slots 1
+```
+
+Both flags are required together, with exactly one nonblank name and positive
+integer slots. The query is validated before any definition or enablement is
+written. The definition is saved atomically in the project's `.trk/config.toml`,
+so supervision and normal list/status/stop/tick commands retain it after the CLI
+exits. Stop leaves the definition and existing sessions intact; name-only start
+can enable it again. Repeating the same query and slots is idempotent. A name
+already defined with different query text or slots is rejected without overwriting
+it, even when stopped; edit project config explicitly to change a definition.
+Name-only starts of one or more configured workers remain supported.
 
 Configuration alone never starts sessions. A tick fills slots once without
 changing worker or waiting-queue intent; no matches or full capacity succeeds

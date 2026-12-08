@@ -247,6 +247,9 @@ pub struct Manifest {
     /// Only the project root contributes workers; user and imported workers are inert.
     #[serde(default)]
     pub workers: BTreeMap<Name, settings::Worker>,
+    /// Only the project root contributes tags; descriptions are literal text.
+    #[serde(default, deserialize_with = "crate::config::deserialize_tags")]
+    pub tags: BTreeMap<String, String>,
 }
 
 /// Local references export definitions; alias-qualified references explicitly

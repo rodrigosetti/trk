@@ -8,6 +8,9 @@ use std::process::{Command as StdCommand, Stdio};
 use assert_cmd::Command;
 use serde_json::{Value, json};
 
+#[path = "cli/pty.rs"]
+mod pty;
+
 #[path = "cli/restart.rs"]
 mod restart;
 
@@ -74,6 +77,9 @@ mod check_output;
 
 #[path = "cli/epics.rs"]
 mod epics;
+
+#[path = "cli/tags.rs"]
+mod tags;
 
 #[path = "cli/run_foreground.rs"]
 mod run_foreground;
@@ -644,6 +650,8 @@ impl WaitingUi {
         use std::os::unix::fs::PermissionsExt;
 
         let e = Env::new();
+        // Exercise the full retry budget without real-time backoff between fake sends.
+        e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
         let bin = e.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         for (name, script) in [

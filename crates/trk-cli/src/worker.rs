@@ -233,22 +233,102 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     Ok(Out::Text(text, data))
 }
 
-pub(crate) fn start(env: &Env, names: &[String]) -> Result<Out> {
+pub(crate) fn start(
+    env: &Env,
+    names: &[String],
+    query: Option<&str>,
+    slots: Option<std::num::NonZeroUsize>,
+) -> Result<Out> {
+    use std::io::Write;
+
     let actor = crate::check::lifecycle::human(env)?;
+    if names.iter().any(|name| name.trim().is_empty())
+        || (query.is_some() && names.len() != 1)
+        || query.is_some() != slots.is_some()
+    {
+        return Err(trk_core::error::bad_args(
+            "inline workers require exactly one nonblank name and both --query and --slots",
+        ));
+    }
+    if query.is_some_and(|query| query.trim().is_empty()) {
+        return Err(trk_core::error::bad_args("worker query must not be blank"));
+    }
+    let slot_value = slots
+        .map(|slots| i64::try_from(slots.get()))
+        .transpose()
+        .map_err(|_| trk_core::error::bad_args("worker slots exceed TOML's integer range"))?;
     let _control = crate::check::lifecycle::control(env)?;
-    let mut store = env.store()?;
-    // Validate the whole request before changing any intent.
+    // Reload under the lifecycle lock: another start may have defined this name
+    // after this invocation loaded its environment.
+    let path = env.dir.join("config.toml");
+    let text = std::fs::read_to_string(&path)?;
+    let config: toml::Value = toml::from_str(&text)
+        .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
+    let mut definitions: std::collections::BTreeMap<String, trk_core::config::Worker> = config
+        .get("workers")
+        .cloned()
+        .unwrap_or_else(|| toml::Value::Table(toml::Table::new()))
+        .try_into()
+        .map_err(|error: toml::de::Error| Error::new(Code::ConfigInvalid, error.to_string()))?;
+    let mut proposed = None;
+    if let (Some(query), Some(slots)) = (query, slots) {
+        let name = &names[0];
+        if let Some(existing) = definitions.get(name) {
+            if existing.query != query || existing.slots != slots {
+                return Err(trk_core::error::bad_args(format!(
+                    "worker '{name}' already has a different definition; edit its project configuration explicitly"
+                )));
+            }
+        } else {
+            definitions.insert(
+                name.clone(),
+                trk_core::config::Worker {
+                    query: query.into(),
+                    slots,
+                },
+            );
+            let mut document = text
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
+            if document.get("workers").is_none() {
+                document["workers"] = toml_edit::Item::Table(toml_edit::Table::new());
+            }
+            let mut definition = toml_edit::InlineTable::new();
+            definition.insert("query", query.into());
+            definition.insert("slots", slot_value.expect("inline slots validated").into());
+            document["workers"][name] = toml_edit::value(definition);
+            let rendered = document.to_string();
+            if env.schema2.is_some() {
+                trk_core::config_v2::Manifest::parse(&path, &rendered)
+                    .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
+            } else {
+                env.config.parse_user_config(&rendered)?;
+            }
+            proposed = Some(rendered);
+        }
+    }
+    let validation = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    // Validate the whole request before publishing definitions or changing intent.
     for name in names {
-        let worker = env
-            .user
-            .workers
+        let worker = definitions
             .get(name)
             .ok_or_else(|| Error::new(Code::NotFound, format!("no project worker '{name}'")))?;
         let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
-        store.read(Some(actor), |c| {
+        validation.read(Some(actor), |c| {
             c.list(&query.query, query.sort.as_deref(), Some(0))
         })?;
     }
+    drop(validation);
+    if let Some(proposed) = proposed {
+        let mut file = tempfile::NamedTempFile::new_in(&env.dir)?;
+        file.as_file()
+            .set_permissions(std::fs::metadata(&path)?.permissions())?;
+        file.write_all(proposed.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(&path).map_err(|error| error.error)?;
+        std::fs::File::open(&env.dir)?.sync_all()?;
+    }
+    let mut store = env.store()?;
     let workers = store.write(actor, false, |c| {
         names
             .iter()

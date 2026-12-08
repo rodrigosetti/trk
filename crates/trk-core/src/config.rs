@@ -79,6 +79,9 @@ pub struct UserConfig {
     /// Project-only worker definitions. Merely configuring a worker starts nothing.
     #[serde(default)]
     pub workers: BTreeMap<String, Worker>,
+    /// Project-approved names and literal instructions; never inherited from users.
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -96,6 +99,8 @@ struct ConfigInput {
     harness: BTreeMap<String, toml::Value>,
     views: BTreeMap<String, View>,
     workers: BTreeMap<String, Worker>,
+    #[serde(deserialize_with = "deserialize_tags")]
+    tags: BTreeMap<String, String>,
 }
 
 impl<'de> Deserialize<'de> for UserConfig {
@@ -127,8 +132,49 @@ impl<'de> Deserialize<'de> for UserConfig {
             harness: input.harness,
             views: input.views,
             workers: input.workers,
+            tags: input.tags,
         })
     }
+}
+
+pub(crate) fn deserialize_tags<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    use serde::de::Error;
+
+    let value = toml::Value::deserialize(deserializer)?;
+    let toml::Value::Table(table) = value else {
+        return Err(D::Error::custom(
+            "[tags] must be a table mapping lowercase kebab-case names to nonblank instruction strings",
+        ));
+    };
+    let mut tags = BTreeMap::new();
+    for (name, value) in table {
+        let valid = name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && name.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            });
+        if !valid {
+            return Err(D::Error::custom(format!(
+                "tags key {name:?} must be lowercase kebab-case, starting with a letter (for example measure-first)"
+            )));
+        }
+        let toml::Value::String(description) = value else {
+            return Err(D::Error::custom(format!(
+                "tags.{name} must be a nonblank instruction string"
+            )));
+        };
+        if description.trim().is_empty() {
+            return Err(D::Error::custom(format!(
+                "tags.{name} must be a nonblank instruction string"
+            )));
+        }
+        tags.insert(name, description);
+    }
+    Ok(tags)
 }
 
 /// Retire only known trk-owned integration settings. User MCP servers, models,
@@ -480,6 +526,7 @@ impl ConfigDir {
                     let mut user = parse_toml::<toml::Value>(&user, &text)?;
                     if let Some(table) = user.as_table_mut() {
                         table.remove("workers");
+                        table.remove("tags");
                     }
                     merge(&mut merged, user);
                 }

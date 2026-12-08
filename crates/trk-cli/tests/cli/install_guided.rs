@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::fd::FromRawFd;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
@@ -136,7 +136,7 @@ fn snapshot_tree(root: &Path, key: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>
 /// observe the CLI's output, not the answers sent by the test. Every wait has a
 /// deadline, and unwinding always reaps the child.
 struct Session {
-    terminal: std::fs::File,
+    terminal: Option<std::fs::File>,
     child: Child,
     output: Vec<u8>,
     deadline: Instant,
@@ -144,35 +144,31 @@ struct Session {
 
 impl Session {
     fn start(project: &Project) -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: successful openpty initializes owned file descriptors. The
-        // termios operations use the initialized slave; Files own both fds.
-        let (terminal, slave) = unsafe {
+        let (terminal, slave) = pty::pair();
+        // SAFETY: the descriptors are live and termios is initialized before use.
+        unsafe {
+            let mut attributes = std::mem::MaybeUninit::<libc::termios>::zeroed();
             assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut::<libc::termios>(),
-                    std::ptr::null_mut::<libc::winsize>(),
+                libc::tcgetattr(slave.as_raw_fd(), attributes.as_mut_ptr()),
+                0
+            );
+            let mut attributes = attributes.assume_init();
+            attributes.c_lflag &= !(libc::ECHO | libc::ECHONL);
+            assert_eq!(
+                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attributes),
+                0
+            );
+            let flags = libc::fcntl(terminal.as_raw_fd(), libc::F_GETFL);
+            assert!(flags >= 0);
+            assert_eq!(
+                libc::fcntl(
+                    terminal.as_raw_fd(),
+                    libc::F_SETFL,
+                    flags | libc::O_NONBLOCK
                 ),
                 0
             );
-            let terminal = std::fs::File::from_raw_fd(master);
-            let slave_file = std::fs::File::from_raw_fd(slave);
-            let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
-            assert_eq!(libc::tcgetattr(slave, attributes.as_mut_ptr()), 0);
-            let mut attributes = attributes.assume_init();
-            attributes.c_lflag &= !(libc::ECHO | libc::ECHONL);
-            assert_eq!(libc::tcsetattr(slave, libc::TCSANOW, &attributes), 0);
-            let flags = libc::fcntl(master, libc::F_GETFL);
-            assert!(flags >= 0);
-            assert_eq!(
-                libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK),
-                0
-            );
-            (terminal, slave_file)
-        };
+        }
         let mut command = project.command();
         command.args(["install", "--guided"]);
         if !project.env.trk_dir().join("config.toml").exists() {
@@ -185,7 +181,7 @@ impl Session {
             .spawn()
             .unwrap();
         Self {
-            terminal,
+            terminal: Some(terminal),
             child,
             output: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(10),
@@ -195,7 +191,7 @@ impl Session {
     fn read_output(&mut self) {
         let mut buffer = [0; 4096];
         loop {
-            match self.terminal.read(&mut buffer) {
+            match self.terminal.as_mut().unwrap().read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => self.output.extend_from_slice(&buffer[..count]),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -241,7 +237,11 @@ impl Session {
             let offset = text.find(prompt).unwrap();
             text = self.until_from("Choice [1] (q cancels):", offset);
         }
-        self.terminal.write_all(answer.as_bytes()).unwrap();
+        self.terminal
+            .as_mut()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
         text
     }
 
@@ -274,6 +274,8 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // A killed child's final slave close can wait for pending PTY output.
+        drop(self.terminal.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
