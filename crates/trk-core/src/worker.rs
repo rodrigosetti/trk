@@ -326,7 +326,7 @@ impl Ctx<'_> {
         if attempt.phase == "ended" {
             return Ok(false);
         }
-        if attempt.phase != previous {
+        if attempt.phase != previous && attempt.phase != phase {
             return Err(Error::new(
                 Code::InvalidState,
                 format!(
@@ -340,10 +340,13 @@ impl Ctx<'_> {
         {
             return Ok(false);
         }
-        Ok(self.conn.execute(
-            "UPDATE worker_attempt SET phase = ?2 WHERE id = ?1 AND actor = ?3 AND phase = ?4",
-            params![id, phase, self.actor_str(), previous],
-        )? != 0)
+        if phase == "launching" {
+            self.conn.execute(
+                "UPDATE worker_attempt SET phase = ?2 WHERE id = ?1 AND actor = ?3 AND phase = ?4",
+                params![id, phase, self.actor_str(), previous],
+            )?;
+        }
+        Ok(true)
     }
 
     /// End this actor's slots when its harness process exits, even if it left work waiting.

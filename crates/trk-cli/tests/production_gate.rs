@@ -248,6 +248,31 @@ fn pending_authorizes_only_scheduled_new_attempt_with_new_identity() {
     f.accept();
     let wait = f.wait_id();
     assert_eq!(f.run(NOW)["results"][0]["result"], "retry");
+    let shown = f.ok(&["show", &f.id]);
+    let exact = f.result(&wait);
+    assert_eq!(shown["waiting"]["result"], exact);
+    let output = f
+        .command(NOW)
+        .args(["--format", "pretty", "--no-color", "show", &f.id])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "production-check",
+        "pending",
+        "Script SHA-256",
+        "Executor policy",
+        "readonly-v1",
+        "Observation target",
+        "approved-snapshot",
+        "Script exit",
+        "last check",
+        NOW,
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}: {text}");
+    }
+    assert!(!text.contains("residual-secret-token"), "{text}");
     assert_eq!(f.run(NOW)["results"], json!([]));
     assert_eq!(
         f.ok(&["queue", "run", "--all", "--no-gc"])["results"],

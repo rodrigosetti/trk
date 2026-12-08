@@ -116,7 +116,7 @@ function spaceState() {
   };
 }
 
-const reply = (data, schema_version = 6) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
+const reply = (data, schema_version = 8) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 async function pollingDashboard(overrides = {}) {
@@ -445,6 +445,8 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
       TRK_ACTOR: "human:dashboard@example.com", TRK_NOW: "2026-11-20T10:00:00Z",
     };
     delete env.TRK_DIR;
+    delete env.TRK_RUN_ID;
+    delete env.TRK_AUTHORITY_GENERATION;
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
     cli(["--json", "install", "--from", join(repo, "seed"), "--prefix", "test"]);
     const legacy = "Legacy **description**\n\nSecond paragraph.\n";
@@ -749,7 +751,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   // Exercise the real snapshot/detail refresh, not just a repaint.
   state.exec = async (_command, args) => ({
     code: 0, stderr: "", stdout: JSON.stringify({
-      ok: true, schema_version: 6,
+      ok: true, schema_version: 8,
       data: args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" },
     }),
   });
@@ -776,7 +778,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
     code: args.includes("run") ? 5 : 0, stderr: "", stdout: JSON.stringify(
       args.includes("run")
         ? { ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" } }
-        : { ok: true, schema_version: 6, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
+        : { ok: true, schema_version: 8, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
   });
   clickRun();
   clickRun();
@@ -957,7 +959,7 @@ test("sort stays within groups and drives navigation and agent order without los
     view.key({ key_char }, sortContext);
     assert.equal(view.selected, selected);
   }
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues: [...issues, attention].reverse() } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues: [...issues, attention].reverse() } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1241,7 +1243,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   findElement(tree, "group-epic").click({}, sortContext);
   view.context = { root: "/current-project", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues: refreshed } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues: refreshed } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1306,7 +1308,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   view.selected = "b";
   view.context = { root: "/current-project", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 6, data: { issues } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1434,7 +1436,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
     const refresh = async (runs) => {
       state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-        ok: true, schema_version: 6, data: { issues: [], condition_runs: runs },
+        ok: true, schema_version: 8, data: { issues: [], condition_runs: runs },
       }) };
       view.load(cx);
       await pending;
@@ -1978,7 +1980,7 @@ test("Queue visibly stalls without a runner and keeps scheduled deadlines distin
   assert.ok(content(view.queueView({}, now)).includes("No upcoming conditions."));
 });
 
-test("waiting row and detail use schedule phase even when a queued condition is due", async () => {
+test("waiting row and detail keep schedule phase distinct from due status", async () => {
   const { view } = await dashboard(spaceState());
   const now = Date.parse("2026-11-28T12:00:00Z");
   const issue = waitingCondition("queued", "queued", { queue_position: 3, eta_at: "2026-11-28T12:00:45Z" });
@@ -1987,8 +1989,9 @@ test("waiting row and detail use schedule phase even when a queued condition is 
   assert.deepEqual(content(view.badge({}, issue, now)), ["queued #3 · ETA in 45s"]);
   const text = content(view.detailView({}, issue, now));
   assert.ok(text.includes("schedule"));
-  assert.ok(text.includes("queued #3 · ETA in 45s · never run"));
-  assert.ok(!text.some((s) => s.includes("due now") || s.includes("condition due")));
+  assert.ok(text.includes("queued #3 · ETA in 45s"));
+  assert.ok(text.includes("never run"));
+  assert.ok(text.some((s) => s.startsWith("due now")), "eligibility is independent of queue position and ETA");
 });
 
 test("Upcoming copies IDs without selecting and opens details once across queue and history", async () => {
@@ -2147,4 +2150,143 @@ test("Automation distinguishes uncertain ownership and failed launch details wit
   view.data = { issues: [], workers, queue: queueState("down") };
   const text = content(view.render()).join("\n");
   for (const state of ["service down", "full", "uncertain launch", "Inspect launcher before releasing", "launcher failed", "retry 2026-12-03T12:02:00Z"]) assert.ok(text.includes(state), state);
+});
+
+function gateRecord(overrides = {}) {
+  return {
+    result_id: "result-exact", wait_id: "wait-exact", attempt_id: "attempt-exact",
+    last_checked_at: "2026-12-05T20:05:01Z",
+    accepted: {
+      kind: "gated", gate: "team.gates.unfamiliar-report", pending_work: "Read the report and finish analysis",
+      display: { fields: [
+        { key: "ready", label: "Report readiness", type: "boolean" },
+        { key: "count", label: "Open findings", type: "integer" },
+        { key: "observed", label: "Provider observation", type: "instant" },
+        { key: "report", label: "Report artifact", type: "link" },
+      ], link_hosts: ["reports.example.org"] },
+    },
+    evidence: { kind: "observation", observation: {
+      outcome: "pending", summary: "Report still processing",
+      primary_link: { label: "Report 42", url: "https://reports.example.org/42" },
+      facts: {
+        ready: { type: "boolean", value: false }, count: { type: "integer", value: 0 },
+        observed: { type: "instant", value: null, unknown_reason: "Provider omitted the timestamp" },
+        report: { type: "link", value: { label: "Artifact", url: null, warning: "URL removed: unapproved host" } },
+        undeclared: { type: "string", value: "Do not show undeclared evidence" },
+      },
+    } },
+    disposition: { disposition: "retry" }, wake: null, ...overrides,
+  };
+}
+
+test("unknown named gates render pinned labels, unknown facts and safe generic links without provider reads", async () => {
+  for (const width of [400, 1000]) {
+    const { view, executions } = await dashboard(spaceState());
+    const result = gateRecord();
+    const issue = {
+      ...sortIssues()[0], state: "waiting", group: "waiting", session: null,
+      waiting: { ...result.accepted, result, phase: "queued", due: true, queue_position: 2,
+        next_run_at: "2026-12-05T20:06:01Z", on_pass: "wake" },
+    };
+    view.data = { issues: [issue], condition_runs: [] };
+    view.size = { width };
+    view.selected = issue.id;
+    view.open = true;
+    let tree = view.render();
+    for (const label of ["gated wait · team.gates.unfamiliar-report", "Report still processing",
+      "Pending work: Read the report and finish analysis", "Last check: 2026-12-05T20:05:01Z",
+      "Report readiness", "false", "Open findings", "0", "Provider observation",
+      "unknown · Provider omitted the timestamp", "Report artifact", "Artifact · URL removed: unapproved host"]) {
+      assert.ok(content(tree).includes(label), label);
+    }
+    assert.ok(!content(tree).includes("Do not show undeclared evidence"));
+    assert.ok(content(findElement(tree, `row-${issue.id}`)).some((s) => s.startsWith("due now")));
+    let opened;
+    findElement(tree, "gate-link-detail-result-exact").click({}, { ...sortContext, open_url: (url) => { opened = url; } });
+    assert.equal(opened, "https://reports.example.org/42");
+    assert.equal(Object.hasOwn(findElement(tree, "gate-fact-link-detail-result-exact-report"), "click"), false, "removed URLs are not clickable");
+    view.view = "queue";
+    tree = view.render();
+    assert.ok(findElement(tree, `upcoming-${issue.id}`), "gates need no legacy shell condition to enter Upcoming");
+    assert.ok(content(tree).includes("Report readiness"), "selected check details show accepted display evidence");
+    assert.deepEqual(executions, [], "rendering never executes handlers or queries providers");
+  }
+});
+
+test("manual waits have decisions but no executable schedule, unlike gated and legacy waits", async () => {
+  const { view } = await dashboard(spaceState());
+  const manual = { ...sortIssues()[0], state: "waiting", group: "waiting", session: null,
+    waiting: { kind: "manual", pending_work: "Choose a report" } };
+  const gated = { ...manual, id: "gate", waiting: { kind: "gated", gate: "team.gates.unknown",
+    pending_work: "Read report", due: false, phase: "scheduled", on_pass: "wake",
+    schedule: { next_check_at: "2026-12-10T12:00:00Z" } } };
+  const legacy = waitingCondition("legacy", "stalled", { kind: "legacy_shell" });
+  view.data = { issues: [manual, gated, legacy], condition_runs: [] };
+  const text = content(view.detailView({}, manual, Date.now()));
+  assert.ok(text.includes("manual wait"));
+  assert.ok(text.includes("Pending work: Choose a report"));
+  assert.ok(text.includes(`Human: trk resume ${manual.id} --message "<your decision>" --json; or trk close ${manual.id} / trk reopen ${manual.id}.`));
+  assert.ok(!text.includes("schedule"));
+  assert.ok(!text.includes("never run"));
+  assert.equal(findElement(view.detailView({}, manual, Date.now()), `check-${manual.id}`), undefined);
+  assert.ok(findElement(view.detailView({}, gated, Date.now()), "check-gate"));
+  assert.ok(content(view.detailView({}, gated, Date.now())).some((s) => s.startsWith("not due · next check 2026-12-10")));
+  const queue = view.queueView({}, Date.now());
+  assert.equal(findElement(queue, `upcoming-${manual.id}`), undefined);
+  assert.ok(findElement(queue, "upcoming-gate"));
+  assert.ok(content(findElement(queue, "upcoming-legacy")).includes("legacy shell wait"));
+});
+
+test("durable gate outcome survives delivery failure and is distinct from condition and runner errors", async () => {
+  const { view } = await dashboard(spaceState());
+  const recovery = "Inspect exact evidence; start a tracked replacement with trk run a --json.";
+  const passed = gateRecord({ evidence: { kind: "observation", observation: {
+    outcome: "satisfied", summary: "Report ready", facts: {},
+  } }, disposition: { disposition: "pass_reopened" },
+    wake: { status: "delivery_failed", detail: "Original terminal unavailable", next_action: recovery } });
+  const issue = { ...sortIssues()[0], session: null, gate_result: passed };
+  view.data = { issues: [issue], condition_runs: [] };
+  view.selected = issue.id;
+  view.open = true;
+  const text = content(view.render());
+  for (const label of ["Latest accepted gate evidence", "team.gates.unfamiliar-report · satisfied",
+    "Report ready", "Delivery: delivery_failed", "Original terminal unavailable", recovery]) assert.ok(text.includes(label), label);
+  assert.ok(!text.includes("team.gates.unfamiliar-report · needs_attention"));
+  const attention = gateRecord({ evidence: { kind: "observation", observation: {
+    outcome: "needs_attention", summary: "Report rejected", facts: {},
+  } } });
+  const condition = content(view.gateResult({}, attention, issue.id, "attention"));
+  assert.ok(condition.includes("team.gates.unfamiliar-report · needs_attention"));
+  assert.ok(!condition.some((s) => s.startsWith("Delivery:") || s.includes("runner error")));
+  const runner = gateRecord({ evidence: { kind: "runner_error", error: {
+    kind: "protocol", code: "invalid_json", diagnostic: { text: "<literal diagnostic>", truncated: true, original_bytes: 9000 },
+  } } });
+  const failure = content(view.gateResult({}, runner, issue.id, "runner"));
+  for (const label of ["team.gates.unfamiliar-report · runner error", "protocol · invalid_json",
+    "<literal diagnostic>", "Diagnostic truncated · 9000 original bytes", "unknown"]) assert.ok(failure.includes(label), label);
+  assert.ok(!failure.includes("Report still processing"), "runner failures do not reuse earlier observation facts");
+  const noHint = gateRecord({ ...passed, wake: { status: "delivery_failed", detail: "Connection lost" } });
+  assert.ok(content(view.gateResult({}, noHint, issue.id, "recovery")).some((s) => s.includes("trk show a --json") && s.includes("trk log a --json") && s.includes("trk run a --json")));
+});
+
+test("restored session evidence stays tied to its immediate cause, independent of waiting and latest result", async () => {
+  const { view } = await dashboard(spaceState());
+  const exact = gateRecord();
+  const latest = gateRecord({ result_id: "result-later", wait_id: "wait-later",
+    evidence: { kind: "observation", observation: { outcome: "satisfied", summary: "Later observation", facts: {} } } });
+  const issue = { ...sortIssues()[0], state: "claimed", session: {
+    actor: "agent:omp:original", active: true,
+    cause: { kind: "gate_result", result_id: exact.result_id, wait_id: exact.wait_id }, result: exact,
+  }, gate_result: latest };
+  view.data = { issues: [issue] };
+  const text = content(view.detailView({}, issue, Date.now()));
+  for (const label of ["Restored session evidence", "gate_result · wait-exact · result-exact",
+    "Report still processing", "Latest accepted gate evidence", "Later observation"]) assert.ok(text.includes(label), label);
+  const manual = { ...issue, gate_result: null, session: {
+    actor: "human:ada@example.com", cause: { kind: "human_resume", wait_id: "manual-wait", event_id: 42, message: "Inspect the report" },
+  } };
+  const restored = content(view.detailView({}, manual, Date.now()));
+  assert.ok(restored.includes("human_resume · manual-wait · 42"));
+  assert.ok(restored.includes("Inspect the report"));
+  assert.ok(!restored.includes("Restored session evidence"), "manual authorization must not synthesize a gate result");
 });

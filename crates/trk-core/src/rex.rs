@@ -278,14 +278,6 @@ impl Ctx<'_> {
             ));
         }
         self.run_phase(run_id, "started")?;
-        self.conn.execute(
-            "UPDATE worker_attempt SET phase = 'started'
-             WHERE run_id = ?1 AND phase = 'launching'
-               AND EXISTS (SELECT 1 FROM run r WHERE r.id = ?1
-                   AND r.current_claim = worker_attempt.claim
-                   AND r.phase IN ('started', 'waiting') AND r.ended_at IS NULL)",
-            [run_id],
-        )?;
         Ok(())
     }
 

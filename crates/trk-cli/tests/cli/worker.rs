@@ -470,6 +470,57 @@ fn worker_supervised_harness_exit_frees_its_slot_without_closing_a_waiting_issue
 }
 
 #[test]
+fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot() {
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let first = e.create(&["Interrupted dispatcher", "--type", "bug", "-p", "P0"]);
+    let ready = e.repo().join("harness-ready");
+    let path = e.trk_dir().join("config.toml");
+    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["harness"]["omp"]["args"] = toml::Value::try_from(json!([
+        "-c",
+        ": > \"$1\"; while :; do sleep 0.02; done",
+        "worker-harness",
+        ready
+    ]))
+    .unwrap();
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    // The launcher blocks until the supervisor exits, so no parent confirmation
+    // can occur while the harness is running.
+    launcher_argv(
+        &e,
+        "start",
+        &[
+            "sh",
+            "-c",
+            "exec sh -c \"$1\"",
+            "worker-supervised",
+            "{shell_command}",
+        ],
+    );
+    let mut command = e.std_cmd();
+    command
+        .args(["--json", "worker", "tick", "bugs"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut runner = CheckRunner::spawn_command(&e, command);
+    check_wait_until("harness spawn", || ready.exists());
+    check_wait_until("child worker confirmation", || {
+        e.ok(&["worker", "tick", "bugs", "--dry-run"])["attempts"][0]["phase"] == "started"
+    });
+    let run = &e.ok(&["show", &first, "--with", "runs"])["runs"][0];
+    assert_eq!(run["phase"], "started");
+    // Kill without cleanup, including the still-blocked dispatching parent.
+    assert!(check_signal(-i64::from(runner.child.id()), "-KILL"));
+    assert!(!runner.wait().success());
+    drop(runner);
+    e.at("2026-11-22T10:00:00Z", &["create", "Sweep expired launch"]);
+    let status = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
+    assert_tick(&status, "bugs", 1, 0, true);
+    assert_eq!(e.ok(&["show", &first])["state"], "open");
+}
+
+#[test]
 fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_issue() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
