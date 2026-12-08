@@ -65,6 +65,7 @@ fn compile(
     let result = Compiler::new(catalog, None, graph).compile(CompileInput {
         issue,
         epics: &[],
+        note: None,
         overrides: Overrides::default(),
         session: SessionContext {
             project_root: root,
