@@ -222,8 +222,8 @@ fn qualified_show_errors_do_not_initialize_migrate_or_modify_targets() {
         .unwrap();
     drop(store);
     let before = snapshot(&target);
-    let error = e.err(&["show", "../api:api-4kq"], 3, "not_installed");
-    assert!(error["hint"].as_str().unwrap().contains("trk install"));
+    let error = e.err(&["show", "../api:api-4kq"], 1, "unsupported_database");
+    assert!(error["hint"].as_str().unwrap().contains("observers never migrate"));
     assert_eq!(snapshot(&target), before);
 
     for reference in [":api-4kq", "../api:", ".: "] {

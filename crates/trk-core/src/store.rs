@@ -107,7 +107,7 @@ impl Store {
             )
             .with_hint("run `trk install` in the project's root directory"));
         }
-        Self::connect(path, opts)
+        Self::connect(path, opts, false)
     }
 
     /// Open a current-schema database without migrations or write transactions.
@@ -126,21 +126,11 @@ impl Store {
         )?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         register_time_collation(&conn)?;
-        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let supported = migrations().len() as u32;
-        if version != supported {
-            return Err(Error::new(
-                if version > supported {
-                    Code::NewerDatabase
-                } else {
-                    Code::NotInstalled
-                },
-                format!(
-                    "{} has SQLite migration version {version}; expected {supported}",
-                    path.display()
-                ),
-            )
-            .with_hint("upgrade trk and run `trk install` before observing this database"));
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        validate_version(path, version)?;
+        if version != i64::from(schema_version()) {
+            return Err(version_error(path, version)
+                .with_hint("finish sessions and stop observers, back up the tracker, then open it with the current trk to upgrade; observers never migrate"));
         }
         Ok(Store { conn, opts })
     }
@@ -152,19 +142,46 @@ impl Store {
         {
             std::fs::create_dir_all(dir)?;
         }
-        Self::connect(path, opts)
+        Self::connect(path, opts, !path.exists())
     }
 
-    fn connect(path: &Path, opts: StoreOpts) -> Result<Store> {
+    /// Read-only admission for install/upgrade callers, before they write any
+    /// configuration or resources. This neither creates nor migrates a database.
+    pub fn check_upgrade(path: &Path) -> Result<()> {
+        let probe = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        probe.busy_timeout(std::time::Duration::from_millis(5000))?;
+        validate_database(&probe, path)
+    }
+
+    fn connect(path: &Path, opts: StoreOpts, create: bool) -> Result<Store> {
         check_prefix(&opts.prefix)?;
-        let mut conn = Connection::open(path)?;
+        // Refuse unsupported versions and incompatible data before any writable
+        // connection, journal-mode change, backup, or recovery attempt.
+        if !create {
+            Self::check_upgrade(path)?;
+        }
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | if create {
+                rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+            } else {
+                rusqlite::OpenFlags::empty()
+            };
+        let mut conn = Connection::open_with_flags(path, flags)?;
         register_time_collation(&conn)?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        if create {
+            let tx = conn.transaction()?;
+            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.pragma_update(None, "user_version", schema_version())?;
+            tx.commit()?;
+        } else {
+            validate_database(&conn, path)?;
+            migrate(&mut conn, path, &migrations())?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Table-rebuilding migrations validate foreign keys before committing.
-        conn.pragma_update(None, "foreign_keys", "OFF")?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
-        migrate(&mut conn, path, &migrations())?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Store { conn, opts })
     }
@@ -236,6 +253,51 @@ impl Store {
     }
 }
 
+/// First supported SQLite identity. Version numbers below this floor are never
+/// replayed or repurposed, including zero on an existing empty file.
+pub const MIN_SCHEMA_VERSION: u32 = 26;
+
+fn version_error(path: &Path, version: i64) -> Error {
+    Error::new(
+        if version > i64::from(schema_version()) { Code::NewerDatabase } else { Code::UnsupportedDatabase },
+        format!("{} has SQLite storage version {version}; supported versions are {MIN_SCHEMA_VERSION}..={}", path.display(), schema_version()),
+    )
+    .with_detail("database", path.to_string_lossy().as_ref())
+    .with_detail("database_version", version)
+    .with_detail("minimum_supported_version", MIN_SCHEMA_VERSION)
+    .with_detail("supported_version", schema_version())
+    .with_hint("use a compatible trk binary and preserve the original tracker and handoff; no importer, downgrade, reset, or automatic destructive recovery is provided")
+}
+
+fn validate_version(path: &Path, version: i64) -> Result<()> {
+    if !(i64::from(MIN_SCHEMA_VERSION)..=i64::from(schema_version())).contains(&version) {
+        return Err(version_error(path, version));
+    }
+    Ok(())
+}
+
+fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
+    let version = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    validate_version(path, version)?;
+    if version < i64::from(schema_version()) {
+        let (unsupported, live): (bool, bool) =
+            conn.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        if unsupported {
+            return Err(Error::new(Code::UnsupportedDatabase,
+                "SQLite storage contains unsupported historical shell-wait evidence")
+                .with_hint("preserve this tracker and use its original binary; no shell-wait importer or automatic deletion is provided"));
+        }
+        if live {
+            return Err(Error::new(Code::Busy,
+                "SQLite storage upgrade refused while session or queue ownership remains")
+                .with_hint("finish sessions and stop queue/worker supervisors and observers with the original binary, then back up the tracker before upgrading; never clear ownership to bypass this check"));
+        }
+    }
+    Ok(())
+}
+
 fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<()> {
     let database_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let needs_backup = (database_version as usize) < migrations.len()
@@ -279,8 +341,17 @@ fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<(
                  downgrade or reset the database.",
             ))
         }
-        result => {
-            result?;
+        Err(error) => {
+            let mut error = Error::new(Code::Internal, format!("SQLite migration failed: {error}"))
+                .with_detail("database", path.to_string_lossy().as_ref())
+                .with_detail("database_version", database_version)
+                .with_hint("the migration transaction was rolled back; preserve the original database and recovery backup, fix the reported cause with a compatible binary, and retry; never reset or automatically restore over live data");
+            if let Some(backup) = backup {
+                error = error.with_detail("backup", backup.to_string_lossy().as_ref());
+            }
+            Err(error)
+        }
+        Ok(()) => {
             if let Some(backup) = backup {
                 eprintln!(
                     "trk: migrated database from version {database_version} to {}; backup: {:?}",
@@ -373,48 +444,44 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    migrations().len() as u32
+    27
 }
 
-fn migrations() -> [M<'static>; 26] {
-    [
-        M::up(include_str!("schema_v1.sql")),
-        M::up(include_str!("resume_chat.sql")).foreign_key_check(),
-        M::up(include_str!("epics.sql")).foreign_key_check(),
-        M::up(include_str!("gc.sql")).foreign_key_check(),
-        M::up(include_str!("gc_sessions.sql")),
-        M::up(include_str!("drop_inbox.sql")).foreign_key_check(),
-        M::up(
-            "ALTER TABLE issue ADD COLUMN waiting_on_pass TEXT NOT NULL DEFAULT 'close' CHECK (waiting_on_pass IN ('close', 'wake'));",
-        ),
-        M::up(include_str!("check_watch.sql")),
-        M::up(include_str!("check_runs.sql")),
-        M::up(
-            "ALTER TABLE check_run ADD COLUMN wake TEXT CHECK (wake IS NULL OR json_valid(wake));",
-        ),
-        M::up(include_str!("check_schedule.sql")),
-        M::up(include_str!("queue_settings.sql")).foreign_key_check(),
-        M::up(include_str!("queue_supervisor.sql")),
-        M::up(include_str!("blocker_mode.sql")),
-        M::up(include_str!("worker.sql")).foreign_key_check(),
-        M::up(
-            "ALTER TABLE issue ADD COLUMN difficulty TEXT CHECK (difficulty IN ('small', 'standard', 'hard'));",
-        ),
-        M::up(include_str!("issue_content.sql")),
-        M::up(include_str!("worker_settings.sql")).foreign_key_check(),
-        M::up(
-            "ALTER TABLE worker_setting ADD COLUMN last_dispatch TEXT CHECK (last_dispatch IS NULL OR json_valid(last_dispatch));",
-        ),
-        M::up(include_str!("runs.sql")).foreign_key_check(),
-        M::up(include_str!("rex.sql")).foreign_key_check(),
-        M::up(include_str!("omp.sql")).foreign_key_check(),
-        M::up(include_str!("run_session.sql")).foreign_key_check(),
-        M::up(include_str!("inbox.sql")).foreign_key_check(),
-        M::up(include_str!("waits.sql")).foreign_key_check(),
-        M::up(
-            "ALTER TABLE issue ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array');",
-        ),
-    ]
+fn migrations() -> [M<'static>; 27] {
+    // Reserved version slots preserve rusqlite_migration's absolute numbering.
+    // Admission rejects every pre-floor database; fresh installs use schema.sql.
+    // These slots are not an alternate initializer or historical importer.
+    std::array::from_fn(|index| {
+        if index < MIN_SCHEMA_VERSION as usize {
+            M::up("")
+        } else {
+            M::up_with_hook("", |tx: &rusqlite::Transaction<'_>| {
+                // Recheck under the write lock: preflight and backup must not
+                // grant permission to discard a concurrent old process's work.
+                let (unsupported, live): (bool, bool) =
+                    tx.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                if unsupported || live {
+                    return Err(rusqlite_migration::HookError::Hook(
+                        "SQLite migration admission changed; preserve the tracker and stop old processes before retrying".into(),
+                    ));
+                }
+                tx.execute_batch(include_str!("migration_v27.sql"))?;
+                if tx
+                    .prepare("PRAGMA foreign_key_check")?
+                    .query([])?
+                    .next()?
+                    .is_some()
+                {
+                    return Err(rusqlite_migration::HookError::Hook(
+                        "SQLite migration failed foreign-key validation".into(),
+                    ));
+                }
+                Ok(())
+            })
+        }
+    })
 }
 
 /// Issue id prefixes: a lowercase letter, then lowercase letters and digits.
@@ -873,382 +940,674 @@ mod tests {
     use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
 
-    #[test]
-    fn difficulty_migration_preserves_unset_legacy_issues() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..15])
-            .to_latest(&mut conn)
+    fn baseline_connection(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("../tests/fixtures/schema_v26.sql"))
             .unwrap();
-        seed_legacy_database(&conn);
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
-        assert_eq!(issue.title, "Existing issue");
-        assert_eq!(issue.difficulty, None);
-        let view = store
-            .read(None, |c| c.show("trk-old", With::default()))
+        conn.pragma_update(None, "user_version", MIN_SCHEMA_VERSION)
             .unwrap();
-        assert_eq!(view.get("difficulty"), Some(&Value::Null));
-        for value in ["small", "standard", "hard"] {
-            store
-                .conn
-                .execute("UPDATE issue SET difficulty = ?1", [value])
-                .unwrap();
+        conn
+    }
+
+    fn directory_snapshot(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn visit(root: &Path, directory: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                let relative = path.strip_prefix(root).unwrap().to_owned();
+                if path.is_dir() {
+                    entries.insert(relative, None);
+                    visit(root, &path, entries);
+                } else {
+                    entries.insert(relative, Some(std::fs::read(&path).unwrap()));
+                }
+            }
         }
-        for value in ["", "Small", " standard", "hard ", "unknown"] {
-            assert!(
-                store
-                    .conn
-                    .execute("UPDATE issue SET difficulty = ?1", [value])
-                    .is_err()
-            );
+        let mut entries = BTreeMap::new();
+        visit(directory, directory, &mut entries);
+        entries
+    }
+
+    fn assert_refused_without_changes(path: &Path, expected: Code) {
+        let before = directory_snapshot(path.parent().unwrap());
+        let error = Store::check_upgrade(path).unwrap_err();
+        assert_eq!(error.code(), expected);
+        assert_eq!(directory_snapshot(path.parent().unwrap()), before);
+        for open in [Store::open, Store::install] {
+            let error = open(path, StoreOpts::default()).err().unwrap();
+            assert_eq!(error.code(), expected);
+            assert_eq!(directory_snapshot(path.parent().unwrap()), before);
         }
-        store
-            .conn
-            .execute("UPDATE issue SET difficulty = NULL", [])
+        let error = Store::open_read_only(path, StoreOpts::default())
+            .err()
             .unwrap();
         assert_eq!(
-            store.read(None, |c| c.issue("trk-old")).unwrap().difficulty,
-            None
+            error.code(),
+            if expected == Code::NewerDatabase {
+                Code::NewerDatabase
+            } else {
+                Code::UnsupportedDatabase
+            }
         );
+        assert_eq!(directory_snapshot(path.parent().unwrap()), before);
+    }
+
+    fn sql_rows(conn: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut statement = conn.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..columns).map(|column| row.get(column)).collect()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn structural_schema(conn: &Connection) -> BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
+        let mut schema = BTreeMap::new();
+        let mut statement = conn
+            .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+            .unwrap();
+        let objects = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .unwrap();
+        for object in objects {
+            let (kind, name, sql) = object.unwrap();
+            // Table definitions may differ in formatting after a rebuild. Compare
+            // their columns, defaults, keys and indexes rather than source text.
+            let definition = match kind.as_str() {
+                "table" => {
+                    schema.insert(
+                        format!("foreign_keys:{name}"),
+                        sql_rows(conn, &format!("PRAGMA foreign_key_list('{name}')")),
+                    );
+                    schema.insert(
+                        format!("indexes:{name}"),
+                        sql_rows(
+                            conn,
+                            &format!(
+                                "SELECT name, \"unique\", origin, partial
+                                 FROM pragma_index_list('{name}') ORDER BY name"
+                            ),
+                        ),
+                    );
+                    sql_rows(conn, &format!("PRAGMA table_xinfo('{name}')"))
+                }
+                "index" => {
+                    schema.insert(
+                        format!("index_columns:{name}"),
+                        sql_rows(conn, &format!("PRAGMA index_xinfo('{name}')")),
+                    );
+                    vec![vec![rusqlite::types::Value::Text(
+                        sql.unwrap_or_default()
+                            .chars()
+                            .filter(|c| !c.is_whitespace() && *c != '"')
+                            .collect(),
+                    )]]
+                }
+                _ => vec![vec![rusqlite::types::Value::Text(
+                    sql.unwrap_or_default()
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && *c != '"')
+                        .collect(),
+                )]],
+            };
+            schema.insert(format!("{kind}:{name}"), definition);
+        }
+        schema
+    }
+
+    fn seed_supported_records(conn: &Connection) {
+        seed_legacy_database(conn);
+        conn.execute_batch(
+            "INSERT INTO epic(name, created_by, created_at)
+             VALUES ('baseline', 'human:alice@example.com', '2026-11-20T10:00:00Z');
+             UPDATE issue SET epic = 'baseline', difficulty = 'hard',
+               tags = '[\"preserved\"]' WHERE id = 'trk-old';
+             INSERT INTO issue(id, title, state, waiting_reason, created_by, created_at, updated_at)
+             VALUES ('trk-wait', 'Manual decision', 'waiting', 'Discuss legacy_shell wording',
+               'human:alice@example.com', '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z');
+             INSERT INTO issue(id, title, state, close_reason, closed_at, created_by, created_at, updated_at)
+             VALUES ('trk-done', 'Completed blocker', 'closed', 'done', '2026-11-20T10:00:00Z',
+               'human:alice@example.com', '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z');
+             INSERT INTO dep(src, dst, created_by, created_at)
+             VALUES ('trk-done', 'trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');
+             INSERT INTO link(issue_id, url, label, created_by, created_at)
+             VALUES ('trk-old', 'https://example.com/preserved', 'Evidence',
+               'human:alice@example.com', '2026-11-20T10:00:00Z');
+             INSERT INTO claim(id, issue_id, actor, claimed_at, released_at, release_reason)
+             VALUES (9, 'trk-old', 'human:alice@example.com', '2026-11-20T09:00:00Z',
+               '2026-11-20T10:00:00Z', 'unclaimed');
+             INSERT INTO run(id, issue_id, actor, authority_generation, current_claim, phase,
+               created_at, ended_at, outcome, host, launcher, terminal)
+             VALUES ('historical-run', 'trk-old', 'human:alice@example.com', 1, 9, 'ended',
+               '2026-11-20T09:00:00Z', '2026-11-20T10:00:00Z', 'released',
+               'historical-host', 'tmux', 'preserved-terminal');
+             UPDATE claim SET run_id = 'historical-run', authority_generation = 1 WHERE id = 9;
+             INSERT INTO run_session(run_id, revoked) VALUES ('historical-run', 1);
+             INSERT INTO worker_attempt(id, worker, issue, actor, claim, phase, pid, created_at, run_id)
+             VALUES ('historical-attempt', 'bugs', 'trk-old', 'human:alice@example.com', 9,
+               'ended', 1, '2026-11-20T09:00:00Z', 'historical-run');
+             INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot)
+             VALUES ('manual-wait', 'trk-wait', 1,
+               '{\"wait_id\":\"manual-wait\",\"revision\":1,\"accepted_at\":\"2026-11-20T10:00:00Z\",
+                 \"pending_work\":\"Discuss legacy_shell wording\",\"obligations\":{},\"kind\":\"manual\"}');
+             UPDATE queue_setting SET enabled = 0, set_by = 'human:alice@example.com',
+               set_at = '2026-11-20T10:00:00Z';
+             INSERT INTO worker_setting(name, enabled, set_by, set_at, last_failure, last_dispatch)
+             VALUES ('bugs', 0, 'human:alice@example.com', '2026-11-20T10:00:00Z', NULL, NULL);",
+        )
+        .unwrap();
     }
 
     #[test]
-    fn worker_migration_preserves_claims_without_adopting_existing_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..14])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute_batch(
-            "UPDATE issue SET state = 'claimed' WHERE id = 'trk-old';
-             INSERT INTO claim(issue_id, actor, claimed_at)
-             VALUES ('trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');",
-        )
-        .unwrap();
+    fn fresh_install_and_supported_upgrade_have_equivalent_schema_and_consumers() {
+        let upgraded_dir = tempfile::tempdir().unwrap();
+        let upgraded_path = upgraded_dir.path().join("trk.db");
+        let conn = baseline_connection(&upgraded_path);
+        seed_supported_records(&conn);
+        // A table rebuild must preserve all non-legacy logical records exactly.
+        let tables = [
+            "actor",
+            "epic",
+            "dep",
+            "link",
+            "claim",
+            "run",
+            "run_session",
+            "worker_attempt",
+            "event",
+            "accepted_wait",
+            "queue_setting",
+            "worker_setting",
+        ];
+        let before: Vec<_> = tables
+            .iter()
+            .map(|table| sql_rows(&conn, &format!("SELECT * FROM {table} ORDER BY rowid")))
+            .collect();
         drop(conn);
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert!(
-            store
-                .read(None, |ctx| ctx.worker_attempts("bugs"))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            store
-                .read(None, |ctx| ctx.active_claim("trk-old"))
-                .unwrap()
-                .unwrap()
-                .actor,
-            "human:alice@example.com"
-        );
-        assert_eq!(
-            store.read(None, |ctx| ctx.issue("trk-old")).unwrap().state,
-            State::Claimed
-        );
-
-        let conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-        conn.execute_batch(include_str!("schema.sql")).unwrap();
-        let mut fresh = Store {
-            conn,
-            opts: store.opts.clone(),
+        let opts = StoreOpts {
+            now: Some("2026-11-20T11:00:00Z".parse().unwrap()),
+            ..Default::default()
         };
-        // Both migrated and direct-schema databases must retain ownership across
-        // waits and restore the exact claim that later releases the slot.
-        for database in [&mut store, &mut fresh] {
-            let owner = "agent:omp:migrated-worker";
-            let issue = database
-                .write("human:alice@example.com", false, |ctx| {
-                    ctx.create(NewIssue {
-                        title: "Worker lifecycle".into(),
-                        ..Default::default()
-                    })
-                })
+        let mut upgraded = Store::open(&upgraded_path, opts.clone()).unwrap();
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_path = fresh_dir.path().join("trk.db");
+        let mut fresh = Store::install(&fresh_path, opts).unwrap();
+        seed_supported_records(fresh.conn());
+        assert!(!fresh_dir.path().join("backups").exists());
+        assert_eq!(
+            structural_schema(upgraded.conn()),
+            structural_schema(fresh.conn())
+        );
+        assert!(
+            upgraded
+                .conn
+                .prepare("SELECT waiting_check FROM issue")
+                .is_err()
+        );
+        assert!(
+            upgraded
+                .conn
+                .prepare("SELECT last_check_exit FROM issue")
+                .is_err()
+        );
+        assert!(
+            upgraded
+                .conn
+                .prepare("SELECT * FROM legacy_wait_result")
+                .is_err()
+        );
+        let backups: Vec<_> = std::fs::read_dir(upgraded_dir.path().join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup = Connection::open(&backups[0]).unwrap();
+        assert_eq!(
+            backup
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            MIN_SCHEMA_VERSION
+        );
+        assert!(
+            backup
+                .prepare("SELECT waiting_check, last_check_exit FROM issue")
+                .is_ok()
+        );
+        for (table, records) in tables.iter().zip(&before) {
+            let sql = format!("SELECT * FROM {table} ORDER BY rowid");
+            assert_eq!(sql_rows(upgraded.conn(), &sql), *records, "{table}");
+            assert_eq!(sql_rows(&backup, &sql), *records, "backup {table}");
+        }
+        for database in [&mut upgraded, &mut fresh] {
+            assert_eq!(
+                database
+                    .conn
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                schema_version()
+            );
+            let issue = database.read(None, |ctx| ctx.issue("trk-old")).unwrap();
+            assert_eq!(issue.title, "Existing issue");
+            assert_eq!(issue.epic.as_deref(), Some("baseline"));
+            assert_eq!(
+                database
+                    .read(None, |ctx| ctx.show("trk-old", With::default()))
+                    .unwrap()["difficulty"],
+                "hard"
+            );
+            assert!(
+                database
+                    .read(None, |ctx| ctx.blocked_by("trk-old"))
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                database.read(None, |ctx| ctx.claims("trk-old")).unwrap()[0].id,
+                9
+            );
+            let runs = database
+                .read(None, |ctx| ctx.run_history("trk-old"))
                 .unwrap();
-            let attempt = database
-                .write(owner, false, |ctx| {
-                    ctx.reserve_worker("bugs", 1, &issue, ClaimOpts::default())
-                })
-                .unwrap()
-                .unwrap();
-            database
-                .write(owner, false, |ctx| {
-                    ctx.worker_phase(&attempt.id, "launching")?;
-                    ctx.worker_phase(&attempt.id, "started")?;
-                    ctx.wait(
-                        &issue,
-                        WaitOpts {
-                            reason: Some("Decision".into()),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .unwrap();
-            let restored = database
-                .write(owner, false, |ctx| ctx.resume_chat(&issue, "Continue"))
-                .unwrap();
-            let owned = database
-                .read(None, |ctx| ctx.worker_attempts("bugs"))
-                .unwrap();
-            assert_eq!(owned[0].id, attempt.id);
-            assert_eq!(owned[0].claim, restored.id);
-            database
-                .write(owner, false, |ctx| ctx.release_claim(&issue, false, None))
-                .unwrap();
+            assert_eq!(runs[0].terminal.as_deref(), Some("preserved-terminal"));
+            assert_eq!(runs[0].outcome.as_deref(), Some("released"));
             assert!(
                 database
                     .read(None, |ctx| ctx.worker_attempts("bugs"))
                     .unwrap()
                     .is_empty()
             );
-        }
-    }
-
-    #[test]
-    fn blocker_mode_migration_preserves_data_and_requires_completed_blockers() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..13])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute_batch(
-            "INSERT INTO issue(id, title, created_by, created_at, updated_at)
-             VALUES ('trk-blocker', 'Blocker', 'human:alice@example.com',
-                     '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z');
-             INSERT INTO dep(src, dst, created_by, created_at)
-             VALUES ('trk-blocker', 'trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z');
-             UPDATE issue SET state = 'closed', close_reason = 'abandoned',
-                 closed_at = '2026-11-20T10:00:00Z' WHERE id = 'trk-blocker';",
-        )
-        .unwrap();
-        drop(conn);
-
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
-        assert_eq!(issue.title, "Existing issue");
-        assert_eq!(issue.blocker_mode, BlockerMode::All);
-        assert_eq!(
-            store.read(None, |c| c.events("trk-old")).unwrap()[1].payload["body"],
-            "preserved searchable reply"
-        );
-        assert_eq!(
-            store.read(None, |c| c.blocked_by("trk-old")).unwrap(),
-            ["trk-blocker"]
-        );
-        for mode in ["all", "any"] {
-            store
+            let queue = database.read(None, |ctx| ctx.queue_setting()).unwrap();
+            assert!(!queue.enabled);
+            assert_eq!(queue.set_by.as_deref(), Some("human:alice@example.com"));
+            let worker = database
+                .read(None, |ctx| ctx.worker_setting("bugs"))
+                .unwrap();
+            assert!(!worker.enabled);
+            assert_eq!(worker.set_by.as_deref(), Some("human:alice@example.com"));
+            let wait = database
+                .read(None, |ctx| ctx.accepted_wait("trk-wait"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(wait.wait_id, "manual-wait");
+            assert_eq!(wait.pending_work, "Discuss legacy_shell wording");
+            let history = database.read(None, |ctx| ctx.events("trk-old")).unwrap();
+            assert_eq!(history[0].seq, 7);
+            assert_eq!(history[1].seq, 41);
+            assert_eq!(
+                database.read(None, |ctx| ctx.notes("trk-old")).unwrap()[0]["body"],
+                "preserved searchable reply"
+            );
+            assert_eq!(
+                database
+                    .read(None, |ctx| ctx.list("text~searchable", None, None))
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let seq = database
+                .write("human:alice@example.com", false, |ctx| {
+                    ctx.note("trk-old", "another searchable reply", Some(41))
+                })
+                .unwrap();
+            assert_eq!(seq, 42);
+            let after = database.read(None, |ctx| ctx.events("trk-old")).unwrap();
+            assert_eq!(&after[..history.len()], history.as_slice());
+            assert_eq!(
+                after.last().unwrap().payload,
+                json!({"body":"another searchable reply","amends":41})
+            );
+            assert_eq!(
+                database
+                    .conn
+                    .query_row(
+                        "SELECT count(*) FROM search WHERE search MATCH 'searchable'",
+                        [],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                2
+            );
+            database
                 .conn
                 .execute(
-                    "UPDATE issue SET blocker_mode = ?1 WHERE id = 'trk-old'",
-                    [mode],
+                    "UPDATE issue SET title = 'Renamed searchable issue' WHERE id = 'trk-old'",
+                    [],
                 )
                 .unwrap();
-            assert!(
-                !store
-                    .conn
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM ready WHERE id = 'trk-old')",
-                        [],
-                        |r| r.get::<_, bool>(0),
-                    )
+            assert_eq!(
+                database
+                    .read(None, |ctx| ctx.list("text~Renamed", None, None))
                     .unwrap()
+                    .len(),
+                1
             );
-        }
-        store
-            .conn
-            .execute(
-                "UPDATE issue SET close_reason = 'done' WHERE id = 'trk-blocker'",
-                [],
-            )
-            .unwrap();
-        assert!(
-            store
+            database
                 .conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ready WHERE id = 'trk-old')",
+                .execute(
+                    "UPDATE epic SET name = 'renamed' WHERE name = 'baseline'",
                     [],
-                    |r| r.get::<_, bool>(0),
                 )
-                .unwrap()
-        );
-        assert!(
-            store
-                .conn
-                .execute("UPDATE issue SET blocker_mode = 'invalid'", [])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn supervisor_migration_preserves_enabled_queue_and_initializes_empty_diagnostics() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..12])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute("UPDATE queue_setting SET enabled = 1 WHERE id = 1", [])
-            .unwrap();
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert!(store.read(None, |c| c.queue_setting()).unwrap().enabled);
-        assert!(
-            store
-                .read(None, |c| c.queue_supervisor())
-                .unwrap()
-                .is_none()
-        );
-        assert!(store.read(None, |c| c.queue_failure()).unwrap().is_none());
-        assert_eq!(
-            store.read(None, |c| c.issue("trk-old")).unwrap().title,
-            "Existing issue"
-        );
-    }
-
-    #[test]
-    fn queue_settings_migration_preserves_v11_data_and_backs_up_before_defaulting_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..11])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute_batch(
-            "INSERT INTO check_lock (id, pid, host, started_at, pgid)
-             VALUES (1, 41, 'old-host', '2026-11-20T10:00:00Z', 51);
-             INSERT INTO check_watch
-               (pid, host, started_at, heartbeat_at, pause_seconds, next_pass_at)
-             VALUES (41, 'old-host', '2026-11-20T10:00:00Z',
-                     '2026-11-20T10:01:00Z', 120, '2026-11-20T10:03:00Z');
-             INSERT INTO check_run
-               (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated, wake)
-             VALUES ('trk-old', 'woken', '2026-11-20T10:00:00Z', 12, 0, 0,
-                     'preserved output', 0, '{\"actor\":\"agent:omp:old\"}');",
-        )
-        .unwrap();
-        drop(conn);
-
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(
-            store
-                .conn
-                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-                .unwrap(),
-            migrations().len() as u32
-        );
-        assert_eq!(
-            store.read(None, |c| c.queue_setting()).unwrap(),
-            crate::queue::QueueSetting {
-                enabled: false,
-                set_by: None,
-                set_at: None,
+                .unwrap();
+            assert_eq!(
+                database
+                    .read(None, |ctx| ctx.issue("trk-old"))
+                    .unwrap()
+                    .epic
+                    .as_deref(),
+                Some("renamed")
+            );
+            for sql in [
+                "UPDATE event SET payload = '{}'",
+                "DELETE FROM event",
+                "DELETE FROM issue",
+                "UPDATE issue SET epic = 'missing'",
+                "UPDATE issue SET difficulty = 'unknown'",
+                "UPDATE issue SET blocker_mode = 'invalid'",
+                "UPDATE issue SET state = 'closed' WHERE id = 'trk-old'",
+                "UPDATE issue SET waiting_reason = 'invalid' WHERE id = 'trk-old'",
+                "INSERT INTO dep(src, dst, created_by, created_at) VALUES ('missing', 'trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z')",
+            ] {
+                assert!(database.conn.execute(sql, []).is_err(), "{sql}");
             }
-        );
-        let backups: Vec<_> = std::fs::read_dir(dir.path().join("backups"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(backups.len(), 1);
-        let backup = Store {
-            conn: Connection::open(&backups[0]).unwrap(),
-            opts: StoreOpts::default(),
-        };
-        assert_eq!(
-            backup
-                .conn
-                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-                .unwrap(),
-            11
-        );
-        assert_eq!(
-            backup
-                .conn
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name = 'queue_setting'",
-                    [],
-                    |row| row.get::<_, u32>(0),
-                )
-                .unwrap(),
-            0
-        );
-        for database in [&store, &backup] {
-            assert_eq!(
-                database
-                    .conn
-                    .query_row("SELECT title FROM issue WHERE id = 'trk-old'", [], |row| {
-                        row.get::<_, String>(0)
-                    })
-                    .unwrap(),
-                "Existing issue"
-            );
-            let events = database.read(None, |c| c.all_events()).unwrap();
-            assert_eq!(events.len(), 2);
-            assert_eq!(events[0].seq, 7);
-            assert_eq!(events[1].seq, 41);
-            assert_eq!(events[1].payload["body"], "preserved searchable reply");
-            assert_eq!(
-                database.read(None, |c| c.check_lock()).unwrap(),
-                Some((
-                    41,
-                    Some("old-host".into()),
-                    "2026-11-20T10:00:00Z".into(),
-                    Some(51),
-                ))
-            );
-            assert_eq!(
-                database
-                    .conn
-                    .query_row(
-                        "SELECT pause_seconds, next_pass_at FROM check_watch
-                         WHERE pid = 41 AND host = 'old-host'",
-                        [],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .unwrap(),
-                (120, "2026-11-20T10:03:00Z".into())
-            );
-            assert_eq!(
-                database
-                    .conn
-                    .query_row(
-                        "SELECT output, wake FROM check_run WHERE issue_id = 'trk-old'",
-                        [],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .unwrap(),
-                (
-                    "preserved output".into(),
-                    "{\"actor\":\"agent:omp:old\"}".into(),
-                )
-            );
+            assert!(sql_rows(database.conn(), "PRAGMA foreign_key_check").is_empty());
         }
         assert_eq!(
-            store.read(None, |c| c.all_events()).unwrap(),
-            backup.read(None, |c| c.all_events()).unwrap()
+            upgraded
+                .read(None, |ctx| ctx.show("trk-old", With::default()))
+                .unwrap(),
+            fresh
+                .read(None, |ctx| ctx.show("trk-old", With::default()))
+                .unwrap()
         );
         drop(backup);
-        drop(store);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert!(!store.read(None, |c| c.queue_setting()).unwrap().enabled);
+        drop(upgraded);
+        let reopened = Store::open_read_only(&upgraded_path, StoreOpts::default()).unwrap();
         assert_eq!(
-            std::fs::read_dir(dir.path().join("backups"))
+            reopened
+                .read(None, |ctx| ctx.issue("trk-old"))
+                .unwrap()
+                .title,
+            "Renamed searchable issue"
+        );
+        drop(reopened);
+        Store::install(&upgraded_path, StoreOpts::default()).unwrap();
+        assert_eq!(
+            std::fs::read_dir(upgraded_dir.path().join("backups"))
                 .unwrap()
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn unsupported_databases_are_rejected_before_any_files_change() {
+        for version in [
+            -1,
+            0,
+            1,
+            i64::from(MIN_SCHEMA_VERSION) - 1,
+            i64::from(schema_version()) + 1,
+        ] {
+            for populated in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("trk.db");
+                let conn = Connection::open(&path).unwrap();
+                if populated {
+                    conn.execute_batch("CREATE TABLE preserved(value TEXT); INSERT INTO preserved VALUES ('do not touch');").unwrap();
+                }
+                conn.pragma_update(None, "user_version", version).unwrap();
+                drop(conn);
+                std::fs::write(dir.path().join("operator-note"), "keep").unwrap();
+                let expected = if version > i64::from(schema_version()) {
+                    Code::NewerDatabase
+                } else {
+                    Code::UnsupportedDatabase
+                };
+                assert_refused_without_changes(&path, expected);
+            }
+        }
+        // An existing zero-byte file is not an absent, installable database.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        std::fs::write(&path, []).unwrap();
+        assert_refused_without_changes(&path, Code::UnsupportedDatabase);
+    }
+
+    #[test]
+    fn unsupported_version_in_uncheckpointed_wal_is_rejected_without_changes() {
+        for version in [
+            -1,
+            0,
+            1,
+            i64::from(MIN_SCHEMA_VERSION) - 1,
+            i64::from(schema_version()) + 1,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let raw = baseline_connection(&path);
+            seed_legacy_database(&raw);
+            raw.pragma_update(None, "journal_mode", "WAL").unwrap();
+            raw.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            let main_database = std::fs::read(&path).unwrap();
+            raw.pragma_update(None, "user_version", version).unwrap();
+            // Keep the writer and its current read snapshot alive. The database
+            // header on disk still says 26; admission must observe the WAL version.
+            raw.execute_batch("BEGIN").unwrap();
+            assert_eq!(
+                raw.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                version
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), main_database);
+            let expected = if version > i64::from(schema_version()) {
+                Code::NewerDatabase
+            } else {
+                Code::UnsupportedDatabase
+            };
+            assert_refused_without_changes(&path, expected);
+            raw.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+
+    #[test]
+    fn supported_older_read_only_open_never_upgrades_or_creates_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let conn = baseline_connection(&path);
+        seed_supported_records(&conn);
+        drop(conn);
+        let before = directory_snapshot(dir.path());
+        Store::check_upgrade(&path).unwrap();
+        assert_eq!(directory_snapshot(dir.path()), before);
+        let error = Store::open_read_only(&path, StoreOpts::default())
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), Code::UnsupportedDatabase);
+        assert_eq!(directory_snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn incompatible_wait_evidence_is_rejected_without_modification() {
+        for evidence in [
+            "UPDATE issue SET state = 'waiting', waiting_check = 'true'",
+            "UPDATE issue SET state = 'waiting', waiting_check = ''",
+            "UPDATE issue SET last_check_exit = 0",
+            "UPDATE issue SET last_check_exit = 1",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"legacy_shell\",\"condition\":\"true\"}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\",\"legacy_record\":{}}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\",\"legacy_record\":null}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\"}');
+             INSERT INTO legacy_wait_result(result_id, wait_id, snapshot) VALUES ('result', 'legacy', '{}')",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let conn = baseline_connection(&path);
+            seed_legacy_database(&conn);
+            conn.execute_batch(evidence).unwrap();
+            drop(conn);
+            assert_refused_without_changes(&path, Code::UnsupportedDatabase);
+        }
+    }
+
+    #[test]
+    fn live_ownership_is_rejected_before_migration_or_lease_sweeping() {
+        for phase in [
+            "claim",
+            "reserved",
+            "launching",
+            "started",
+            "waiting",
+            "worker",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let conn = baseline_connection(&path);
+            seed_legacy_database(&conn);
+            conn.execute_batch(
+                "UPDATE issue SET state = 'claimed' WHERE id = 'trk-old';
+                 INSERT INTO claim(id, issue_id, actor, claimed_at, lease_until)
+                 VALUES (9, 'trk-old', 'human:alice@example.com',
+                   '2026-11-20T09:00:00Z', '2026-11-20T09:30:00Z');",
+            )
+            .unwrap();
+            if phase != "claim" {
+                // Released claims isolate the durable-run and worker guards.
+                conn.execute_batch(
+                    "UPDATE claim SET released_at = '2026-11-20T10:00:00Z', release_reason = 'waiting';
+                     UPDATE issue SET state = 'waiting';",
+                )
+                .unwrap();
+                if phase == "worker" {
+                    conn.execute(
+                        "INSERT INTO worker_attempt(id, worker, issue, actor, claim, phase, pid, created_at)
+                         VALUES ('live-attempt', 'bugs', 'trk-old', 'human:alice@example.com', 9,
+                           'started', ?1, '2026-11-20T10:00:00Z')",
+                        [std::process::id()],
+                    )
+                    .unwrap();
+                } else {
+                    conn.execute(
+                        "INSERT INTO run(id, issue_id, actor, authority_generation, current_claim, phase, created_at)
+                         VALUES ('live-run', 'trk-old', 'human:alice@example.com', 1, 9, ?1, '2026-11-20T10:00:00Z')",
+                        [phase],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "UPDATE claim SET run_id = 'live-run', authority_generation = 1",
+                        [],
+                    )
+                    .unwrap();
+                }
+            }
+            drop(conn);
+            assert_refused_without_changes(&path, Code::Busy);
+        }
+    }
+
+    #[test]
+    fn queue_ownership_is_rejected_before_migration() {
+        for owner in ["lock", "watch"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let conn = baseline_connection(&path);
+            seed_legacy_database(&conn);
+            let now = "2026-11-20T10:00:00Z";
+            if owner == "lock" {
+                conn.execute(
+                    "INSERT INTO check_lock(id, pid, started_at) VALUES (1, ?1, ?2)",
+                    params![std::process::id(), now],
+                )
+                .unwrap();
+            } else {
+                conn.execute(
+                    "INSERT INTO check_watch(pid, started_at, heartbeat_at) VALUES (?1, ?2, ?2)",
+                    params![std::process::id(), now],
+                )
+                .unwrap();
+            }
+            drop(conn);
+            assert_refused_without_changes(&path, Code::Busy);
+        }
+    }
+
+    #[test]
+    fn enabled_automation_and_recoverable_sessions_prevent_migration() {
+        for evidence in [
+            "UPDATE queue_setting SET enabled = 1",
+            "UPDATE worker_setting SET enabled = 1",
+            "UPDATE queue_supervisor SET supervisor = '{\"pid\":1,\"host\":\"remote\"}'",
+            "UPDATE run SET outcome = 'expired' WHERE id = 'historical-run';
+             UPDATE run_session SET revoked = 0, pid = 1, birth = 'preserved-birth', host = 'remote'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let conn = baseline_connection(&path);
+            seed_supported_records(&conn);
+            conn.execute_batch(evidence).unwrap();
+            drop(conn);
+            assert_refused_without_changes(&path, Code::Busy);
+        }
+    }
+
+    #[test]
+    fn supported_upgrade_preserves_worker_ownership_through_wait_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        drop(baseline_connection(&path));
+        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        let owner = "agent:omp:migrated-worker";
+        let issue = store
+            .write("human:alice@example.com", false, |ctx| {
+                ctx.create(NewIssue {
+                    title: "Worker lifecycle".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let attempt = store
+            .write(owner, false, |ctx| {
+                ctx.reserve_worker("bugs", 1, &issue, ClaimOpts::default())
+            })
+            .unwrap()
+            .unwrap();
+        store
+            .write(owner, false, |ctx| {
+                ctx.worker_phase(&attempt.id, "launching")?;
+                ctx.worker_phase(&attempt.id, "started")?;
+                ctx.wait(
+                    &issue,
+                    WaitOpts {
+                        reason: Some("Decision".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let restored = store
+            .write(owner, false, |ctx| ctx.resume_chat(&issue, "Continue"))
+            .unwrap();
+        let owned = store.read(None, |ctx| ctx.worker_attempts("bugs")).unwrap();
+        assert_eq!(owned[0].id, attempt.id);
+        assert_eq!(owned[0].claim, restored.id);
+        store
+            .write(owner, false, |ctx| ctx.release_claim(&issue, false, None))
+            .unwrap();
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_attempts("bugs"))
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -1296,209 +1655,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_settings_migrate_from_version_seventeen_without_changing_queue_intent() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..17])
-            .to_latest(&mut conn)
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');
-             UPDATE queue_setting SET enabled = 1, set_by = 'human:alice', set_at = '2026-01-01T00:00:00Z' WHERE id = 1;",
-        ).unwrap();
-        drop(conn);
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(
-            store
-                .conn
-                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-                .unwrap(),
-            migrations().len() as u32
-        );
-        assert!(
-            store
-                .read(None, |ctx| ctx.worker_settings())
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            !store
-                .read(None, |ctx| ctx.worker_setting("bugs"))
-                .unwrap()
-                .enabled
-        );
-        let queue = store.read(None, |ctx| ctx.queue_setting()).unwrap();
-        assert!(queue.enabled);
-        assert_eq!(queue.set_by.as_deref(), Some("human:alice"));
-        assert_eq!(
-            store.read(None, |ctx| ctx.queue_watch_options()).unwrap(),
-            ("30s".into(), false)
-        );
-        store
-            .write("human:alice", false, |ctx| {
-                ctx.set_worker_enabled("bugs", true)
-            })
-            .unwrap();
-        assert!(
-            store
-                .read(None, |ctx| ctx.worker_setting("bugs"))
-                .unwrap()
-                .enabled
-        );
-    }
-
-    #[test]
-    fn worker_dispatch_migration_preserves_intent_and_failure_and_read_only_never_upgrades() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..18])
-            .to_latest(&mut conn)
-            .unwrap();
-        let failure = json!({
-            "at": "2026-01-01T00:00:00Z", "message": "dispatch failed",
-            "exit": 1, "signal": null, "consecutive_failures": 1,
-            "next_retry_at": "2026-01-01T00:00:10Z"
-        });
-        conn.execute_batch(
-            "INSERT INTO actor (id, kind, first_seen) VALUES ('human:alice', 'human', '2026-01-01T00:00:00Z');",
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO worker_setting (name, enabled, set_by, set_at, last_failure)
-             VALUES ('bugs', 1, 'human:alice', '2026-01-01T00:00:00Z', ?1)",
-            [failure.to_string()],
-        )
-        .unwrap();
-        drop(conn);
-        assert!(Store::open_read_only(&path, StoreOpts::default()).is_err());
-        let conn = Connection::open(&path).unwrap();
-        assert_eq!(
-            conn.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-                .unwrap(),
-            18
-        );
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
-        assert!(setting.enabled);
-        assert_eq!(setting.set_by.as_deref(), Some("human:alice"));
-        assert_eq!(setting.set_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert_eq!(serde_json::to_value(setting.last_failure).unwrap(), failure);
-        assert!(setting.last_dispatch.is_none());
-    }
-
-    #[test]
-    fn run_migration_preserves_evidence_and_groups_only_proven_managed_lineage() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..19])
-            .to_latest(&mut conn)
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO harness(name) VALUES ('omp');
-             INSERT INTO actor(id, kind, harness, first_seen)
-               VALUES ('agent:omp:legacy', 'agent', 'omp', '2026-01-01T00:00:00Z');
-             INSERT INTO issue(id, state, title, created_by, created_at, updated_at)
-               VALUES ('trk-manual', 'claimed', 'Manual', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
-                      ('trk-chain', 'waiting', 'Restored', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z'),
-                      ('trk-reused', 'claimed', 'Reused terminal', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
-                      ('trk-worker', 'waiting', 'Worker only', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z'),
-                      ('trk-gone', 'waiting', 'Exited worker', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z');
-             INSERT INTO issue(id, state, title, created_by, created_at, updated_at, closed_at, close_reason)
-               VALUES ('trk-replaced', 'closed', 'Old wait then replacement', 'agent:omp:legacy',
-                 '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z', '2026-01-01T00:03:00Z', 'done');
-             INSERT INTO claim(id, issue_id, actor, claimed_at, released_at, release_reason, host, launcher, terminal, agent)
-               VALUES (1, 'trk-manual', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
-                      (2, 'trk-manual', 'agent:omp:legacy', '2026-01-01T00:02:00Z', NULL, NULL, NULL, NULL, NULL, NULL),
-                      (10, 'trk-chain', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', 'original-host', 'tmux', 'original-terminal', 'implementer'),
-                      (11, 'trk-chain', 'agent:omp:legacy', '2026-01-01T00:02:00Z', '2026-01-01T00:03:00Z', 'waiting', 'later-host', NULL, 'hc42', 'implementer'),
-                      (20, 'trk-reused', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'unclaimed', NULL, NULL, 'same-terminal', NULL),
-                      (21, 'trk-reused', 'agent:omp:legacy', '2026-01-01T00:02:00Z', NULL, NULL, NULL, NULL, 'same-terminal', NULL),
-                      (30, 'trk-worker', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
-                      (40, 'trk-gone', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, NULL, NULL),
-                      (50, 'trk-replaced', 'agent:omp:legacy', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 'waiting', NULL, NULL, 'same-terminal', NULL),
-                      (51, 'trk-replaced', 'agent:omp:legacy', '2026-01-01T00:02:00Z', '2026-01-01T00:03:00Z', 'closed', NULL, NULL, 'same-terminal', NULL);
-             INSERT INTO event(issue_id, actor, at, op, payload)
-               VALUES ('trk-manual', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":2,\"resumed_from\":1}'),
-                      ('trk-chain', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":11,\"resumed_from\":10}'),
-                      ('trk-replaced', 'agent:omp:legacy', '2026-01-01T00:02:00Z', 'claim', '{\"claim\":51}'),
-                      ('trk-replaced', 'agent:omp:legacy', '2026-01-01T00:03:00Z', 'close', '{\"reason\":\"done\"}');
-             INSERT INTO worker_attempt(id, worker, issue, actor, claim, phase, pid, created_at)
-               VALUES ('30', 'bugs', 'trk-worker', 'agent:omp:legacy', 30, 'started', 1, '2026-01-01T00:00:00Z'),
-                      ('40', 'bugs', 'trk-gone', 'agent:omp:legacy', 40, 'ended', 1, '2026-01-01T00:00:00Z');",
-        ).unwrap();
-        let evidence = |conn: &Connection| {
-            conn.prepare(
-                "SELECT json_object('id', id, 'issue', issue_id, 'actor', actor,
-                  'host', host, 'launcher', launcher, 'terminal', terminal, 'agent', agent,
-                  'released_at', released_at, 'release_reason', release_reason) FROM claim ORDER BY id",
-            ).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
-                .collect::<std::result::Result<Vec<_>, _>>().unwrap()
-        };
-        let before = evidence(&conn);
-        let old = Store {
-            conn,
-            opts: StoreOpts::default(),
-        };
-        let events = old.read(None, |c| c.all_events()).unwrap();
-        drop(old);
-        assert!(Store::open_read_only(&path, StoreOpts::default()).is_err());
-        let conn = Connection::open(&path).unwrap();
-        assert_eq!(
-            conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-                .unwrap(),
-            19
-        );
-        assert_eq!(evidence(&conn), before);
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(evidence(store.conn()), before);
-        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
-        store.read(None, |c| {
-            assert!(c.run_history("trk-manual")?.is_empty());
-            assert!(c.claims("trk-manual")?.iter().all(|claim| claim.run_id.is_none() && claim.authority_generation.is_none()));
-            let chain = c.run_history("trk-chain")?;
-            assert_eq!(chain.len(), 1);
-            uuid::Uuid::parse_str(&chain[0].id).unwrap();
-            assert_eq!(chain[0].authority_generation, 2);
-            assert_eq!(chain[0].phase, "waiting");
-            assert_eq!(chain[0].host.as_deref(), Some("original-host"));
-            assert_eq!(chain[0].launcher.as_deref(), Some("tmux"));
-            assert_eq!(chain[0].terminal.as_deref(), Some("hc42"));
-            let claims = c.claims("trk-chain")?;
-            assert!(claims.iter().all(|claim| claim.run_id.as_deref() == Some(chain[0].id.as_str())));
-            assert_eq!(claims[0].authority_generation, Some(1));
-            assert_eq!(claims[1].authority_generation, Some(2));
-            let reused = c.run_history("trk-reused")?;
-            assert_eq!(reused.len(), 2);
-            assert_ne!(reused[0].id, reused[1].id);
-            assert_eq!(reused[0].outcome.as_deref(), Some("released"));
-            assert_eq!(reused[1].phase, "started");
-            assert!(reused.iter().all(|run| run.launcher.is_none()));
-            assert!(reused.iter().all(|run| run.host.is_none()));
-            let replaced = c.run_history("trk-replaced")?;
-            assert_eq!(replaced.len(), 2);
-            assert_eq!(replaced[0].outcome.as_deref(), Some("legacy_unknown"));
-            assert_eq!(replaced[0].ended_at.as_deref(), Some("2026-01-01T00:01:00Z"));
-            assert_eq!(replaced[1].outcome.as_deref(), Some("done"));
-            let worker = c.run_history("trk-worker")?.remove(0);
-            assert_eq!(worker.worker.as_deref(), Some("bugs"));
-            assert_eq!(worker.phase, "waiting");
-            assert_eq!(c.worker_attempts("bugs")?[0].run_id, worker.id);
-            let gone = c.run_history("trk-gone")?.remove(0);
-            assert_eq!(gone.phase, "ended");
-            assert_eq!(gone.outcome.as_deref(), Some("session_ended"));
-            assert!(gone.ended_at.is_some());
-            Ok(())
-        }).unwrap();
-    }
-
-    #[test]
     fn latest_schema_supports_worker_intent_and_queue_watch_options_without_migrations() {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -1532,63 +1688,6 @@ mod tests {
     }
 
     #[test]
-    fn watch_migration_preserves_queue_owner_and_supports_multiple_watchers() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..7])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute(
-            "INSERT INTO check_lock (id, pid, host, started_at, pgid)
-             VALUES (1, 41, 'old-host', '2026-11-20T10:00:00Z', 51)",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(
-            store.read(None, |c| c.check_lock()).unwrap(),
-            Some((
-                41,
-                Some("old-host".into()),
-                "2026-11-20T10:00:00Z".into(),
-                Some(51)
-            ))
-        );
-        assert_eq!(
-            store.read(None, |c| c.issue("trk-old")).unwrap().title,
-            "Existing issue"
-        );
-        store
-            .write("human:alice@example.com", false, |c| {
-                c.check_watch_register(41, Some("old-host"))?;
-                c.check_watch_register(42, None)
-            })
-            .unwrap();
-        assert_eq!(
-            store
-                .conn
-                .query_row("SELECT count(*) FROM check_watch", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        drop(store);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(
-            store
-                .conn
-                .query_row("SELECT count(*) FROM check_watch", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-    }
-
-    #[test]
     fn latest_schema_supports_watchers_without_migrations() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("schema.sql")).unwrap();
@@ -1613,103 +1712,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn on_pass_migration_preserves_legacy_waits_and_defaults_to_close() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..6])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute(
-            "UPDATE issue SET state = 'waiting', waiting_reason = 'land the branch',
-             waiting_check = 'true', check_interval = 300 WHERE id = 'trk-old'",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        let issue = store.read(None, |c| c.issue("trk-old")).unwrap();
-        assert_eq!(issue.waiting_on_pass, OnPass::Close);
-        assert_eq!(issue.waiting_reason.as_deref(), Some("land the branch"));
-        assert_eq!(
-            store
-                .read(None, |c| c.show("trk-old", With::default()))
-                .unwrap()["waiting"]["on_pass"],
-            "close",
-        );
-        assert_eq!(
-            store
-                .write("human:alice@example.com", false, |c| c.check_record(
-                    "trk-old",
-                    "true",
-                    c.issue_revision("trk-old")?,
-                    &crate::ops::CheckRun {
-                        exit: Some(0),
-                        ..Default::default()
-                    },
-                    None,
-                ))
-                .unwrap(),
-            crate::ops::CheckResult::Passed,
-        );
-    }
-
-    #[test]
-    fn check_runs_migration_preserves_issues_and_starts_an_empty_journal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..8])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        let now = jiff::Timestamp::now().to_string();
-        conn.execute(
-            "INSERT INTO check_watch (pid, host, started_at, heartbeat_at)
-             VALUES (41, 'watch.remote.invalid', ?1, ?1)",
-            [&now],
-        )
-        .unwrap();
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let dashboard = store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None))
-            .unwrap();
-        assert_eq!(dashboard.issues[0].id, "trk-old");
-        assert!(dashboard.check_runs.is_empty());
-        assert_eq!(dashboard.check_runner.unwrap().pid, 41);
-    }
-
-    #[test]
-    fn wake_migration_preserves_existing_check_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..9])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute(
-            "INSERT INTO check_run (issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated)
-             VALUES ('trk-old', 'failed', '2026-11-20T10:00:00Z', 12, 1, 0, 'preserved output', 0)",
-            [],
-        ).unwrap();
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let dashboard = store
-            .read(None, |c| c.dashboard(0, &|_, _, _| None))
-            .unwrap();
-        assert_eq!(dashboard.check_runs.len(), 1);
-        assert_eq!(dashboard.check_runs[0].result, "failed");
-        assert_eq!(dashboard.check_runs[0].output, "preserved output");
-        assert!(dashboard.check_runs[0].wake.is_none());
     }
 
     fn seed_legacy_database(conn: &Connection) {
@@ -1792,6 +1794,82 @@ mod tests {
                     0
                 );
             }
+        }
+    }
+
+    #[test]
+    fn failed_later_step_rolls_back_all_steps_and_backup_can_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let steps = [
+            M::up("CREATE TABLE existing(value TEXT); INSERT INTO existing VALUES ('preserved');"),
+            M::up(
+                "ALTER TABLE existing ADD COLUMN added TEXT;
+                   UPDATE existing SET added = 'second step';",
+            ),
+            M::up(
+                "CREATE TABLE ordered AS SELECT added FROM existing;
+                   UPDATE existing SET value = 'upgraded';",
+            ),
+            M::up("UPDATE existing SET value = 'lost'; INSERT INTO missing VALUES (1);"),
+        ];
+        let mut conn = Connection::open(&path).unwrap();
+        Migrations::from_slice(&steps[..1])
+            .to_latest(&mut conn)
+            .unwrap();
+        assert!(migrate(&mut conn, &path, &steps).is_err());
+        let backup_path = dir.path().join("backups/trk.db.migration-pending.db");
+        let backup = Connection::open(&backup_path).unwrap();
+        for database in [&conn, &backup] {
+            assert_eq!(
+                database
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                database
+                    .query_row("SELECT value FROM existing", [], |row| row
+                        .get::<_, String>(0))
+                    .unwrap(),
+                "preserved"
+            );
+            assert!(database.prepare("SELECT added FROM existing").is_err());
+            assert!(database.prepare("SELECT * FROM ordered").is_err());
+            assert_eq!(
+                database
+                    .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+        }
+        drop(backup);
+        drop(conn);
+        let restored_path = dir.path().join("restored.db");
+        std::fs::copy(&backup_path, &restored_path).unwrap();
+        for database_path in [&path, &restored_path] {
+            let mut recovered = Connection::open(database_path).unwrap();
+            migrate(&mut recovered, database_path, &steps[..3]).unwrap();
+            assert_eq!(
+                recovered
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                3
+            );
+            assert_eq!(
+                recovered
+                    .query_row("SELECT value FROM existing", [], |row| row
+                        .get::<_, String>(0))
+                    .unwrap(),
+                "upgraded"
+            );
+            assert_eq!(
+                recovered
+                    .query_row("SELECT added FROM ordered", [], |row| row
+                        .get::<_, String>(0))
+                    .unwrap(),
+                "second step"
+            );
         }
     }
 
@@ -1979,372 +2057,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_event_migration_preserves_history_search_and_append_only_guards() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let old = migrations();
-        Migrations::from_slice(&old[..1])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        let store = Store {
-            conn,
-            opts: StoreOpts::default(),
-        };
-        let human = "human:alice@example.com";
-        let id = "trk-old".to_string();
-        let before = store.read(None, |c| c.events(&id)).unwrap();
-        drop(store);
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        let backups: Vec<_> = std::fs::read_dir(dir.path().join("backups"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(backups.len(), 1);
-        let backup = Store {
-            conn: Connection::open(&backups[0]).unwrap(),
-            opts: StoreOpts::default(),
-        };
-        assert_eq!(
-            backup
-                .conn
-                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(backup.read(None, |c| c.events(&id)).unwrap(), before);
-        assert_eq!(
-            store
-                .conn
-                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-                .unwrap(),
-            migrations().len() as u32
-        );
-        assert_eq!(store.read(None, |c| c.events(&id)).unwrap(), before);
-        assert_eq!(
-            store.read(None, |c| c.notes(&id)).unwrap()[0]["body"],
-            "preserved searchable reply"
-        );
-        store
-            .write(human, false, |c| {
-                c.note(&id, "new searchable reply", None)?;
-                Ok(())
-            })
-            .unwrap();
-        let matches: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM search WHERE search MATCH 'searchable'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(matches, 2);
-        assert!(
-            store
-                .conn
-                .execute("UPDATE event SET op = 'note'", [])
-                .is_err()
-        );
-        assert!(store.conn.execute("DELETE FROM event", []).is_err());
-    }
-
-    #[test]
-    fn inbox_removal_preserves_legacy_notes_without_delivery_markers() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let old = migrations();
-        Migrations::from_slice(&old[..5])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute_batch(
-            "INSERT INTO event(seq, issue_id, actor, at, op, payload)
-             VALUES (42, 'trk-old', 'human:alice@example.com', '2026-11-20T10:00:00Z',
-                     'note', '{\"body\":\"legacy directed note\",\"to_agent\":true,\"amends\":41}');
-             INSERT INTO inbox(note_seq, issue_id) VALUES (41, 'trk-old');
-             INSERT INTO inbox(note_seq, issue_id, delivered_at, delivered_to)
-             VALUES (42, 'trk-old', '2026-11-20T10:01:00Z', 'human:alice@example.com');",
-        )
-        .unwrap();
-        let before = {
-            let store = Store {
-                conn,
-                opts: StoreOpts::default(),
-            };
-            store.read(None, |c| c.events("trk-old")).unwrap()
-        };
-
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        assert_eq!(store.read(None, |c| c.events("trk-old")).unwrap(), before);
-        let removed_objects: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name IN ('inbox', 'inbox_pending')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(removed_objects, 0);
-        let notes = store.read(None, |c| c.notes("trk-old")).unwrap();
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0]["body"], "preserved searchable reply");
-        assert_eq!(notes[1]["body"], "legacy directed note");
-        assert_eq!(notes[1]["amends"], 41);
-        assert!(notes.iter().all(|note| note.get("to_agent").is_none()));
-        assert_eq!(
-            store
-                .read(None, |c| c.list("text~directed", None, None))
-                .unwrap()
-                .len(),
-            1
-        );
-        let seq = store
-            .write("human:alice@example.com", false, |c| {
-                c.note("trk-old", "new ordinary note", Some(42))
-            })
-            .unwrap();
-        let events = store.read(None, |c| c.events("trk-old")).unwrap();
-        assert_eq!(&events[..before.len()], before.as_slice());
-        let new_note = events.last().unwrap();
-        assert_eq!(new_note.seq, seq);
-        assert_eq!(
-            new_note.payload,
-            json!({"body": "new ordinary note", "amends": 42})
-        );
-        assert!(
-            store
-                .conn
-                .execute("UPDATE event SET payload = '{}'", [])
-                .is_err()
-        );
-        assert!(store.conn.execute("DELETE FROM event", []).is_err());
-    }
-
-    #[test]
-    fn gc_migration_keeps_existing_closed_issues_pending() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let old = migrations();
-        Migrations::from_slice(&old[..3])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute(
-            "UPDATE issue SET state = 'closed', close_reason = 'done',
-             closed_at = '2026-11-20T10:00:00Z' WHERE id = 'trk-old'",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let pending: i64 = store
-            .conn
-            .query_row(
-                "SELECT count(*) FROM issue
-             WHERE state = 'closed' AND gc_collected_at IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(pending, 1);
-        let reservations: i64 = store
-            .conn
-            .query_row("SELECT count(*) FROM gc_reservation", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(reservations, 0);
-        assert_eq!(store.read(None, |c| c.events("trk-old")).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn gc_sessions_migration_requeues_previously_collected_agent_issues_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let old = migrations();
-        Migrations::from_slice(&old[..4])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute_batch(
-            "INSERT INTO harness(name) VALUES ('omp');
-             INSERT INTO actor(id, kind, harness, first_seen)
-             VALUES ('agent:omp:legacy', 'agent', 'omp', '2026-11-20T10:00:00Z');
-             INSERT INTO claim(issue_id, actor, claimed_at, released_at, release_reason)
-             VALUES ('trk-old', 'agent:omp:legacy', '2026-11-20T10:00:00Z',
-                     '2026-11-20T10:00:00Z', 'closed');
-             UPDATE issue SET state = 'closed', close_reason = 'done',
-                    closed_at = '2026-11-20T10:00:00Z',
-                    gc_collected_at = '2026-11-20T10:00:00Z' WHERE id = 'trk-old';",
-        )
-        .unwrap();
-        drop(conn);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let completed = || {
-            store
-                .conn
-                .query_row(
-                    "SELECT gc_collected_at FROM issue WHERE id = 'trk-old'",
-                    [],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .unwrap()
-        };
-        assert_eq!(completed(), None);
-        store
-            .conn
-            .execute(
-                "UPDATE issue SET gc_collected_at = '2026-11-20T11:00:00Z' WHERE id = 'trk-old'",
-                [],
-            )
-            .unwrap();
-        drop(store);
-        let store = Store::open(&path, StoreOpts::default()).unwrap();
-        let collected: Option<String> = store
-            .conn
-            .query_row(
-                "SELECT gc_collected_at FROM issue WHERE id = 'trk-old'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(collected.as_deref(), Some("2026-11-20T11:00:00Z"));
-    }
-
-    #[test]
-    fn epic_migration_preserves_existing_data_and_extends_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let old = migrations();
-        Migrations::from_slice(&old[..2])
-            .to_latest(&mut conn)
-            .unwrap();
-        seed_legacy_database(&conn);
-        conn.execute(
-            "INSERT INTO event(seq, issue_id, actor, at, op)
-             VALUES (99, 'trk-old', 'human:alice@example.com',
-                     '2026-11-20T10:00:00Z', 'resume_chat')",
-            [],
-        )
-        .unwrap();
-        let before = {
-            let store = Store {
-                conn,
-                opts: StoreOpts::default(),
-            };
-            store.read(None, |c| c.events("trk-old")).unwrap()
-        };
-
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
-        let human = "human:alice@example.com";
-        assert_eq!(store.read(None, |c| c.events("trk-old")).unwrap(), before);
-        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), before);
-        assert_eq!(store.read(None, |c| c.issue("trk-old")).unwrap().epic, None);
-        assert_eq!(
-            store.read(None, |c| c.notes("trk-old")).unwrap()[0]["body"],
-            "preserved searchable reply"
-        );
-        store
-            .write(human, false, |c| {
-                c.note("trk-old", "new searchable reply", None)?;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            store
-                .conn
-                .query_row(
-                    "SELECT count(*) FROM search WHERE search MATCH 'searchable'",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            store
-                .conn
-                .query_row(
-                    "SELECT count(*) FROM search WHERE source = 'issue'",
-                    [],
-                    |r| { r.get::<_, i64>(0) }
-                )
-                .unwrap(),
-            1
-        );
-        store
-            .conn
-            .execute_batch(
-                "INSERT INTO epic(name, created_by, created_at)
-                 VALUES ('curated', 'human:alice@example.com', '2026-11-20T10:00:00Z');
-                 UPDATE issue SET epic = 'curated' WHERE id = 'trk-old';
-                 UPDATE epic SET name = 'renamed' WHERE name = 'curated';",
-            )
-            .unwrap();
-        assert_eq!(
-            store
-                .read(None, |c| c.issue("trk-old"))
-                .unwrap()
-                .epic
-                .as_deref(),
-            Some("renamed")
-        );
-        assert_eq!(
-            store
-                .conn
-                .query_row("SELECT description FROM epic", [], |r| r
-                    .get::<_, String>(0))
-                .unwrap(),
-            ""
-        );
-        let events = store
-            .write(human, false, |c| {
-                ["epic_create", "epic_rename", "epic_archive"]
-                    .into_iter()
-                    .map(|op| c.event(None, op, json!({"name": "renamed"})))
-                    .collect::<Result<Vec<_>>>()
-            })
-            .unwrap();
-        assert_eq!(events, [101, 102, 103]);
-        let history = store.read(None, |c| c.all_events()).unwrap();
-        assert_eq!(&history[..before.len()], before.as_slice());
-        assert!(
-            history[history.len() - 3..]
-                .iter()
-                .all(|event| event.issue_id.is_none())
-        );
-        assert!(
-            store
-                .conn
-                .execute("UPDATE event SET op = 'note'", [])
-                .is_err()
-        );
-        assert!(store.conn.execute("DELETE FROM event", []).is_err());
-        assert!(store.conn.execute("DELETE FROM issue", []).is_err());
-        assert!(
-            store
-                .conn
-                .execute("UPDATE issue SET epic = 'missing'", [])
-                .is_err()
-        );
-        assert!(
-            store
-                .conn
-                .prepare("PRAGMA foreign_key_check")
-                .unwrap()
-                .query([])
-                .unwrap()
-                .next()
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
     fn latest_schema_supports_epics_without_migrations() {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -2430,7 +2142,7 @@ mod tests {
 
         // Another, newer executable has advanced this database past what this
         // one knows.
-        let supported = migrations().len() as u32;
+        let supported = schema_version();
         let raw = Connection::open(&path).unwrap();
         raw.pragma_update(None, "user_version", supported + 1)
             .unwrap();
@@ -2462,65 +2174,6 @@ mod tests {
         assert_eq!(
             recovered.read(None, |c| c.issue(&id)).unwrap().state,
             State::Open
-        );
-    }
-
-    #[test]
-    fn recovery_migration_preserves_runs_without_inventing_session_evidence() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let steps = migrations();
-        Migrations::from_slice(&steps[..22])
-            .to_latest(&mut conn)
-            .unwrap();
-        let actor = "agent:omp:before-recovery";
-        conn.execute_batch(
-            "INSERT INTO harness (name) VALUES ('omp');
-             INSERT INTO actor (id, kind, harness, first_seen)
-               VALUES ('agent:omp:before-recovery', 'agent', 'omp', '2026-12-01T00:00:00Z');
-             INSERT INTO issue (id, title, state, created_by, created_at, updated_at)
-               VALUES ('trk-old', 'Preexisting session', 'claimed', 'agent:omp:before-recovery',
-                 '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
-             INSERT INTO claim (id, issue_id, actor, claimed_at, lease_until)
-               VALUES (1, 'trk-old', 'agent:omp:before-recovery', '2026-12-01T00:00:00Z',
-                 '2026-12-01T00:30:00Z');
-             INSERT INTO run (id, issue_id, actor, authority_generation, current_claim, phase, created_at)
-               VALUES ('old-run', 'trk-old', 'agent:omp:before-recovery', 1, 1, 'started',
-                 '2026-12-01T00:00:00Z');
-             UPDATE claim SET run_id = 'old-run', authority_generation = 1 WHERE id = 1;",
-        ).unwrap();
-        let store = Store {
-            conn,
-            opts: StoreOpts {
-                now: Some("2026-12-01T00:00:00Z".parse().unwrap()),
-                ..Default::default()
-            },
-        };
-        let run = store.read(None, |c| c.run_record("old-run")).unwrap();
-        let claims = store.read(None, |c| c.claims("trk-old")).unwrap();
-        let events = store.read(None, |c| c.all_events()).unwrap();
-        let opts = store.opts.clone();
-        drop(store);
-        let mut store = Store::open(&path, opts).unwrap();
-        assert_eq!(store.read(None, |c| c.run_record(&run.id)).unwrap(), run);
-        assert_eq!(store.read(None, |c| c.claims("trk-old")).unwrap(), claims);
-        assert_eq!(store.read(None, |c| c.all_events()).unwrap(), events);
-        assert!(
-            !store
-                .write(actor, false, |c| c.bind_run_session(&run.id))
-                .unwrap()
-        );
-        store.opts.now = Some("2026-12-02T00:00:00Z".parse().unwrap());
-        store.opts.run_authority = Some(crate::run::RunAuthority {
-            run_id: run.id,
-            generation: None,
-        });
-        assert!(
-            store
-                .write(actor, false, |c| c
-                    .recover_claim("trk-old", &Default::default(),))
-                .is_err()
         );
     }
 }
