@@ -1447,6 +1447,9 @@ mod tests {
             "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"legacy_shell\",\"condition\":\"true\"}')",
             "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\",\"legacy_record\":{}}')",
             "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\",\"legacy_record\":null}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":null}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{}')",
+            "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"future_wait\"}')",
             "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES ('legacy', 'trk-old', 1, '{\"kind\":\"manual\"}');
              INSERT INTO legacy_wait_result(result_id, wait_id, snapshot) VALUES ('result', 'legacy', '{}')",
         ] {
