@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::{Host, Url};
 
+pub const MAX_REQUEST_BYTES: u64 = 128 * 1024;
 pub const MAX_STDOUT_BYTES: usize = 16 * 1024;
 pub const MAX_STDERR_BYTES: usize = 16 * 1024;
 pub const MAX_SUMMARY_BYTES: usize = 2 * 1024;

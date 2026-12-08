@@ -321,8 +321,9 @@ enum Cmd {
         At the cap, failures reopen with an output note. A fresh claim resets the count.\n\
         Pass wakes do not consume that budget. If waking is unavailable, the issue reopens\n\
         with the pending reason. A pass-woken session must close or use a close-on-pass wait.\n\
-        Without --condition the issue waits for a human to close, reopen, or explicitly resume it.\n\
-        On an issue that is already waiting, this replaces its condition, on-pass action, interval and reason."
+        Without --condition or --gate the issue waits for a human decision.\n\
+        Named gates accept typed --param NAME=JSON inputs; inspect eligible contracts with `trk gates --issue ID`.\n\
+        On an issue that is already waiting, this replaces its accepted wait."
     )]
     Wait {
         /// Issue ID or unique ID prefix to put into waiting
@@ -330,7 +331,18 @@ enum Cmd {
         /// Shell command that decides the issue's fate (text, @file, or @-)
         #[arg(short = 'c', long = "condition")]
         condition: Option<String>,
-        /// On success, close or wake the same live session for a final turn (wake requires --condition)
+        /// Eligible named gate (inspect with trk gates --issue ID)
+        #[arg(long, conflicts_with = "condition")]
+        gate: Option<String>,
+        /// Typed gate input; repeat for each NAME=JSON value (strings need JSON quotes)
+        #[arg(
+            long = "param",
+            value_name = "NAME=JSON",
+            requires = "gate",
+            conflicts_with = "condition"
+        )]
+        params: Vec<String>,
+        /// On success, close or wake the same live session (prerequisite gates require wake)
         #[arg(long, value_parser = ["close", "wake"])]
         on_pass: Option<String>,
         /// Time between runs, e.g. 2m, 1h (default: [queue] interval, 5m)

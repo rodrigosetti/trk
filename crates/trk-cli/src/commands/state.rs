@@ -34,6 +34,8 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         Cmd::Wait {
             id,
             condition,
+            gate,
+            params,
             on_pass,
             every,
             reason,
@@ -41,10 +43,32 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             dry_run,
         } => {
             let actor = env.actor()?.to_string();
-            if condition.is_none() && (on_pass.is_some() || every.is_some()) {
+            if condition.is_none() && gate.is_none() && (on_pass.is_some() || every.is_some()) {
                 return Err(trk_core::error::bad_args(
                     "manual waits reject --on-pass and --every; use only --reason",
                 ));
+            }
+            if let Some(gate) = gate {
+                if force {
+                    return Err(trk_core::error::bad_args(
+                        "named gates do not accept --force",
+                    ));
+                }
+                let gate = crate::gates::accept(
+                    env,
+                    &id,
+                    &gate,
+                    params,
+                    on_pass.as_deref(),
+                    every.as_deref(),
+                )?;
+                return with_open(env, |s| {
+                    s.write(&actor, dry_run, |c| {
+                        c.wait_gated(&id, reason.as_deref().unwrap_or_default(), gate)?;
+                        c.show(&id, SHOWN)
+                    })
+                    .map(Out::Issue)
+                });
             }
             let opts = WaitOpts {
                 check: condition.as_deref().map(read_value).transpose()?,

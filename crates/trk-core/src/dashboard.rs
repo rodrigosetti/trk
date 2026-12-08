@@ -586,7 +586,7 @@ impl Ctx<'_> {
         let mut st = self.conn.prepare(
             "SELECT r.issue_id, r.duration_ms FROM check_run r
              JOIN issue i ON i.id = r.issue_id
-             WHERE i.state = 'waiting' AND i.waiting_check IS NOT NULL",
+             WHERE i.state = 'waiting'",
         )?;
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
             let (id, duration) = row?;
@@ -603,14 +603,14 @@ impl Ctx<'_> {
             wait.accepted = self.accepted_wait(&issue.id)?;
             if let Some(accepted) = &wait.accepted {
                 wait.reason = Some(accepted.pending_work.clone());
-                if matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. }) {
+                if let crate::waits::WaitPayload::Gated { gate } = &accepted.payload {
                     wait.result = self.latest_gate_result(&accepted.wait_id)?;
+                    wait.interval = Some(gate.schedule.interval_seconds);
+                    wait.next_check_at = issue.next_check_at.clone();
+                    wait.last_check_at = issue.last_check_at.clone();
                 }
-                if !matches!(
-                    &accepted.payload,
-                    crate::waits::WaitPayload::LegacyShell { .. }
-                ) {
-                    // Manual and named-gate snapshots never inherit shell state.
+                if matches!(&accepted.payload, crate::waits::WaitPayload::Manual) {
+                    // Manual waits never inherit executable scheduling state.
                     wait.check = None;
                     wait.interval = None;
                     wait.next_check_at = None;
@@ -619,7 +619,11 @@ impl Ctx<'_> {
                     wait.cwd = None;
                 }
             }
-            if wait.check.is_some() {
+            if wait.check.is_some()
+                || wait.accepted.as_ref().is_some_and(|accepted| {
+                    matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
+                })
+            {
                 let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {
                     samples.sort_unstable();
                     let middle = samples.len() / 2;

@@ -5,6 +5,7 @@
 //! else wakes its live session or returns it to open with the output as a note.
 //! Only one queue runner runs at a time, so conditions that merge never race.
 
+mod gate;
 pub(crate) mod lifecycle;
 mod restart;
 mod schedule;
@@ -64,6 +65,14 @@ struct Lock<'a> {
 
 impl Lock<'_> {
     fn start(&mut self, cmd: &mut Command) -> std::io::Result<()> {
+        self.start_checked(cmd, None)
+    }
+
+    fn start_checked(
+        &mut self,
+        cmd: &mut Command,
+        expected: Option<(&str, &str, i64)>,
+    ) -> std::io::Result<()> {
         self.child = Some(cmd.spawn()?);
         let child = self.child.as_mut().unwrap();
         let pgid = i64::from(child.id());
@@ -74,6 +83,16 @@ impl Lock<'_> {
             .store()
             .and_then(|mut s| {
                 s.write(&self.actor, false, |c| {
+                    if let Some((issue, wait_id, revision)) = expected
+                        && (c.issue_revision(issue)? != revision
+                            || c.accepted_wait(issue)?
+                                .is_none_or(|wait| wait.wait_id != wait_id))
+                    {
+                        return Err(Error::new(
+                            Code::InvalidState,
+                            "accepted gate changed before execution authorization",
+                        ));
+                    }
                     c.check_lock_group(self.pid, Some(pgid))
                 })
             })
@@ -690,7 +709,12 @@ fn pass_locked(
             if completed.iter().any(|r| r.issue == issue.id) {
                 return Ok(Ok(Pass::default()));
             }
-            if issue.state != State::Waiting || issue.waiting_check.is_none() {
+            let executable_wait = store.read(None, |c| {
+                Ok(c.accepted_wait(&issue.id)?.is_some_and(|wait| {
+                    !matches!(wait.payload, trk_core::waits::WaitPayload::Manual)
+                }))
+            })?;
+            if issue.state != State::Waiting || !executable_wait {
                 return Err(Error::new(
                     Code::InvalidState,
                     format!(
@@ -742,9 +766,19 @@ fn pass_locked(
         if executable.changed()? {
             break;
         }
-        let (current, revision) =
-            store.read(None, |c| Ok((c.issue(&i.id)?, c.issue_revision(&i.id)?)))?;
-        if current.state != State::Waiting || current.waiting_check.is_none() {
+        let (current, revision, accepted) = store.read(None, |c| {
+            Ok((
+                c.issue(&i.id)?,
+                c.issue_revision(&i.id)?,
+                c.accepted_wait(&i.id)?,
+            ))
+        })?;
+        let Some(accepted) = accepted else {
+            continue;
+        };
+        if current.state != State::Waiting
+            || matches!(accepted.payload, trk_core::waits::WaitPayload::Manual)
+        {
             continue;
         }
         let i = &current;
@@ -753,31 +787,59 @@ fn pass_locked(
             c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout.as_secs() as i64)
         })?;
         let started = Instant::now();
-        let run = match place(env, i) {
-            Ok(p) => match run_check(env, i, &check, &p, timeout, lock, interrupt) {
-                Ok(run) => run,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted || lock.child.is_some() => {
-                    return Err(e.into());
-                }
-                Err(e) => CheckRun {
+        let mut gate_record = None;
+        let run = if let trk_core::waits::WaitPayload::Gated { gate: pinned } = &accepted.payload {
+            gate_record = gate::observe(
+                env, i, &accepted, pinned, &mut store, &actor, lock, interrupt,
+            )?;
+            gate_record.as_ref().map_or_else(
+                || CheckRun {
                     exit: None,
                     timed_out: false,
-                    output: format!("[trk] could not start the condition: {e}\n"),
+                    output: "Accepted wait changed during execution.".into(),
                 },
-            },
-            Err(why) => CheckRun {
-                exit: None,
-                timed_out: false,
-                output: format!("[trk] {why}\n"),
-            },
+                |record| gate::telemetry(&record.evidence),
+            )
+        } else {
+            match place(env, i) {
+                Ok(p) => match run_check(env, i, &check, &p, timeout, lock, interrupt) {
+                    Ok(run) => run,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::Interrupted || lock.child.is_some() =>
+                    {
+                        return Err(e.into());
+                    }
+                    Err(e) => CheckRun {
+                        exit: None,
+                        timed_out: false,
+                        output: format!("[trk] could not start the condition: {e}\n"),
+                    },
+                },
+                Err(why) => CheckRun {
+                    exit: None,
+                    timed_out: false,
+                    output: format!("[trk] {why}\n"),
+                },
+            }
         };
+        let named = matches!(accepted.payload, trk_core::waits::WaitPayload::Gated { .. });
+        let check = gate_record.as_ref().map_or(check, |record| {
+            let trk_core::waits::WaitPayload::Gated { gate } = &record.accepted.payload else {
+                unreachable!("gate results have gated acceptance");
+            };
+            format!(
+                "Named gate {}; exact durable result {}",
+                gate.gate, record.result_id
+            )
+        });
         let duration_ms = started.elapsed().as_millis() as u64;
         store.write(&actor, false, |c| {
             c.check_lock_current(lock.pid, hostname(), None, timeout.as_secs() as i64)
         })?;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
-        let failed = run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT));
+        let failed = !(named && gate_record.is_none())
+            && (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)));
         let mut wake = WakeDisposition {
             status: WakeStatus::NotRequested,
             detail: "This condition result does not request a session wake.".into(),
@@ -808,13 +870,19 @@ fn pass_locked(
             None
         };
         let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
-            let result = c.check_record(
-                &i.id,
-                &check,
-                revision,
-                &run,
-                session.as_ref().map(|s| s.claim),
-            )?;
+            let result = if let Some(record) = &gate_record {
+                c.restore_gate_result(&i.id, &record.result_id, session.as_ref().map(|s| s.claim))?
+            } else if named {
+                CheckResult::Skipped
+            } else {
+                c.check_record(
+                    &i.id,
+                    &check,
+                    revision,
+                    &run,
+                    session.as_ref().map(|s| s.claim),
+                )?
+            };
             Ok((result, c.issue_revision(&i.id)?))
         })?;
         if let CheckResult::PassWoken { claim } = result {

@@ -610,3 +610,145 @@ fn migration_preserves_manual_and_even_empty_looking_shell_identity_without_runn
             .all(|event| event.op != "check")
     );
 }
+
+#[test]
+fn satisfied_handler_observation_cannot_discharge_completion_receipts() {
+    let (_dir, mut store, id, _) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "deliver branch", gate(OnPass::Close))
+        })
+        .unwrap();
+    let result = observe(
+        &mut store,
+        &id,
+        "unverified",
+        "satisfied",
+        json!(1),
+        json!(true),
+    );
+    let error = store
+        .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidState);
+    assert_eq!(
+        store.read(None, |c| c.issue(&id)).unwrap().state,
+        State::Waiting
+    );
+    let exact = store.read(None, |c| c.gate_result(&result)).unwrap();
+    assert!(exact.disposition.is_none());
+}
+
+#[test]
+fn pending_deadlines_never_create_immediate_retry_loops() {
+    for deadline in ["2026-12-07T10:00:30Z", "2026-12-07T09:59:00Z"] {
+        let (_dir, mut store, id, _) = setup();
+        let mut pinned = gate(OnPass::Close);
+        pinned.schedule.deadline = Some(deadline.into());
+        store
+            .write(AGENT, false, |c| c.wait_gated(&id, "observe", pinned))
+            .unwrap();
+        assert_eq!(
+            store.read(None, |c| c.check_queue(false)).unwrap()[0].id,
+            id
+        );
+        let result = observe(
+            &mut store,
+            &id,
+            "pending",
+            "pending",
+            json!(0),
+            json!(false),
+        );
+        assert_eq!(
+            store
+                .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+                .unwrap(),
+            CheckResult::Retry
+        );
+        let next = store
+            .read(None, |c| c.issue(&id))
+            .unwrap()
+            .next_check_at
+            .unwrap();
+        assert_eq!(
+            next,
+            if deadline > NOW {
+                deadline
+            } else {
+                "2026-12-07T10:05:00Z"
+            }
+        );
+        assert!(
+            store
+                .read(None, |c| c.check_queue(false))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store.read(None, |c| c.check_delay()).unwrap().unwrap() > std::time::Duration::ZERO
+        );
+    }
+}
+
+#[test]
+fn subsecond_attempt_clocks_are_exact_and_monotonic_on_both_sides_of_rounding() {
+    for instant in ["2026-12-07T10:00:00.2Z", "2026-12-07T10:00:00.8Z"] {
+        let (_dir, mut store, id, _) = setup();
+        store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "observe", gate(OnPass::Close))
+            })
+            .unwrap();
+        store.opts.now = Some(instant.parse().unwrap());
+        let record = store
+            .write(HUMAN, false, |c| {
+                let wait = c.accepted_wait(&id)?.unwrap();
+                let (attempt, started, _) = c.begin_gate_attempt(&id, &wait.wait_id)?.unwrap();
+                c.record_gate_result(
+                    &id,
+                    &wait.wait_id,
+                    &attempt,
+                    &started,
+                    GateEvidence::RunnerError {
+                        error: RunnerError::new(
+                            RunnerErrorKind::Execution,
+                            "fixture",
+                            "fixture failure",
+                        ),
+                    },
+                )
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.started_at, instant);
+        assert_eq!(record.finished_at, instant);
+        assert_eq!(record.last_checked_at, instant);
+    }
+}
+
+#[test]
+fn early_nonrepeating_pending_observation_keeps_its_original_deadline() {
+    let (_dir, mut store, id, _) = setup();
+    let mut pinned = gate(OnPass::Close);
+    pinned.schedule.deadline = Some("2026-12-07T10:10:00Z".into());
+    pinned.obligations["schedule"] = json!({"repeat":false});
+    store
+        .write(AGENT, false, |c| c.wait_gated(&id, "observe", pinned))
+        .unwrap();
+    let result = observe(&mut store, &id, "early", "pending", json!(0), json!(false));
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+            .unwrap(),
+        CheckResult::Retry
+    );
+    assert_eq!(
+        store
+            .read(None, |c| c.issue(&id))
+            .unwrap()
+            .next_check_at
+            .as_deref(),
+        Some("2026-12-07T10:10:00Z")
+    );
+}

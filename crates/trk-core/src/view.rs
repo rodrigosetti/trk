@@ -122,7 +122,7 @@ impl Ctx<'_> {
         };
         let ready = issue.state == State::Open && blocked_by.is_empty();
         let due = issue.state == State::Waiting
-            && issue.waiting_check.is_some()
+            && (issue.waiting_check.is_some() || issue.next_check_at.is_some())
             && issue
                 .next_check_at
                 .as_deref()

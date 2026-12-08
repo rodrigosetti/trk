@@ -1733,7 +1733,10 @@ impl Ctx<'_> {
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i
-             WHERE i.state = 'waiting' AND i.waiting_check IS NOT NULL
+             WHERE i.state = 'waiting' AND (i.waiting_check IS NOT NULL OR EXISTS (
+               SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
+               AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
+               AND json_extract(w.snapshot, '$.kind') = 'gated'))
                AND (?1 OR i.next_check_at IS NULL OR i.next_check_at <= ?2)
              ORDER BY i.priority, i.next_check_at, i.id"
         ))?;
@@ -1749,9 +1752,12 @@ impl Ctx<'_> {
         let next: Option<Option<String>> = self
             .conn
             .prepare_cached(
-                "SELECT next_check_at FROM issue
-                 WHERE state = 'waiting' AND waiting_check IS NOT NULL
-                 ORDER BY next_check_at LIMIT 1",
+                "SELECT i.next_check_at FROM issue i
+                 WHERE i.state = 'waiting' AND (i.waiting_check IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
+                   AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
+                   AND json_extract(w.snapshot, '$.kind') = 'gated'))
+                 ORDER BY i.next_check_at LIMIT 1",
             )?
             .query_row([], |row| row.get(0))
             .optional()?;
@@ -2606,8 +2612,22 @@ impl Ctx<'_> {
         };
         let mut issue = self.issue(id)?;
         if outcome == Some(GateOutcome::Pending) {
-            let next = if let Some(deadline) = &gate.schedule.deadline {
-                deadline.clone()
+            let next = if let Some(deadline) = &gate.schedule.deadline
+                && deadline
+                    .parse::<jiff::Timestamp>()
+                    .is_ok_and(|deadline| deadline > self.now)
+            {
+                let interval = self
+                    .now
+                    .checked_add(jiff::SignedDuration::from_secs(
+                        gate.schedule.interval_seconds,
+                    ))
+                    .map_err(|_| Error::new(Code::InvalidField, "gate schedule overflows"))?;
+                if accepted.obligations["schedule"]["repeat"] == false {
+                    deadline.clone()
+                } else {
+                    fmt_ts(interval.min(deadline.parse().expect("validated deadline")))
+                }
             } else {
                 fmt_ts(
                     self.now

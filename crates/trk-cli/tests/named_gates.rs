@@ -1,0 +1,473 @@
+//! Named handlers are real subprocesses; test durable consumer behavior.
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use trk_core::ops::ClaimOpts;
+use trk_core::{Store, StoreOpts};
+
+const ACTOR: &str = "human:gates@example.com";
+const CONFIG: &str = r#"
+schema = 2
+[issues]
+prefix = "gate"
+default_type = "change"
+[skill]
+path = ""
+[types.change]
+fields = []
+[routes.change]
+agent = "agents.worker"
+workflow = "workflows.notes"
+[agents.worker]
+tools = { mode = "unrestricted" }
+[workflows.notes]
+workspace = "session_directory"
+deliverable = "notes"
+gates = ["gates.report"]
+[gates.report]
+description = "Observe a report"
+parameters = { report = { type = "string", required = true, description = "Report", max_bytes = 64 } }
+purpose = "prerequisite"
+permissions = []
+interval = "5m"
+timeout = "2s"
+handler = { kind = "executable", argv = ["./handler"], protocol = "gate-v1", context = { tenant = "trusted" } }
+display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], link_hosts = ["reports.example.org"] }
+[compute]
+default = "compute.default"
+[compute.profiles.default]
+harness = "harnesses.native"
+[harnesses.native]
+command = "/never-execute"
+args = ["{{ briefing }}"]
+tool_policy = { unrestricted = [] }
+briefing = "arg"
+[launcher.profiles.fixture]
+start = ["/usr/bin/true"]
+exists = ["/usr/bin/true", "{name}"]
+send = ["/usr/bin/true", "{name}", "{text}"]
+send_retries = 1
+send_retry_delay = 0
+send_delay = 0
+"#;
+
+const HANDLER: &str = r#"#!/bin/sh
+cat > request.json
+printf 'called\n' >> calls
+case "$(cat mode)" in
+ timeout) sleep 5 ;;
+ overflow) yes x | head -c 17000 ; exit 0 ;;
+ changed) printf '\n' >> handler ;;
+ revoked) cat revoked.toml > config.toml ;;
+ stale) TRK_ACTOR=human:gates@example.com "$TEST_TRK_BINARY" wait "$TEST_ISSUE" --reason replacement --json > replaced.json ;;
+esac
+cat response.json
+[ "$(cat mode)" != error ] || exit 7
+"#;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    id: String,
+}
+impl Fixture {
+    fn new() -> Self {
+        let mut f = Self {
+            dir: tempfile::tempdir().unwrap(),
+            id: String::new(),
+        };
+        f.ok(&["install", "--minimal", "--prefix", "gate"]);
+        f.write("config.toml", CONFIG);
+        f.write("handler", HANDLER);
+        std::fs::set_permissions(
+            f.dir.path().join(".trk/handler"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        f.write("mode", "normal");
+        f.response("pending");
+        f.id = f.ok(&["create", "Inspect report"])["id"]
+            .as_str()
+            .unwrap()
+            .into();
+        let mut store = f.store();
+        store
+            .write(ACTOR, false, |c| {
+                c.claim(
+                    &f.id,
+                    ClaimOpts {
+                        terminal: Some("fixture-terminal".into()),
+                        host: trk_core::system::hostname().map(str::to_owned),
+                        launcher: Some("fixture".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        f
+    }
+    fn store(&self) -> Store {
+        Store::open(&self.dir.path().join(".trk/trk.db"), StoreOpts::default()).unwrap()
+    }
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.path().join(".trk").join(name), text).unwrap();
+    }
+    fn response(&self, outcome: &str) {
+        self.write("response.json", &json!({"protocol":"gate-v1","outcome":outcome,"summary":"Report checked", "primary_link":{"label":"Report", "url":"https://reports.example.org/r/42"},"facts":{"ready":{"type":"boolean","value":true}}}).to_string());
+    }
+    fn command(&self) -> Command {
+        let binary = assert_cmd::cargo::cargo_bin("trk");
+        let mut command = Command::new(&binary);
+        command
+            .current_dir(self.dir.path())
+            .env("TRK_USER_DIR", self.dir.path().join("user"))
+            .env("TRK_ACTOR", ACTOR)
+            .env("TRK_DIR", self.dir.path().join(".trk"))
+            .env("TEST_TRK_BINARY", binary)
+            .env("TEST_ISSUE", &self.id)
+            .env_remove("TRK_RUN_ID")
+            .env_remove("TRK_AUTHORITY_GENERATION")
+            .env_remove("TRK_NOW")
+            .env_remove("TRK_FORMAT");
+        command
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        let output = self.command().arg("--json").args(args).output().unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+            panic!("{args:?}: {e}; {}", String::from_utf8_lossy(&output.stderr))
+        });
+        assert!(
+            output.status.success(),
+            "{args:?}: {value:#}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        value["data"].clone()
+    }
+    fn accept(&self) {
+        self.ok(&[
+            "wait",
+            &self.id,
+            "--gate",
+            "report",
+            "--param",
+            "report=\"rpt-42\"",
+            "--reason",
+            "Read report",
+        ]);
+    }
+    fn run(&self) -> Value {
+        self.ok(&["queue", "run", &self.id, "--no-gc"])["results"][0].clone()
+    }
+    fn wait_id(&self) -> String {
+        self.store()
+            .read(None, |c| Ok(c.accepted_wait(&self.id)?.unwrap().wait_id))
+            .unwrap()
+    }
+    fn result(&self, wait: &str) -> Value {
+        self.store()
+            .read(None, |c| {
+                Ok(serde_json::to_value(c.latest_gate_result(wait)?.unwrap())?)
+            })
+            .unwrap()
+    }
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join(".trk/calls")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn custom_pending_then_satisfied_has_exact_evidence_and_pass_wakes_once() {
+    let f = Fixture::new();
+    f.accept();
+    let wait = f.wait_id();
+    assert_eq!(
+        f.ok(&["queue", "run", &f.id, "--dry-run"])["results"][0]["result"],
+        "would_run"
+    );
+    assert_eq!(f.calls(), "");
+    assert_eq!(f.ok(&["queue", "schedule"])["stalled"][0]["issue"], f.id);
+    assert_eq!(f.ok(&["list", "due"])[0]["id"], f.id);
+    assert_eq!(f.run()["result"], "retry");
+    let pending = f.result(&wait);
+    assert_eq!(pending["evidence"]["kind"], "observation");
+    assert_eq!(pending["evidence"]["observation"]["outcome"], "pending");
+    assert_eq!(f.ok(&["list", "due"]), json!([]));
+    assert_eq!(
+        pending["evidence"]["observation"]["facts"]["ready"]["value"],
+        true
+    );
+    let request: Value =
+        serde_json::from_slice(&std::fs::read(f.dir.path().join(".trk/request.json")).unwrap())
+            .unwrap();
+    assert_eq!(request["inputs"], json!({"report":"rpt-42"}));
+    assert_eq!(request["context"]["tenant"], "trusted");
+    assert_eq!(request["context"]["issue"], f.id);
+    assert!(request["inputs"].get("tenant").is_none());
+    assert_eq!(request["execution"]["wait_id"], wait);
+    assert_eq!(request["execution"]["started_at"], pending["started_at"]);
+    assert_eq!(request["execution"]["timeout_ms"], 2000);
+    f.response("satisfied");
+    assert_eq!(f.run()["result"], "pass_woken");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    let final_result = f.result(&wait);
+    assert_eq!(
+        final_result["evidence"]["observation"]["outcome"],
+        "satisfied"
+    );
+    assert_eq!(final_result["wake"]["status"], "delivered");
+    assert_ne!(pending["result_id"], final_result["result_id"]);
+    assert_eq!(f.calls(), "called\ncalled\n");
+    let rejected = f
+        .command()
+        .args([
+            "wait",
+            &f.id,
+            "--gate",
+            "report",
+            "--param",
+            "report=\"rpt-42\"",
+            "--reason",
+            "loop",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+}
+
+#[test]
+fn attention_and_invalid_or_failed_handlers_cannot_become_successful_observations() {
+    for mode in [
+        "attention",
+        "invalid",
+        "error",
+        "timeout",
+        "overflow",
+        "changed",
+        "revoked",
+        "wrong_fact",
+        "duplicate",
+        "summary",
+    ] {
+        let f = Fixture::new();
+        if mode == "timeout" {
+            f.write(
+                "config.toml",
+                &CONFIG.replace("timeout = \"2s\"", "timeout = \"100ms\""),
+            );
+        }
+        if mode == "attention" {
+            f.response("needs_attention");
+        }
+        if mode == "invalid" {
+            f.write("response.json", "not JSON");
+        }
+        if mode == "wrong_fact" {
+            f.write("response.json", r#"{"protocol":"gate-v1","outcome":"satisfied","summary":"ok","facts":{"ready":{"type":"boolean","value":"true"}}}"#);
+        }
+        if mode == "duplicate" {
+            f.write("response.json", r#"{"protocol":"gate-v1","outcome":"pending","outcome":"satisfied","summary":"ok","facts":{"ready":{"type":"boolean","value":true}}}"#);
+        }
+        if mode == "summary" {
+            f.write("response.json", &json!({"protocol":"gate-v1","outcome":"satisfied","summary":"x".repeat(2049),"facts":{"ready":{"type":"boolean","value":true}}}).to_string());
+        }
+        if mode == "error" {
+            f.response("satisfied");
+        }
+        f.write("mode", mode);
+        f.write(
+            "revoked.toml",
+            &CONFIG.replace("gates = [\"gates.report\"]", "gates = []"),
+        );
+        f.accept();
+        let wait = f.wait_id();
+        assert_eq!(f.run()["result"], "woken", "{mode}");
+        let result = f.result(&wait);
+        if mode == "attention" {
+            assert_eq!(
+                result["evidence"]["observation"]["outcome"],
+                "needs_attention"
+            );
+        } else {
+            assert_eq!(
+                result["evidence"]["kind"], "runner_error",
+                "{mode}: {result:#}"
+            );
+            assert!(result["evidence"].get("observation").is_none());
+        }
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+        assert_eq!(f.calls(), "called\n");
+    }
+}
+
+#[test]
+fn revoked_before_execution_and_manual_waits_never_execute() {
+    for change in ["policy", "bytes"] {
+        let f = Fixture::new();
+        f.accept();
+        let wait = f.wait_id();
+        if change == "policy" {
+            f.write(
+                "config.toml",
+                &CONFIG.replace("gates = [\"gates.report\"]", "gates = []"),
+            );
+        } else {
+            f.write("handler", &format!("{HANDLER}\n"));
+        }
+        let run = f.run();
+        assert_eq!(run["result"], "woken", "{run:#}");
+        assert_eq!(
+            f.result(&wait)["evidence"]["error"]["code"],
+            "handler_revoked"
+        );
+        assert_eq!(f.calls(), "");
+    }
+    let f = Fixture::new();
+    f.ok(&["wait", &f.id, "--reason", "Human decision"]);
+    assert_eq!(f.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
+    assert_eq!(f.calls(), "");
+}
+
+#[test]
+fn stale_wait_during_handler_keeps_replacement_untouched() {
+    let f = Fixture::new();
+    f.write("mode", "stale");
+    f.accept();
+    let old = f.wait_id();
+    let run = f.run();
+    assert_eq!(run["result"], "skipped", "{run:#}");
+    let show = f.ok(&["show", &f.id]);
+    assert_eq!(show["waiting"]["kind"], "manual");
+    assert_ne!(f.wait_id(), old);
+    assert!(
+        f.store()
+            .read(None, |c| c.latest_gate_result(&old))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(f.calls(), "called\n");
+}
+
+#[test]
+fn restart_after_reserved_attempt_never_reexecutes_and_unapplied_observation_is_reused() {
+    for observed in [false, true] {
+        let f = Fixture::new();
+        f.accept();
+        let wait = f.wait_id();
+        let mut store = f.store();
+        store.write(ACTOR, false, |c| {
+            let (attempt, started, _) = c.begin_gate_attempt(&f.id, &wait)?.unwrap();
+            if observed {
+                let accepted = c.accepted_wait(&f.id)?.unwrap();
+                let trk_core::waits::WaitPayload::Gated { gate } = accepted.payload else { unreachable!() };
+                let observation = trk_core::gate::GateObservation::from_bytes(&gate.display, &serde_json::to_vec(&json!({"protocol":"gate-v1", "outcome":"satisfied", "summary":"already observed", "facts":{"ready":{"type":"boolean","value":true}}}))?).unwrap();
+                c.record_gate_result(&f.id, &wait, &attempt, &started, trk_core::waits::GateEvidence::Observation { observation })?;
+            }
+            Ok(())
+        }).unwrap();
+        drop(store);
+        assert_eq!(
+            f.run()["result"],
+            if observed { "pass_woken" } else { "woken" }
+        );
+        assert_eq!(f.calls(), "");
+        if !observed {
+            assert_eq!(
+                f.result(&wait)["evidence"]["error"]["code"],
+                "interrupted_attempt"
+            );
+        }
+    }
+}
+
+#[test]
+fn interrupted_live_handler_is_not_duplicated_on_restart() {
+    let f = Fixture::new();
+    f.write("mode", "timeout");
+    f.write(
+        "config.toml",
+        &CONFIG.replace("timeout = \"2s\"", "timeout = \"5s\""),
+    );
+    f.accept();
+    let wait = f.wait_id();
+    let mut child = f
+        .command()
+        .args(["queue", "run", &f.id, "--no-gc", "--json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while f.calls().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Graceful runner interruption must stop its group but preserve reservation.
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(f.run()["result"], "woken");
+    assert_eq!(
+        f.result(&wait)["evidence"]["error"]["code"],
+        "interrupted_attempt"
+    );
+    assert_eq!(f.calls(), "called\n");
+}
+
+#[test]
+fn wake_cap_and_delivery_failure_reopen_without_completion() {
+    for mode in ["cap", "delivery", "missing"] {
+        let f = Fixture::new();
+        if mode == "cap" {
+            f.write(
+                "config.toml",
+                &format!("{CONFIG}\n[queue]\nmax_wakes = 0\n"),
+            );
+            f.response("needs_attention");
+        } else if mode == "delivery" {
+            f.write(
+                "config.toml",
+                &CONFIG.replace(
+                    "send = [\"/usr/bin/true\", \"{name}\", \"{text}\"]",
+                    "send = [\"/usr/bin/false\", \"{name}\", \"{text}\"]",
+                ),
+            );
+            f.response("satisfied");
+        } else {
+            f.write(
+                "config.toml",
+                &CONFIG.replace(
+                    "exists = [\"/usr/bin/true\", \"{name}\"]",
+                    "exists = [\"/usr/bin/false\", \"{name}\"]",
+                ),
+            );
+            f.response("satisfied");
+        }
+        f.accept();
+        let wait = f.wait_id();
+        assert_eq!(
+            f.run()["result"],
+            if mode == "cap" {
+                "failed"
+            } else {
+                "pass_reopened"
+            },
+            "{mode}"
+        );
+        let shown = f.ok(&["show", &f.id]);
+        assert_eq!(shown["state"], "open");
+        assert_eq!(shown["close_reason"], Value::Null);
+        assert!(shown["claim"].is_null());
+        let exact = f.result(&wait);
+        if mode == "cap" {
+            assert_eq!(
+                exact["evidence"]["observation"]["outcome"],
+                "needs_attention"
+            );
+        } else {
+            assert_eq!(exact["evidence"]["observation"]["outcome"], "satisfied");
+        }
+    }
+}

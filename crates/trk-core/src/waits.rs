@@ -133,6 +133,61 @@ pub struct GateResultRecord {
 }
 
 impl Ctx<'_> {
+    /// Reserve an execution before releasing the transaction. An unfinished
+    /// reservation is returned as interrupted, never authorized for replay.
+    /// The serialized runner must establish that the previous group is gone.
+    pub fn begin_gate_attempt(
+        &self,
+        id: &str,
+        wait_id: &str,
+    ) -> Result<Option<(String, String, bool)>> {
+        let Some(accepted) = self.accepted_wait(id)? else {
+            return Ok(None);
+        };
+        if accepted.wait_id != wait_id || self.issue_revision(id)? != accepted.revision {
+            return Ok(None);
+        }
+        if !matches!(accepted.payload, WaitPayload::Gated { .. }) {
+            return Err(Error::new(
+                Code::InvalidState,
+                "only named gates execute attempts",
+            ));
+        }
+        let previous: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.gate_attempt.attempt_id'),
+                    json_extract(payload, '$.gate_attempt.started_at')
+             FROM event WHERE issue_id = ?1 AND op = 'note'
+             AND json_extract(payload, '$.gate_attempt.wait_id') = ?2
+             ORDER BY seq DESC LIMIT 1",
+                params![id, wait_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((attempt, started)) = previous {
+            let complete: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM gate_result WHERE attempt_id = ?1)",
+                [&attempt],
+                |row| row.get(0),
+            )?;
+            if !complete {
+                return Ok(Some((attempt, started, false)));
+            }
+        }
+        let attempt = format!("attempt-{}", uuid::Uuid::new_v4());
+        let started = self.now.to_string();
+        self.event(
+            Some(id),
+            "note",
+            json!({
+                "body": format!("Reserved named gate attempt {attempt}."),
+                "gate_attempt": {"wait_id": wait_id, "attempt_id": attempt, "started_at": started}
+            }),
+        )?;
+        Ok(Some((attempt, started, true)))
+    }
+
     /// Current accepted wait only. Historical snapshots remain addressable by ID.
     pub fn accepted_wait(&self, id: &str) -> Result<Option<AcceptedWait>> {
         if self.issue(id)?.state != State::Waiting {
@@ -281,8 +336,8 @@ impl Ctx<'_> {
             wait_id: wait_id.into(),
             attempt_id: attempt_id.into(),
             started_at: started_at.into(),
-            finished_at: self.ts(),
-            last_checked_at: self.ts(),
+            finished_at: self.now.to_string(),
+            last_checked_at: self.now.to_string(),
             accepted,
             evidence,
             disposition: None,

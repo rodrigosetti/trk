@@ -123,22 +123,20 @@ impl Serialize for WaitingView {
             result: matches!(&accepted.payload, crate::waits::WaitPayload::Gated { .. })
                 .then_some(self.result.as_ref())
                 .flatten(),
-            execution: matches!(
-                &accepted.payload,
-                crate::waits::WaitPayload::LegacyShell { .. }
-            )
-            .then_some(Execution {
-                reason: &self.reason,
-                next_check_at: &self.next_check_at,
-                last_check_at: &self.last_check_at,
-                last_check_exit: self.last_check_exit,
-                due: self.due,
-                phase: self.phase,
-                queue_position: self.queue_position,
-                eta_at: &self.eta_at,
-                started_at: &self.started_at,
-                estimated_duration_ms: self.estimated_duration_ms,
-            }),
+            execution: (!matches!(&accepted.payload, crate::waits::WaitPayload::Manual)).then_some(
+                Execution {
+                    reason: &self.reason,
+                    next_check_at: &self.next_check_at,
+                    last_check_at: &self.last_check_at,
+                    last_check_exit: self.last_check_exit,
+                    due: self.due,
+                    phase: self.phase,
+                    queue_position: self.queue_position,
+                    eta_at: &self.eta_at,
+                    started_at: &self.started_at,
+                    estimated_duration_ms: self.estimated_duration_ms,
+                },
+            ),
         }
         .serialize(serializer)
     }

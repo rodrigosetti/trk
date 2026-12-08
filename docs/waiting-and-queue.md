@@ -15,6 +15,79 @@ acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
 
+### Named gates and custom handlers
+
+Use `trk gates --issue ID --json` to inspect the gates eligible for the issue's
+selected workflow and landing, their typed inputs, permissions, origins, display
+schema and disabled reasons. Discovery never executes handlers or probes credentials.
+A definition existing in a manifest does not make it eligible.
+
+```sh
+trk gates --issue orch-4kq --json
+trk wait orch-4kq --gate gates.report --param 'report="build-42"' \
+  --reason "Publish after the report is ready" --json
+```
+
+Each `--param NAME=JSON` supplies a JSON value, not shell text. Quote JSON strings
+as above; integers are unquoted. Unknown, repeated, missing, out-of-range and
+wrong-type inputs fail before releasing the claim. Parameters cannot override
+trusted handler context or the recorded issue, workflow, repository and session.
+`--gate` and legacy `--condition` are mutually exclusive; `--param` requires a
+gate. Named waits require a nonblank reason and reject `--force`. Prerequisite
+gates always wake for pending work; `--on-pass close` cannot turn one into a
+completion gate. Existing wake-route and same-session restoration rules still apply.
+
+A project may define an executable gate and opt its workflow into it:
+
+```toml
+[workflows.notes]
+workspace = "session_directory"
+deliverable = "notes"
+gates = ["gates.report"]
+
+[gates.report]
+description = "Observe the project report"
+purpose = "prerequisite"
+parameters = { report = { type = "string", required = true, description = "Report identifier", max_bytes = 64 } }
+permissions = ["report:read"]
+handler = { kind = "executable", argv = ["./bin/report-gate"], protocol = "gate-v1", context = { service = "reports.example.com" } }
+display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], link_hosts = ["reports.example.com"] }
+interval = "5m"
+timeout = "30s"
+```
+
+The executable must already exist and be executable. Relative paths resolve from
+the manifest declaring the handler, stay inside that directory and execute with
+that directory as cwd: the example lives at `.trk/bin/report-gate`.
+No PATH search, shell interpolation,
+inline-command fallback or gate-name-specific execution is used. Acceptance
+records the canonical executable path, SHA-256 content identity, definition
+fingerprint, validated inputs, separate trusted context and display schema.
+Current configuration and executable identity are rechecked before and after
+execution; changed or revoked handlers cannot supply a usable observation.
+
+All handlers use the same `gate-v1` JSON stdin/stdout protocol. The request separates
+literal `inputs`, trusted `context` and runner-owned `execution` metadata (issue,
+wait/revision, attempt, start time, definition fingerprint, timeout and output limits).
+Write exactly one JSON result to stdout, for example:
+
+```json
+{"protocol":"gate-v1","outcome":"pending","summary":"Report is still running","facts":{"ready":{"type":"boolean","value":false}}}
+```
+
+Outcomes are `pending`, `satisfied` and `needs_attention`. Facts must match the
+declared display schema; links are restricted to its allowed hosts. A nonzero
+exit, timeout, excessive output or invalid result is a runner error, never a
+successful observation. Completion additionally requires independently verified
+broker evidence matching the selected landing and receipt contract; a handler's
+self-reported permission or attestation does not authorize completion.
+
+`--every` overrides a repeating gate's interval in whole seconds. A nonrepeating
+deadline gate rejects it. Relative deadline inputs are resolved once at
+acceptance and retained across retries and restart, not extended by queue passes.
+Manual waits have no handler and remain unexecuted even with `queue run --all`.
+
+### Legacy shell conditions
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
 local_condition=$(cat <<'CONDITION'

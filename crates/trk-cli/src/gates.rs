@@ -1,12 +1,18 @@
-//! Read-only gate discovery shared by inspection and session briefings.
+//! Policy-bound gate discovery, acceptance and execution-pin revalidation.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 
-use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use serde_json::{Value, json};
 use trk_core::config_v2::gate_discovery::{self, GateDiscovery, GateWorkspace};
+use trk_core::config_v2::gates::{GateFirstCheck, GateHandler, GateOnPass};
+use trk_core::config_v2::graph::BundleId;
 use trk_core::error::{Code, Error, Result};
 use trk_core::view::With;
+use trk_core::waits::{GateSchedule, GatedWait};
 
 use crate::env::Env;
 use crate::render::Out;
@@ -58,18 +64,21 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
         let issue = c.show(id, With::default())?;
         let id = issue["id"].as_str().expect("shown issue identity");
         let claim = c.active_claim(id)?;
+        let claim = if issue["state"] == "waiting" {
+            c.accepted_wait(id)?
+                .and_then(|wait| wait.original_claim)
+                .or(c
+                    .latest_claim(id)?
+                    .filter(|claim| claim.release_reason.as_deref() == Some("waiting")))
+        } else {
+            claim
+        };
         let runs = c.run_history(id)?;
         let events = c.log(id)?;
         Ok((issue, claim, runs, events))
     })?;
     let id = issue["id"].as_str().expect("shown issue identity");
-    let waiting_run = (issue["state"] == "waiting")
-        .then(|| runs.iter().rev().find(|run| run.phase == "waiting"))
-        .flatten();
-    let run_id = claim
-        .as_ref()
-        .and_then(|claim| claim.run_id.as_deref())
-        .or_else(|| waiting_run.map(|run| run.id.as_str()));
+    let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
     let plan = events.iter().rev().find_map(|event| {
         let plan = event.payload.get("launch_plan")?;
         let matches = if let Some(run_id) = run_id {
@@ -84,10 +93,7 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
         };
         matches.then_some(plan)
     });
-    let worktree = claim
-        .as_ref()
-        .and_then(|claim| claim.worktree.as_deref())
-        .or_else(|| waiting_run.and_then(|run| run.worktree.as_deref()));
+    let worktree = claim.as_ref().and_then(|claim| claim.worktree.as_deref());
     let Some(plan) = plan else {
         if run_id.is_some() {
             return Ok(GateDiscovery::manual_only(
@@ -186,6 +192,340 @@ fn policy(gates: &Value) -> Option<BTreeMap<String, String>> {
             ))
         })
         .collect()
+}
+
+fn admission_error(error: impl std::fmt::Display) -> Error {
+    Error::new(Code::InvalidField, error.to_string())
+}
+
+/// Validate and freeze an eligible gate without invoking its executable.
+pub(crate) fn accept(
+    env: &Env,
+    id: &str,
+    name: &str,
+    params: Vec<String>,
+    on_pass: Option<&str>,
+    every: Option<&str>,
+) -> Result<GatedWait> {
+    let discovery = for_issue(env, id)?;
+    let selected = discovery.select(name).map_err(admission_error)?;
+    let schema = env
+        .schema2
+        .as_ref()
+        .ok_or_else(|| admission_error("named gates require schema-2 configuration"))?;
+    let requested_on_pass = on_pass.map(|value| match value {
+        "wake" => GateOnPass::Wake,
+        "close" => GateOnPass::Close,
+        _ => unreachable!("clap validates --on-pass"),
+    });
+    let inputs = params
+        .into_iter()
+        .map(|param| {
+            let (name, value) = param
+                .split_once('=')
+                .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
+            let value = serde_json::from_str(value)
+                .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
+            Ok((name.to_owned(), value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let inputs = discovery
+        .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
+        .map_err(admission_error)?;
+    let identity = &selected
+        .origins
+        .last()
+        .expect("validated gate origin")
+        .identity;
+    let definition = &schema.catalog.resources.gates[identity];
+    let interval = match definition.validate_every(every).map_err(admission_error)? {
+        Some(interval) => interval,
+        None => trk_core::config_v2::gates::parse_duration(
+            selected
+                .interval
+                .as_deref()
+                .unwrap_or(&env.user.check.interval),
+        )
+        .map_err(admission_error)?,
+    };
+    // The durable queue uses whole seconds; reject subsecond polling rather than
+    // silently accepting a zero interval or changing its requested meaning.
+    let interval_ms = interval.as_millis();
+    if interval_ms < 1000 || interval_ms % 1000 != 0 {
+        return Err(admission_error(
+            "gate intervals must be a whole number of seconds",
+        ));
+    }
+    let timeout = trk_core::config_v2::gates::parse_duration(
+        selected
+            .timeout
+            .as_deref()
+            .unwrap_or(&env.user.check.timeout),
+    )
+    .map_err(admission_error)?
+    .min(
+        trk_core::config_v2::gates::parse_duration(&env.user.check.timeout)
+            .map_err(admission_error)?,
+    );
+    let now = env.store_opts()?.now.unwrap_or_else(jiff::Timestamp::now);
+    let deadline = definition.deadline(&inputs, now).map_err(admission_error)?;
+    let next = if selected
+        .schedule
+        .as_ref()
+        .is_some_and(|schedule| schedule.first == GateFirstCheck::Deadline)
+    {
+        deadline.expect("validated deadline schedule")
+    } else {
+        now
+    };
+    let (_snapshot, store) = env.snapshot_store()?;
+    let (issue, claim, plan) = store.read(env.actor.as_deref(), |c| {
+        let issue = c.show(&discovery.issue, With::default())?;
+        let claim = if issue["state"] == "waiting" {
+            c.accepted_wait(&discovery.issue)?
+                .and_then(|wait| wait.original_claim)
+                .or(c
+                    .latest_claim(&discovery.issue)?
+                    .filter(|claim| claim.release_reason.as_deref() == Some("waiting")))
+        } else {
+            c.active_claim(&discovery.issue)?
+        };
+        let events = c.log(&discovery.issue)?;
+        let plan = events.iter().rev().find_map(|event| {
+            let plan = event.payload.get("launch_plan")?;
+            let claim = claim.as_ref()?;
+            let matches = if let Some(run_id) = &claim.run_id {
+                plan["run_id"]
+                    .as_str()
+                    .or_else(|| plan["identity"]["run_id"].as_str())
+                    == Some(run_id.as_str())
+            } else {
+                event.payload["claim"].as_i64() == Some(claim.id)
+            };
+            matches.then(|| plan.clone())
+        });
+        Ok((issue, claim, plan))
+    })?;
+    let current_workflow = if let Some(plan) = &plan {
+        schema
+            .catalog
+            .resources
+            .workflows
+            .iter()
+            .find(|(id, _)| {
+                serde_json::to_value(id).ok().as_ref()
+                    == Some(&plan["workflow"]["reference"]["identity"])
+            })
+            .map(|(_, workflow)| workflow)
+            .expect("discovery validated selected workflow")
+    } else {
+        let (active, _) = schema
+            .catalog
+            .select_type(issue["type"].as_str())
+            .map_err(invalid)?;
+        &schema.catalog.resources.workflows[&active.route.value.workflow.identity]
+    };
+    let default_worktree = env.worktrees_dir().join(&discovery.issue);
+    let worktree = claim
+        .as_ref()
+        .and_then(|claim| claim.worktree.as_deref())
+        .map(Path::new)
+        .or(Some(default_worktree.as_path()));
+    let base = plan
+        .as_ref()
+        .and_then(|plan| plan["base"].as_str())
+        .map(str::to_owned)
+        .or_else(|| env.user.run.base.clone());
+    let workspace = workspace(worktree, base, &discovery.issue);
+    let GateHandler::Executable { context, .. } = &selected.handler;
+    let mut context = serde_json::to_value(context)?;
+    let trusted = json!({
+        "issue": discovery.issue, "workflow": discovery.workflow,
+        "landing": discovery.landing, "repository": workspace.repository,
+        "worktree": worktree.filter(|path| path.is_dir()), "branch": workspace.branch, "base": workspace.base,
+        "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
+        "definition_fingerprint": selected.definition_fingerprint,
+        "deadline": deadline.map(|deadline| deadline.to_string()),
+    });
+    context
+        .as_object_mut()
+        .expect("declared context object")
+        .extend(match trusted {
+            Value::Object(context) => context,
+            _ => unreachable!("trusted context object"),
+        });
+    // Leave room for identity and execution metadata in the bounded request.
+    struct RequestBytes(usize);
+    impl std::io::Write for RequestBytes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > (64 * 1024usize).saturating_sub(self.0) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "gate inputs and trusted context exceed 64 KiB",
+                ));
+            }
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
+    let display = serde_json::from_value::<trk_core::gate::DisplaySchema>(serde_json::to_value(
+        &selected.display,
+    )?)?
+    .validated()
+    .map_err(admission_error)?;
+    let gate = GatedWait {
+        gate: selected.reference.clone(),
+        definition_fingerprint: selected.definition_fingerprint.clone(),
+        inputs: serde_json::to_value(inputs)?,
+        context,
+        handler: pin_handler(definition)?,
+        display,
+        schedule: GateSchedule {
+            interval_seconds: i64::try_from(interval_ms / 1000)
+                .map_err(|_| admission_error("gate interval overflows durable schedule"))?,
+            timeout_ms: u64::try_from(timeout.as_millis())
+                .map_err(|_| admission_error("gate timeout overflows protocol limit"))?,
+            next_check_at: trk_core::model::fmt_ts(next),
+            deadline: deadline.map(|deadline| deadline.to_string()),
+        },
+        on_pass: match requested_on_pass.unwrap_or(selected.default_on_pass) {
+            GateOnPass::Wake => trk_core::model::OnPass::Wake,
+            GateOnPass::Close => trk_core::model::OnPass::Close,
+        },
+        purpose: serde_json::from_value(serde_json::to_value(selected.purpose)?)?,
+        obligations: json!({
+            "issue_type": issue["type"], "workflow": discovery.workflow,
+            "landing": discovery.landing, "selected_plan": plan,
+            "workspace": {
+                "kind": current_workflow.workspace.as_ref().map(|field| field.value),
+                "deliverable": current_workflow.deliverable.as_ref().map(|field| field.value),
+            },
+            "receipt": selected.receipt,
+            "permissions": selected.permissions,
+            "schedule": selected.schedule,
+        }),
+    };
+    gate.validate()?;
+    Ok(gate)
+}
+
+fn pin_handler(definition: &trk_core::config_v2::effective::EffectiveGate) -> Result<Value> {
+    let field = definition.handler.as_ref().expect("validated handler");
+    let GateHandler::Executable { argv, protocol, .. } = &field.value;
+    let path = Path::new(&argv[0]);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        match &field.origins.last().expect("handler origin").bundle {
+            BundleId::File(manifest) => manifest.parent().expect("manifest directory").join(path),
+            BundleId::Builtin { .. } => {
+                return Err(admission_error(
+                    "embedded handlers require an explicit installed executable path",
+                ));
+            }
+        }
+    };
+    let executable = std::fs::canonicalize(&path).map_err(|error| {
+        admission_error(format!(
+            "cannot resolve gate handler {}: {error}",
+            path.display()
+        ))
+    })?;
+    let cwd = match &field.origins.last().expect("handler origin").bundle {
+        BundleId::File(manifest) => {
+            std::fs::canonicalize(manifest.parent().expect("manifest directory"))
+                .map_err(admission_error)?
+        }
+        BundleId::Builtin { .. } => executable.parent().expect("absolute executable").to_owned(),
+    };
+    if !Path::new(&argv[0]).is_absolute() && !executable.starts_with(&cwd) {
+        return Err(admission_error(
+            "relative gate handler escapes its declaring manifest directory",
+        ));
+    }
+    let mut file = std::fs::File::open(&executable).map_err(admission_error)?;
+    let metadata = file.metadata().map_err(admission_error)?;
+    if !metadata.is_file() {
+        return Err(admission_error(
+            "gate handler must be a regular executable file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(admission_error("gate handler is not executable"));
+        }
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer).map_err(admission_error)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let mut fingerprint = String::with_capacity(71);
+    fingerprint.push_str("sha256:");
+    use std::fmt::Write;
+    for byte in digest.finalize() {
+        write!(&mut fingerprint, "{byte:02x}").expect("writing to string");
+    }
+    let executable = executable
+        .to_str()
+        .ok_or_else(|| admission_error("gate handler path must be valid UTF-8"))?;
+    let mut argv = argv.clone();
+    argv[0] = executable.to_owned();
+    Ok(json!({
+        "kind": "executable", "argv": argv, "protocol": protocol, "cwd": cwd,
+        "pin": {"path": executable, "sha256": fingerprint},
+    }))
+}
+
+/// Check current policy and executable bytes on both sides of runner execution.
+/// Never use the queue process's cached configuration as revocation authority.
+pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
+    let schema2 = crate::schema2::Schema2::load(&env.config)?;
+    let user = match &schema2 {
+        Some(schema) => schema.user_config()?,
+        None => env.config.user_config()?,
+    };
+    let fresh = Env {
+        root: env.root.clone(),
+        dir: env.dir.clone(),
+        db: env.db.clone(),
+        config: env.config.clone(),
+        user,
+        schema2,
+        actor: env.actor.clone(),
+        git: env.git.clone(),
+        project_git: env.project_git.clone(),
+    };
+    let discovery = for_issue(&fresh, id)?;
+    let selected = discovery.select(&gate.gate).map_err(admission_error)?;
+    if selected.definition_fingerprint != gate.definition_fingerprint {
+        return Err(admission_error(
+            "accepted gate definition changed or was revoked",
+        ));
+    }
+    let identity = &selected.origins.last().expect("gate origin").identity;
+    let definition = &fresh
+        .schema2
+        .as_ref()
+        .expect("eligible schema-2 gate")
+        .catalog
+        .resources
+        .gates[identity];
+    if pin_handler(definition)? != gate.handler {
+        return Err(admission_error("accepted gate executable changed"));
+    }
+    Ok(())
 }
 
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,
