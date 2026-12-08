@@ -571,6 +571,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             briefing.push_str("\n\n## One-time prompt note\n\n");
             briefing.push_str(note);
         }
+        prompt::append_tag_instructions(&mut briefing, &issue, &settings.tags)?;
         let object = context
             .as_object_mut()
             .expect("rendering context is an object");

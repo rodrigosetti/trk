@@ -162,6 +162,21 @@ Only project definitions count: user settings and imported bundles cannot add
 effective tags. Listing never evaluates descriptions as templates or commands,
 assigns tags to issues, or applies their instructions implicitly.
 
+Assign tags with `trk create --tag NAME` or `trk edit ID --add-tag NAME`.
+Session briefings append a **Tag instructions** section containing only assigned
+names and their literal descriptions, in name order. Agent preview, `run --dry-run`
+and actual launches share this rendering. Definitions are resolved from project
+config for each launch; edits affect the next launch, not an existing session.
+A missing assigned definition prevents launch before claiming or preparing work:
+restore its `[tags]` entry or remove the assignment with `trk edit ID --remove-tag NAME`.
+Untagged briefings are unchanged.
+
+Tags supplement type and project guidance; they do not grant permissions or
+override the selected workflow or delivery policy. For example, a project might
+define `auto-merge` to request auto-merge on an **already authorized GitHub delivery
+path**. That tag grants no new merge permission and cannot replace local landing
+or another selected delivery path.
+
 ### Project workers
 
 Named workers are defined only in the project's `.trk/config.toml`, not inherited

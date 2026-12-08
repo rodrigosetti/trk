@@ -397,6 +397,50 @@ fn render_instructions(
     Ok((instructions, guidance))
 }
 
+/// Reject stale assignments before a launch acquires a claim or prepares work.
+pub fn validate_assigned_tags(issue: &Value, tags: &BTreeMap<String, String>) -> Result<()> {
+    for name in issue["tags"].as_array().into_iter().flatten() {
+        let name = name.as_str().expect("issue tags are names");
+        if !tags.contains_key(name) {
+            let id = issue["id"].as_str().unwrap_or_default();
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!("assigned tag {name:?} has no project definition"),
+            )
+            .with_issue(id)
+            .with_hint(format!(
+                "remove it with `trk edit {id} --remove-tag {name}` or restore [tags].{name} in .trk/config.toml"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Append project-approved descriptions as literal text in stable name order.
+pub(crate) fn append_tag_instructions(
+    briefing: &mut String,
+    issue: &Value,
+    tags: &BTreeMap<String, String>,
+) -> Result<()> {
+    validate_assigned_tags(issue, tags)?;
+    let Some(assigned) = issue["tags"].as_array().filter(|names| !names.is_empty()) else {
+        return Ok(());
+    };
+    briefing.push_str("\n\n## Tag instructions");
+    for (name, description) in tags {
+        if assigned
+            .iter()
+            .any(|assigned| assigned.as_str() == Some(name.as_str()))
+        {
+            briefing.push_str("\n\n### ");
+            briefing.push_str(name);
+            briefing.push_str("\n\n");
+            briefing.push_str(description);
+        }
+    }
+    Ok(())
+}
+
 /// The task: the initial prompt. With `fold`, session instructions are appended.
 pub fn briefing(cfg: &ConfigDir, input: &PromptInput, fold: Option<&str>) -> Result<String> {
     render_briefing(&environment(cfg, None), input, fold)
@@ -441,5 +485,6 @@ fn render_briefing(
         )
         .briefing(),
     );
+    append_tag_instructions(&mut briefing, input.issue, &input.config.tags)?;
     Ok(briefing)
 }

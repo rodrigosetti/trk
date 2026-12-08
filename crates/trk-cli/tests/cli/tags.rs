@@ -248,3 +248,151 @@ fn tag_membership_cli_is_atomic_sorted_and_exposed_to_clients() {
         }
     }
 }
+
+fn tag_section(briefing: &Value) -> &str {
+    briefing
+        .as_str()
+        .unwrap()
+        .split_once("\n\n## Tag instructions")
+        .unwrap()
+        .1
+}
+
+#[test]
+fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launch() {
+    for (index, e) in projects().into_iter().enumerate() {
+        let agent = if index == 0 {
+            "implementer"
+        } else {
+            "std.agents.implementer"
+        };
+        let created = e.ok(&membership_create(index == 1, "Tag briefing"));
+        let id = created["id"].as_str().unwrap();
+        let before = e.ok(&["agent", "preview", agent, "--issue", id]);
+        configure_membership_tags(&e);
+        let path = e.trk_dir().join("config.toml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{config}unused = 'Never include this rule'\n"),
+        )
+        .unwrap();
+        let untagged = e.ok(&["agent", "preview", agent, "--issue", id]);
+        assert_eq!(before["briefing"], untagged["briefing"]);
+        e.ok(&["edit", id, "--add-tag", "zulu", "--add-tag", "alpha"]);
+        let preview = e.ok(&["agent", "preview", agent, "--issue", id]);
+        let dry = e.ok(&["run", id, "--dry-run"]);
+        let expected = "\n\n### alpha\n\nMeasure first\n\n### zulu\n\nVerify {{ literal }}";
+        assert_eq!(tag_section(&preview["briefing"]), expected);
+        assert_eq!(tag_section(&dry["briefing"]), expected);
+        let prepared = e.ok(&["run", id, "--print"]);
+        assert_eq!(tag_section(&prepared["briefing"]), expected);
+        let briefing_path = std::fs::read_dir(e.trk_dir().join("sessions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("briefing.md"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let saved = std::fs::read_to_string(&briefing_path).unwrap();
+        assert_eq!(saved, prepared["briefing"].as_str().unwrap());
+        e.set_config(
+            "alpha = 'Measure first'",
+            "alpha = '''  Updated literal {% include 'missing' %}\n'''",
+        );
+        let next = e.ok(&["agent", "preview", agent, "--issue", id]);
+        assert_eq!(
+            tag_section(&next["briefing"]),
+            "\n\n### alpha\n\n  Updated literal {% include 'missing' %}\n\n\n### zulu\n\nVerify {{ literal }}"
+        );
+        assert_eq!(std::fs::read_to_string(&briefing_path).unwrap(), saved);
+        let mut args = membership_create(index == 1, "Next launch");
+        args.extend(["--tag", "alpha", "--tag", "zulu"]);
+        let next_issue = e.ok(&args);
+        let next_launch = e.ok(&["run", next_issue["id"].as_str().unwrap(), "--dry-run"]);
+        assert_eq!(
+            tag_section(&next_launch["briefing"]),
+            tag_section(&next["briefing"])
+        );
+        let capture = e.dir.path().join("launched-briefing.md");
+        let adapter = if index == 0 {
+            json!({"harness": {"capture": {
+                "command": "/bin/sh",
+                "args": ["-c", "cp \"$1\" \"$2\"", "capture", "{{ briefing_file }}", capture],
+                "builtin_tools": {"read-only": []}
+            }}})
+        } else {
+            json!({"harnesses": {"capture": {
+                "extends": "std.harnesses.omp",
+                "command": "/bin/sh",
+                "args": [],
+                "args_json": serde_json::to_string(&json!(["-c", "cp \"$1\" \"$2\"", "capture", "{{ briefing_file }}", capture])).unwrap(),
+                "model_args": [],
+                "tool_policy": {"unrestricted": [], "allow": [], "deny": [], "none": []},
+                "env": {},
+                "files": {"{{ briefing_file }}": "{{ briefing }}"},
+                "briefing": "arg"
+            }}})
+        };
+        let config = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{config}\n{}", toml::to_string(&adapter).unwrap()),
+        )
+        .unwrap();
+        let harness = if index == 0 {
+            "capture"
+        } else {
+            "harnesses.capture"
+        };
+        let launched = e.ok(&[
+            "run",
+            next_issue["id"].as_str().unwrap(),
+            "--harness",
+            harness,
+            "--foreground",
+        ]);
+        assert_eq!(launched["exit_code"], 0);
+        let delivered = json!(std::fs::read_to_string(capture).unwrap());
+        assert_eq!(
+            tag_section(&delivered),
+            tag_section(&next_launch["briefing"])
+        );
+    }
+}
+
+#[test]
+fn missing_assigned_tag_fails_before_claim_or_session_preparation() {
+    for (index, e) in projects().into_iter().enumerate() {
+        let agent = if index == 0 {
+            "implementer"
+        } else {
+            "std.agents.implementer"
+        };
+        configure_membership_tags(&e);
+        let mut args = membership_create(index == 1, "Missing definition");
+        args.extend(["--tag", "alpha", "--tag", "zulu"]);
+        let created = e.ok(&args);
+        let id = created["id"].as_str().unwrap();
+        e.set_config("alpha = 'Measure first'\n", "");
+        for args in [
+            vec!["agent", "preview", agent, "--issue", id],
+            vec!["run", id, "--dry-run"],
+            vec!["run", id, "--print"],
+            vec!["run", id],
+        ] {
+            let (status, envelope) = e.run(&args);
+            assert_ne!(status, 0, "{args:?}");
+            let error = &envelope["error"];
+            assert_eq!(error["code"], "config_invalid");
+            assert!(error["message"].as_str().unwrap().contains("alpha"));
+            let hint = error["hint"].as_str().unwrap();
+            assert!(hint.contains(&format!("trk edit {id} --remove-tag alpha")));
+            assert!(hint.contains("restore") && hint.contains(".trk/config.toml"));
+            let issue = e.ok(&["show", id, "--with", "claims"]);
+            assert_eq!(issue["state"], "open");
+            assert!(issue["claims"].as_array().unwrap().is_empty());
+            assert!(issue["runs"].as_array().unwrap().is_empty());
+            assert!(!e.trk_dir().join("worktrees").join(id).exists());
+            assert!(!e.trk_dir().join("sessions").exists());
+        }
+    }
+}

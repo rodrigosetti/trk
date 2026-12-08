@@ -621,6 +621,9 @@ pub(crate) fn run_one(
     worker: Option<(&str, usize, bool)>,
 ) -> Result<Out> {
     let human = env.actor()?.to_string();
+    if env.schema2.is_none() {
+        trk_agent::prompt::validate_assigned_tags(&serde_json::to_value(&issue)?, &env.user.tags)?;
+    }
     let IssueView {
         id,
         title,
