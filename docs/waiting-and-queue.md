@@ -87,6 +87,41 @@ deadline gate rejects it. Relative deadline inputs are resolved once at
 acceptance and retained across retries and restart, not extended by queue passes.
 Manual waits have no handler and remain unexecuted even with `queue run --all`.
 
+### Timer prerequisites
+
+The standard `timer` gate is optional for repository changes, notes and service
+operations. It resumes stated pending work; elapsed time never completes an issue
+or replaces its required landing gate.
+
+```sh
+trk wait orch-4kq --gate timer --param 'after="20m"' \
+  --reason "Inspect report after cooldown" --json
+# Alternatively, use --param 'at="2026-12-06T14:00:00Z"'.
+```
+
+Supply exactly one positive fixed duration (`ms`, `s`, `m`, `h`, `d`, `w`) or
+RFC3339 instant with a known explicit offset. Invalid dates, missing/unknown
+offsets, leap seconds, unsupported precision and overflow fail with the claim
+intact. Absolute instants normalize to UTC; past instants are immediately due.
+The relative delay binds once to a durable deadline. The queue schedules that
+deadline without a sleeping handler; forced early checks remain pending at the
+same deadline, and a restarted overdue queue wakes the original eligible session.
+`--every` and `--on-pass close` are rejected.
+
+One successful pass-wake is allowed per original session across all gates.
+Changing the deadline, gate or wait reason does not reset it. To request another,
+enter a manual decision wait; only a human can explicitly grant one further wake:
+
+```sh
+trk resume orch-4kq --allow-pass-wake --message "Inspect the report once more" --json
+```
+
+That authorization is recorded separately and consumed atomically by the next
+successful pass-wake restoration. Ordinary human resume and chat-report resume
+never replenish the allowance; pending observations and failure wakes do not
+consume it. Delivery failure or restored-lease expiry reopens pending work, not
+completion.
+
 ### Legacy shell conditions
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.
@@ -191,8 +226,8 @@ On exit 0, wake restores the same eligible live session's claim with a fresh lea
 before delivering the passed-condition message and pending reason. Finish that pending
 work, then explicitly close the issue. This successful pass wake neither consumes
 the failure-wake budget nor changes `wake_count`, even when `[queue] max_wakes = 0`.
-It is not a repeating pass-wake loop: a subsequent passing condition closes normally;
-a second `on_pass: "wake"` request may be refused.
+The same session cannot request another successful pass-wake without explicit
+one-shot human authorization (`resume --allow-pass-wake`).
 
 Wake-on-pass admission rejects sessions with no statically routable wake target
 (missing terminal, unknown/nonlocal host, or unavailable launcher/send configuration).

@@ -450,7 +450,7 @@ pub(crate) fn accept(
                 .map_err(|_| admission_error("gate interval overflows durable schedule"))?,
             timeout_ms: u64::try_from(timeout.as_millis())
                 .map_err(|_| admission_error("gate timeout overflows protocol limit"))?,
-            next_check_at: trk_core::model::fmt_ts(next),
+            next_check_at: next.to_string(),
             deadline: deadline.map(|deadline| deadline.to_string()),
         },
         on_pass: match requested_on_pass.unwrap_or(selected.default_on_pass) {

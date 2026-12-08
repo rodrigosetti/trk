@@ -355,11 +355,21 @@ The default is `--on-pass close`; `wake` requires a condition. A successful wake
 restores the same eligible live session's claim and fresh lease before delivery.
 Finish the pending reason's work and explicitly close afterward. This does not
 consume `[queue] max_wakes` or change `wake_count`, even with a zero failure-wake
-budget. No pass-wake loop: a subsequent passing condition closes normally; a second
-pass-wake request may be refused. Unavailable restoration, failed delivery, or
+budget. One successful pass-wake is allowed per original session across all gates.
+A second request is refused unless a human explicitly grants one further wake with
+`trk resume <ID> --allow-pass-wake --message "instructions" --json`.
+Ordinary human resume and chat-report resume do not replenish it. Agents must never
+invoke this human authorization path. Unavailable restoration, failed delivery, or
 expiry of the restored claim's lease opens the issue with a note that the condition
 passed but the wait reason remains pending. This blocker does not count until closed as done.
 Default direct-close passes retain best-effort informational notification.
+
+The standard prerequisite `timer` gate resumes pending work at one durable deadline:
+`trk wait <ID> --gate timer --param 'after="20m"' --reason "inspect after cooldown" --json`.
+Alternatively supply `--param 'at="2026-12-06T14:00:00Z"'`; exactly one is required.
+It rejects invalid/ambiguous time, `--every` and `--on-pass close`. Relative time
+binds once; early forced checks stay pending and overdue checks resume after
+downtime. It does not complete work or replace the selected landing gate.
 
 The condition is a shell command that `trk queue run` runs later, unattended, with `sh -c` in the recorded worktree root. Without a recorded worktree it falls back to the primary checkout root, or the project root outside Git. This is not necessarily the launch cwd: a worktreeless session at `repo/services/api` has conditions run at `repo`.
 

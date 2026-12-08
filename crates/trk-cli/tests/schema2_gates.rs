@@ -659,6 +659,15 @@ fn deadline_admission_freezes_relative_time_and_rejects_polling_overrides() {
             "at=\"2026-12-01T00:20:00Z\"",
         ],
         vec![],
+        vec!["--param", "after=\"0s\""],
+        vec!["--param", "after=\"-1m\""],
+        vec!["--param", "after=\"1month\""],
+        vec!["--param", "after=\"9223372036854775807w\""],
+        vec!["--param", "at=\"2026-12-01T00:00:00\""],
+        vec!["--param", "at=\"2026-12-01T00:00:00-00:00\""],
+        vec!["--param", "at=\"2026-12-01T00:00:60Z\""],
+        vec!["--param", "at=\"2026-02-30T00:00:00Z\""],
+        vec!["--param", "after=\"20m\"", "--on-pass", "close"],
     ] {
         let mut args = vec![
             "wait",

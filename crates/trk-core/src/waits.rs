@@ -270,7 +270,7 @@ impl Ctx<'_> {
         let accepted = AcceptedWait {
             wait_id,
             revision: self.issue_revision(id)?,
-            accepted_at: self.ts(),
+            accepted_at: self.now.to_string(),
             pending_work,
             original_claim,
             obligations,

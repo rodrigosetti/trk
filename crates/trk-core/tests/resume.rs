@@ -61,12 +61,15 @@ fn waiting_on(check: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i6
 fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps() {
     let (_dir, mut store, id, claim, revision) = waiting();
     let error = store
-        .write(AGENT, false, |c| c.resume(&id, claim, revision, "continue"))
+        .write(AGENT, false, |c| {
+            c.resume(&id, claim, revision, "continue", false)
+        })
         .unwrap_err();
     assert_eq!(error.code(), Code::NotPermitted);
     assert_eq!(
         store
-            .write(HUMAN, false, |c| c.resume(&id, claim, revision, " \n"))
+            .write(HUMAN, false, |c| c
+                .resume(&id, claim, revision, " \n", false))
             .unwrap_err()
             .code(),
         Code::BadArgs
@@ -85,7 +88,8 @@ fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps
         .unwrap();
     assert_eq!(
         store
-            .write(HUMAN, false, |c| c.resume(&id, claim, revision, "continue"))
+            .write(HUMAN, false, |c| c
+                .resume(&id, claim, revision, "continue", false))
             .unwrap_err()
             .code(),
         Code::InvalidState
@@ -102,7 +106,9 @@ fn stale_check_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
     for exit in [0, 75, 1] {
         let (_dir, mut store, id, claim, revision) = waiting();
         let restored = store
-            .write(HUMAN, false, |c| c.resume(&id, claim, revision, "continue"))
+            .write(HUMAN, false, |c| {
+                c.resume(&id, claim, revision, "continue", false)
+            })
             .unwrap();
         assert_eq!(restored.launcher.as_deref(), Some("original-profile"));
         store
@@ -141,7 +147,9 @@ fn stale_check_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
 fn stale_authorization_and_failed_delivery_never_release_replacement_work() {
     let (_dir, mut store, id, claim, revision) = waiting();
     let restored = store
-        .write(HUMAN, false, |c| c.resume(&id, claim, revision, "continue"))
+        .write(HUMAN, false, |c| {
+            c.resume(&id, claim, revision, "continue", false)
+        })
         .unwrap();
     let replacement = store
         .write(OTHER, false, |c| {
@@ -156,7 +164,8 @@ fn stale_authorization_and_failed_delivery_never_release_replacement_work() {
         .unwrap();
     assert_eq!(
         store
-            .write(HUMAN, false, |c| c.resume(&id, claim, revision, "again"))
+            .write(HUMAN, false, |c| c
+                .resume(&id, claim, revision, "again", false))
             .unwrap_err()
             .code(),
         Code::InvalidState
@@ -193,7 +202,8 @@ fn stale_authorization_and_failed_delivery_never_release_replacement_work() {
                 &id,
                 claim,
                 current_revision,
-                "old session"
+                "old session",
+                false,
             ))
             .unwrap_err()
             .code(),

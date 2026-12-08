@@ -91,7 +91,13 @@ fn restart_human_resume_keeps_run_and_worker_but_rotates_claim_authority() {
     let mut store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
     let resumed = store
         .write(HUMAN, false, |c| {
-            c.resume(&issue, original.id, c.issue_revision(&issue)?, "Continue")
+            c.resume(
+                &issue,
+                original.id,
+                c.issue_revision(&issue)?,
+                "Continue",
+                false,
+            )
         })
         .unwrap();
     assert_ne!(resumed.id, original.id);

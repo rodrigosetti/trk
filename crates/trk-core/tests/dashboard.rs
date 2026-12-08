@@ -991,11 +991,12 @@ fn subsecond_snapshots_agree_with_queue_eligibility() {
         true,
     );
     let queue = store.read(None, |c| c.check_queue(false)).unwrap();
-    assert_eq!(queue[0].id, "trk-rounded");
+    assert!(queue.is_empty());
     let dashboard = snapshot(&store);
     let waiting = &row(&dashboard, "trk-rounded")["waiting"];
-    assert_eq!(waiting["due"], true);
-    assert_eq!(waiting["phase"], "stalled");
+    assert_eq!(waiting["due"], false);
+    assert_eq!(waiting["phase"], "scheduled");
+    store.opts.now = Some("2026-11-20T10:00:01Z".parse().unwrap());
     store
         .write(HUMAN, false, |c| c.check_watch_register(42, None))
         .unwrap();

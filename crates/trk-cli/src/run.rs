@@ -1482,7 +1482,7 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     ))
 }
 
-pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
+pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
@@ -1532,13 +1532,19 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
         }
         let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
         let session = live_waiting_session(env, &previous, launcher).ok_or_else(unavailable)?;
+        let pass_policy = if allow_pass_wake {
+            "The human explicitly authorized one further successful pass wake for this session."
+        } else {
+            "This resume does not replenish the successful-pass wake allowance."
+        };
         let instructions = format!(
             "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
-             This manual resume does not consume or reset the automatic failed-condition wake budget.\n\n{message}"
+             This manual resume does not consume or reset the automatic failed-condition wake budget. \
+             {pass_policy}\n\n{message}"
         );
         let claim = store.write(&actor, false, |c| {
-            c.resume(&id, previous.id, revision, message)
+            c.resume(&id, previous.id, revision, message, allow_pass_wake)
         })?;
         if let Err(error) = session.send("human-resume", &actor, &instructions) {
             let reopened = store.write(&actor, false, |c| {
@@ -1559,7 +1565,7 @@ pub fn resume(env: &Env, id: &str, message: &str) -> Result<Out> {
             format!("resumed {id} in {}", session.terminal),
             json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal,
                    "claim": claim.id, "resumed_from": previous.id, "message": message,
-                   "delivered": true}),
+                   "delivered": true, "allow_pass_wake": allow_pass_wake}),
         ))
     })
 }

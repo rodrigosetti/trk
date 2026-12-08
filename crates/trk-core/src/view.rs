@@ -126,7 +126,7 @@ impl Ctx<'_> {
             && issue
                 .next_check_at
                 .as_deref()
-                .is_none_or(|t| t <= self.ts().as_str());
+                .is_none_or(|t| t.parse::<jiff::Timestamp>().is_ok_and(|t| t <= self.now));
         let mine = rank(&issue.priority);
         let unblocks = blocks
             .iter()

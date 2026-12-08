@@ -70,6 +70,7 @@ github_pr = "landings.landings.github_pr"
 [exports.gates]
 pr-merged = "gates.gates.pr-merged"
 local-merged = "gates.gates.local-merged"
+timer = "gates.gates.timer"
 
 [exports.prompts]
 change_contract = "catalog.prompts.change_contract"

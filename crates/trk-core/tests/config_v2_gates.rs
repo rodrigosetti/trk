@@ -88,6 +88,9 @@ fn inputs_reject_unknown_duplicate_wrong_types_and_invalid_instants() {
         inputs(&[("delay", json!(42))]),
         inputs(&[("when", json!("2026-12-01T00:00:00"))]),
         inputs(&[("when", json!("2026-12-01T00:00:00Z[UTC]"))]),
+        inputs(&[("when", json!("2026-12-01T00:00:00-00:00"))]),
+        inputs(&[("when", json!("2026-12-01T00:00:60Z"))]),
+        inputs(&[("when", json!("2026-12-01T00:00:00.0000000001Z"))]),
     ] {
         assert!(gate.validate_inputs(values).is_err());
     }

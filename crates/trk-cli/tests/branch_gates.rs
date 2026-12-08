@@ -138,7 +138,13 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
     let f = Fixture::new("local", "test -f issue && test -f base");
     let head = f.git(&f.worktree, &["rev-parse", "HEAD"]);
     let discovery = f.ok(&["gates", "--issue", &f.id]);
-    assert_eq!(discovery["gates"].as_array().unwrap().len(), 1);
+    assert!(
+        discovery["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gate| { gate["name"] == "timer" && gate["purpose"] == "prerequisite" })
+    );
     f.accept();
     let wait_id = f
         .store()

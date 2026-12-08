@@ -143,12 +143,13 @@ pub(super) fn dispatch(
             message,
             message_option,
             chat_reply,
+            allow_pass_wake,
         } => {
             let message = message.or(message_option).expect("clap requires a message");
             if chat_reply {
                 crate::chat_resume::resume(&env, &id, &message)
             } else {
-                run::resume(&env, &id, &message)
+                run::resume(&env, &id, &message, allow_pass_wake)
             }
         }
         Cmd::Queue {

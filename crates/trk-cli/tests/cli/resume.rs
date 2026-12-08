@@ -734,3 +734,186 @@ fn unmanaged_original_agent_can_report_a_chat_reply_and_finish() {
     let closed = e.ok(&["close", &id, "--as", actor]);
     assert_eq!(closed["state"], "closed");
 }
+
+fn spent_pass_wake(ui: &WaitingUi) -> (String, trk_core::model::Claim) {
+    let id = ui.e.create(&["Continue after one successful wake"]);
+    let original = original_claim(ui, &id, Some("exact-origin"));
+    success(
+        ui.cmd(),
+        &[
+            "wait",
+            &id,
+            "--force",
+            "--condition",
+            "exit 0",
+            "--reason",
+            "inspect pending report",
+            "--on-pass",
+            "wake",
+        ],
+    );
+    assert_eq!(ui.check(&id, "")["result"], "pass_woken");
+    (id, original)
+}
+
+#[test]
+fn pass_wake_requires_explicit_human_one_shot_continuation() {
+    let ui = WaitingUi::new();
+    let (id, original) = spent_pass_wake(&ui);
+    for chat in [false, true] {
+        leave_waiting(&ui, &id, None);
+        if chat {
+            let mut command = ui.cmd();
+            command.env("TRK_ACTOR", &original.actor);
+            success(
+                command,
+                &["resume", &id, "--chat-reply", "Inspect another report"],
+            );
+        } else {
+            let result = success(ui.cmd(), &["resume", &id, "Inspect another report"]);
+            assert_eq!(result["allow_pass_wake"], false);
+        }
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &original.actor);
+        let error = failure(
+            command,
+            &[
+                "wait",
+                &id,
+                "--condition",
+                "exit 0",
+                "--reason",
+                "another report",
+                "--on-pass",
+                "wake",
+            ],
+            4,
+            "invalid_state",
+        );
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-pass-wake")
+        );
+        assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+    }
+    for _ in 0..2 {
+        leave_waiting(&ui, &id, None);
+        let resumed = success(
+            ui.cmd(),
+            &[
+                "resume",
+                &id,
+                "--allow-pass-wake",
+                "--message",
+                "Authorize exactly one more report",
+            ],
+        );
+        assert_eq!(resumed["actor"], original.actor);
+        assert_eq!(resumed["allow_pass_wake"], true);
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &original.actor);
+        success(
+            command,
+            &[
+                "wait",
+                &id,
+                "--condition",
+                "exit 0",
+                "--reason",
+                "authorized report",
+                "--on-pass",
+                "wake",
+            ],
+        );
+        assert_eq!(ui.check(&id, "")["result"], "pass_woken");
+        let before = ui.e.ok(&["show", &id, "--with", "all"]);
+        let mut command = ui.cmd();
+        command.env("TRK_ACTOR", &original.actor);
+        failure(
+            command,
+            &[
+                "wait",
+                &id,
+                "--condition",
+                "exit 0",
+                "--reason",
+                "unauthorized loop",
+                "--on-pass",
+                "wake",
+            ],
+            4,
+            "invalid_state",
+        );
+        assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+    }
+    let events = store(&ui).read(None, |c| c.events(&id)).unwrap();
+    let authorized: Vec<_> = events
+        .iter()
+        .filter(|event| event.payload["pass_wake_authorized"].is_object())
+        .collect();
+    let consumed: Vec<_> = events
+        .iter()
+        .filter(|event| event.payload["pass_wake_authorization_consumed"].is_object())
+        .collect();
+    assert_eq!(authorized.len(), 2);
+    assert_eq!(consumed.len(), 2);
+    for (authorization, consumption) in authorized.iter().zip(consumed.iter()) {
+        assert_eq!(authorization.actor, "human:alice@example.com");
+        assert_eq!(
+            consumption.payload["pass_wake_authorization_consumed"]["authorization_event"],
+            authorization.seq
+        );
+    }
+    assert_eq!(
+        store(&ui).read(None, |c| c.issue(&id)).unwrap().wake_count,
+        0
+    );
+}
+
+#[test]
+fn pass_wake_authorization_preserves_human_resume_safeguards() {
+    let ui = WaitingUi::new();
+    let (id, original) = spent_pass_wake(&ui);
+    leave_waiting(&ui, &id, None);
+    let before = ui.e.ok(&["show", &id, "--with", "all"]);
+    let mut command = ui.cmd();
+    command.env("TRK_ACTOR", &original.actor);
+    failure(
+        command,
+        &["resume", &id, "--allow-pass-wake", "Let me loop"],
+        5,
+        "not_permitted",
+    );
+    let output = ui
+        .cmd()
+        .args([
+            "resume",
+            &id,
+            "--allow-pass-wake",
+            "--chat-reply",
+            "Continue",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let mut command = ui.cmd();
+    command.env("TRK_TEST_UI_FAILURE", "missing");
+    failure(
+        command,
+        &["resume", &id, "--allow-pass-wake", "Continue"],
+        4,
+        "invalid_state",
+    );
+    assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before);
+    assert!(
+        !store(&ui)
+            .read(None, |c| c.events(&id))
+            .unwrap()
+            .iter()
+            .any(|event| event.payload["pass_wake_authorized"].is_object())
+    );
+}

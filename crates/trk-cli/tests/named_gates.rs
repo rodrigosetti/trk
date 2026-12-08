@@ -475,3 +475,248 @@ fn wake_cap_and_delivery_failure_reopen_without_completion() {
         }
     }
 }
+
+fn timer_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.write(
+        "config.toml",
+        &format!(
+            "{}\n[imports]\nstd = \"builtin:standard@1\"\n",
+            CONFIG.replace(
+                "gates = [\"gates.report\"]",
+                "gates = [\"std.gates.timer\"]"
+            )
+        ),
+    );
+    f
+}
+
+fn timer_at(f: &Fixture, now: &str, args: &[&str]) -> Value {
+    let output = f
+        .command()
+        .env("TRK_NOW", now)
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: {e}; {}", String::from_utf8_lossy(&output.stderr)));
+    assert!(
+        output.status.success(),
+        "{args:?}: {value:#}; {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    value["data"].clone()
+}
+
+#[test]
+fn timer_due_schedule_survives_early_forced_polls_and_overdue_restart() {
+    let f = timer_fixture();
+    let start = "2026-12-01T00:00:00Z";
+    let deadline = "2026-12-01T00:00:00.123Z";
+    let accepted = timer_at(
+        &f,
+        start,
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "after=\"123ms\"",
+            "--reason",
+            "Inspect report after cooldown",
+        ],
+    );
+    assert_eq!(accepted["waiting"]["schedule"]["deadline"], deadline);
+    assert_eq!(accepted["waiting"]["schedule"]["next_check_at"], deadline);
+    let wait = f.wait_id();
+    // A separate process reads the persisted schedule without rebinding after.
+    assert_eq!(
+        timer_at(&f, start, &["queue", "run", "--no-gc"])["results"],
+        json!([])
+    );
+    assert_eq!(timer_at(&f, start, &["list", "due"]), json!([]));
+    for now in [start, "2026-12-01T00:00:00.122999999Z"] {
+        let run = timer_at(&f, now, &["queue", "run", &f.id, "--no-gc"]);
+        assert_eq!(run["results"][0]["result"], "retry");
+        let shown = timer_at(&f, now, &["show", &f.id]);
+        assert_eq!(shown["state"], "waiting");
+        assert_eq!(shown["waiting"]["schedule"]["deadline"], deadline);
+        assert_eq!(shown["waiting"]["schedule"]["next_check_at"], deadline);
+        assert_eq!(
+            f.store()
+                .read(None, |c| Ok(c.issue(&f.id)?.wake_count))
+                .unwrap(),
+            0
+        );
+        let result = f.result(&wait);
+        assert_eq!(result["evidence"]["observation"]["outcome"], "pending");
+        assert_eq!(
+            result["evidence"]["observation"]["facts"]["deadline"]["value"],
+            deadline
+        );
+    }
+    // Simulate downtime by moving the runner clock without a sleeping handler.
+    let overdue = "2026-12-01T00:20:00Z";
+    let run = timer_at(&f, overdue, &["queue", "run", "--no-gc"]);
+    assert_eq!(run["results"][0]["result"], "pass_woken");
+    let shown = timer_at(&f, overdue, &["show", &f.id]);
+    assert_eq!(shown["state"], "claimed");
+    assert_eq!(shown["close_reason"], Value::Null);
+    let result = f.result(&wait);
+    let facts = &result["evidence"]["observation"]["facts"];
+    assert_eq!(facts["deadline"]["value"], deadline);
+    assert_eq!(facts["accepted_at"]["value"], start);
+    assert_eq!(facts["observed_at"]["value"], overdue);
+    assert_eq!(
+        facts["pending_work"]["value"],
+        "Inspect report after cooldown"
+    );
+    assert_eq!(result["wake"]["status"], "delivered");
+    assert_eq!(
+        timer_at(&f, overdue, &["queue", "run", "--no-gc"])["results"],
+        json!([])
+    );
+    let rejected = f
+        .command()
+        .env("TRK_NOW", overdue)
+        .args([
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "after=\"1ms\"",
+            "--reason",
+            "Try another timer",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(timer_at(&f, overdue, &["show", &f.id])["state"], "claimed");
+}
+
+#[test]
+fn timer_absolute_deadline_is_normalized_and_wakes_at_equality_or_when_already_past() {
+    for (at, expected) in [
+        (
+            "2026-11-30T22:00:00.999999999-02:00",
+            "2026-12-01T00:00:00.999999999Z",
+        ),
+        ("2026-11-30T21:00:00-02:00", "2026-11-30T23:00:00Z"),
+    ] {
+        let f = timer_fixture();
+        let now = "2026-12-01T00:00:00.999999999Z";
+        let accepted = timer_at(
+            &f,
+            now,
+            &[
+                "wait",
+                &f.id,
+                "--gate",
+                "timer",
+                "--param",
+                &format!("at={at:?}"),
+                "--reason",
+                "Inspect report",
+            ],
+        );
+        assert_eq!(accepted["waiting"]["inputs"]["at"], expected);
+        assert_eq!(accepted["waiting"]["schedule"]["deadline"], expected);
+        assert_eq!(
+            timer_at(&f, now, &["queue", "run", "--no-gc"])["results"][0]["result"],
+            "pass_woken"
+        );
+        assert_eq!(timer_at(&f, now, &["show", &f.id])["state"], "claimed");
+    }
+}
+
+#[test]
+fn satisfied_timer_delivery_failure_keeps_pending_work_open() {
+    let f = timer_fixture();
+    let config = std::fs::read_to_string(f.dir.path().join(".trk/config.toml")).unwrap();
+    f.write(
+        "config.toml",
+        &config.replace(
+            "send = [\"/usr/bin/true\", \"{name}\", \"{text}\"]",
+            "send = [\"/usr/bin/false\", \"{name}\", \"{text}\"]",
+        ),
+    );
+    let now = "2026-12-01T00:00:00Z";
+    timer_at(
+        &f,
+        now,
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "at=\"2026-11-30T00:00:00Z\"",
+            "--reason",
+            "Inspect report after cooldown",
+        ],
+    );
+    let wait = f.wait_id();
+    assert_eq!(
+        timer_at(&f, now, &["queue", "run", "--no-gc"])["results"][0]["result"],
+        "pass_reopened"
+    );
+    let shown = timer_at(&f, now, &["show", &f.id, "--with", "notes"]);
+    assert_eq!(shown["state"], "open");
+    assert_eq!(shown["close_reason"], Value::Null);
+    assert!(shown["claim"].is_null());
+    assert_eq!(
+        f.result(&wait)["evidence"]["observation"]["outcome"],
+        "satisfied"
+    );
+    assert!(
+        shown["notes"]
+            .to_string()
+            .contains("Inspect report after cooldown")
+    );
+}
+
+#[test]
+fn timer_restored_lease_expiry_reopens_with_exact_pending_work() {
+    let f = timer_fixture();
+    let now = "2026-12-01T00:00:00Z";
+    timer_at(
+        &f,
+        now,
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "at=\"2026-11-30T00:00:00Z\"",
+            "--reason",
+            "Inspect report after cooldown",
+        ],
+    );
+    assert_eq!(
+        timer_at(&f, now, &["queue", "run", "--no-gc"])["results"][0]["result"],
+        "pass_woken"
+    );
+    timer_at(
+        &f,
+        "2026-12-01T01:00:00Z",
+        &["note", &f.id, "Inspect expired continuation"],
+    );
+    let shown = timer_at(
+        &f,
+        "2026-12-01T01:00:00Z",
+        &["show", &f.id, "--with", "notes"],
+    );
+    assert_eq!(shown["state"], "open");
+    assert_eq!(shown["close_reason"], Value::Null);
+    assert!(shown["claim"].is_null());
+    assert!(
+        shown["notes"]
+            .to_string()
+            .contains("Inspect report after cooldown")
+    );
+}

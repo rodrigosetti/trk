@@ -1,5 +1,8 @@
 schema = 2
 
+[imports]
+gates = "gates.toml"
+
 [exports.workflows]
 repository_change = "workflows.repository_change"
 notes = "workflows.notes"
@@ -17,18 +20,21 @@ description = "Implement in an issue Git branch/worktree and deliver a verified 
 workspace = "issue_worktree"
 deliverable = "branch"
 guidance = ["prompts.repository_change_workflow"]
+gates = ["gates.gates.timer"]
 
 [workflows.notes]
 description = "Read from the project root and deliver evidence-backed findings or a linked actionable plan in issue notes"
 workspace = "project_root"
 deliverable = "notes"
 guidance = ["prompts.notes_workflow"]
+gates = ["gates.gates.timer"]
 
 [workflows.service_operation]
 description = "Perform authorized service operations from the project root and deliver the verified operational result and record"
 workspace = "project_root"
 deliverable = "service_operation"
 guidance = ["prompts.service_operation_workflow"]
+gates = ["gates.gates.timer"]
 
 [workflows.project_configuration]
 description = "Edit only current-project tracker configuration directly in the primary checkout on its configured base, validate and complete without branch landing"

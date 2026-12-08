@@ -451,6 +451,7 @@ fn human_and_chat_causes_reference_their_own_wait_not_an_earlier_gate() {
                         c.session_claim(&id)?.unwrap().id,
                         c.issue_revision(&id)?,
                         "Inspect rpt-42.",
+                        false,
                     )
                 })
                 .unwrap()
@@ -733,26 +734,293 @@ fn subsecond_attempt_clocks_are_exact_and_monotonic_on_both_sides_of_rounding() 
 
 #[test]
 fn early_nonrepeating_pending_observation_keeps_its_original_deadline() {
-    let (_dir, mut store, id, _) = setup();
-    let mut pinned = gate(OnPass::Close);
-    pinned.schedule.deadline = Some("2026-12-07T10:10:00Z".into());
-    pinned.obligations["schedule"] = json!({"repeat":false});
+    for restored_at in [
+        "2026-12-07T10:05:00Z",
+        "2026-12-07T10:10:00Z",
+        "2026-12-07T10:11:00Z",
+    ] {
+        let (_dir, mut store, id, _) = setup();
+        let mut pinned = gate(OnPass::Close);
+        pinned.schedule.deadline = Some("2026-12-07T10:10:00Z".into());
+        pinned.obligations["schedule"] = json!({"repeat":false});
+        store
+            .write(AGENT, false, |c| c.wait_gated(&id, "observe", pinned))
+            .unwrap();
+        let result = observe(&mut store, &id, "early", "pending", json!(0), json!(false));
+        // Result application can lag the early observation across the deadline.
+        store.opts.now = Some(restored_at.parse().unwrap());
+        assert_eq!(
+            store
+                .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+                .unwrap(),
+            CheckResult::Retry
+        );
+        assert_eq!(
+            store
+                .read(None, |c| c.issue(&id))
+                .unwrap()
+                .next_check_at
+                .as_deref(),
+            Some("2026-12-07T10:10:00Z")
+        );
+    }
+}
+
+#[test]
+fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_changes() {
+    let (dir, mut store, id, original) = setup();
     store
-        .write(AGENT, false, |c| c.wait_gated(&id, "observe", pinned))
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "initial pending work", gate(OnPass::Wake))
+        })
         .unwrap();
-    let result = observe(&mut store, &id, "early", "pending", json!(0), json!(false));
+    let result = observe(
+        &mut store,
+        &id,
+        "initial",
+        "satisfied",
+        json!(0),
+        json!(true),
+    );
+    assert!(matches!(
+        store
+            .write(HUMAN, false, |c| {
+                c.restore_gate_result(&id, &result, Some(original))
+            })
+            .unwrap(),
+        CheckResult::PassWoken { .. }
+    ));
+    store
+        .write(AGENT, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("Spent allowance: human must decide whether to continue".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let waiting = store.read(None, |c| c.session_claim(&id)).unwrap().unwrap();
+    let revision = store.read(None, |c| c.issue_revision(&id)).unwrap();
     assert_eq!(
         store
-            .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
-            .unwrap(),
-        CheckResult::Retry
+            .write(AGENT, false, |c| {
+                c.resume(&id, waiting.id, revision, "continue", true)
+            })
+            .unwrap_err()
+            .code(),
+        Code::NotPermitted
+    );
+    // A failed transaction must grant neither a claim nor an allowance.
+    let rolled_back: trk_core::Result<()> = store.write(HUMAN, false, |c| {
+        c.resume(&id, waiting.id, revision, "continue", true)?;
+        Err(trk_core::Error::new(Code::Internal, "cancel transaction"))
+    });
+    assert!(rolled_back.is_err());
+    assert_eq!(
+        store.read(None, |c| c.issue(&id)).unwrap().state,
+        State::Waiting
+    );
+    assert!(
+        !store
+            .read(None, |c| c.events(&id))
+            .unwrap()
+            .iter()
+            .any(|event| event.payload["pass_wake_authorized"].is_object())
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.resume(&id, waiting.id, revision, "Inspect the next report", true)
+        })
+        .unwrap();
+    let mut store = reopen(&dir, store);
+    let authorization = store
+        .read(None, |c| c.events(&id))
+        .unwrap()
+        .into_iter()
+        .find(|event| event.payload["pass_wake_authorized"].is_object())
+        .unwrap();
+    assert_eq!(authorization.actor, HUMAN);
+    assert_eq!(
+        authorization.payload["pass_wake_authorized"]["previous_claim"],
+        waiting.id
+    );
+    assert_eq!(
+        authorization.payload["pass_wake_authorized"]["wait_revision"],
+        revision
+    );
+    let mut next_gate = gate(OnPass::Wake);
+    next_gate.gate = "team.gates.different-prerequisite".into();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "inspect next report", next_gate.clone())
+        })
+        .unwrap();
+    let pending = observe(
+        &mut store,
+        &id,
+        "pending",
+        "pending",
+        json!(2),
+        json!(false),
     );
     assert_eq!(
         store
-            .read(None, |c| c.issue(&id))
+            .write(HUMAN, false, |c| c.restore_gate_result(&id, &pending, None))
+            .unwrap(),
+        CheckResult::Retry
+    );
+    // Updating the same wait and observing failure do not spend the authorization.
+    next_gate.inputs = json!({"report":"updated-report"});
+    store
+        .write(HUMAN, false, |c| {
+            c.wait_gated(&id, "updated pending work", next_gate.clone())
+        })
+        .unwrap();
+    let previous = store.read(None, |c| c.session_claim(&id)).unwrap().unwrap();
+    let failure = observe(
+        &mut store,
+        &id,
+        "failure",
+        "needs_attention",
+        json!(2),
+        json!(false),
+    );
+    assert!(matches!(
+        store
+            .write(HUMAN, false, |c| {
+                c.restore_gate_result(&id, &failure, Some(previous.id))
+            })
+            .unwrap(),
+        CheckResult::Woken { .. }
+    ));
+    assert_eq!(store.read(None, |c| c.issue(&id)).unwrap().wake_count, 1);
+    store.write(AGENT, false, |c| c.renew(&id, None)).unwrap();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "finish follow-up", next_gate.clone())
+        })
+        .unwrap();
+    let previous = store.read(None, |c| c.session_claim(&id)).unwrap().unwrap();
+    let success = observe(
+        &mut store,
+        &id,
+        "success",
+        "satisfied",
+        json!(0),
+        json!(true),
+    );
+    // Restoration and consumption must roll back together.
+    let rolled_back: trk_core::Result<()> = store.write(HUMAN, false, |c| {
+        c.restore_gate_result(&id, &success, Some(previous.id))?;
+        Err(trk_core::Error::new(Code::Internal, "cancel restoration"))
+    });
+    assert!(rolled_back.is_err());
+    assert_eq!(
+        store.read(None, |c| c.issue(&id)).unwrap().state,
+        State::Waiting
+    );
+    assert!(
+        !store
+            .read(None, |c| c.events(&id))
             .unwrap()
-            .next_check_at
-            .as_deref(),
-        Some("2026-12-07T10:10:00Z")
+            .iter()
+            .any(|event| event.payload["pass_wake_authorization_consumed"].is_object())
+    );
+    let restored = match store
+        .write(HUMAN, false, |c| {
+            c.restore_gate_result(&id, &success, Some(previous.id))
+        })
+        .unwrap()
+    {
+        CheckResult::PassWoken { claim } => claim,
+        other => panic!("{other:?}"),
+    };
+    let mut store = reopen(&dir, store);
+    let events = store.read(None, |c| c.events(&id)).unwrap();
+    let consumed: Vec<_> = events
+        .iter()
+        .filter(|event| event.payload["pass_wake_authorization_consumed"].is_object())
+        .collect();
+    assert_eq!(consumed.len(), 1);
+    let consumption = &consumed[0].payload["pass_wake_authorization_consumed"];
+    assert_eq!(consumption["authorization_event"], authorization.seq);
+    assert_eq!(consumption["claim"], restored);
+    assert_eq!(consumption["cause"]["result_id"], success);
+    assert_eq!(store.read(None, |c| c.issue(&id)).unwrap().wake_count, 1);
+    // Renew, gate/input/reason edits and both ordinary resume paths retain the guard.
+    store.write(AGENT, false, |c| c.renew(&id, None)).unwrap();
+    for chat in [false, true] {
+        let claim = store.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
+        let error = store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "different reason", gate(OnPass::Wake))
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidState);
+        assert_eq!(
+            store.read(None, |c| c.active_claim(&id)).unwrap().unwrap(),
+            claim
+        );
+        store
+            .write(AGENT, false, |c| {
+                c.wait(
+                    &id,
+                    WaitOpts {
+                        reason: Some("Human decision".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        if chat {
+            store
+                .write(AGENT, false, |c| c.resume_chat(&id, "Continue inspection"))
+                .unwrap();
+        } else {
+            store
+                .write(HUMAN, false, |c| {
+                    c.resume(
+                        &id,
+                        claim.id,
+                        c.issue_revision(&id)?,
+                        "Continue inspection",
+                        false,
+                    )
+                })
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        store
+            .write(AGENT, false, |c| c.wait_gated(
+                &id,
+                "still spent",
+                next_gate
+            ))
+            .unwrap_err()
+            .code(),
+        Code::InvalidState
+    );
+    // Reopen is not a new original session or permission for it to reclaim.
+    store
+        .write(AGENT, false, |c| {
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("Spent allowance".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    store.write(HUMAN, false, |c| c.reopen(&id, None)).unwrap();
+    assert_eq!(
+        store
+            .write(AGENT, false, |c| c.claim(&id, ClaimOpts::default()))
+            .unwrap_err()
+            .code(),
+        Code::NotPermitted
     );
 }

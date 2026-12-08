@@ -1179,11 +1179,11 @@ impl Ctx<'_> {
                     )));
             }
             if let Some(session) = session
-                && self.pass_woken_pending(&id, session.id)?.is_some()
+                && self.pass_wake_allowance(&id, session.id)?.0
             {
                 return Err(Error::new(
                     Code::InvalidState,
-                    "this session already woke after a successful condition; close it or wait with on_pass close",
+                    "this session already woke after a successful condition; enter a manual decision wait and ask the human to resume with --allow-pass-wake for one further successful wake",
                 ).with_issue(&id));
             }
         }
@@ -1329,6 +1329,7 @@ impl Ctx<'_> {
         previous_claim: i64,
         revision: i64,
         message: &str,
+        allow_pass_wake: bool,
     ) -> Result<Claim> {
         self.resume_human_gate(id)?;
         if message.trim().is_empty() {
@@ -1364,6 +1365,22 @@ impl Ctx<'_> {
         let pending_reason = issue.waiting_reason.clone();
         let pending_condition = issue.waiting_check.clone();
         let wait_id = self.accepted_wait(id)?.map(|wait| wait.wait_id);
+        let pass_wake_authorization = if allow_pass_wake {
+            Some(self.event(
+                Some(id),
+                "note",
+                json!({
+                    "body": "Human authorized one further successful pass wake for the original session.",
+                    "pass_wake_authorized": {
+                        "previous_claim": previous.id, "wait_id": wait_id,
+                        "wait_revision": revision, "resume_event": authorization,
+                        "message": message, "allowance": 1,
+                    },
+                }),
+            )?)
+        } else {
+            None
+        };
         issue.state = State::Claimed;
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
@@ -1371,6 +1388,7 @@ impl Ctx<'_> {
             "kind": "human_resume", "event": authorization, "event_id": authorization,
             "wait_id": wait_id, "wait_revision": revision, "actor": self.actor_str(),
             "message": message, "reason": pending_reason, "condition": pending_condition,
+            "pass_wake_authorization": pass_wake_authorization,
         });
         self.restore_waiting_claim(id, &previous, false, &cause)?;
         self.active_claim(id)?
@@ -1539,6 +1557,21 @@ impl Ctx<'_> {
         by_check: bool,
         cause: &Value,
     ) -> Result<i64> {
+        // The guard and consumption share the restoration transaction. Pending
+        // observations and failure wakes never spend a successful-pass allowance.
+        let pass_wake_authorization = if cause["result"] == "pass_woken" {
+            let (spent, authorization) = self.pass_wake_allowance(id, previous.id)?;
+            if spent {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "this session already consumed its successful pass wake",
+                )
+                .with_issue(id));
+            }
+            authorization
+        } else {
+            None
+        };
         let generation = self.restore_run_generation(previous)?;
         let lease_until = fmt_ts(self.now + self.opts.agent_lease);
         self.conn.execute(
@@ -1580,6 +1613,22 @@ impl Ctx<'_> {
         }
         if cause["result"] == "pass_woken" {
             payload["pass_woken"] = cause.clone();
+        }
+        if let Some(authorization) = cause["pass_wake_authorization"].as_i64() {
+            payload["pass_wake_authorization"] = json!(authorization);
+        }
+        if let Some(authorization) = pass_wake_authorization {
+            self.event(
+                Some(id),
+                "note",
+                json!({
+                    "body": "The session consumed its human-authorized successful pass wake.",
+                    "pass_wake_authorization_consumed": {
+                        "authorization_event": authorization, "claim": claim,
+                        "previous_claim": previous.id, "cause": cause,
+                    },
+                }),
+            )?;
         }
         self.event(Some(id), "claim", payload)?;
         Ok(claim)
@@ -1673,13 +1722,12 @@ impl Ctx<'_> {
         body
     }
 
-    /// Claim events carry the durable pass marker; restorations retain their
-    /// lineage, while an ordinary fresh claim starts a new session.
-    pub(crate) fn pass_woken_pending(&self, id: &str, claim: i64) -> Result<Option<Value>> {
-        let payload: Option<String> = self
-            .conn
-            .query_row(
-                "WITH RECURSIVE lineage(claim) AS (
+    /// Session policy follows claim lineage, not the mutable wait or gate name.
+    /// A human authorization permits only the next successful pass restoration;
+    /// its later claim marker makes the authorization spent atomically.
+    fn pass_wake_allowance(&self, id: &str, claim: i64) -> Result<(bool, Option<i64>)> {
+        let (last_pass, authorization): (Option<i64>, Option<i64>) = self.conn.query_row(
+            "WITH RECURSIVE lineage(claim) AS (
                SELECT ?2
                UNION
                SELECT json_extract(e.payload, '$.resumed_from')
@@ -1687,25 +1735,19 @@ impl Ctx<'_> {
                WHERE e.issue_id = ?1 AND e.op = 'claim'
                  AND json_extract(e.payload, '$.resumed_from') IS NOT NULL
              )
-             SELECT json_extract(e.payload, '$.pass_woken')
+             SELECT max(CASE WHEN json_type(e.payload, '$.pass_woken') = 'object'
+                             THEN e.seq END),
+                    max(json_extract(e.payload, '$.pass_wake_authorization'))
              FROM event e JOIN lineage l ON json_extract(e.payload, '$.claim') = l.claim
-             WHERE e.issue_id = ?1 AND e.op = 'claim'
-               AND json_type(e.payload, '$.pass_woken') = 'object'
-             ORDER BY e.seq DESC LIMIT 1",
-                params![id, claim],
-                |r| r.get(0),
-            )
-            .optional()?;
-        payload
-            .map(|p| {
-                serde_json::from_str(&p).map_err(|e| {
-                    Error::new(
-                        Code::Internal,
-                        format!("invalid pass-woken claim metadata: {e}"),
-                    )
-                })
-            })
-            .transpose()
+             WHERE e.issue_id = ?1 AND e.op = 'claim'",
+            params![id, claim],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let authorization = authorization.filter(|seq| last_pass.is_none_or(|pass| *seq > pass));
+        Ok((
+            last_pass.is_some() && authorization.is_none(),
+            authorization,
+        ))
     }
 
     pub(crate) fn pass_pending_note(pending: &Value, why: &str) -> String {
@@ -1737,11 +1779,11 @@ impl Ctx<'_> {
                SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
                AND json_extract(w.snapshot, '$.kind') = 'gated'))
-               AND (?1 OR i.next_check_at IS NULL OR i.next_check_at <= ?2)
-             ORDER BY i.priority, i.next_check_at, i.id"
+               AND (?1 OR i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?2)
+             ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
         ))?;
         let v = st
-            .query_map(params![all, self.ts()], row_to_issue)?
+            .query_map(params![all, self.now.to_string()], row_to_issue)?
             .collect::<std::result::Result<_, _>>()?;
         Ok(v)
     }
@@ -1757,7 +1799,7 @@ impl Ctx<'_> {
                    SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                    AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
                    AND json_extract(w.snapshot, '$.kind') = 'gated'))
-                 ORDER BY i.next_check_at LIMIT 1",
+                 ORDER BY i.next_check_at COLLATE trk_timestamp LIMIT 1",
             )?
             .query_row([], |row| row.get(0))
             .optional()?;
@@ -2613,20 +2655,26 @@ impl Ctx<'_> {
         let mut issue = self.issue(id)?;
         if outcome == Some(GateOutcome::Pending) {
             let next = if let Some(deadline) = &gate.schedule.deadline
-                && deadline
-                    .parse::<jiff::Timestamp>()
-                    .is_ok_and(|deadline| deadline > self.now)
-            {
-                let interval = self
-                    .now
-                    .checked_add(jiff::SignedDuration::from_secs(
-                        gate.schedule.interval_seconds,
-                    ))
-                    .map_err(|_| Error::new(Code::InvalidField, "gate schedule overflows"))?;
+                && deadline.parse::<jiff::Timestamp>().is_ok_and(|deadline| {
+                    deadline > self.now
+                        || (accepted.obligations["schedule"]["repeat"] == false
+                            && record
+                                .started_at
+                                .parse::<jiff::Timestamp>()
+                                .is_ok_and(|started| started < deadline))
+                }) {
                 if accepted.obligations["schedule"]["repeat"] == false {
                     deadline.clone()
                 } else {
-                    fmt_ts(interval.min(deadline.parse().expect("validated deadline")))
+                    let interval = self
+                        .now
+                        .checked_add(jiff::SignedDuration::from_secs(
+                            gate.schedule.interval_seconds,
+                        ))
+                        .map_err(|_| Error::new(Code::InvalidField, "gate schedule overflows"))?;
+                    interval
+                        .min(deadline.parse().expect("validated deadline"))
+                        .to_string()
                 }
             } else {
                 fmt_ts(
@@ -2693,7 +2741,7 @@ impl Ctx<'_> {
         };
         if passed
             && let Some(previous) = &previous
-            && self.pass_woken_pending(id, previous.id)?.is_some()
+            && self.pass_wake_allowance(id, previous.id)?.0
         {
             return Err(Error::new(
                 Code::InvalidState,

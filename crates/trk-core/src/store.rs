@@ -79,6 +79,19 @@ pub struct Ctx<'a> {
     pub opts: &'a StoreOpts,
 }
 
+// Persisted schedules can mix whole-second and fractional RFC3339 instants.
+// Text ordering places ".123Z" before "Z"; compare actual instants instead.
+fn register_time_collation(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_collation("trk_timestamp", |a, b| {
+        match (a.parse::<jiff::Timestamp>(), b.parse::<jiff::Timestamp>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Err(_), Err(_)) => a.cmp(b),
+            (Err(_), Ok(_)) => std::cmp::Ordering::Less,
+            (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
+        }
+    })
+}
+
 impl Store {
     /// Open the project's database. It must exist: `trk install` creates it.
     pub fn open(path: &Path, opts: StoreOpts) -> Result<Store> {
@@ -107,6 +120,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        register_time_collation(&conn)?;
         let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let supported = migrations().len() as u32;
         if version != supported {
@@ -139,6 +153,7 @@ impl Store {
     fn connect(path: &Path, opts: StoreOpts) -> Result<Store> {
         check_prefix(&opts.prefix)?;
         let mut conn = Connection::open(path)?;
+        register_time_collation(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // Table-rebuilding migrations validate foreign keys before committing.

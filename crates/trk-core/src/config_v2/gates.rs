@@ -871,6 +871,11 @@ pub fn parse_instant(raw: &str) -> Result<jiff::Timestamp, GateValidationError> 
     {
         return Err(fail());
     }
+    // RFC3339's unknown local offset is not an unambiguous deadline. Jiff
+    // also normalizes leap seconds, which would move a submitted deadline early.
+    if &bytes[17..19] == b"60" {
+        return Err(fail());
+    }
     let mut offset = 19;
     if bytes.get(offset) == Some(&b'.') {
         offset += 1;
@@ -878,11 +883,14 @@ pub fn parse_instant(raw: &str) -> Result<jiff::Timestamp, GateValidationError> 
         while bytes.get(offset).is_some_and(u8::is_ascii_digit) {
             offset += 1;
         }
-        if offset == start {
+        if offset == start || offset - start > 9 {
             return Err(fail());
         }
     }
     let zone = &bytes[offset..];
+    if zone == b"-00:00" {
+        return Err(fail());
+    }
     if !matches!(zone, [b'Z'] | [b'z'])
         && !(zone.len() == 6
             && matches!(zone[0], b'+' | b'-')

@@ -888,9 +888,9 @@ fn pass_locked(
         if let CheckResult::PassWoken { claim } = result {
             let message = format!(
                 "The waiting condition passed for {}. Your claim has been restored with a fresh lease. \
-                 Complete the post-pass work, then close the issue. It is not closed yet and \
-                 dependents remain blocked. A subsequent wait with a condition closes on pass; it cannot \
-                 pass-wake this session again.\n\nPending work: {}\n\nCondition:\n{check}",
+                 Complete the pending work under the selected workflow and delivery policy. \
+                 The issue is not closed and dependents remain blocked. Another successful \
+                 pass-wake requires explicit one-shot human authorization.\n\nPending work: {}\n\nCondition:\n{check}",
                 i.id,
                 i.waiting_reason
                     .as_deref()

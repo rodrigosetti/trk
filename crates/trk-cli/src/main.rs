@@ -392,6 +392,9 @@ enum Cmd {
         /// Report a genuine human chat reply as the original waiting agent
         #[arg(long)]
         chat_reply: bool,
+        /// Human-only: authorize one further successful pass wake for this session
+        #[arg(long, conflicts_with = "chat_reply")]
+        allow_pass_wake: bool,
     },
     /// Inspect and run the waiting queue
     Queue {

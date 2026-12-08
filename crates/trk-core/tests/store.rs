@@ -2564,6 +2564,7 @@ fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
                     c.session_claim(&id)?.unwrap().id,
                     c.issue_revision(&id)?,
                     "Inspect the new decision",
+                    false,
                 )
             })
             .unwrap();

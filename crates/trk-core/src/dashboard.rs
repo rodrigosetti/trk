@@ -572,12 +572,11 @@ impl Ctx<'_> {
     /// participate even when the consumer filters its result, and retained
     /// history is read once. Reading never acquires queue ownership.
     pub fn check_schedule(&self) -> Result<CheckSchedule> {
-        // Queue eligibility uses the same second precision as persisted issue time.
-        let now = self.now.round(jiff::Unit::Second).unwrap_or(self.now);
+        let now = self.now;
         let runner = self.queue_runner()?;
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state = 'waiting'
-             ORDER BY i.priority, i.next_check_at, i.id"
+             ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
         ))?;
         let issues: Vec<Issue> = st
             .query_map([], row_to_issue)?

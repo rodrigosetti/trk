@@ -3,6 +3,7 @@ schema = 2
 [exports.gates]
 pr-merged = "gates.pr_merged"
 local-merged = "gates.local_merged"
+timer = "gates.timer"
 
 [gates.pr_merged]
 description = "Observe the bound GitHub PR until merged to its intended base; no merge authority"
@@ -25,3 +26,13 @@ timeout = "10m"
 handler = { kind = "executable", argv = ["./bin/local-merged"], protocol = "gate-v1", brokers = { "branch:land" = { argv = ["./bin/local-merged", "--reconcile"], recoverable = true } }, context = { policy = { delivery = "verified-local" } } }
 receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], evidence = { accepted_oid = "string", base_oid = "string", verified_oid = "string", published_oid = "string", operation_id = "string", verification = "string" }, attestations = ["branch:land"] }
 display = { link_hosts = [], fields = [{ key = "stage", label = "Landing stage", type = "string" }, { key = "base_oid", label = "Integrated base", type = "string" }, { key = "verified_oid", label = "Verified revision", type = "string" }, { key = "published_oid", label = "Published revision", type = "string" }] }
+
+[gates.timer]
+description = "Wake for pending work at or after one deadline"
+purpose = "prerequisite"
+permissions = ["clock:read"]
+parameters = { after = { type = "duration", required = false, description = "Positive delay" }, at = { type = "instant", required = false, description = "Absolute RFC3339 deadline" } }
+constraints = { exactly_one = [["after", "at"]] }
+schedule = { deadline_from = { after = "after", at = "at" }, first = "deadline", repeat = false }
+handler = { kind = "executable", argv = ["./bin/deadline"], protocol = "gate-v1" }
+display = { link_hosts = [], fields = [{ key = "accepted_at", label = "Accepted at", type = "instant" }, { key = "deadline", label = "Deadline", type = "instant" }, { key = "observed_at", label = "Observed runner time", type = "instant" }, { key = "pending_work", label = "Pending work", type = "string" }] }
