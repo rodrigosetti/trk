@@ -14,7 +14,6 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
 - Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
-- Multiple project-approved issue tags can be assigned atomically through CLI flags or the issue editor, retained after definition removal, recorded in history, and read as sorted arrays in issue/dashboard JSON with the dashboard's configured instruction menu.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.
@@ -62,6 +61,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Semantic terminal colors for `trk queue run` and `--watch`: highlighted issue IDs, condition activity, successes, waiting/retries, warnings, and failures, respecting existing color-disable and JSON behavior.
 - Explicitly curated epics with create/list/rename/archive commands, cascading names, optional issue assignment and clearing in CLI/editor, archived-assignment validation, complete timeline events, and forward database migration.
 - Agent epic context: briefings and templates expose membership and active epic descriptions; CLI follow-ups can select existing active epics. Shared skill guidance covers explicit epic curation and omitting assignments when none fits.
+- Multiple project-approved issue tags can be assigned atomically through CLI flags or the issue editor, retained after definition removal, recorded in history, and read as sorted arrays in issue/dashboard JSON with the dashboard's configured instruction menu.
 - Automatic consistent database snapshots before schema migrations, a stderr notice with the backup path, and retention of five automatic snapshots without pruning manual backups.
 - Shared issue readers expose tagged content with original legacy descriptions or ordered named answers and filing-time provenance; named-answer writes validate atomically without converting old issues on read or unrelated edits.
 - `trk fields [--type TYPE]` discovers schema-2 required answers for an explicit or default type; repeatable `create`/`edit --field name=text` supports atomic full-answer and type edits, and `trk show` displays filing-time labels in order without converting legacy descriptions.
