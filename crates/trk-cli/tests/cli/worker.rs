@@ -2022,10 +2022,14 @@ fn inline_worker_persists_and_repeatedly_admits_only_ready_epic_matches() {
     assert_eq!(waiting["selection"]["decision"], "full");
     // Exercise repeated supervised admissions while waiting, not merely a preview.
     for _ in 0..2 {
-        assert_eq!(
-            e.ok(&["worker", "admit", "waiting-gates"])["decision"],
-            "full"
-        );
+        check_wait_until("explicit admission between supervised dispatches", || {
+            let admission = e.ok(&["worker", "admit", "waiting-gates"]);
+            if admission["busy"] == true {
+                return false;
+            }
+            assert_eq!(admission["decision"], "full", "{admission:#}");
+            true
+        });
     }
     assert_eq!(e.ok(&["show", &second])["state"], "open");
     e.ok(&["worker", "stop", "waiting-gates"]);
