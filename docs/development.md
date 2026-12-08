@@ -43,6 +43,45 @@ can restore them. Third-party actions in all workflows use full commit SHAs.
 Dependabot checks Cargo dependencies and GitHub Actions weekly; review and land
 its update PRs to keep the lockfile and action pins current.
 
+## Standard bundle conformance
+
+Conformance exercises the shipped bundle through the same catalog, compiler and
+CLI as consumers; it is not parity with a historical `standard@1`. For bundle or
+gate changes, run the relevant scoped contracts from the repository root:
+
+```sh
+cargo test --locked -p trk-core --test config_v2_builtin --test config_v2_catalog --test config_v2_resources --test content
+cargo test --locked -p trk-agent --test standard_bundle --test standard_catalog --test plan_prompt --test standard_landing --test pr_landing
+cargo test --locked -p trk-core --test config_v2_gates --test config_v2_gate_discovery --test waits
+cargo test --locked -p trk-cli --test named_gates --test branch_gates --test production_gate --test schema2_gates
+cargo test --locked -p trk-cli --test cli filing::
+```
+
+The core contracts cover definitions, eligibility, explicit manual/legacy
+migration and durable exact-result restoration. CLI gate tests cover arbitrary
+project/imported handlers, pending/satisfied/attention results, protocol failures,
+revoked or changed definitions, restart and stale-result handling, local/PR
+completion evidence, and opt-in isolated production observation with receipt-only
+recovery. In particular, `imported_bundle_controls_unknown_gate_provider_policy_and_display`
+replaces a provider, policy and authored display schema without core changes;
+`github_unknown_status_is_visible_until_authenticated_merge_completes` and
+`github_conflict_and_failed_head_ci_reopen_without_merge_authority` exercise the
+standard GitHub path. Keep these on the public discovery → wait → queue → read
+path: changing a gate must not require a gate-name switch in the runner or renderer.
+Read-only views must render stored evidence without executing handlers or querying
+providers.
+
+Gate CLI fixtures require Python 3 and Git and use isolated offline `gh`/transport
+stubs, without authentication or network access. The older PR landing recipe
+tests also require `jq`. These checks do not qualify real GitHub credentials, a
+live harness or an operator's production sandbox. For presentation changes, also
+run the real-CLI Herdr contract described above.
+
+The release workflow runs the scoped bundle/catalog/prompt/answer/landing
+contracts before its native build, then exercises the extracted archive through
+`scripts/packaged_bundle.py` as described below. Gate contracts above supplement
+that packaged-consumer trial; neither replaces the other.
+
 ## Releasing 0.1.0
 
 The first public release is **0.1.0 (beta)**. A human performs the release after

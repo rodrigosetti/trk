@@ -25,7 +25,10 @@ fn pretty_output() {
     assert!(text.contains("⛔ blocked (0/1 done)"), "{text}");
     assert!(text.contains("● claimed"), "{text}");
     assert!(text.contains("omp:1293…"), "{text}");
-    assert!(text.contains("SQLite or Dolt? · needs a human"), "{text}");
+    assert!(
+        text.contains("SQLite or Dolt? · manual · needs a human"),
+        "{text}"
+    );
     let out = e
         .cmd()
         .args(["--format", "pretty", "show", &a])
