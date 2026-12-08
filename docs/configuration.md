@@ -186,6 +186,10 @@ from user configuration:
 [workers.backend]
 query = "type=bug priority<=P1"
 slots = 2
+
+[workers.visual]
+query = "tag=visual-proof"
+slots = 1
 ```
 
 Both fields are required. `query` accepts ready-work filters and `@saved-view`
@@ -196,6 +200,16 @@ work or change worker or queue enablement. Humans enable continuous admission wi
 `trk worker start backend` and stop new admissions with `trk worker stop backend`.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,
 supervision and interrupted-launch recovery.
+
+The visual worker uses the shared [project-approved tag](#project-approved-tags)
+`visual-proof` above, including its briefing instructions. Assign it with
+`trk edit ID --add-tag visual-proof`. Tags and `@saved-view` selectors are shared
+with `trk ready` and `trk run --query`; there is no worker-specific `tags` field.
+Preview with `trk ready 'tag=visual-proof'`,
+`trk run --query 'tag=visual-proof' --dry-run`, or
+`trk worker tick visual --dry-run`. Selection is rechecked before admission:
+removing the matching tag before admission excludes the issue; removing it after
+launch does not release the worker slot or claim.
 
 There is no schema to apply: states, the close reasons (`done`, `abandoned`), priorities and the
 one blocker relationship (stored as `blocks`) are fixed. Agents and prompts are read when a session starts;

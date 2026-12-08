@@ -976,3 +976,52 @@ fn schema2_child_receives_its_durable_run_without_parent_generation() {
         parent["run_id"]
     );
 }
+
+#[test]
+fn tag_query_is_revalidated_at_schema2_admission_for_manual_and_worker_dispatch() {
+    for worker in [false, true] {
+        let f = Fixture::new();
+        f.replace(
+            "[issues]",
+            "[tags]\nvisual-proof = 'Inspect the surface'\n[workers.visual]\nquery = '@visual'\nslots = 1\n[views.visual]\nquery = 'tag=visual-proof'\n[issues]",
+        );
+        f.ok(&["edit", &f.id, "--add-tag", "visual-proof"]);
+        let fallback = f.ok(&[
+            "create",
+            "Not selected",
+            "--tag",
+            "visual-proof",
+            "-p",
+            "P3",
+        ]);
+        let path = f.root.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["profiles"]["controlled"]["available"] = toml::Value::try_from(vec![
+            assert_cmd::cargo::cargo_bin("trk")
+                .to_string_lossy()
+                .into_owned(),
+            "edit".into(),
+            f.id.clone(),
+            "--remove-tag".into(),
+            "visual-proof".into(),
+            "--json".into(),
+        ])
+        .unwrap();
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        if worker {
+            let tick = f.ok(&["worker", "tick", "visual"]);
+            assert_eq!(tick["results"][0]["issue"], f.id);
+            assert_eq!(tick["results"][0]["status"], "skipped");
+            assert_eq!(tick["occupied_after"], 0);
+        } else {
+            let (success, result) = f.invoke(&["run", "--query", "@visual"]);
+            assert!(!success);
+            assert_eq!(result["error"]["code"], "invalid_state", "{result:#}");
+        }
+        for id in [f.id.as_str(), fallback["id"].as_str().unwrap()] {
+            assert_eq!(f.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
+        }
+        assert!(!f.temp.path().join("actual").exists());
+    }
+}

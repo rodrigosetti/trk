@@ -48,3 +48,18 @@ pub fn resolve(
         limit,
     })
 }
+
+/// Recheck membership inside the claim transaction, preserving normal readiness errors.
+pub fn revalidate(c: &trk_core::Ctx<'_>, id: &str, query: Option<&str>) -> Result<()> {
+    if let Some(query) = query
+        && !c.query_matches(id, query)?
+        && c.query_matches(id, "ready")?
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!("{id} no longer matches the selection query"),
+        )
+        .with_issue(id));
+    }
+    Ok(())
+}

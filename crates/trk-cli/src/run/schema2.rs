@@ -158,6 +158,7 @@ pub(super) fn run(
     id: &str,
     title: &str,
     worker: Option<(&str, usize, bool)>,
+    selection_query: Option<&str>,
 ) -> Result<Out> {
     let config = env.schema2.as_ref().expect("schema-2 environment");
     let human = env.actor()?;
@@ -303,6 +304,7 @@ pub(super) fn run(
     };
     let mut attempt = None;
     let run = store.write(&actor, false, |c| {
+        crate::query::revalidate(c, id, selection_query)?;
         if let Some((name, slots, supervised)) = worker {
             attempt = Some(
                 if supervised {

@@ -296,6 +296,23 @@ impl Ctx<'_> {
         Ok(out)
     }
 
+    /// Test one issue against the shared query without ordering, limits or hydration.
+    pub fn query_matches(&self, id: &str, q: &str) -> Result<bool> {
+        let terms = query::parse(q)?;
+        let mut compiled = query::compile(&terms, self)?;
+        compiled
+            .params
+            .push(rusqlite::types::Value::Text(id.into()));
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM issue_view i WHERE ({}) AND i.id = ?)",
+                compiled.where_sql
+            ),
+            rusqlite::params_from_iter(compiled.params.iter()),
+            |row| row.get(0),
+        )?)
+    }
+
     /// `trk log`: the merged timeline of one issue.
     pub fn log(&self, id: &str) -> Result<Vec<Event>> {
         let id = self.resolve_id(id)?;

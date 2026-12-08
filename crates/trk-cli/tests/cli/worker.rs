@@ -169,6 +169,137 @@ limit = 2
 }
 
 #[test]
+fn worker_tag_saved_view_selection_dispatch_and_briefing_agree() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[tags]\ndispatch = 'Measure before changing the code.'\nreview = 'Verify {{ literal }} evidence.'\n[workers.tagged]\nquery = '@tagged'\nslots = 2\n[views.tagged]\nquery = 'tag=dispatch'\nsort = '-created'\nlimit = 2\n",
+    );
+    let older = e.create(&["Older match", "--tag", "dispatch"]);
+    let newer = e.at(
+        "2026-11-20T11:00:00Z",
+        &["create", "Newer match", "--tag", "dispatch"],
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let newest = e.at(
+        "2026-11-20T12:00:00Z",
+        &[
+            "create",
+            "Multiple tags",
+            "--tag",
+            "review",
+            "--tag",
+            "dispatch",
+        ],
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unrelated = e.create(&["Nonmatching", "--tag", "review"]);
+    let blocked = e.create(&[
+        "Blocked match",
+        "--tag",
+        "dispatch",
+        "--blocked-by",
+        &unrelated,
+    ]);
+    let before = run_launch::tracker_bytes(&e.trk_dir());
+    let ready = e.ok(&["ready", "@tagged"]);
+    let ids: Vec<_> = ready
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [newest.as_str(), newer.as_str()]);
+    let run = e.ok(&["run", "--query", "@tagged", "--limit", "2", "--dry-run"]);
+    let run_ids: Vec<_> = run["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["issue"].as_str().unwrap())
+        .collect();
+    assert_eq!(run_ids, ids);
+    let preview = e.ok(&["worker", "tick", "tagged", "--dry-run"]);
+    assert_results(&preview, &[(&newest, "preview"), (&newer, "preview")]);
+    assert_eq!(run_launch::tracker_bytes(&e.trk_dir()), before);
+    assert!(launches(&e).is_empty());
+    // Consume one slot first, then prove the next real tick only fills the free slot.
+    e.set_config("slots = 2", "slots = 1");
+    let first = e.ok(&["worker", "tick", "tagged"]);
+    assert_results(&first, &[(&newest, "started")]);
+    e.set_config("slots = 1", "slots = 2");
+    let tick = e.ok(&["worker", "tick", "tagged"]);
+    assert_tick(&tick, "tagged", 2, 1, false);
+    assert_results(&tick, &[(&newer, "started")]);
+    assert_eq!(
+        launches(&e),
+        [format!("trk-{newest}"), format!("trk-{newer}")]
+    );
+    let briefings: Vec<_> = std::fs::read_dir(e.trk_dir().join("sessions"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path().join("briefing.md")).unwrap())
+        .collect();
+    assert!(briefings.iter().any(|text| {
+        text.contains("### dispatch\n\nMeasure before changing the code.")
+            && text.contains("### review\n\nVerify {{ literal }} evidence.")
+    }));
+    for id in [&older, &unrelated, &blocked] {
+        assert_eq!(e.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
+    }
+    let full = e.ok(&["worker", "tick", "tagged"]);
+    assert_tick(&full, "tagged", 2, 2, false);
+    assert_results(&full, &[]);
+}
+
+#[test]
+fn worker_tag_removed_between_selection_and_admission_is_skipped() {
+    let e = Env::new();
+    configure(
+        &e,
+        "[tags]\ndispatch = 'Dispatch carefully'\n[workers.tagged]\nquery = '@tagged'\nslots = 1\n[views.tagged]\nquery = 'tag=dispatch'\nlimit = 1\n",
+    );
+    let id = e.create(&["Retag before admission", "--tag", "dispatch"]);
+    let preflight = e.repo().join("selected");
+    let release = e.repo().join("release");
+    launcher_argv(
+        &e,
+        "available",
+        &[
+            "sh",
+            "-c",
+            "touch \"$1\"; n=0; while [ ! -f \"$2\" ]; do n=$((n+1)); [ \"$n\" -lt 1000 ] || exit 1; sleep 0.01; done",
+            "trk-preflight",
+            preflight.to_str().unwrap(),
+            release.to_str().unwrap(),
+        ],
+    );
+    let output = e.repo().join("tick.json");
+    let mut command = e.std_cmd();
+    command
+        .args(["--json", "worker", "tick", "tagged"])
+        .stdout(std::fs::File::create(&output).unwrap())
+        .stderr(Stdio::piped());
+    let mut runner = CheckRunner::spawn_command(&e, command);
+    check_wait_until("tagged selection before admission", || preflight.exists());
+    e.ok(&["edit", &id, "--remove-tag", "dispatch"]);
+    std::fs::write(release, "").unwrap();
+    assert!(runner.wait().success());
+    let envelope: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+    assert_eq!(envelope["ok"], true, "{envelope:#}");
+    assert_results(&envelope["data"], &[(&id, "skipped")]);
+    assert!(launches(&e).is_empty());
+    assert_eq!(
+        e.ok(&["show", &id, "--with", "claims"])["claims"],
+        json!([])
+    );
+    assert_eq!(e.ok(&["show", &id])["state"], "open");
+    assert_eq!(worker_status(&e, "tagged")["occupied"], 0);
+}
+
+#[test]
 fn worker_configuration_is_inert_and_empty_ticks_succeed() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
@@ -249,15 +380,44 @@ fn worker_definitions_are_project_only() {
 #[test]
 fn worker_manual_sessions_do_not_count_and_nonmatching_issues_still_occupy() {
     let e = Env::new();
-    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
-    let manual = e.create(&["Manual bug", "--type", "bug", "-p", "P0"]);
-    let first = e.create(&["Worker bug", "--type", "bug", "-p", "P1"]);
-    let second = e.create(&["Queued bug", "--type", "bug", "-p", "P2"]);
+    configure(
+        &e,
+        "[tags]\ndispatch = 'Dispatch carefully'\n[workers.bugs]\nquery = 'tag=dispatch'\nslots = 1\n",
+    );
+    let manual = e.create(&[
+        "Manual bug",
+        "--type",
+        "bug",
+        "--tag",
+        "dispatch",
+        "-p",
+        "P0",
+    ]);
+    let first = e.create(&[
+        "Worker bug",
+        "--type",
+        "bug",
+        "--tag",
+        "dispatch",
+        "-p",
+        "P1",
+    ]);
+    let second = e.create(&[
+        "Queued bug",
+        "--type",
+        "bug",
+        "--tag",
+        "dispatch",
+        "-p",
+        "P2",
+    ]);
     e.ok(&["run", &manual, "--harness", "omp"]);
     let data = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&data, "bugs", 1, 0, false);
     assert_results(&data, &[(&first, "started")]);
-    e.ok(&["edit", &first, "--type", "change"]);
+    let claim = e.ok(&["show", &first])["claim"].clone();
+    e.ok(&["edit", &first, "--remove-tag", "dispatch"]);
+    assert_eq!(e.ok(&["show", &first])["claim"], claim);
     for dry in [true, false] {
         let mut args = vec!["worker", "tick", "bugs"];
         if dry {
@@ -597,10 +757,30 @@ fn concurrent_ticks(same_worker: bool) {
     let e = Env::new();
     configure(
         &e,
-        "[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=bug priority<=P1'\nslots = 1\n",
+        "[tags]\ndispatch = 'Dispatch carefully'\nreview = 'Review carefully'\n[workers.a]\nquery = '@dispatch'\nslots = 1\n[workers.b]\nquery = 'tag=review priority<=P1'\nslots = 1\n[views.dispatch]\nquery = 'tag=dispatch'\nsort = 'priority'\nlimit = 2\n",
     );
-    let first = e.create(&["Contended", "--type", "bug", "-p", "P0"]);
-    let second = same_worker.then(|| e.create(&["Other candidate", "--type", "bug", "-p", "P1"]));
+    let first = e.create(&[
+        "Contended",
+        "--type",
+        "bug",
+        "--tag",
+        "dispatch",
+        "--tag",
+        "review",
+        "-p",
+        "P0",
+    ]);
+    let second = same_worker.then(|| {
+        e.create(&[
+            "Other candidate",
+            "--type",
+            "bug",
+            "--tag",
+            "dispatch",
+            "-p",
+            "P1",
+        ])
+    });
     let preflights = e.repo().join("preflights");
     let release = e.repo().join("release-preflight");
     // Availability is checked after selection but before the atomic reservation.
@@ -633,7 +813,7 @@ fn concurrent_ticks(same_worker: bool) {
     if same_worker {
         // Give the second tick a distinct candidate for the SAME slot. Otherwise
         // issue exclusivity alone could hide a broken worker capacity check.
-        e.ok(&["edit", &first, "--type", "change"]);
+        e.ok(&["edit", &first, "-p", "P3"]);
     }
     let mut command = e.std_cmd();
     command
@@ -1231,17 +1411,25 @@ fn supervised_workers_round_robin_overlapping_queries_and_stop_preserves_other_w
     let e = Env::new();
     configure(
         &e,
-        "[workers.a]\nquery = 'type=bug'\nslots = 2\n[workers.b]\nquery = 'type=bug'\nslots = 2\n",
+        "[tags]\ndispatch = 'Dispatch carefully'\nreview = 'Review carefully'\n[workers.a]\nquery = '@dispatch'\nslots = 2\n[workers.b]\nquery = 'tag=review'\nslots = 2\n[views.dispatch]\nquery = 'tag=dispatch'\nsort = 'priority'\nlimit = 5\n",
     );
     let _cleanup = SupervisedWorkers {
         env: &e,
         names: &["a", "b"],
     };
     for n in 0..5 {
-        e.create(&[&format!("Bug {n}"), "--type", "bug"]);
+        e.create(&[
+            &format!("Bug {n}"),
+            "--type",
+            "bug",
+            "--tag",
+            "dispatch",
+            "--tag",
+            "review",
+        ]);
     }
     let ids: Vec<String> = e
-        .ok(&["ready", "type=bug"])
+        .ok(&["ready", "@dispatch"])
         .as_array()
         .unwrap()
         .iter()
@@ -1281,6 +1469,18 @@ fn supervised_workers_round_robin_overlapping_queries_and_stop_preserves_other_w
     await_launches(&e, 5);
     assert_eq!(worker_status(&e, "b")["enabled"], true);
     assert_eq!(e.ok(&["show", &ids[4]])["state"], "claimed");
+    let launched = launches(&e);
+    let unique: std::collections::HashSet<_> = launched.iter().collect();
+    assert_eq!(unique.len(), 5, "{launched:?}");
+    for id in &ids {
+        assert_eq!(
+            e.ok(&["show", id, "--with", "claims"])["claims"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
     let disabled_condition = e.repo().join("disabled-condition");
     e.waiting(
         "Disabled queue",

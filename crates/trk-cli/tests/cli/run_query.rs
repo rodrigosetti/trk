@@ -743,3 +743,53 @@ limit = 2
         assert_eq!(result["status"], "started");
     }
 }
+
+#[test]
+fn run_tag_query_revalidates_each_admission_without_replacing_lost_matches() {
+    let e = Env::new();
+    configure(&e, "[tags]\nvisual-proof = 'Inspect the surface'\n");
+    let first = e.create(&["First", "--tag", "visual-proof", "-p", "P0"]);
+    let removed = e.create(&["Retagged", "--tag", "visual-proof", "-p", "P1"]);
+    let third = e.create(&["Third", "--tag", "visual-proof", "-p", "P2"]);
+    let fallback = e.create(&["Outside batch", "--tag", "visual-proof", "-p", "P3"]);
+    set_launcher_argv(
+        &e,
+        "start",
+        vec![
+            "sh".into(),
+            "-c".into(),
+            "if [ \"$1\" = \"trk-$3\" ]; then \"$2\" edit \"$4\" --remove-tag visual-proof --json >/dev/null || exit; fi; printf '%s\\n' \"$1\" >> launches".into(),
+            "trk-launch".into(),
+            "{name}".into(),
+            assert_cmd::cargo::cargo_bin("trk").to_string_lossy().into_owned(),
+            first.clone(),
+            removed.clone(),
+        ],
+    );
+    let error = e.err(
+        &[
+            "run",
+            "--query",
+            "tag=visual-proof",
+            "--limit",
+            "3",
+            "--harness",
+            "omp",
+        ],
+        4,
+        "invalid_state",
+    );
+    assert_eq!(error["results"][0]["issue"], first);
+    assert_eq!(error["results"][0]["status"], "started");
+    assert_eq!(error["results"][1]["issue"], removed);
+    assert_eq!(error["results"][1]["error"]["code"], "invalid_state");
+    assert_eq!(error["results"][2]["issue"], third);
+    assert_eq!(error["results"][2]["status"], "started");
+    for id in [&removed, &fallback] {
+        assert_eq!(e.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
+    }
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("launches")).unwrap(),
+        format!("trk-{first}\ntrk-{third}\n"),
+    );
+}
