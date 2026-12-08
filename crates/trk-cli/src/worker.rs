@@ -352,11 +352,19 @@ pub(crate) fn start(
     ))
 }
 
-pub(crate) fn stop(env: &Env, names: &[String]) -> Result<Out> {
+pub(crate) fn stop(env: &Env, mut names: Vec<String>, all: bool) -> Result<Out> {
     let actor = crate::check::lifecycle::human(env)?;
     let _control = crate::check::lifecycle::control(env)?;
     let mut store = env.store()?;
     let workers = store.write(actor, false, |c| {
+        if all {
+            names = c
+                .worker_settings()?
+                .into_iter()
+                .filter(|worker| worker.enabled)
+                .map(|worker| worker.name)
+                .collect();
+        }
         names
             .iter()
             .map(|name| c.set_worker_enabled(name, false))

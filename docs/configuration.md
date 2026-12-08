@@ -198,6 +198,8 @@ integer and bounds this worker's outstanding attempts across explicit ticks and
 opted-in supervision, including waiting sessions. Adding the table does not launch
 work or change worker or queue enablement. Humans enable continuous admission with
 `trk worker start backend` and stop new admissions with `trk worker stop backend`.
+Use `trk worker stop --all` to disable all enabled project workers, including
+workers whose definitions were removed, without stopping sessions or waiting checks.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,
 supervision and interrupted-launch recovery.
 

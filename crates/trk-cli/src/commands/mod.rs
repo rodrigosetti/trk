@@ -252,8 +252,8 @@ pub(super) fn dispatch(
                 },
         } => crate::worker::start(&env, &names, query.as_deref(), slots),
         Cmd::Worker {
-            cmd: crate::WorkerCmd::Stop { names },
-        } => crate::worker::stop(&env, &names),
+            cmd: crate::WorkerCmd::Stop { names, all },
+        } => crate::worker::stop(&env, names, all),
         Cmd::Worker {
             cmd: crate::WorkerCmd::Status { name },
         } => crate::worker::status(&env, &name),

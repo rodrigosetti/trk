@@ -761,8 +761,12 @@ enum WorkerCmd {
     },
     /// Disable new admissions without stopping sessions or waiting checks (human only)
     Stop {
-        #[arg(required = true, num_args = 1..)]
+        /// Worker names; cannot be combined with --all
+        #[arg(required_unless_present = "all", num_args = 1.., conflicts_with = "all")]
         names: Vec<String>,
+        /// Disable every enabled project worker, including removed definitions
+        #[arg(long)]
+        all: bool,
     },
     /// Inspect worker intent, capacity, supervisor and retry diagnostics
     Status { name: String },

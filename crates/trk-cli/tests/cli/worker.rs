@@ -1265,6 +1265,170 @@ fn await_launches(e: &Env, count: usize) {
 }
 
 #[test]
+fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions() {
+    for queue_enabled in [false, true] {
+        let e = Env::new();
+        configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 2\n");
+        let active = e.create(&["Active bug", "--type", "bug"]);
+        let waiting = e.create(&["Waiting bug", "--type", "bug"]);
+        e.ok(&["worker", "tick", "bugs"]);
+        as_actor(
+            &e,
+            &actor(&e, &waiting),
+            &[
+                "wait",
+                &waiting,
+                "--reason",
+                "Keep waiting",
+                "--condition",
+                "exit 75",
+            ],
+        );
+        let mut store =
+            trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+        store
+            .write("human:alice@example.com", false, |c| {
+                c.set_worker_enabled("bugs", true)?;
+                c.set_worker_enabled("removed", true)?;
+                c.set_worker_enabled("paused", true)?;
+                c.set_worker_enabled("paused", false)?;
+                c.set_queue_enabled(queue_enabled)?;
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let queue = e.ok(&["queue", "status"]);
+        let active_before = e.ok(&["show", &active, "--with", "runs,claims"]);
+        let waiting_before = e.ok(&["show", &waiting, "--with", "runs,claims"]);
+        let attempts = worker_status(&e, "bugs")["attempts"].clone();
+        let paused = worker_status(&e, "paused");
+        let definitions = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+
+        let stopped = e.ok(&["worker", "stop", "--all"]);
+        let workers = stopped["workers"].as_array().unwrap();
+        assert_eq!(
+            workers
+                .iter()
+                .map(|w| w["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["bugs", "removed"]
+        );
+        assert!(workers.iter().all(|w| w["enabled"] == false));
+        assert_eq!(worker_status(&e, "removed")["enabled"], false);
+        assert_eq!(worker_status(&e, "bugs")["enabled"], false);
+        assert_eq!(worker_status(&e, "bugs")["attempts"], attempts);
+        assert_eq!(worker_status(&e, "paused"), paused);
+        assert_eq!(e.ok(&["queue", "status"]), queue);
+        assert_eq!(
+            e.ok(&["show", &active, "--with", "runs,claims"]),
+            active_before
+        );
+        assert_eq!(
+            e.ok(&["show", &waiting, "--with", "runs,claims"]),
+            waiting_before
+        );
+        assert_eq!(
+            std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+            definitions
+        );
+        let log = e.ok(&["log"]);
+        assert_eq!(e.ok(&["worker", "stop", "--all"]), json!({"workers": []}));
+        assert_eq!(e.ok(&["log"]), log);
+    }
+}
+
+#[test]
+fn worker_stop_all_empty_and_named_output_remain_idempotent() {
+    let e = Env::new();
+    configure(&e, "");
+    assert_eq!(e.ok(&["worker", "stop", "--all"]), json!({"workers": []}));
+    let output = e
+        .cmd()
+        .args(["--format", "pretty", "worker", "stop", "--all"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim_end(),
+        "workers disabled; existing sessions unchanged:"
+    );
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            for name in ["a", "b", "c"] {
+                c.set_worker_enabled(name, true)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let single = e.ok(&["worker", "stop", "a"]);
+    assert_eq!(single["workers"][0]["name"], "a");
+    assert_eq!(single["workers"][0]["enabled"], false);
+    assert_eq!(e.ok(&["worker", "stop", "a"]), single);
+    assert_eq!(worker_status(&e, "b")["enabled"], true);
+    let output = e
+        .cmd()
+        .args(["--format", "pretty", "worker", "stop", "c", "b"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim_end(),
+        "workers disabled; existing sessions unchanged: c, b"
+    );
+    let multiple = e.ok(&["worker", "stop", "c", "b"]);
+    assert_eq!(multiple["workers"][0]["name"], "c");
+    assert_eq!(multiple["workers"][1]["name"], "b");
+    assert!(
+        multiple["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["enabled"] == false)
+    );
+}
+
+#[test]
+fn worker_stop_all_rejects_invalid_arguments_and_agents_without_mutation() {
+    let e = Env::new();
+    configure(&e, "");
+    let before = run_launch::tracker_bytes(&e.trk_dir());
+    for args in [
+        vec!["worker", "stop"],
+        vec!["worker", "stop", "a", "--all"],
+        vec!["worker", "stop", "--all", "a", "b"],
+    ] {
+        let output = e.cmd().arg("--json").args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+    for args in [
+        vec!["worker", "stop", "--all"],
+        vec!["worker", "stop", "a"],
+        vec!["worker", "stop", "a", "b"],
+    ] {
+        let output = e
+            .cmd()
+            .env("TRK_ACTOR", "agent:omp:stop-all-test")
+            .arg("--json")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "not_permitted");
+    }
+    assert_eq!(run_launch::tracker_bytes(&e.trk_dir()), before);
+    let help = e.cmd().args(["worker", "stop", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("--all"));
+    assert!(text.contains("removed definitions"));
+}
+
+#[test]
 fn worker_supervision_lifecycle_is_human_only_idempotent_and_independent() {
     let e = Env::new();
     configure(

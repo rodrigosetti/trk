@@ -81,7 +81,7 @@ The type of `data` depends on the command:
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
 | `worker tick NAME` | Object with `worker`, `query`, `decision`, `slots`, `occupied` (before dispatch), `available`, `occupied_after`, `dry_run`, outstanding `attempts`, and ordered `results` (`issue`, `status`, and applicable `data`/`error`). Preview decisions are `preview`, `full`, `no_match`, or `view_limit`; preview results contain IDs, not launch specs. See [named workers](sessions.md#named-workers). |
 | `worker start NAME...` | Object with enabled `workers` settings and nullable `supervisor_pid`. Human-only, idempotent; queue intent is unchanged. |
-| `worker stop NAME...` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. |
+| `worker stop NAME...` / `worker stop --all` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. `--all` selects enabled workers, including removed definitions, in name order; none yields `workers: []`. |
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
 | `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |

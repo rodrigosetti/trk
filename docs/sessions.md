@@ -405,6 +405,7 @@ trk worker tick backend --dry-run --json # inspect capacity and selected issue I
 trk worker tick backend --json           # fill available slots once
 trk worker start backend frontend --json # human-only: enable supervised admission
 trk worker stop backend --json           # human-only: stop new admissions only
+trk worker stop --all --json              # human-only: stop admissions for every enabled worker
 trk worker status backend --json         # inspect intent, occupancy and retry timing
 trk worker list --json                   # all definitions, persisted intent and retained ownership
 ```
@@ -430,6 +431,11 @@ changing worker or waiting-queue intent; no matches or full capacity succeeds
 with empty `results`. Humans can opt workers into continuous admission with
 `worker start NAME...`; repeating start or stop is idempotent. Intent is stored
 separately from definitions, with the human's attribution and timestamp.
+
+`worker stop --all` disables every enabled worker in this project, including
+workers whose config entries were removed. Existing active and waiting sessions
+and waiting-queue state are unchanged. It succeeds with no enabled workers or on
+repeated calls. Supply either one or more names or `--all`, never both.
 
 One project supervisor serves enabled workers and the independently enabled
 waiting queue. Workers are visited round-robin, admitting at most one issue each
