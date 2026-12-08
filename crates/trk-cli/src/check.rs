@@ -781,6 +781,17 @@ fn pass_locked(
         {
             continue;
         }
+        // A pending isolated script grants only a scheduled fresh observation.
+        // Explicit IDs and --all must not turn it into an unscheduled replay.
+        if let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload
+            && gate.handler.get("executor").is_some()
+            && current.last_check_at.is_some()
+            && let Some(next) = current.next_check_at.as_deref()
+            && let Ok(next) = next.parse::<jiff::Timestamp>()
+            && store.read(None, |c| Ok(c.now < next))?
+        {
+            continue;
+        }
         let i = &current;
         let check = i.waiting_check.clone().unwrap_or_default();
         store.write(&actor, false, |c| {

@@ -122,6 +122,114 @@ never replenish the allowance; pending observations and failure wakes do not
 consume it. Delivery failure or restored-lease expiry reopens pending work, not
 completion.
 
+### Opt-in isolated production observations
+
+`std.gates.production-check` is exported but absent from every default workflow.
+It is a prerequisite: success wakes the original session to finish its recorded
+pending work, never completes the issue. Importing it grants no execution authority.
+An operator must separately provision a disposable isolated executor and an
+authenticated observation broker, then explicitly bind that policy in the **project**
+configuration. Imported manifests and user defaults cannot enable it.
+
+```toml
+[workflows.ops_observation]
+extends = "std.workflows.service_operation"
+gates = ["std.gates.timer", "std.gates.production-check"]
+
+[routes.ops]
+agent = "std.agents.operator"
+workflow = "workflows.ops_observation"
+
+[gate_execution."std.gates.production-check"]
+enabled = true
+workflows = ["workflows.ops_observation"]
+context = "production-readonly-v1"
+
+[gate_executors.production-readonly-v1]
+enabled = true
+argv = ["/operator/provisioned/observation-transport"]
+policy_id = "reviewed-readonly-policy-v1"
+# Replace with the immutable image/interpreter digest attested by the operator.
+image_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+target = "approved-health-snapshot"
+audience = "observation-broker"
+read_scopes = ["metrics:read"]
+egress = "observation-broker-only"
+audit_identity = "production-observer"
+isolation = { disposable = true, unprivileged = true, no_host_access = true, readonly_image = true, bounded_resources = true, broker_only_egress = true, readonly_broker = true, workload_identity = true, secret_free = true }
+limits = { cpu_ms = 1000, memory_bytes = 67108864, scratch_bytes = 1048576, processes = 8, requests = 4 }
+```
+
+These attestations are operator statements about an independently enforced boundary,
+**not switches that create a sandbox**. Do not enable a profile for a local shell,
+an unrestricted container, a read-only database login, or an adapter that merely
+inspects script syntax. The executor must verify current isolation, target and
+broker authority on every execution, refusing revoked or unverifiable policy.
+No production write credential may exist in the guest. The broker must enforce
+method/resource allowlists, read semantics (including side-effecting “reads”),
+bounded non-sensitive models and request/query cost limits. Short-lived workload
+credentials remain inside the trusted executor/broker, never guest environment,
+files, argv, script contents, results or tracker history.
+
+```sh
+trk wait orch-ops --gate production-check --script-file health-check.sh \
+  --reason "Inspect the healthy snapshot and record rollout findings" --json
+```
+
+The file is read once, bounded to 16 KiB of UTF-8, and stored as immutable content
+plus SHA-256. Do not put secrets in submissions: immutable scripts are retained
+in issue history. A subsequent path edit cannot change the accepted script.
+`--script-file` supplies the unique required script parameter; another submission,
+manual waiting, legacy conditions and `--on-pass close` are rejected.
+
+The same boundary applies to any custom gate declaring a script parameter:
+one required script, prerequisite purpose and exactly `script:observe` permission.
+The operator binding resolves gate and workflow identities, not display names.
+Acceptance pins the executable transport, policy, limits and definition. Missing,
+disabled or incomplete isolation/target/read authority fails before claim release;
+later policy or executable changes cause a runner error. No local execution fallback
+exists. Attempts run for at most 30 seconds or the lower project/definition timeout,
+with 16 KiB stdout/stderr bounds and a 2 KiB summary limit.
+
+#### Operator transport protocol
+
+The fixed pinned transport receives one bounded JSON object on stdin:
+`protocol = "script-executor-v1"`, `script = {content, sha256}`,
+`context = {context, profile}`, and runner-owned `execution` metadata including
+`wait_id`, `revision`, `attempt_id`, `recovery`, wall/output limits and definition
+fingerprint. The profile contains the operator-bound target, audience, scopes,
+image digest, audit identity, isolation attestation and resource ceilings, not argv
+or host workspace paths. The transport receives no inherited tracker, home or
+credential environment; only a fixed system PATH. It must obtain its own
+authenticated operator context without handing credentials to the guest.
+
+The transport must durably reserve the attempt before execution, authenticate and
+pin current policy, enforce all declared limits, verify the script digest, and
+return this exact response shape on successful observation:
+
+```json
+{"protocol":"script-executor-v1","wait_id":"wait-id","revision":1,"attempt_id":"attempt-id","script_sha256":"64-lowercase-hex-digest","policy_id":"reviewed-readonly-policy-v1","target":"approved-health-snapshot","exit_code":0,"summary":"unhealthy_replicas=0"}
+```
+
+All identity fields must match this request's accepted binding. The summary must
+already be secret-free; trk additionally redacts known inherited secret values
+and strips terminal controls. Do not return raw guest stdout, dumps or credentials.
+Transport/authentication/limit failures return nonzero and become runner errors,
+not fabricated script exits. No extra fields or tool requests are accepted.
+The pinned bundle handler receives only verified evidence, never submitted code;
+the standard handler maps script exit 0 to satisfied, 75 to pending, others to
+needs attention. The guest cannot grant authority by printing a result.
+
+A pending observation permits a fresh **scheduled** attempt with a new ID and fresh
+workload identity under the same policy. Explicit queue IDs and `--all` do not
+bypass that schedule. Completed observations are reused for delivery, not rerun.
+After interruption, the transport receives the **same attempt ID**, `recovery=true`
+and `script=null`: it must query its durable receipt without executing anything.
+An absent/indeterminate receipt must fail nonzero. Loss of a response, notification
+failure or restored-claim expiry never authorizes replay. A replacement must inspect
+the digest, evidence, policy and pending work and explicitly accept a new wait.
+Dry-run obtains no credentials and invokes no transport or script.
+
 ### Legacy shell conditions
 ```sh
 # Merge your branch only after verifying the merged result in the issue worktree.

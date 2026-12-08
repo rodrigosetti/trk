@@ -7,8 +7,10 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use serde_json::{Value, json};
-use trk_core::config_v2::gate_discovery::{self, GateDiscovery, GateWorkspace};
-use trk_core::config_v2::gates::{GateFirstCheck, GateHandler, GateOnPass};
+use trk_core::config_v2::gate_discovery::{self, DiscoveredGate, GateDiscovery, GateWorkspace};
+use trk_core::config_v2::gates::{
+    GateFirstCheck, GateHandler, GateOnPass, GateParameter, MAX_SCRIPT_BYTES,
+};
 use trk_core::config_v2::graph::BundleId;
 use trk_core::error::{Code, Error, Result};
 use trk_core::view::With;
@@ -204,6 +206,7 @@ pub(crate) fn accept(
     id: &str,
     name: &str,
     params: Vec<String>,
+    script_file: Option<&Path>,
     on_pass: Option<&str>,
     every: Option<&str>,
 ) -> Result<GatedWait> {
@@ -218,17 +221,7 @@ pub(crate) fn accept(
         "close" => GateOnPass::Close,
         _ => unreachable!("clap validates --on-pass"),
     });
-    let inputs = params
-        .into_iter()
-        .map(|param| {
-            let (name, value) = param
-                .split_once('=')
-                .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
-            let value = serde_json::from_str(value)
-                .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
-            Ok((name.to_owned(), value))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let inputs = submission_inputs(&selected.parameters, params, script_file)?;
     let inputs = discovery
         .validate_inputs(&schema.catalog, name, inputs, requested_on_pass)
         .map_err(admission_error)?;
@@ -267,6 +260,11 @@ pub(crate) fn accept(
         trk_core::config_v2::gates::parse_duration(&env.user.check.timeout)
             .map_err(admission_error)?,
     );
+    let timeout = if selected.execution.is_some() {
+        timeout.min(jiff::SignedDuration::from_secs(30))
+    } else {
+        timeout
+    };
     let now = env.store_opts()?.now.unwrap_or_else(jiff::Timestamp::now);
     let deadline = definition.deadline(&inputs, now).map_err(admission_error)?;
     let next = if selected
@@ -407,6 +405,9 @@ pub(crate) fn accept(
         .as_object_mut()
         .expect("trusted context")
         .extend(branch_context.as_object().expect("branch context").clone());
+    if let Some(execution) = &selected.execution {
+        trusted["execution"] = serde_json::to_value(execution)?;
+    }
     context
         .as_object_mut()
         .expect("declared context object")
@@ -443,7 +444,7 @@ pub(crate) fn accept(
         definition_fingerprint: selected.definition_fingerprint.clone(),
         inputs: serde_json::to_value(inputs)?,
         context,
-        handler: pin_handler(definition, &env.checks_dir().join("artifacts"))?,
+        handler: pin_handler(definition, selected, &env.checks_dir().join("artifacts"))?,
         display,
         schedule: GateSchedule {
             interval_seconds: i64::try_from(interval_ms / 1000)
@@ -474,8 +475,89 @@ pub(crate) fn accept(
     Ok(gate)
 }
 
+fn submission_inputs(
+    parameters: &BTreeMap<trk_core::config_v2::Name, GateParameter>,
+    params: Vec<String>,
+    script_file: Option<&Path>,
+) -> Result<Vec<(String, Value)>> {
+    let mut inputs = params
+        .into_iter()
+        .map(|param| {
+            let (name, value) = param
+                .split_once('=')
+                .ok_or_else(|| trk_core::error::bad_args("--param requires NAME=JSON"))?;
+            let value = serde_json::from_str(value)
+                .map_err(|error| admission_error(format!("--param {name}: {error}")))?;
+            Ok((name.to_owned(), value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut scripts = parameters
+        .iter()
+        .filter(|(_, parameter)| matches!(parameter, GateParameter::Script { .. }));
+    let script = scripts.next();
+    if scripts.next().is_some() {
+        return Err(admission_error(
+            "a gate must declare exactly one script parameter",
+        ));
+    }
+    let Some((name, parameter)) = script else {
+        if script_file.is_some() {
+            return Err(admission_error("--script-file requires a script parameter"));
+        }
+        return Ok(inputs);
+    };
+    let explicit = inputs
+        .iter()
+        .filter(|(key, _)| key == name.as_str())
+        .count();
+    let submissions = explicit
+        + usize::from(script_file.is_some())
+        + usize::from(matches!(
+            parameter,
+            GateParameter::Script {
+                default: Some(_),
+                ..
+            }
+        ));
+    if submissions > 1 {
+        return Err(admission_error(
+            "multiple script submissions: --script-file, --param and script defaults are mutually exclusive",
+        ));
+    }
+    if submissions == 0 {
+        return Err(admission_error("a script submission is required"));
+    }
+    if let Some(path) = script_file {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|error| admission_error(format!("--script-file {}: {error}", path.display())))?
+            .take((MAX_SCRIPT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(admission_error)?;
+        if bytes.len() > MAX_SCRIPT_BYTES {
+            return Err(admission_error(
+                "--script-file exceeds the 16 KiB submission limit",
+            ));
+        }
+        let content = String::from_utf8(bytes).map_err(|error| {
+            admission_error(format!("--script-file must contain UTF-8: {error}"))
+        })?;
+        use std::fmt::Write;
+        let mut sha256 = String::with_capacity(64);
+        for byte in Sha256::digest(content.as_bytes()) {
+            write!(sha256, "{byte:02x}").expect("writing to string");
+        }
+        inputs.push((
+            name.as_str().to_owned(),
+            json!({"content":content, "sha256":sha256}),
+        ));
+    }
+    Ok(inputs)
+}
+
 fn pin_handler(
     definition: &trk_core::config_v2::effective::EffectiveGate,
+    selected: &DiscoveredGate,
     artifacts: &Path,
 ) -> Result<Value> {
     let field = definition.handler.as_ref().expect("validated handler");
@@ -496,6 +578,24 @@ fn pin_handler(
         pinned_brokers.insert(capability.clone(), pinned);
     }
     handler["brokers"] = Value::Object(pinned_brokers);
+    if let Some(execution) = &selected.execution {
+        let mut executor =
+            pin_executable(&execution.profile.argv, &execution.origin.bundle, artifacts)?;
+        executor["protocol"] = json!("script-executor-v1");
+        executor["recoverable"] = json!(true);
+        handler["executor"] = executor;
+        handler["execution"] = serde_json::to_value(execution)?;
+        handler["script_parameter"] = json!(
+            selected
+                .parameters
+                .iter()
+                .find(|(_, parameter)| matches!(parameter, GateParameter::Script { .. }))
+                .expect("validated script gate")
+                .0
+                .as_str()
+        );
+        handler["recoverable"] = json!(true);
+    }
     Ok(handler)
 }
 
@@ -653,8 +753,15 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
         .catalog
         .resources
         .gates[identity];
-    if pin_handler(definition, &env.checks_dir().join("artifacts"))? != gate.handler {
-        return Err(admission_error("accepted gate executable changed"));
+    if pin_handler(definition, selected, &env.checks_dir().join("artifacts"))? != gate.handler {
+        return Err(admission_error(
+            "accepted gate executable or execution policy changed",
+        ));
+    }
+    if let Some(execution) = &selected.execution {
+        if gate.context.get("execution") != Some(&serde_json::to_value(execution)?) {
+            return Err(admission_error("accepted gate execution context changed"));
+        }
     }
     Ok(())
 }

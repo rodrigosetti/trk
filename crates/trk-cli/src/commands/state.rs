@@ -36,6 +36,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             condition,
             gate,
             params,
+            script_file,
             on_pass,
             every,
             reason,
@@ -59,6 +60,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     &id,
                     &gate,
                     params,
+                    script_file.as_deref(),
                     on_pass.as_deref(),
                     every.as_deref(),
                 )?;

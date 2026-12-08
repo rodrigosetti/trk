@@ -4,6 +4,7 @@ schema = 2
 pr-merged = "gates.pr_merged"
 local-merged = "gates.local_merged"
 timer = "gates.timer"
+production-check = "gates.production_check"
 
 [gates.pr_merged]
 description = "Observe the bound GitHub PR until merged to its intended base; no merge authority"
@@ -36,3 +37,13 @@ constraints = { exactly_one = [["after", "at"]] }
 schedule = { deadline_from = { after = "after", at = "at" }, first = "deadline", repeat = false }
 handler = { kind = "executable", argv = ["./bin/deadline"], protocol = "gate-v1" }
 display = { link_hosts = [], fields = [{ key = "accepted_at", label = "Accepted at", type = "instant" }, { key = "deadline", label = "Deadline", type = "instant" }, { key = "observed_at", label = "Observed runner time", type = "instant" }, { key = "pending_work", label = "Pending work", type = "string" }] }
+
+[gates.production_check]
+description = "Observe an operator-bound read-only production context using an immutable isolated script"
+purpose = "prerequisite"
+permissions = ["script:observe"]
+parameters = { script = { type = "script", required = true, description = "Immutable UTF-8 script; executed only by the independently provisioned isolated executor", max_bytes = 16384 } }
+interval = "5m"
+timeout = "30s"
+handler = { kind = "executable", argv = ["./bin/production-check"], protocol = "gate-v1" }
+display = { link_hosts = [], fields = [{ key = "script_sha256", label = "Script SHA-256", type = "string" }, { key = "policy_id", label = "Executor policy", type = "string" }, { key = "target", label = "Observation target", type = "string" }, { key = "exit_code", label = "Script exit", type = "integer" }] }

@@ -42,7 +42,7 @@ display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], lin
 description = "An isolated operation"
 parameters = { script = { type = "script", required = true, description = "Submitted operation", max_bytes = 64 } }
 purpose = "prerequisite"
-permissions = []
+permissions = ["script:observe"]
 handler = { kind = "executable", argv = ["./never-execute"], protocol = "gate-v1" }
 display = { fields = [], link_hosts = [] }
 [compute]
@@ -627,6 +627,16 @@ fn gate_and_legacy_or_manual_parameter_modes_are_mutually_exclusive() {
         vec!["--gate", "report", "--condition", "exit 0"],
         vec!["--param", "report=\"ok\""],
         vec!["--condition", "exit 0", "--param", "report=\"ok\""],
+        vec!["--script-file", "submission.sh"],
+        vec!["--condition", "exit 0", "--script-file", "submission.sh"],
+        vec![
+            "--gate",
+            "script",
+            "--script-file",
+            "a",
+            "--script-file",
+            "b",
+        ],
     ] {
         let output = fixture
             .command()
@@ -725,7 +735,7 @@ fn disabled_or_uninspectable_handlers_do_not_fall_back_to_shell_conditions() {
     fixture.executable_config(CONFIG);
     fixture.routable_claim();
     fixture.config(&CONFIG.replace("gates = [\"gates.report\"]", "gates = [\"gates.script\"]"));
-    let error = fixture.err(&[
+    fixture.err(&[
         "wait",
         &fixture.id,
         "--gate",
@@ -733,12 +743,6 @@ fn disabled_or_uninspectable_handlers_do_not_fall_back_to_shell_conditions() {
         "--reason",
         "Pending",
     ]);
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("isolated executor")
-    );
     fixture.config(CONFIG);
     std::fs::remove_file(fixture.root().join(".trk/never-execute")).unwrap();
     let error = fixture.err(&[
@@ -785,4 +789,323 @@ fn oversized_trusted_context_is_rejected_before_releasing_the_claim() {
     ]);
     assert!(error["message"].as_str().unwrap().contains("64 KiB"));
     assert_eq!(fixture.ok(&["show", &fixture.id])["state"], "claimed");
+}
+
+#[cfg(unix)]
+fn script_config() -> String {
+    let config = CONFIG
+        .replace(
+            "gates = [\"gates.report\"]",
+            "gates = [\"gates.report\", \"gates.script\"]",
+        )
+        .replace("parameters = { script =", "parameters = { payload =")
+        .replace(
+            "description = \"Submitted operation\", max_bytes = 64",
+            "description = \"Submitted operation\", max_bytes = 16384",
+        );
+    format!(
+        r#"{config}
+[gate_execution."gates.script"]
+enabled = true
+workflows = ["workflows.notes"]
+context = "readonly"
+[gate_executors.readonly]
+enabled = true
+argv = ["./never-execute-adapter", "--fixed"]
+policy_id = "readonly-v1"
+image_digest = "sha256:{digest}"
+target = "prod-read-model"
+audience = "observation"
+read_scopes = ["metrics:read"]
+egress = "https://broker.example.test"
+audit_identity = "operator-v1"
+limits = {{ cpu_ms = 30000, memory_bytes = 67108864, scratch_bytes = 1048576, processes = 8, requests = 10 }}
+isolation = {{ disposable = true, unprivileged = true, no_host_access = true, readonly_image = true, bounded_resources = true, broker_only_egress = true, readonly_broker = true, workload_identity = true, secret_free = true }}
+"#,
+        digest = "a".repeat(64),
+    )
+}
+
+#[cfg(unix)]
+fn script_fixture() -> Fixture {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fixture.executable_config(&script_config());
+    let adapter = fixture.root().join(".trk/never-execute-adapter");
+    std::fs::write(&adapter, "#!/bin/sh\ntouch admission-ran-executor\n").unwrap();
+    std::fs::set_permissions(adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.routable_claim();
+    fixture
+}
+
+#[cfg(unix)]
+#[test]
+fn script_file_freezes_exact_limit_utf8_bytes_and_executor_without_running_either() {
+    use sha2::{Digest, Sha256};
+    let fixture = script_fixture();
+    let path = fixture.root().join("submission.sh");
+    let content = "é".repeat(8 * 1024);
+    std::fs::write(&path, &content).unwrap();
+    let args = [
+        "wait",
+        &fixture.id,
+        "--gate",
+        "script",
+        "--script-file",
+        path.to_str().unwrap(),
+        "--reason",
+        "Inspect the read model",
+    ];
+    let mut preview_args = args.to_vec();
+    preview_args.push("--dry-run");
+    let preview = fixture.ok(&preview_args);
+    assert_eq!(preview["waiting"]["inputs"]["payload"]["content"], content);
+    assert_eq!(fixture.ok(&["show", &fixture.id])["state"], "claimed");
+    let accepted = fixture.ok(&args);
+    let wait = &accepted["waiting"];
+    assert_eq!(wait["inputs"]["payload"]["content"], content);
+    assert_eq!(
+        wait["inputs"]["payload"]["sha256"],
+        Sha256::digest(content.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    );
+    assert_eq!(wait["handler"]["script_parameter"], "payload");
+    assert_eq!(wait["handler"]["executor"]["argv"][1], "--fixed");
+    assert_eq!(
+        wait["handler"]["executor"]["argv"][0],
+        std::fs::canonicalize(fixture.root().join(".trk/never-execute-adapter"))
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    );
+    assert_eq!(wait["handler"]["execution"], wait["context"]["execution"]);
+    assert_eq!(wait["context"]["execution"]["context"], "readonly");
+    assert_eq!(
+        wait["context"]["execution"]["profile"]["policy_id"],
+        "readonly-v1"
+    );
+    assert_eq!(wait["handler"]["recoverable"], true);
+    assert_eq!(wait["schedule"]["timeout_ms"], 30000);
+    std::fs::write(path, "replacement contents").unwrap();
+    assert_eq!(
+        fixture.ok(&["show", &fixture.id])["waiting"]["inputs"],
+        wait["inputs"],
+    );
+    for marker in ["admission-ran-handler", "admission-ran-executor"] {
+        assert!(!fixture.root().join(marker).exists());
+        assert!(!fixture.root().join(".trk").join(marker).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_script_submissions_keep_the_claim_and_never_probe_an_executor() {
+    let fixture = script_fixture();
+    let path = fixture.root().join("submission.sh");
+    let before = fixture.ok(&["show", &fixture.id])["claim"].clone();
+    for (bytes, expected) in [
+        (vec![b'x'; 16 * 1024 + 1], "16 KiB"),
+        (vec![0xff, 0xfe], "UTF-8"),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let error = fixture.err(&[
+            "wait",
+            &fixture.id,
+            "--gate",
+            "script",
+            "--script-file",
+            path.to_str().unwrap(),
+            "--reason",
+            "Inspect",
+        ]);
+        assert!(
+            error["message"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert_eq!(fixture.ok(&["show", &fixture.id])["claim"], before);
+    }
+    std::fs::write(&path, "exit 0\n").unwrap();
+    for (options, expected) in [
+        (vec![], "submission"),
+        (vec!["--script-file", "missing.sh"], "--script-file"),
+        (
+            vec![
+                "--script-file",
+                path.to_str().unwrap(),
+                "--param",
+                "payload={}",
+            ],
+            "multiple",
+        ),
+        (
+            vec![
+                "--param",
+                "payload={\"content\":\"exit 0\",\"sha256\":\"wrong\"}",
+            ],
+            "sha256",
+        ),
+        (
+            vec!["--param", "payload={}", "--param", "payload={}"],
+            "multiple",
+        ),
+    ] {
+        let mut args = vec![
+            "wait",
+            &fixture.id,
+            "--gate",
+            "script",
+            "--reason",
+            "Inspect",
+        ];
+        args.extend(options);
+        let error = fixture.err(&args);
+        assert!(
+            error["message"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert_eq!(fixture.ok(&["show", &fixture.id])["claim"], before);
+    }
+    let error = fixture.err(&[
+        "wait",
+        &fixture.id,
+        "--gate",
+        "report",
+        "--script-file",
+        path.to_str().unwrap(),
+        "--param",
+        "report=\"ready\"",
+        "--reason",
+        "Inspect",
+    ]);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("script parameter"),
+        "{error}"
+    );
+    assert_eq!(fixture.ok(&["show", &fixture.id])["claim"], before);
+    for marker in ["admission-ran-handler", "admission-ran-executor"] {
+        assert!(!fixture.root().join(marker).exists());
+        assert!(!fixture.root().join(".trk").join(marker).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn script_param_is_immutable_and_project_timeout_can_lower_the_wall_limit() {
+    use sha2::{Digest, Sha256};
+    let fixture = script_fixture();
+    fixture.executable_config(&format!("{}\n[queue]\ntimeout = \"2s\"\n", script_config()));
+    let input = format!(
+        "payload={}",
+        serde_json::json!({
+            "content": "exit 75\n",
+            "sha256": Sha256::digest(b"exit 75\n").iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        }),
+    );
+    let accepted = fixture.ok(&[
+        "wait",
+        &fixture.id,
+        "--gate",
+        "script",
+        "--param",
+        &input,
+        "--reason",
+        "Inspect again when observations are ready",
+    ]);
+    assert_eq!(
+        accepted["waiting"]["inputs"]["payload"]["content"],
+        "exit 75\n"
+    );
+    assert_eq!(accepted["waiting"]["schedule"]["timeout_ms"], 2000);
+    assert!(!fixture.root().join(".trk/admission-ran-executor").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn script_defaults_or_multiple_schema_slots_cannot_release_the_claim() {
+    use sha2::{Digest, Sha256};
+    let fixture = script_fixture();
+    let path = fixture.root().join("submission.sh");
+    std::fs::write(&path, "exit 0\n").unwrap();
+    let before = fixture.ok(&["show", &fixture.id])["claim"].clone();
+    let default = format!(
+        "type = \"script\", default = {{ content = \"exit 0\", sha256 = \"{}\" }},",
+        Sha256::digest(b"exit 0")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    );
+    for config in [
+        script_config().replace("type = \"script\",", &default),
+        script_config().replace(
+            "parameters = { payload =",
+            "parameters = { other = { type = \"script\", required = true, description = \"Second script\" }, payload =",
+        ),
+    ] {
+        fixture.executable_config(&config);
+        let output = fixture.command().args([
+            "--json", "wait", &fixture.id, "--gate", "script",
+            "--script-file", path.to_str().unwrap(), "--reason", "Inspect",
+        ]).output().unwrap();
+        assert!(!output.status.success());
+        fixture.executable_config(&script_config());
+        assert_eq!(fixture.ok(&["show", &fixture.id])["claim"], before);
+    }
+    assert!(!fixture.root().join(".trk/admission-ran-handler").exists());
+    assert!(!fixture.root().join(".trk/admission-ran-executor").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn script_admission_requires_explicit_policy_and_pinnable_operator_profile() {
+    let fixture = script_fixture();
+    let path = fixture.root().join("submission.sh");
+    std::fs::write(&path, "exit 0\n").unwrap();
+    let before = fixture.ok(&["show", &fixture.id])["claim"].clone();
+    let config = script_config();
+    for denied in [
+        config.split_once("[gate_execution.").unwrap().0.to_owned(),
+        config.replacen("enabled = true", "enabled = false", 1),
+        config.replace(
+            "workflows = [\"workflows.notes\"]",
+            "workflows = [\"workflows.other\"]",
+        ),
+        config.replace(
+            "[gate_executors.readonly]\nenabled = true",
+            "[gate_executors.readonly]\nenabled = false",
+        ),
+        config.replace("secret_free = true", "secret_free = false"),
+        config.replace("./never-execute-adapter", "./not-provisioned"),
+        config.replace("max_bytes = 16384", "max_bytes = 3"),
+    ] {
+        fixture.executable_config(&denied);
+        let output = fixture
+            .command()
+            .args([
+                "--json",
+                "wait",
+                &fixture.id,
+                "--gate",
+                "script",
+                "--script-file",
+                path.to_str().unwrap(),
+                "--reason",
+                "Inspect",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "admitted with denied policy: {denied}"
+        );
+        fixture.executable_config(&config);
+        assert_eq!(fixture.ok(&["show", &fixture.id])["state"], "claimed");
+        assert_eq!(fixture.ok(&["show", &fixture.id])["claim"], before);
+    }
+    assert!(!fixture.root().join(".trk/admission-ran-handler").exists());
+    assert!(!fixture.root().join(".trk/admission-ran-executor").exists());
 }

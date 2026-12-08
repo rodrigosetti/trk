@@ -59,7 +59,9 @@ macro_rules! with_exports {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
 pub enum ResourceKind {
     Composition,
     Type,
@@ -88,7 +90,7 @@ impl ResourceKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct SourceLocation {
     pub bundle: BundleId,
     pub field: Vec<String>,
@@ -138,7 +140,7 @@ impl fmt::Display for GraphError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
 pub struct ResourceId {
     pub bundle: BundleId,
     pub kind: ResourceKind,

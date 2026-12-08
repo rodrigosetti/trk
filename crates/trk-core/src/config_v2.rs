@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod effective;
 pub mod effective_settings;
 pub mod gate_discovery;
+pub mod gate_execution;
 pub mod gates;
 pub mod graph;
 pub mod resources;
@@ -218,6 +219,11 @@ pub struct Manifest {
     pub landings: BTreeMap<Name, Landing>,
     #[serde(default)]
     pub gates: BTreeMap<Name, Gate>,
+    /// Project-root grants only; imported and user entries never authorize execution.
+    #[serde(default)]
+    pub gate_execution: BTreeMap<GateRef, gate_execution::GateExecution>,
+    #[serde(default)]
+    pub gate_executors: BTreeMap<Name, gate_execution::GateExecutorProfile>,
     #[serde(default)]
     pub harnesses: BTreeMap<Name, Harness>,
     #[serde(default)]

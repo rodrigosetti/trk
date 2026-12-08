@@ -385,3 +385,328 @@ fn discovery_validation_rejects_a_changed_gate_definition() {
             .contains("changed since discovery")
     );
 }
+
+const SCRIPT_GATE: &str = r#"
+[gates.observation]
+description = "Observe a bounded production read model"
+purpose = "prerequisite"
+permissions = ["script:observe"]
+parameters = { code = {type = "script", required = true, description = "Immutable observation"} }
+handler = {kind = "executable", argv = ["./not-run-handler"], protocol = "gate-v1"}
+display = {fields = [], link_hosts = []}
+timeout = "1m"
+"#;
+
+const EXECUTOR: &str = r#"
+[gate_executors.readonly]
+enabled = true
+argv = ["./not-run-operator", "--profile", "readonly"]
+policy_id = "observation-readonly-v1"
+image_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+target = "production-read-model"
+audience = "observation"
+read_scopes = ["metrics:read"]
+egress = "https://broker.example.test"
+audit_identity = "operator-observation"
+isolation = {disposable = true, unprivileged = true, no_host_access = true, readonly_image = true, bounded_resources = true, broker_only_egress = true, readonly_broker = true, workload_identity = true, secret_free = true}
+limits = {cpu_ms = 1000, memory_bytes = 1048576, scratch_bytes = 1048576, processes = 4, requests = 10}
+"#;
+
+const EXECUTION: &str = r#"
+[gate_execution."gates.observation"]
+enabled = true
+workflows = ["workflows.notes"]
+context = "readonly"
+"#;
+
+fn script_routes() -> String {
+    ROUTES.replace("gates.report-ready", "gates.observation")
+}
+
+#[test]
+fn script_discovery_requires_explicit_project_workflow_and_operator_authorization() {
+    for (policy, profile, reason) in [
+        (String::new(), EXECUTOR.to_owned(), "explicit project"),
+        (
+            EXECUTION.replace("enabled = true", ""),
+            EXECUTOR.to_owned(),
+            "authorization is disabled",
+        ),
+        (
+            EXECUTION.replace("[\"workflows.notes\"]", "[]"),
+            EXECUTOR.to_owned(),
+            "selected defining workflow",
+        ),
+        (
+            EXECUTION.to_owned(),
+            String::new(),
+            "operator executor profile",
+        ),
+        (
+            EXECUTION.to_owned(),
+            EXECUTOR.replace("enabled = true", ""),
+            "profile is disabled",
+        ),
+    ] {
+        let (_dir, _graph, catalog) = fixture(&format!(
+            "{}{SCRIPT_GATE}{policy}{profile}",
+            script_routes(),
+        ));
+        let discovery = discover(
+            &catalog,
+            "demo-script",
+            &catalog.types["task"].route.value.workflow,
+            None,
+            &GateWorkspace::default(),
+        )
+        .unwrap();
+        assert!(discovery.manual.available);
+        assert!(
+            discovery
+                .select("observation")
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        assert!(discovery.gates[0].execution.is_none());
+        assert!(!discovery.briefing().contains("--script-file"));
+    }
+}
+
+#[test]
+fn generic_script_discovery_pins_immutable_binding_and_uses_script_file_example() {
+    use trk_core::config_v2::gate_execution::GateExecutionBinding;
+
+    let (_dir, graph, mut catalog) = fixture(&format!(
+        "{}{SCRIPT_GATE}{EXECUTION}{EXECUTOR}",
+        script_routes(),
+    ));
+    let workflow = &catalog.types["task"].route.value.workflow;
+    let discovery = discover(
+        &catalog,
+        "demo-script",
+        workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let selected = discovery.select("observation").unwrap();
+    assert!(selected.example.contains("--script-file ./observation.sh"));
+    assert!(!selected.example.contains("--param code="));
+    assert_eq!(selected.timeout.as_deref(), Some("30s"));
+    let binding = selected.execution.as_ref().unwrap();
+    assert_eq!(binding.context, "readonly");
+    assert_eq!(binding.origin.bundle, graph.root);
+    assert_eq!(binding.origin.field, ["gate_executors", "readonly"]);
+    assert_eq!(binding.workflow, workflow.identity);
+    assert_eq!(
+        binding.profile.argv,
+        ["./not-run-operator", "--profile", "readonly"]
+    );
+    let serialized = serde_json::to_value(binding).unwrap();
+    assert_eq!(
+        serde_json::from_value::<GateExecutionBinding>(serialized).unwrap(),
+        *binding,
+    );
+
+    catalog
+        .gate_executors
+        .values_mut()
+        .next()
+        .unwrap()
+        .value
+        .target = "another-target".into();
+    let script = json!({
+        "content": "abc",
+        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    });
+    assert!(
+        discovery
+            .validate_inputs(&catalog, "observation", [("code".into(), script)], None,)
+            .unwrap_err()
+            .to_string()
+            .contains("execution authorization changed")
+    );
+}
+
+#[test]
+fn script_executor_profiles_fail_closed_on_unattested_or_unbounded_authority() {
+    use trk_core::config_v2::gate_execution::GateExecutorProfile;
+
+    let (_dir, _graph, mut catalog) = fixture(&format!(
+        "{}{SCRIPT_GATE}{EXECUTION}{EXECUTOR}",
+        script_routes(),
+    ));
+    let original =
+        serde_json::to_value(&catalog.gate_executors.values().next().unwrap().value).unwrap();
+    let mut invalid = vec![
+        ("/argv", json!(["operator-from-path"])),
+        ("/argv", json!(["./../operator"])),
+        ("/image_digest", json!("mutable:latest")),
+        ("/image_digest", json!("sha256:bad")),
+        ("/target", json!("")),
+        ("/target", json!("production-*")),
+        ("/audience", json!(" ")),
+        ("/egress", json!("*")),
+        ("/audit_identity", json!("")),
+        ("/policy_id", json!("")),
+        ("/read_scopes", json!([])),
+        ("/read_scopes", json!(["metrics:*"])),
+        ("/read_scopes", json!(["metrics:write"])),
+        ("/read_scopes", json!(["metrics:read", "metrics:read"])),
+        ("/limits/cpu_ms", json!(30_001)),
+        ("/limits/memory_bytes", json!(1_073_741_825u64)),
+        ("/limits/scratch_bytes", json!(67_108_865u64)),
+        ("/limits/processes", json!(65)),
+        ("/limits/requests", json!(101)),
+    ];
+    for name in [
+        "disposable",
+        "unprivileged",
+        "no_host_access",
+        "readonly_image",
+        "bounded_resources",
+        "broker_only_egress",
+        "readonly_broker",
+        "workload_identity",
+        "secret_free",
+    ] {
+        let mut missing = original.clone();
+        missing["isolation"].as_object_mut().unwrap().remove(name);
+        assert!(serde_json::from_value::<GateExecutorProfile>(missing).is_err());
+        let mut denied = original.clone();
+        denied["isolation"][name] = json!(false);
+        let profile: GateExecutorProfile = serde_json::from_value(denied).unwrap();
+        assert!(profile.validate().is_err(), "{name}");
+    }
+    for path in [
+        "/limits/cpu_ms",
+        "/limits/memory_bytes",
+        "/limits/scratch_bytes",
+        "/limits/processes",
+        "/limits/requests",
+    ] {
+        invalid.push((path, json!(0)));
+    }
+    for (path, value) in invalid {
+        let mut profile = original.clone();
+        *profile.pointer_mut(path).unwrap() = value;
+        catalog.gate_executors.values_mut().next().unwrap().value =
+            serde_json::from_value(profile).unwrap();
+        let discovery = discover(
+            &catalog,
+            "demo-script",
+            &catalog.types["task"].route.value.workflow,
+            None,
+            &GateWorkspace::default(),
+        )
+        .unwrap();
+        assert!(discovery.select("observation").is_err(), "{path}");
+        assert!(discovery.gates[0].execution.is_none(), "{path}");
+        assert!(discovery.manual.available);
+    }
+}
+
+#[test]
+fn imported_and_user_policy_cannot_grant_but_public_aliases_resolve_defining_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = format!(
+        "schema = 2\n{SCRIPT_GATE}{EXECUTION}{EXECUTOR}\n\
+         [workflows.notes]\nworkspace = 'project_root'\ndeliverable = 'notes'\n\
+         gates = ['gates.observation']\n[exports.gates]\nobserve = 'gates.observation'\n\
+         [exports.workflows]\nops = 'workflows.notes'\n",
+    );
+    fs::write(dir.path().join("library.toml"), library).unwrap();
+    let imports = "[imports]\nlib = 'library.toml'\nother = 'library.toml'\n";
+    let policy = EXECUTION
+        .replace("gates.observation", "other.gates.observe")
+        .replace("workflows.notes", "other.workflows.ops");
+    let user_path = dir.path().join("user.toml");
+    fs::write(
+        &user_path,
+        format!("schema = 2\n{imports}{policy}{EXECUTOR}"),
+    )
+    .unwrap();
+    let user = ImportGraph::load(&user_path, &()).unwrap();
+    let routes = r#"
+[types.task]
+fields = []
+[agents.reader]
+tools = {mode = "none"}
+[routes.task]
+type = "types.task"
+agent = "agents.reader"
+workflow = "lib.workflows.ops"
+"#;
+    let path = dir.path().join("config.toml");
+    for (local_policy, local_profile, enabled) in [
+        ("", "", false),
+        (policy.as_str(), "", false),
+        (policy.as_str(), EXECUTOR, true),
+    ] {
+        fs::write(
+            &path,
+            format!("schema = 2\n{imports}{routes}{local_policy}{local_profile}",),
+        )
+        .unwrap();
+        let project = ImportGraph::load(&path, &()).unwrap();
+        let catalog = Catalog::resolve(Some(&user), &project).unwrap();
+        let discovery = discover(
+            &catalog,
+            "demo-import",
+            &catalog.types["task"].route.value.workflow,
+            None,
+            &GateWorkspace::default(),
+        )
+        .unwrap();
+        assert_eq!(discovery.select("lib.gates.observe").is_ok(), enabled);
+        if enabled {
+            assert_eq!(
+                discovery.gates[0].execution.as_ref().unwrap().origin.bundle,
+                project.root
+            );
+        }
+    }
+    fs::write(
+        &path,
+        format!(
+            "schema = 2\n{imports}{routes}{policy}{EXECUTOR}\n\
+         [gate_execution.\"lib.gates.observe\"]\nenabled = false\n\
+         workflows = ['lib.workflows.ops']\ncontext = 'readonly'\n",
+        ),
+    )
+    .unwrap();
+    let duplicate = ImportGraph::load(&path, &()).unwrap();
+    assert!(
+        Catalog::resolve(Some(&user), &duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("unique defining gate identities")
+    );
+    let derived = routes.replace("lib.workflows.ops", "workflows.derived");
+    fs::write(
+        &path,
+        format!(
+            "schema = 2\n{imports}{derived}{policy}{EXECUTOR}\n\
+         [workflows.derived]\nextends = 'lib.workflows.ops'\n",
+        ),
+    )
+    .unwrap();
+    let project = ImportGraph::load(&path, &()).unwrap();
+    let catalog = Catalog::resolve(Some(&user), &project).unwrap();
+    let discovery = discover(
+        &catalog,
+        "demo-import",
+        &catalog.types["task"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    assert!(
+        discovery
+            .select("lib.gates.observe")
+            .unwrap_err()
+            .to_string()
+            .contains("selected defining workflow")
+    );
+}

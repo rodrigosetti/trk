@@ -342,6 +342,14 @@ enum Cmd {
             conflicts_with = "condition"
         )]
         params: Vec<String>,
+        /// Immutable UTF-8 script submission for the gate's unique script input (at most 16 KiB)
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "gate",
+            conflicts_with = "condition"
+        )]
+        script_file: Option<std::path::PathBuf>,
         /// On success, close or wake the same live session (prerequisite gates require wake)
         #[arg(long, value_parser = ["close", "wake"])]
         on_pass: Option<String>,

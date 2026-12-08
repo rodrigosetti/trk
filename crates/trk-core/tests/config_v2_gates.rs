@@ -226,7 +226,7 @@ schema = 2
 [gates.custom]
 description = "Observe a submitted script"
 purpose = "prerequisite"
-permissions = []
+permissions = ["script:observe"]
 handler = {kind = "executable", argv = ["./observe"], protocol = "gate-v1"}
 display = {fields = [], link_hosts = []}
 parameters = { script = {type = "script", required = true, description = "Immutable script", max_bytes = 16} }
@@ -428,5 +428,31 @@ fn schemas_replace_whole_and_gate_inheritance_cycles_are_reported() {
 fn instants_reject_offsets_outside_rfc3339_ranges() {
     for raw in ["2026-12-01T00:00:00+24:00", "2026-12-01T00:00:00+01:60"] {
         assert!(parse_instant(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn script_definitions_cannot_request_mutation_or_completion_authority() {
+    let source = r#"
+schema = 2
+[gates.custom]
+description = "Observe a submitted script"
+purpose = "prerequisite"
+permissions = ["script:observe"]
+handler = {kind = "executable", argv = ["./observe"], protocol = "gate-v1"}
+display = {fields = [], link_hosts = []}
+parameters = { code = {type = "script", required = true, description = "Immutable script"} }
+"#;
+    for invalid in [
+        source.replace("[\"script:observe\"]", "[]"),
+        source.replace("[\"script:observe\"]", "[\"script:observe\", \"repo:write\"]"),
+        source.replace("purpose = \"prerequisite\"", "purpose = \"completion\""),
+        source.replace("required = true", "required = false"),
+        source.replace(
+            "parameters = { code =",
+            "parameters = { another = {type = \"script\", required = true, description = \"Second script\"}, code =",
+        ),
+    ] {
+        assert!(resolve(&invalid).is_err(), "{invalid}");
     }
 }

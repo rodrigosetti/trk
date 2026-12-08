@@ -11,11 +11,12 @@ use super::effective::{
     EffectivePrompt, EffectiveRoute, EffectiveWorkflow, Field, Resolver,
 };
 use super::effective_settings::{EffectiveSettings, resolve_settings};
+use super::gate_execution::{GateExecutionBinding, GateExecutorProfile, ResolvedGateExecution};
 use super::graph::{
     GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
 };
 use super::resources::BundleId;
-use super::{ComputeSelection, Deliverable, Workspace};
+use super::{ComputeSelection, Deliverable, Name, Workspace};
 
 /// A selectable name and its complete route. The type remains independent of
 /// subsequent launch-time agent/compute overrides.
@@ -53,6 +54,9 @@ pub struct Catalog {
     pub resources: CatalogResources,
     /// Public spellings in the selected user/project namespaces, not activation.
     pub gate_references: BTreeMap<String, ResolvedReference>,
+    /// Grants and executor profiles come exclusively from the project root.
+    pub gate_execution: BTreeMap<ResourceId, ResolvedGateExecution>,
+    pub gate_executors: BTreeMap<Name, Field<GateExecutorProfile>>,
 }
 
 impl Catalog {
@@ -64,6 +68,37 @@ impl Catalog {
         let mut builder = Builder::new(user, project);
         builder.activate(user, project)?;
         Ok(builder.catalog)
+    }
+
+    pub fn gate_execution_binding(
+        &self,
+        gate: &ResourceId,
+        workflow: &ResourceId,
+    ) -> Result<GateExecutionBinding, String> {
+        let policy = self.gate_execution.get(gate).ok_or(
+            "script submission requires an explicit project gate_execution authorization for an isolated operator executor",
+        )?;
+        if !policy.enabled {
+            return Err("project script execution authorization is disabled".into());
+        }
+        if !policy.workflows.contains(workflow) {
+            return Err("project script execution authorization does not include the selected defining workflow".into());
+        }
+        let profile = self
+            .gate_executors
+            .get(&policy.context)
+            .ok_or("script submission requires an explicitly provisioned project operator executor profile")?;
+        profile.value.validate()?;
+        Ok(GateExecutionBinding {
+            context: policy.context.as_str().into(),
+            workflow: workflow.clone(),
+            profile: profile.value.clone(),
+            origin: profile
+                .origins
+                .last()
+                .expect("project executor origin")
+                .clone(),
+        })
     }
 
     /// Explicit and default selection share exactly the same required-field list.
@@ -144,6 +179,26 @@ impl<'g, 'p> Builder<'g, 'p> {
                 settings: resolve_settings(user, project),
                 resources: CatalogResources::default(),
                 gate_references: BTreeMap::new(),
+                gate_execution: BTreeMap::new(),
+                gate_executors: project
+                    .manifest(&project.root)
+                    .gate_executors
+                    .iter()
+                    .map(|(name, profile)| {
+                        (
+                            name.clone(),
+                            Field {
+                                value: profile.clone(),
+                                origins: vec![
+                                    project.location(
+                                        &project.root,
+                                        &["gate_executors", name.as_str()],
+                                    ),
+                                ],
+                            },
+                        )
+                    })
+                    .collect(),
             },
         }
     }
@@ -168,6 +223,47 @@ impl<'g, 'p> Builder<'g, 'p> {
             for spelling in spellings {
                 let resolved = graph.resolve(&graph.root, ResourceKind::Gate, &spelling, &[])?;
                 self.catalog.gate_references.insert(spelling, resolved);
+            }
+        }
+        for (reference, policy) in &project.manifest(&project.root).gate_execution {
+            let field = ["gate_execution", reference.as_str()];
+            let gate = project.resolve(
+                &project.root,
+                ResourceKind::Gate,
+                reference.as_str(),
+                &field,
+            )?;
+            let mut workflows = std::collections::BTreeSet::new();
+            for reference in &policy.workflows {
+                let workflow = project.resolve(
+                    &project.root,
+                    ResourceKind::Workflow,
+                    reference.as_str(),
+                    &field,
+                )?;
+                if !workflows.insert(workflow.identity) {
+                    return Err(error(
+                        Some(project.location(&project.root, &field)),
+                        "gate_execution workflows must have unique defining identities",
+                    ));
+                }
+            }
+            let resolved = ResolvedGateExecution {
+                enabled: policy.enabled,
+                workflows,
+                context: policy.context.clone(),
+                origin: project.location(&project.root, &field),
+            };
+            if self
+                .catalog
+                .gate_execution
+                .insert(gate.identity, resolved)
+                .is_some()
+            {
+                return Err(error(
+                    Some(project.location(&project.root, &field)),
+                    "gate_execution entries must have unique defining gate identities",
+                ));
             }
         }
         let mut types: BTreeMap<String, Field<ResolvedReference>> = BTreeMap::new();

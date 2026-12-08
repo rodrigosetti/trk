@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 /// Canonical filesystem identity or a versioned embedded manifest origin.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
 pub enum BundleId {
     File(PathBuf),
     Builtin {

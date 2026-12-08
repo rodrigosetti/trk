@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::Name;
 use super::catalog::Catalog;
 use super::effective::EffectiveGate;
+use super::gate_execution::GateExecutionBinding;
 use super::gates::{
     GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter, GatePurpose, GateReceipt,
     GateSchedule, parse_duration,
@@ -50,6 +51,8 @@ pub struct DiscoveredGate {
     pub schedule: Option<GateSchedule>,
     pub interval: Option<String>,
     pub timeout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<GateExecutionBinding>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,6 +148,16 @@ impl GateDiscovery {
             .ok_or_else(|| error("gate policy changed since discovery"))?;
         if fingerprint(definition) != selected.definition_fingerprint {
             return Err(error("gate definition changed since discovery"));
+        }
+        if let Some(binding) = &selected.execution {
+            let current = catalog
+                .gate_execution_binding(id, &binding.workflow)
+                .map_err(error)?;
+            if current != *binding {
+                return Err(error(
+                    "gate execution authorization changed since discovery",
+                ));
+            }
         }
         definition
             .validate_inputs(inputs)
@@ -278,11 +291,15 @@ pub fn discover(
             .expect("validated gate parameters")
             .value
             .clone();
-        if parameters
+        let script = parameters
             .values()
-            .any(|parameter| matches!(parameter, GateParameter::Script { .. }))
-        {
-            disabled_reason = Some("script submission requires an explicitly provisioned and verified isolated executor".into());
+            .any(|parameter| matches!(parameter, GateParameter::Script { .. }));
+        let mut execution = None;
+        if script {
+            match catalog.gate_execution_binding(&reference.identity, &workflow.identity) {
+                Ok(binding) => execution = Some(binding),
+                Err(reason) => disabled_reason = Some(reason),
+            }
         }
         let default_on_pass = purpose.default_on_pass();
         let mut example = format!(
@@ -321,7 +338,13 @@ pub fn discover(
             }
         }
         for (name, value) in examples {
-            example.push_str(&format!(" --param {name}={value}"));
+            if parameters.iter().any(|(key, parameter)| {
+                key.as_str() == name && matches!(parameter, GateParameter::Script { .. })
+            }) {
+                example.push_str(" --script-file ./observation.sh");
+            } else {
+                example.push_str(&format!(" --param {name}={value}"));
+            }
         }
         if matches!(purpose, GatePurpose::Prerequisite) {
             example.push_str(" --on-pass wake");
@@ -372,7 +395,25 @@ pub fn discover(
             receipt: gate.receipt.as_ref().map(|field| field.value.clone()),
             schedule: gate.schedule.as_ref().map(|field| field.value.clone()),
             interval: gate.interval.as_ref().map(|field| field.value.clone()),
-            timeout: gate.timeout.as_ref().map(|field| field.value.clone()),
+            timeout: if script {
+                Some(
+                    gate.timeout
+                        .as_ref()
+                        .map_or("30s", |field| {
+                            if parse_duration(&field.value).expect("validated timeout")
+                                > jiff::SignedDuration::from_secs(30)
+                            {
+                                "30s"
+                            } else {
+                                field.value.as_str()
+                            }
+                        })
+                        .to_owned(),
+                )
+            } else {
+                gate.timeout.as_ref().map(|field| field.value.clone())
+            },
+            execution,
         });
     }
     Ok(GateDiscovery {

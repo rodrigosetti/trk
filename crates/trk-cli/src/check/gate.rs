@@ -8,6 +8,62 @@ use trk_core::waits::{AcceptedWait, GateEvidence, GatedWait};
 #[path = "gate_receipt.rs"]
 mod receipt;
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptResult {
+    protocol: String,
+    wait_id: String,
+    revision: i64,
+    attempt_id: String,
+    script_sha256: String,
+    policy_id: String,
+    target: String,
+    exit_code: u8,
+    summary: String,
+}
+
+fn residual_secrets() -> Vec<String> {
+    std::env::vars()
+        .filter(|(key, value)| {
+            !value.is_empty()
+                && ["token", "password", "secret", "credential", "authorization"]
+                    .iter()
+                    .any(|part| key.to_ascii_lowercase().contains(part))
+        })
+        .map(|(_, value)| value)
+        .collect()
+}
+
+fn script_result(context: &Attempt<'_>, bytes: &[u8]) -> std::result::Result<Value, &'static str> {
+    let gate = context.gate;
+    let parameter = gate.handler["script_parameter"]
+        .as_str()
+        .ok_or("missing script binding")?;
+    // Requiring the exact response shape also prevents passing arbitrary executor
+    // output, credentials or script-controlled tool requests to a bundle handler.
+    let mut result: ScriptResult =
+        serde_json::from_slice(bytes).map_err(|_| "invalid isolated executor response")?;
+    let profile = &gate.handler["execution"]["profile"];
+    if result.protocol != "script-executor-v1"
+        || result.wait_id != context.accepted.wait_id
+        || result.revision != context.accepted.revision
+        || result.attempt_id != context.attempt
+        || Some(result.script_sha256.as_str()) != gate.inputs[parameter]["sha256"].as_str()
+        || Some(result.policy_id.as_str()) != profile["policy_id"].as_str()
+        || Some(result.target.as_str()) != profile["target"].as_str()
+    {
+        return Err("isolated executor response does not bind this script, policy and attempt");
+    }
+    if result.summary.len() > trk_core::gate::MAX_SUMMARY_BYTES {
+        return Err("isolated executor summary exceeds evidence limit");
+    }
+    for secret in residual_secrets() {
+        result.summary = result.summary.replace(&secret, "[REDACTED]");
+    }
+    result.summary = trk_core::gate::sanitize_text(&result.summary);
+    serde_json::to_value(result).map_err(|_| "invalid isolated executor evidence")
+}
+
 #[derive(serde::Serialize)]
 struct Request<'a> {
     protocol: trk_core::gate::GateProtocol,
@@ -141,6 +197,7 @@ fn invoke(
     capabilities: &Value,
     deadline: Instant,
     interrupt: &Interrupt,
+    executor: bool,
 ) -> std::io::Result<std::result::Result<Vec<u8>, GateEvidence>> {
     let Attempt {
         env,
@@ -179,34 +236,63 @@ fn invoke(
     std::fs::create_dir_all(env.checks_dir())?;
     std::fs::create_dir_all(env.checks_dir().join("operations"))?;
     let mut request = tempfile::NamedTempFile::new_in(env.checks_dir())?;
-    let mut context = gate.context.clone();
-    context["operation_dir"] =
-        json!(std::fs::canonicalize(env.checks_dir().join("operations"))?.join(&accepted.wait_id));
-    serde_json::to_writer(
-        &mut request,
-        &Request {
-            protocol: trk_core::gate::GateProtocol::V1,
-            inputs: &gate.inputs,
-            context: &context,
-            execution: Execution {
-                issue: gate.context["issue"]
-                    .as_str()
-                    .ok_or_else(|| invalid("missing trusted issue identity"))?,
-                wait_id: &accepted.wait_id,
-                revision: accepted.revision,
-                attempt_id: attempt,
-                definition_fingerprint: &gate.definition_fingerprint,
-                accepted_at: &accepted.accepted_at,
-                pending_work: &accepted.pending_work,
-                started_at,
-                timeout_ms: timeout.as_millis(),
-                stdout_bytes: MAX_STDOUT_BYTES,
-                stderr_bytes: MAX_STDERR_BYTES,
-                capabilities,
-                recovery,
+    let scripted = gate.handler.get("executor").is_some();
+    let mut trusted_context = gate.context.clone();
+    if !scripted {
+        trusted_context["operation_dir"] = json!(
+            std::fs::canonicalize(env.checks_dir().join("operations"))?.join(&accepted.wait_id)
+        );
+    }
+    let execution = Execution {
+        issue: gate.context["issue"]
+            .as_str()
+            .ok_or_else(|| invalid("missing trusted issue identity"))?,
+        wait_id: &accepted.wait_id,
+        revision: accepted.revision,
+        attempt_id: attempt,
+        definition_fingerprint: &gate.definition_fingerprint,
+        accepted_at: &accepted.accepted_at,
+        pending_work: &accepted.pending_work,
+        started_at,
+        timeout_ms: timeout.as_millis(),
+        stdout_bytes: MAX_STDOUT_BYTES,
+        stderr_bytes: MAX_STDERR_BYTES,
+        capabilities,
+        recovery,
+    };
+    if executor {
+        let parameter = gate.handler["script_parameter"]
+            .as_str()
+            .ok_or_else(|| invalid("missing script parameter binding"))?;
+        let mut profile = gate.handler["execution"]["profile"].clone();
+        // Executable paths and provisioning provenance are not sandbox inputs.
+        if let Some(profile) = profile.as_object_mut() {
+            profile.remove("argv");
+            profile.remove("enabled");
+        }
+        serde_json::to_writer(
+            &mut request,
+            &json!({
+                "protocol": "script-executor-v1",
+                "script": if recovery { Value::Null } else { gate.inputs[parameter].clone() },
+                "context": {
+                    "context": gate.handler["execution"]["context"],
+                    "profile": profile,
+                },
+                "execution": execution,
+            }),
+        )?;
+    } else {
+        serde_json::to_writer(
+            &mut request,
+            &Request {
+                protocol: trk_core::gate::GateProtocol::V1,
+                inputs: if scripted { &Value::Null } else { &gate.inputs },
+                context: &trusted_context,
+                execution,
             },
-        },
-    )?;
+        )?;
+    }
     request.flush()?;
     if request.as_file().metadata()?.len() > trk_core::gate::MAX_REQUEST_BYTES {
         return Ok(Err(failure(
@@ -225,6 +311,11 @@ fn invoke(
         .stdout(OwnedFd::from(out)).stderr(OwnedFd::from(err))
         .env_remove("TRK_ACTOR").env_remove("TRK_RUN_ID")
         .env_remove("TRK_AUTHORITY_GENERATION").process_group(0);
+    if scripted {
+        // The fixed operator transport, and the script-result mapper, receive no
+        // inherited credentials, tracker authority, home or agent environment.
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+    }
     interrupt.check()?;
     lock.start_checked(
         &mut command,
@@ -273,15 +364,7 @@ fn invoke(
         )));
     }
     if !status.as_ref().is_some_and(|status| status.success()) {
-        let secrets: Vec<String> = std::env::vars()
-            .filter(|(key, _)| {
-                let key = key.to_ascii_lowercase();
-                ["token", "password", "secret", "credential", "authorization"]
-                    .iter()
-                    .any(|part| key.contains(part))
-            })
-            .map(|(_, value)| value)
-            .collect();
+        let secrets = residual_secrets();
         let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
         let mut error = RunnerError::new(RunnerErrorKind::Execution, "nonzero_exit", "");
         let diagnostic = format!(
@@ -316,6 +399,39 @@ fn execute_inner(
         + Duration::from_millis(gate.schedule.timeout_ms)
             .min(env.check_timeout().map_err(std::io::Error::other)?);
     let mut capabilities = json!({});
+    if let Some(executor) = gate.handler.get("executor") {
+        let output = match invoke(
+            context,
+            lock,
+            executor,
+            &json!({}),
+            deadline,
+            interrupt,
+            true,
+        )? {
+            Ok(output) => output,
+            Err(failure) => return Ok(failure),
+        };
+        match script_result(context, &output) {
+            Ok(result) => capabilities["script:observe"] = result,
+            Err(message) => {
+                return Ok(failure(
+                    RunnerErrorKind::Execution,
+                    "unverified_script_result",
+                    message,
+                ));
+            }
+        }
+        if let Err(error) =
+            crate::gates::revalidate(env, gate.context["issue"].as_str().unwrap_or(""), gate)
+        {
+            return Ok(failure(
+                RunnerErrorKind::Execution,
+                "handler_revoked",
+                &error.to_string(),
+            ));
+        }
+    }
     if let Some(brokers) = gate.handler["brokers"].as_object() {
         let expected = if brokers.is_empty() {
             json!({})
@@ -343,7 +459,15 @@ fn execute_inner(
                     &error.to_string(),
                 ));
             }
-            let output = match invoke(context, lock, broker, &json!({}), deadline, interrupt)? {
+            let output = match invoke(
+                context,
+                lock,
+                broker,
+                &json!({}),
+                deadline,
+                interrupt,
+                false,
+            )? {
                 Ok(output) => output,
                 Err(failure) => return Ok(failure),
             };
@@ -376,6 +500,7 @@ fn execute_inner(
         &capabilities,
         deadline,
         interrupt,
+        false,
     )? {
         Ok(output) => output,
         Err(failure) => return Ok(failure),
@@ -460,11 +585,13 @@ pub(super) fn observe(
     let Some((attempt, started, fresh)) = reservation else {
         return Ok(None);
     };
-    let recoverable = pinned.handler["brokers"]
-        .as_object()
-        .is_some_and(|brokers| {
-            !brokers.is_empty() && brokers.values().all(|broker| broker["recoverable"] == true)
-        });
+    let recoverable = (pinned.handler.get("executor").is_some()
+        && pinned.handler["recoverable"] == true)
+        || pinned.handler["brokers"]
+            .as_object()
+            .is_some_and(|brokers| {
+                !brokers.is_empty() && brokers.values().all(|broker| broker["recoverable"] == true)
+            });
     let mut attestations = Value::Null;
     let evidence = if fresh || recoverable {
         execute(

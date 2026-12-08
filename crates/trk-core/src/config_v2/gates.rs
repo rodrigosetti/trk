@@ -468,6 +468,38 @@ impl EffectiveGate {
         for (name, parameter) in parameters {
             parameter.validate_declaration(&format!("parameters.{}", name.as_str()))?;
         }
+        let mut scripts = parameters
+            .values()
+            .filter(|parameter| matches!(parameter, GateParameter::Script { .. }));
+        if let Some(script) = scripts.next() {
+            if scripts.next().is_some()
+                || !matches!(
+                    script,
+                    GateParameter::Script {
+                        required: true,
+                        default: None,
+                        ..
+                    }
+                )
+            {
+                return Err(invalid(
+                    "parameters",
+                    "script gates require exactly one required script parameter without a default",
+                ));
+            }
+            if *purpose != GatePurpose::Prerequisite {
+                return Err(invalid(
+                    "purpose",
+                    "script gates must be wake-only prerequisites",
+                ));
+            }
+            if permissions.len() != 1 || permissions[0] != "script:observe" {
+                return Err(invalid(
+                    "permissions",
+                    "script gates require only script:observe; mutation and other capabilities are forbidden",
+                ));
+            }
+        }
         let GateHandler::Executable {
             argv,
             context,
