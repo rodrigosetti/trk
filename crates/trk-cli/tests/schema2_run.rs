@@ -573,8 +573,18 @@ fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
     let preview = fixture.ok(&["run", &fixture.id, note, "--dry-run"]);
     let expected = format!("\n\n## One-time prompt note\n\n{note}");
     assert!(preview["briefing"].as_str().unwrap().ends_with(&expected));
+    assert!(
+        preview["execution"]["argv"][3]
+            .as_str()
+            .unwrap()
+            .ends_with(&expected)
+    );
     let printed = fixture.ok(&["run", &fixture.id, note, "--print"]);
     assert!(printed["briefing"].as_str().unwrap().ends_with(&expected));
+    let briefing = printed["briefing"].as_str().unwrap();
+    let path = Path::new(printed["identity"]["session_dir"].as_str().unwrap()).join("briefing.md");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), briefing);
+    assert_eq!(briefing.matches(note).count(), 1);
     assert_eq!(
         fixture.ok(&["show", &fixture.id])["notes"]
             .as_array()
@@ -593,6 +603,22 @@ fn one_time_prompt_note_reaches_schema2_launch_literally() {
     let briefing = launched["plan"]["briefing"].as_str().unwrap();
     assert!(briefing.ends_with(&expected));
     assert_eq!(briefing.matches("One-time prompt note").count(), 1);
+    assert!(
+        launched["plan"]["execution"]["argv"][3]
+            .as_str()
+            .unwrap()
+            .ends_with(&expected)
+    );
+    let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+    assert!(actual.contains(briefing));
+    assert_eq!(actual.matches(note).count(), 1);
+    let path = Path::new(
+        launched["plan"]["identity"]["session_dir"]
+            .as_str()
+            .unwrap(),
+    )
+    .join("briefing.md");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), briefing);
     assert_eq!(
         fixture.ok(&["show", &fixture.id])["notes"]
             .as_array()
@@ -603,9 +629,55 @@ fn one_time_prompt_note_reaches_schema2_launch_literally() {
 }
 
 #[test]
+fn one_time_prompt_note_reaches_schema2_send_literally_once() {
+    let fixture = Fixture::new();
+    fixture.replace(", \"{{ briefing }}\"", "");
+    fixture.replace("briefing = \"arg\"", "briefing = \"send\"");
+    fixture.replace(
+        "[launcher.profiles.controlled]",
+        &format!(
+            "[launcher.profiles.controlled]\nsend_delay = 0\nsend = [\"/bin/sh\", \"-c\", \"printf '%s' \\\"$1\\\" > '{}'\", \"send\", \"{{{{text}}}}\"]",
+            fixture.temp.path().join("sent").display()
+        ),
+    );
+    let note = "Send {{ issue.title }}\nLiteral {% include \"missing.j2\" %}";
+    let launched = fixture.ok(&["run", &fixture.id, note]);
+    assert_eq!(launched["briefing_sent"], true);
+    let briefing = launched["plan"]["briefing"].as_str().unwrap();
+    assert!(briefing.ends_with(&format!("\n\n## One-time prompt note\n\n{note}")));
+    let sent = std::fs::read_to_string(fixture.temp.path().join("sent")).unwrap();
+    assert!(sent.contains(briefing));
+    assert_eq!(sent.matches(note).count(), 1);
+    let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+    assert!(!actual.contains(note));
+    let path = Path::new(launched["session_dir"].as_str().unwrap()).join("briefing.md");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), briefing);
+}
+
+#[test]
 fn run_without_one_time_note_keeps_briefing_unchanged() {
     let fixture = Fixture::new();
     let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let note = "Literal {{ issue.title }}\n{% include \"missing.j2\" %}";
+    let with_note = fixture.ok(&["run", &fixture.id, note, "--dry-run"]);
+    assert_eq!(
+        with_note["briefing"].as_str().unwrap(),
+        format!(
+            "{}\n\n## One-time prompt note\n\n{note}",
+            plan["briefing"].as_str().unwrap()
+        )
+    );
+    let printed = fixture.ok(&["run", &fixture.id, "--print"]);
+    assert_eq!(printed["briefing"], plan["briefing"]);
+    assert_eq!(
+        printed["execution"]["argv"][3],
+        plan["execution"]["argv"][3]
+    );
+    let path = Path::new(printed["identity"]["session_dir"].as_str().unwrap()).join("briefing.md");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        plan["briefing"].as_str().unwrap()
+    );
     assert!(
         !plan["briefing"]
             .as_str()
@@ -903,4 +975,53 @@ fn schema2_child_receives_its_durable_run_without_parent_generation() {
         fixture.ok(&["show", &fixture.id])["claim"]["run_id"],
         parent["run_id"]
     );
+}
+
+#[test]
+fn tag_query_is_revalidated_at_schema2_admission_for_manual_and_worker_dispatch() {
+    for worker in [false, true] {
+        let f = Fixture::new();
+        f.replace(
+            "[issues]",
+            "[tags]\nvisual-proof = 'Inspect the surface'\n[workers.visual]\nquery = '@visual'\nslots = 1\n[views.visual]\nquery = 'tag=visual-proof'\n[issues]",
+        );
+        f.ok(&["edit", &f.id, "--add-tag", "visual-proof"]);
+        let fallback = f.ok(&[
+            "create",
+            "Not selected",
+            "--tag",
+            "visual-proof",
+            "-p",
+            "P3",
+        ]);
+        let path = f.root.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["profiles"]["controlled"]["available"] = toml::Value::try_from(vec![
+            assert_cmd::cargo::cargo_bin("trk")
+                .to_string_lossy()
+                .into_owned(),
+            "edit".into(),
+            f.id.clone(),
+            "--remove-tag".into(),
+            "visual-proof".into(),
+            "--json".into(),
+        ])
+        .unwrap();
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        if worker {
+            let tick = f.ok(&["worker", "tick", "visual"]);
+            assert_eq!(tick["results"][0]["issue"], f.id);
+            assert_eq!(tick["results"][0]["status"], "skipped");
+            assert_eq!(tick["occupied_after"], 0);
+        } else {
+            let (success, result) = f.invoke(&["run", "--query", "@visual"]);
+            assert!(!success);
+            assert_eq!(result["error"]["code"], "invalid_state", "{result:#}");
+        }
+        for id in [f.id.as_str(), fallback["id"].as_str().unwrap()] {
+            assert_eq!(f.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
+        }
+        assert!(!f.temp.path().join("actual").exists());
+    }
 }

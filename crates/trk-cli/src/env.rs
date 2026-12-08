@@ -404,6 +404,7 @@ impl Env {
             }),
             prefix: self.user.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
+            tags: self.user.tags.clone(),
             known_types: match &self.schema2 {
                 Some(schema2) => schema2.catalog.types.keys().cloned().collect(),
                 None => self

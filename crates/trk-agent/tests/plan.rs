@@ -131,6 +131,7 @@ fn compile(
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
         issue: &issue,
         epics: &[],
+        note: None,
         overrides,
         session: SessionContext {
             project_root: dir.path(),

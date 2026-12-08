@@ -23,6 +23,9 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             issue_type,
             epic,
             clear_epic,
+            add_tags,
+            remove_tags,
+            clear_tags,
             blocker_mode,
             dry_run,
         } => edit(
@@ -44,6 +47,10 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 } else {
                     epic.map(Some)
                 },
+                tags: None,
+                add_tags: add_tags.into_iter().collect(),
+                remove_tags: remove_tags.into_iter().collect(),
+                clear_tags,
                 blocker_mode: blocker_mode
                     .as_deref()
                     .map(|mode| BlockerMode::parse(mode).expect("clap validates blocker mode")),
@@ -64,7 +71,11 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         && e.difficulty.is_none()
         && e.issue_type.is_none()
         && e.epic.is_none()
-        && e.blocker_mode.is_none();
+        && e.blocker_mode.is_none()
+        && e.tags.is_none()
+        && e.add_tags.is_empty()
+        && e.remove_tags.is_empty()
+        && !e.clear_tags;
     if !nothing {
         return store
             .write(&actor, dry_run, |c| {
@@ -76,7 +87,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     }
     if !editor::is_tty() {
         return Err(bad_args("nothing to change").with_hint(
-            "pass -t TITLE, -d DESCRIPTION, --field NAME=TEXT, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic or --blocker-mode all|any",
+            "pass -t TITLE, -d DESCRIPTION, --field NAME=TEXT, -p PRIORITY, --difficulty small|standard|hard, --clear-difficulty, --type NAME, --epic NAME, --clear-epic, --add-tag NAME, --remove-tag NAME, --clear-tags or --blocker-mode all|any",
         ));
     }
     let cur = store.read(None, |c| {
@@ -89,6 +100,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         issue_type: cur.issue_type.clone(),
         epic: cur.epic.clone().unwrap_or_default(),
         difficulty: cur.difficulty.clone().unwrap_or_default(),
+        tags: cur.tags.clone(),
         description: cur.description.clone(),
         answers: match &cur.content {
             trk_core::content::IssueContent::Fields {
@@ -106,7 +118,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         .schema2
         .as_ref()
         .map(crate::schema2::Schema2::type_fields);
-    let v = editor::edit_loop(&doc, type_fields.as_ref(), |d| {
+    let v = editor::edit_loop(&doc, type_fields.as_ref(), &env.user.tags, |d| {
         if d.answers.is_some() && !d.description.is_empty() {
             return Err(bad_args("named answers replace the generic description")
                 .with_hint("preserve needed legacy text in the named fields, then explicitly remove the body below +++"));
@@ -131,6 +143,8 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
                         (epic != cur.epic).then_some(epic)
                     },
                     blocker_mode: None,
+                    tags: (d.tags != cur.tags).then_some(d.tags),
+                    ..Default::default()
                 },
             )?;
             c.show(&cur.id, SHOWN)

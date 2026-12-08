@@ -143,6 +143,8 @@ impl Ctx<'_> {
         self.run_record(&id)
     }
 
+    /// Confirm launch progress and its matching worker attempt in the same write.
+    /// `started` is evidence of a successful harness spawn, not registration.
     pub fn run_phase(&self, id: &str, phase: &str) -> Result<bool> {
         let previous = match phase {
             "launching" => "reserved",
@@ -170,6 +172,9 @@ impl Ctx<'_> {
                     "run no longer owns the waiting claim",
                 ));
             }
+            if phase == "started" {
+                self.confirm_worker_start(id)?;
+            }
             return Ok(false);
         }
         let claim = self
@@ -182,19 +187,32 @@ impl Ctx<'_> {
                 "run no longer owns the active claim",
             ));
         }
-        if run.phase == phase {
-            return Ok(true);
-        }
-        if run.phase != previous {
+        if run.phase != phase && run.phase != previous {
             return Err(Error::new(
                 Code::InvalidState,
                 format!("cannot advance run from {} to {phase}", run.phase),
             ));
         }
-        Ok(self.conn.execute(
+        self.conn.execute(
             "UPDATE run SET phase = ?2 WHERE id = ?1 AND phase = ?3 AND ended_at IS NULL",
             params![id, phase, previous],
-        )? != 0)
+        )?;
+        if phase == "started" {
+            self.confirm_worker_start(id)?;
+        }
+        Ok(true)
+    }
+
+    fn confirm_worker_start(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE worker_attempt SET phase = 'started'
+             WHERE run_id = ?1 AND actor = ?2 AND phase = 'launching'
+               AND EXISTS (SELECT 1 FROM run r WHERE r.id = ?1
+                   AND r.current_claim = worker_attempt.claim
+                   AND r.phase IN ('started', 'waiting') AND r.ended_at IS NULL)",
+            params![id, self.actor_str()],
+        )?;
+        Ok(())
     }
 
     /// Keep uncertain launches owned while retaining the actual failure evidence.

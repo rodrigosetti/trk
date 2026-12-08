@@ -121,6 +121,23 @@ toggling grouping otherwise keeps selection and details, unless grouping hides t
 inside a folded epic. State-group folding is unchanged.
 Sort, grouping and epic folds are in memory per panel, not saved across panel restarts.
 
+The **Epic**, **Tag**, and **Issue** filters intersect. Issue matches an ID or title
+(case-insensitive); each × clears only its own filter. Tag choices include retained
+assignments whose definitions have been removed. Filter choices survive refreshes,
+but reset when changing projects. Automation remains unfiltered.
+
+Rows show compact tag names below the title; hover for the complete name or click
+to filter by it. Details show each assigned tag's full project instruction text,
+or an explicit notice if its definition was removed.
+
+**New** and **Edit** offer multi-tag selection from the project's catalog; the panel
+does not maintain tag definitions. **Save tags** applies additions/removals and
+refreshes the result. Cancel (or Escape) discards unsaved choices. Removed definitions
+can be retained or unassigned. **Open full editor…** opens the existing CLI editor
+with saved assignments (New passes selected tags); use it for required issue fields
+and other metadata.
+
+
 That is the whole setup. Herdr mods are machine-wide and a space shows one once a pane or tab
 there holds it, so `open` does both steps: it installs or refreshes the mod when needed, then
 opens the panel in the space this terminal is in (outside Herdr: the space whose folder is the
@@ -202,7 +219,7 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   arm another confirmation. Completion clears the pending-command lock even after switching
   projects or hiding/reopening the fixed dashboard tab. CLI failures and hints appear in
   the status footer, or in an error toast if the dashboard has since changed context.
-  Edit opens `trk edit` in a pane below.
+  Edit offers tag assignment and **Open full editor…** opens `trk edit` in a pane below.
   At widths of 720px or more, the list and details start at an equal 50/50 split;
   drag the divider to resize them. Each scrolls independently. Herdr keeps the split
   across repaints, issue selection, and hiding/reopening details in that window.

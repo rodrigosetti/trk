@@ -241,6 +241,182 @@ fn custom_pending_then_satisfied_has_exact_evidence_and_pass_wakes_once() {
 }
 
 #[test]
+fn imported_bundle_controls_unknown_gate_provider_policy_and_display() {
+    // Both projects use the same binary and root config. Only bundle-owned
+    // resources choose the provider, blocking policy and presentation contract.
+    for (provider, policy, label, expected) in [
+        ("atlas", "pending", "Atlas readiness", "retry"),
+        ("beacon", "needs_attention", "Beacon approval", "woken"),
+    ] {
+        let f = Fixture::new();
+        let bundle_dir = f.dir.path().join(".trk/vendor");
+        std::fs::create_dir(&bundle_dir).unwrap();
+        f.write(
+            "config.toml",
+            &format!(
+                "{}\n[imports]\nvendor = \"vendor/bundle.toml\"\n",
+                CONFIG.replace(
+                    "gates = [\"gates.report\"]",
+                    "gates = [\"vendor.gates.release\"]"
+                )
+            ),
+        );
+        f.write(
+            "vendor/bundle.toml",
+            &format!(
+                r#"schema = 2
+[exports.gates]
+release = "gates.delivery"
+[gates.delivery]
+description = "Observe a private deployment service"
+purpose = "prerequisite"
+permissions = []
+parameters = {{ report = {{ type = "string", required = true, description = "Immutable release report identifier", max_bytes = 64 }} }}
+interval = "5m"
+timeout = "2s"
+handler = {{ kind = "executable", argv = ["./{provider}"], protocol = "gate-v1", context = {{ blocked_outcome = "{policy}" }} }}
+display = {{ fields = [{{ key = "status", label = "{label}", type = "string" }}, {{ key = "reviewers", label = "Available reviewers", type = "integer" }}], link_hosts = ["{provider}.example.org"] }}
+"#
+            ),
+        );
+        let handler = bundle_dir.join(provider);
+        std::fs::write(
+            &handler,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, pathlib, sys
+r = json.load(sys.stdin)
+assert r['inputs'] == {{'report': 'release-42'}}
+pathlib.Path('calls').write_text('observed')
+print(json.dumps({{'protocol': 'gate-v1', 'outcome': r['context']['blocked_outcome'],
+    'summary': '{provider} release blocked',
+    'primary_link': {{'label': 'Release 42', 'url': 'https://{provider}.example.org/releases/42'}},
+    'facts': {{'status': {{'type': 'string', 'value': 'blocked'}},
+              'reviewers': {{'type': 'integer', 'value': None, 'unknown_reason': 'service unavailable'}}}}}}))
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&handler, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let discovery = f.ok(&["gates", "--issue", &f.id]);
+        let gate = &discovery["gates"][0];
+        assert_eq!(gate["reference"], "vendor.gates.release");
+        assert_eq!(gate["parameters"]["report"]["type"], "string");
+        assert_eq!(gate["display"]["fields"][0]["label"], label);
+        assert!(gate["origins"].to_string().contains("bundle.toml"));
+        assert!(!bundle_dir.join("calls").exists());
+        f.ok(&[
+            "wait",
+            &f.id,
+            "--gate",
+            "vendor.gates.release",
+            "--param",
+            "report=\"release-42\"",
+            "--reason",
+            "Await private deployment",
+        ]);
+        assert!(!bundle_dir.join("calls").exists());
+        let log = f
+            .command()
+            .args(["--format", "pretty", "--no-color", "log", &f.id])
+            .output()
+            .unwrap();
+        assert!(log.status.success());
+        let log = String::from_utf8(log.stdout).unwrap();
+        assert!(
+            log.contains("waiting on gate vendor.gates.release"),
+            "{log}"
+        );
+        assert!(!log.contains("no condition, a human decides"), "{log}");
+        let wait = f.wait_id();
+        assert_eq!(f.run()["result"], expected);
+        assert_eq!(
+            std::fs::read_to_string(bundle_dir.join("calls")).unwrap(),
+            "observed"
+        );
+        let result = f.result(&wait);
+        let observation = &result["evidence"]["observation"];
+        assert_eq!(observation["outcome"], policy);
+        assert_eq!(
+            observation["summary"],
+            format!("{provider} release blocked")
+        );
+        assert_eq!(
+            observation["primary_link"]["url"],
+            format!("https://{provider}.example.org/releases/42")
+        );
+        assert_eq!(observation["facts"]["reviewers"]["value"], Value::Null);
+        assert_eq!(result["accepted"]["display"]["fields"][0]["label"], label);
+        let shown = f.ok(&["show", &f.id]);
+        assert_eq!(
+            if policy == "pending" {
+                &shown["waiting"]["result"]
+            } else {
+                &shown["gate_result"]
+            },
+            &result
+        );
+        for args in [vec!["list"], vec!["dashboard"], vec!["queue", "list"]] {
+            let data = f.ok(&args);
+            let rows = if data.is_array() {
+                &data
+            } else {
+                &data["issues"]
+            };
+            let issue = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == f.id);
+            // Queue membership ends when attention restores the claim.
+            if policy == "pending" || args[0] != "queue" {
+                let issue = issue.unwrap();
+                assert_eq!(
+                    if policy == "pending" {
+                        &issue["waiting"]["result"]
+                    } else {
+                        &issue["gate_result"]
+                    },
+                    &result,
+                    "{args:?}"
+                );
+            }
+        }
+        let output = f
+            .command()
+            .args(["--format", "pretty", "--no-color", "show", &f.id])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            observation["summary"].as_str().unwrap(),
+            observation["primary_link"]["url"].as_str().unwrap(),
+            label,
+            "blocked",
+            "Available reviewers",
+            "unknown: service unavailable",
+            "last check",
+            result["last_checked_at"].as_str().unwrap(),
+        ] {
+            assert!(text.contains(expected), "missing {expected:?}: {text}");
+        }
+        if policy == "pending" {
+            let output = f
+                .command()
+                .args(["--format", "pretty", "--no-color", "list"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("gated"), "{text}");
+            assert!(text.contains("pending"), "{text}");
+            assert!(text.contains("atlas release blocked"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn attention_and_invalid_or_failed_handlers_cannot_become_successful_observations() {
     for mode in [
         "attention",
@@ -311,6 +487,7 @@ fn revoked_before_execution_and_manual_waits_never_execute() {
         let f = Fixture::new();
         f.accept();
         let wait = f.wait_id();
+        f.ok(&["edit", &f.id, "-t", "Renamed before revocation"]);
         if change == "policy" {
             f.write(
                 "config.toml",
@@ -371,6 +548,7 @@ fn restart_after_reserved_attempt_never_reexecutes_and_unapplied_observation_is_
             Ok(())
         }).unwrap();
         drop(store);
+        f.ok(&["edit", &f.id, "-t", "Renamed before recovery"]);
         assert_eq!(
             f.run()["result"],
             if observed { "pass_woken" } else { "woken" }
@@ -465,6 +643,22 @@ fn wake_cap_and_delivery_failure_reopen_without_completion() {
         assert_eq!(shown["close_reason"], Value::Null);
         assert!(shown["claim"].is_null());
         let exact = f.result(&wait);
+        assert_eq!(shown["gate_result"], exact);
+        for args in [vec!["list"], vec!["dashboard"]] {
+            let data = f.ok(&args);
+            let rows = if data.is_array() {
+                &data
+            } else {
+                &data["issues"]
+            };
+            let issue = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == f.id)
+                .unwrap();
+            assert_eq!(issue["gate_result"], exact, "{mode}: {args:?}");
+        }
         if mode == "cap" {
             assert_eq!(
                 exact["evidence"]["observation"]["outcome"],
@@ -473,6 +667,19 @@ fn wake_cap_and_delivery_failure_reopen_without_completion() {
         } else {
             assert_eq!(exact["evidence"]["observation"]["outcome"], "satisfied");
         }
+        // A new manual wait must not inherit the previous gate's evidence.
+        f.ok(&["claim", &f.id]);
+        f.ok(&[
+            "wait",
+            &f.id,
+            "--reason",
+            "Human decision after delivery failure",
+        ]);
+        let manual = f.ok(&["show", &f.id]);
+        assert_eq!(manual["waiting"]["kind"], "manual");
+        assert!(manual["gate_result"].is_null());
+        assert!(manual["waiting"].get("result").is_none());
+        assert_eq!(f.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
     }
 }
 
@@ -719,4 +926,25 @@ fn timer_restored_lease_expiry_reopens_with_exact_pending_work() {
             .to_string()
             .contains("Inspect report after cooldown")
     );
+}
+
+#[test]
+fn renamed_wait_runs_when_due_and_applies_its_exact_result() {
+    let f = Fixture::new();
+    f.accept();
+    let wait = f.wait_id();
+    f.ok(&["edit", &f.id, "-t", "Renamed while waiting"]);
+    assert_eq!(f.ok(&["list", "due"])[0]["id"], f.id);
+    let run = f.ok(&["queue", "run", "--no-gc"])["results"][0].clone();
+    assert_eq!(run["result"], "retry", "{run:#}");
+    assert_eq!(f.calls(), "called\n");
+    assert_eq!(f.wait_id(), wait);
+    assert_eq!(f.result(&wait)["accepted"]["wait_id"], wait);
+    assert_eq!(f.ok(&["list", "due"]), json!([]));
+    f.response("satisfied");
+    assert_eq!(f.run()["result"], "pass_woken");
+    let show = f.ok(&["show", &f.id]);
+    assert_eq!(show["title"], "Renamed while waiting");
+    assert_eq!(show["state"], "claimed");
+    assert_eq!(f.result(&wait)["wake"]["status"], "delivered");
 }

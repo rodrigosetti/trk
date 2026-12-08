@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
 use trk_core::model::OnPass;
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
 use trk_core::{Code, State, Store, StoreOpts};
@@ -478,6 +478,72 @@ fn human_and_chat_causes_reference_their_own_wait_not_an_earlier_gate() {
 }
 
 #[test]
+fn title_edits_preserve_wait_identity_at_each_execution_boundary() {
+    for boundary in ["reservation", "recording", "restoration"] {
+        let (_dir, mut store, id, _) = setup();
+        store
+            .write(AGENT, false, |c| {
+                c.wait_gated(&id, "same pending work", gate(OnPass::Close))
+            })
+            .unwrap();
+        let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+        let rename = |store: &mut Store| {
+            store
+                .write(HUMAN, false, |c| {
+                    c.edit(
+                        &id,
+                        Edit {
+                            title: Some(format!("Renamed before {boundary}")),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+        };
+        if boundary == "reservation" {
+            rename(&mut store);
+        }
+        assert_eq!(
+            store.read(None, |c| c.check_queue(false)).unwrap()[0].id,
+            id
+        );
+        let (attempt, _, fresh) = store
+            .write(HUMAN, false, |c| {
+                c.begin_gate_attempt(&id, &accepted.wait_id)
+            })
+            .unwrap()
+            .expect("the current wait remains runnable after a title edit");
+        assert!(fresh);
+        if boundary == "recording" {
+            rename(&mut store);
+        }
+        let result = observe(&mut store, &id, &attempt, "pending", json!(1), json!(false));
+        if boundary == "restoration" {
+            rename(&mut store);
+        }
+        assert_eq!(
+            store
+                .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+                .unwrap(),
+            CheckResult::Retry,
+            "{boundary}"
+        );
+        let record = store.read(None, |c| c.gate_result(&result)).unwrap();
+        assert_eq!(record.accepted.revision, accepted.revision);
+        assert_eq!(record.wait_id, accepted.wait_id);
+        assert_eq!(record.accepted.obligations, accepted.obligations);
+        assert_eq!(record.accepted.pending_work, "same pending work");
+        assert!(store.read(None, |c| c.issue_revision(&id)).unwrap() > accepted.revision);
+        assert!(
+            store
+                .read(None, |c| c.check_queue(false))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
     let (_dir, mut store, id, _claim) = setup();
     store
@@ -522,6 +588,14 @@ fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
             .write(HUMAN, false, |c| c.restore_gate_result(&id, &newer, None))
             .unwrap(),
         CheckResult::Skipped
+    );
+    assert!(
+        store
+            .write(HUMAN, false, |c| {
+                c.begin_gate_attempt(&id, &first_wait.wait_id)
+            })
+            .unwrap()
+            .is_none()
     );
     assert!(
         store
@@ -582,7 +656,7 @@ fn migration_preserves_manual_and_even_empty_looking_shell_identity_without_runn
             [&shell],
         )
         .unwrap();
-    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; PRAGMA user_version = 24;").unwrap();
+    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;").unwrap();
     drop(store);
     let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
     let manual = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
@@ -1022,5 +1096,61 @@ fn human_one_shot_pass_wake_authorization_survives_pending_failure_and_gate_chan
             .unwrap_err()
             .code(),
         Code::NotPermitted
+    );
+}
+
+#[test]
+fn latest_gate_evidence_survives_reopen_without_leaking_into_replacement_wait() {
+    let (_dir, mut store, id, _) = setup();
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "repair report", gate(OnPass::Wake))
+        })
+        .unwrap();
+    let result = observe(
+        &mut store,
+        &id,
+        "attention",
+        "needs_attention",
+        json!(0),
+        Value::Null,
+    );
+    store
+        .write(HUMAN, false, |c| c.restore_gate_result(&id, &result, None))
+        .unwrap();
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert!(shown["waiting"].is_null());
+    assert_eq!(shown["gate_result"]["result_id"], result);
+    assert_eq!(
+        shown["gate_result"]["accepted"]["pending_work"],
+        "repair report"
+    );
+    let dashboard = store
+        .read(None, |c| c.dashboard(0, &|_, _, _| None))
+        .unwrap();
+    assert_eq!(
+        dashboard.issues[0].gate_result.as_ref().unwrap().result_id,
+        result
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.claim(&id, ClaimOpts::default())?;
+            c.wait(
+                &id,
+                WaitOpts {
+                    reason: Some("human decision".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert_eq!(shown["waiting"]["kind"], "manual");
+    assert!(shown.get("gate_result").is_none());
+    assert!(
+        store
+            .read(None, |c| c.issue_gate_result(&id))
+            .unwrap()
+            .is_none()
     );
 }

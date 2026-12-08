@@ -127,7 +127,13 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
             results.push(json!({"issue": id, "status": "preview"}));
             continue;
         }
-        match run::run_one(env, &args, issue, Some((name, slots, supervised))) {
+        match run::run_one(
+            env,
+            &args,
+            issue,
+            Some((name, slots, supervised)),
+            Some(&query.query),
+        ) {
             Ok(Out::Data(data) | Out::Text(_, data)) => {
                 results.push(json!({"issue": id, "status": "started", "data": data}));
             }

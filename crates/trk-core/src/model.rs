@@ -1,5 +1,7 @@
 //! Domain types for rows in the data tables.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -191,6 +193,8 @@ pub struct Issue {
     pub difficulty: Option<String>,
     #[serde(rename = "type")]
     pub issue_type: String,
+    #[serde(default)]
+    pub tags: BTreeSet<String>,
     #[serde(default)]
     pub blocker_mode: BlockerMode,
     pub close_reason: Option<String>,

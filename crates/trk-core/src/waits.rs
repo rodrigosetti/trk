@@ -147,7 +147,7 @@ impl Ctx<'_> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
-        if accepted.wait_id != wait_id || self.issue_revision(id)? != accepted.revision {
+        if accepted.wait_id != wait_id {
             return Ok(None);
         }
         if !matches!(accepted.payload, WaitPayload::Gated { .. }) {
@@ -191,7 +191,9 @@ impl Ctx<'_> {
         Ok(Some((attempt, started, true)))
     }
 
-    /// Current accepted wait only. Historical snapshots remain addressable by ID.
+    /// Current accepted wait only. Authored edits do not replace its identity;
+    /// the acceptance revision remains pinned provenance, not a freshness check.
+    /// Historical snapshots remain addressable by ID.
     pub fn accepted_wait(&self, id: &str) -> Result<Option<AcceptedWait>> {
         if self.issue(id)?.state != State::Waiting {
             return Ok(None);
@@ -285,8 +287,8 @@ impl Ctx<'_> {
         Ok(accepted)
     }
 
-    /// Append one completed observation with runner-owned time. A stale wait or
-    /// revision records nothing. Attempts cannot be replayed under another ID.
+    /// Append one completed observation with runner-owned time. A replaced wait
+    /// records nothing. Attempts cannot be replayed under another ID.
     pub fn record_gate_result(
         &self,
         id: &str,
@@ -312,7 +314,7 @@ impl Ctx<'_> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
-        if accepted.wait_id != wait_id || self.issue_revision(id)? != accepted.revision {
+        if accepted.wait_id != wait_id {
             return Ok(None);
         }
         let WaitPayload::Gated { gate } = &accepted.payload else {
@@ -411,6 +413,23 @@ impl Ctx<'_> {
             )
             .optional()?;
         result.map(|id| self.gate_result(&id)).transpose()
+    }
+
+    /// Historical evidence from the latest acceptance only. A newer manual or
+    /// unobserved wait must never inherit an older gate's outcome.
+    pub fn issue_gate_result(&self, id: &str) -> Result<Option<GateResultRecord>> {
+        let wait: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT wait_id FROM accepted_wait WHERE issue_id = ?1
+             ORDER BY revision DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        wait.map(|wait| self.latest_gate_result(&wait))
+            .transpose()
+            .map(Option::flatten)
     }
 
     /// Persist delivery independently of the observed condition. A late delivery

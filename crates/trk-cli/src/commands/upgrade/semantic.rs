@@ -147,6 +147,7 @@ fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Valu
         .compile(CompileInput {
             issue,
             epics: &[],
+            note: None,
             overrides: Overrides::default(),
             session: SessionContext {
                 project_root: &loc.root,

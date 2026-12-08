@@ -10,6 +10,8 @@ trk ready 'priority<=P1'
 trk list 'state in (open,claimed) type=change'
 trk list 'epic=auth-rework'
 trk ready 'epic=""'
+trk list 'tag=backend tag=security'
+trk ready 'tag in (backend,frontend) priority<=P1'
 trk list 'claimed-by=me'
 trk list 'claimed-by=agent:*'
 trk list 'blocks=orch-m1 state!=closed'
@@ -35,6 +37,7 @@ ready  blocked  due  stale-lease
 | --- | --- |
 | `id`, `title`, `state`, `priority`, `type`, `reason` | Issue ID, authored fields, state, or close reason (`done`, `abandoned`) |
 | `epic` | Curated epic name (including archived epics); `epic=""` matches unassigned issues, `epic!=""` matches assigned issues |
+| `tag` | Exact stored tag membership, including names whose definitions were removed; `tag=""` matches untagged issues, `tag!=""` matches tagged issues |
 | `claimed-by`, `created-by` | Claimant or creator actor |
 | `created`, `updated`, `closed`, `next-run` | Timestamps |
 | `text` | Full-text search over titles, descriptions, and notes |
@@ -66,6 +69,12 @@ even inside quoted values. For example, `title~"release_1%"` also matches
 Blocker fields resolve issue IDs, including unique suffixes, rather than
 matching arbitrary strings.
 
+Tag predicates support `=`, `!=`, and `in`, matching literal stored names, not
+descriptions, substrings, globs, or the actor alias `me`. `tag=a tag=b` requires
+both tags; `tag in (a,b)` requires either. `tag!=a` and `NOT tag=a` both include
+untagged issues. Each issue appears once even when several tags match, and limits
+count distinct issues. Other tag comparison operators are rejected.
+
 ## Output and ordering
 
 Both commands default to priority, then oldest creation time, then ID.
@@ -96,6 +105,10 @@ query = "claimed-by=me"
 query = "state=waiting"
 fields = ["id", "priority", "waiting", "next-run", "title"]
 sort = "next-run"
+
+[views.backend]
+query = "tag=backend type=bug"
+sort = "priority,created"
 ```
 
 Run `trk list @mine` or `trk list '@waiting priority<=P1'`. Extra terms narrow the
@@ -106,6 +119,9 @@ follow the normal [configuration layers](configuration.md).
 ready issue. Add `--limit 3` to start up to three distinct ready sessions once.
 `trk run --query '@backend priority<=P1' --limit 3` uses the saved view's filters
 and ordering, always adding readiness; the view's limit is also an upper bound.
+For example, `trk ready '@backend epic=api priority<=P1'` and
+`trk run --query '@backend tag=security' --dry-run` combine saved tag filters
+with inline predicates without changing readiness or the default ready ordering.
 Preview the ordered batch with `--dry-run`; invalid queries and empty results never
 fall back to unfiltered work. See [agent sessions](sessions.md) for independent
 claims and partial-failure outcomes.

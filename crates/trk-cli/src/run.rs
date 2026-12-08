@@ -530,6 +530,18 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     } else {
         (None, env.store()?)
     };
+    let selection = if a.id.is_none() {
+        Some(crate::query::resolve(
+            env,
+            a.query.as_deref().unwrap_or(""),
+            None,
+            None,
+            None,
+            true,
+        )?)
+    } else {
+        None
+    };
     let issues = if let Some(id) = a.id.as_deref() {
         vec![store.read(Some(&human), |c| {
             let id = c.resolve_id(id)?;
@@ -542,14 +554,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             )
         })?]
     } else {
-        let query = crate::query::resolve(
-            env,
-            a.query.as_deref().unwrap_or(""),
-            None,
-            None,
-            None,
-            true,
-        )?;
+        let query = selection.as_ref().expect("ready selection");
         let issues = store.read(Some(&human), |c| {
             c.list(
                 &query.query,
@@ -573,6 +578,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
             &a,
             issues.into_iter().next().expect("selected issue"),
             None,
+            selection.as_ref().map(|query| query.query.as_str()),
         );
     }
 
@@ -589,7 +595,13 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
     let mut first_error = None;
     for issue in issues {
         let id = issue.id.clone();
-        match run_one(env, &a, issue, None) {
+        match run_one(
+            env,
+            &a,
+            issue,
+            None,
+            selection.as_ref().map(|query| query.query.as_str()),
+        ) {
             Ok(Out::Data(data) | Out::Text(_, data)) => {
                 results.push(json!({"issue": id, "status": status, "data": data}));
             }
@@ -619,8 +631,12 @@ pub(crate) fn run_one(
     a: &RunArgs,
     issue: IssueView,
     worker: Option<(&str, usize, bool)>,
+    selection_query: Option<&str>,
 ) -> Result<Out> {
     let human = env.actor()?.to_string();
+    if env.schema2.is_none() {
+        trk_agent::prompt::validate_assigned_tags(&serde_json::to_value(&issue)?, &env.user.tags)?;
+    }
     let IssueView {
         id,
         title,
@@ -657,7 +673,7 @@ pub(crate) fn run_one(
         return Err(e);
     }
     if env.schema2.is_some() {
-        return schema2::run(env, a, &id, &title, worker);
+        return schema2::run(env, a, &id, &title, worker, selection_query);
     }
     let (_snapshot, mut store) = if a.dry_run {
         let (snapshot, store) = env.snapshot_store()?;
@@ -770,6 +786,7 @@ pub(crate) fn run_one(
         issue
     } else {
         store.write(&actor, false, |c| {
+            crate::query::revalidate(c, &id, selection_query)?;
             if let Some((name, slots, supervised)) = worker {
                 let reservation = if supervised {
                     c.reserve_enabled_worker(name, slots, &id, claim_opts)?

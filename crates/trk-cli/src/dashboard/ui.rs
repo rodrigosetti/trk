@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -40,7 +41,15 @@ pub enum Confirm {
 pub enum Mode {
     Normal,
     Filter,
-    Input { kind: Input, text: String },
+    Tags {
+        id: Option<String>,
+        selected: usize,
+        tags: BTreeSet<String>,
+    },
+    Input {
+        kind: Input,
+        text: String,
+    },
     Confirm(Confirm),
     CloseReason,
     Priority,
@@ -89,6 +98,8 @@ pub struct Ui {
     pub snap: Dashboard,
     pub now: jiff::Timestamp,
     pub filter: String,
+    /// `Some("")` selects issues with no assigned tags.
+    pub tag_filter: Option<String>,
     /// Add epic buckets inside each state group; never changes the snapshot.
     pub group_epics: bool,
     /// Filtered snapshot indexes, including folded descendants, in display order.
@@ -98,6 +109,8 @@ pub struct Ui {
     folded: BTreeSet<Focus>,
     filtered_folds: BTreeSet<Focus>,
     last_filter: String,
+    last_tag_filter: Option<String>,
+    tag_scroll: u16,
     /// Index into `visible`; continuation lines are never focusable.
     pub selected: usize,
     pub detail: Option<(String, Detail)>,
@@ -128,12 +141,15 @@ impl Ui {
             snap,
             now,
             filter: String::new(),
+            tag_filter: None,
             group_epics: true,
             rows: vec![],
             visible: vec![],
             folded: BTreeSet::new(),
             filtered_folds: BTreeSet::new(),
             last_filter: String::new(),
+            last_tag_filter: None,
+            tag_scroll: 0,
             selected: 0,
             detail: None,
             detail_scroll: 0,
@@ -218,7 +234,7 @@ impl Ui {
     }
 
     fn is_folded(&self, key: &Focus) -> bool {
-        if self.filter.is_empty() {
+        if self.filter.is_empty() && self.tag_filter.is_none() {
             self.folded.contains(key)
         } else {
             self.filtered_folds.contains(key)
@@ -229,7 +245,7 @@ impl Ui {
         let Some(key @ (Focus::Section(_) | Focus::Epic(..))) = self.focus() else {
             return false;
         };
-        let folds = if self.filter.is_empty() {
+        let folds = if self.filter.is_empty() && self.tag_filter.is_none() {
             &mut self.folded
         } else {
             &mut self.filtered_folds
@@ -277,6 +293,7 @@ impl Ui {
         self.folded
             .remove(&Focus::Epic(issue.group, issue.epic.clone()));
         self.filter.clear();
+        self.tag_filter = None;
         self.refilter(Some(&id));
         self.automation = false;
         self.zoom = true;
@@ -288,15 +305,117 @@ impl Ui {
         self.refilter(None);
     }
 
+    /// Configured, assigned and in-progress names, including removed definitions.
+    pub fn tag_options(&self) -> Vec<String> {
+        let mut options: BTreeSet<&String> = self.snap.tags.keys().collect();
+        for issue in &self.snap.issues {
+            options.extend(&issue.tags);
+        }
+        if let Mode::Tags { tags, .. } = &self.mode {
+            options.extend(tags);
+        }
+        options.into_iter().cloned().collect()
+    }
+
+    /// Filter pickers apply immediately; membership pickers return a replacement
+    /// only on Enter. Clearing membership changes the draft, never the snapshot.
+    pub fn tag_key(&mut self, code: KeyCode) -> Option<(String, BTreeSet<String>)> {
+        let options = self.tag_options();
+        let Mode::Tags { id, selected, tags } = &mut self.mode else {
+            return None;
+        };
+        let filter = id.is_none();
+        let count = options.len() + usize::from(filter);
+        *selected = (*selected).min(count.saturating_sub(1));
+        match code {
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                self.tag_scroll = 0;
+            }
+            KeyCode::Enter => {
+                let Mode::Tags { id, selected, tags } =
+                    std::mem::replace(&mut self.mode, Mode::Normal)
+                else {
+                    unreachable!()
+                };
+                self.tag_scroll = 0;
+                if let Some(id) = id {
+                    return Some((id, tags));
+                }
+                self.tag_filter = Some(if selected == 0 {
+                    String::new()
+                } else {
+                    options[selected - 1].clone()
+                });
+                self.refilter(None);
+            }
+            KeyCode::Char('c') if filter => {
+                self.tag_filter = None;
+                self.mode = Mode::Normal;
+                self.tag_scroll = 0;
+                self.refilter(None);
+            }
+            KeyCode::Char('c') => {
+                tags.clear();
+                self.tag_scroll = 0;
+            }
+            KeyCode::Char(' ') if !filter => {
+                if let Some(tag) = options.get(*selected) {
+                    let original = self.snap.issues.iter().find(|i| Some(&i.id) == id.as_ref());
+                    if !tags.remove(tag)
+                        && (self.snap.tags.contains_key(tag)
+                            || original.is_some_and(|i| i.tags.contains(tag)))
+                    {
+                        tags.insert(tag.clone());
+                    }
+                }
+                self.tag_scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                *selected = selected.saturating_add(1).min(count.saturating_sub(1));
+                self.tag_scroll = 0;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                *selected = selected.saturating_sub(1);
+                self.tag_scroll = 0;
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                *selected = 0;
+                self.tag_scroll = 0;
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                *selected = count.saturating_sub(1);
+                self.tag_scroll = 0;
+            }
+            KeyCode::PageDown => {
+                *selected = selected.saturating_add(10).min(count.saturating_sub(1));
+                self.tag_scroll = 0;
+            }
+            KeyCode::PageUp => {
+                *selected = selected.saturating_sub(10);
+                self.tag_scroll = 0;
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.tag_scroll = self.tag_scroll.saturating_add(3);
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.tag_scroll = self.tag_scroll.saturating_sub(3);
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Recompute the visible rows, keeping the selection on `keep` when it
     /// is still visible.
     pub fn refilter(&mut self, keep: Option<&str>) {
         let keep = keep
             .map(|id| Focus::Issue(id.to_owned()))
             .or_else(|| self.focus());
-        if self.filter != self.last_filter {
+        if self.filter != self.last_filter || self.tag_filter != self.last_tag_filter {
             self.filtered_folds.clear();
             self.last_filter.clone_from(&self.filter);
+            self.last_tag_filter.clone_from(&self.tag_filter);
         }
         let needle = self.filter.to_lowercase();
         self.rows = self
@@ -310,6 +429,11 @@ impl Ui {
                     || i.title.to_lowercase().contains(&needle)
                     || i.priority.to_lowercase() == needle
                     || i.group.label().to_lowercase().contains(&needle)
+            })
+            .filter(|(_, i)| match self.tag_filter.as_deref() {
+                None => true,
+                Some("") => i.tags.is_empty(),
+                Some(tag) => i.tags.contains(tag),
             })
             .map(|(n, _)| n)
             .collect();
@@ -490,6 +614,11 @@ pub fn describe(e: &Event) -> String {
             _ if p["reaped"] == true => "reaped, open again".into(),
             _ => "unclaimed, open again".into(),
         },
+        "wait" if p["kind"] == "gated" => format!(
+            "waiting on gate {}: {}",
+            p["gate"].as_str().unwrap_or("unknown"),
+            first_line(reason.unwrap_or(""))
+        ),
         "wait" => match (p["condition"].is_string() || p["check"].is_string(), reason) {
             (true, Some(r)) => format!("waiting on a condition: {}", first_line(r)),
             (true, None) => "waiting on a condition".into(),
@@ -592,7 +721,7 @@ fn link_chip(i: &DashIssue) -> Option<String> {
 }
 
 fn waiting_status(w: &Waiting, now: jiff::Timestamp) -> String {
-    if w.check.is_none() {
+    if w.phase.is_none() {
         return "needs a human".into();
     }
     match w.phase {
@@ -646,7 +775,7 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
         }
         Group::Waiting => match i.waiting.as_ref() {
             Some(w) => {
-                if w.check.is_none() {
+                if w.phase.is_none() {
                     return waiting_status(w, now);
                 }
                 let pass = match w.on_pass {
@@ -823,6 +952,21 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
     let now = ui.now;
     let mut parts: Vec<String> = i.attention.iter().skip(1).cloned().collect();
     if let Some(w) = &i.waiting {
+        if let Some(accepted) = &w.accepted {
+            parts.extend(match &accepted.payload {
+                trk_core::waits::WaitPayload::Manual => Some("manual".into()),
+                trk_core::waits::WaitPayload::LegacyShell { .. } => None,
+                trk_core::waits::WaitPayload::Gated { gate } => {
+                    Some(format!("gated {}", gate.gate))
+                }
+            });
+        }
+        if w.check.is_none() && w.phase.is_some() {
+            parts.push(waiting_status(w, now));
+        }
+        if let Some(result) = &w.result {
+            parts.push(crate::gate_view::record_summary(result));
+        }
         if let Some(r) = &w.reason {
             parts.push(format!("for {}", first_line(r)));
         }
@@ -839,6 +983,9 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
                 });
             }
         }
+    }
+    if let Some(result) = &i.gate_result {
+        parts.push(crate::gate_view::record_summary(result));
     }
     if i.wake_count > 0 {
         parts.push(format!("wakes {}/{}", i.wake_count, ui.snap.max_wakes));
@@ -916,6 +1063,9 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
         let ids: Vec<&str> = i.blocks.iter().map(|b| b.id.as_str()).collect();
         parts.push(format!("blocker for {}", ids.join(", ")));
     }
+    if i.waiting.as_ref().is_some_and(|wait| wait.check.is_some()) {
+        parts.push("legacy_shell".into());
+    }
     parts.join(" · ")
 }
 
@@ -970,16 +1120,20 @@ fn disclosure(
 }
 
 fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
-    let title = if ui.filter.is_empty() {
+    let mut title = if ui.filter.is_empty() && ui.tag_filter.is_none() {
         format!(" Issues · {} ", ui.rows.len())
     } else {
-        format!(
-            " Issues · {} of {} · /{} ",
-            ui.rows.len(),
-            ui.snap.issues.len(),
-            ui.filter
-        )
+        format!(" Issues · {} of {} ", ui.rows.len(), ui.snap.issues.len())
     };
+    if !ui.filter.is_empty() {
+        title.push_str(&format!("· /{} ", ui.filter));
+    }
+    if let Some(tag) = &ui.tag_filter {
+        title.push_str(&format!(
+            "· tag: {} ",
+            if tag.is_empty() { "[unset]" } else { tag }
+        ));
+    }
     let block = Block::bordered().title(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -987,7 +1141,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
         let text = if ui.snap.issues.is_empty() {
             "No open issues. Press c to create one."
         } else {
-            "Nothing matches the filter. Esc clears it."
+            "Nothing matches the filter. Esc clears text and tag filters."
         };
         frame.render_widget(Paragraph::new(text).style(dim()), inner);
         return;
@@ -1102,7 +1256,18 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                         .filter(|_| !ui.group_epics && tag_room > 4)
                         .map(|epic| format!("  [{}]", fit(epic, tag_room - 4)))
                         .unwrap_or_default();
-                    let title = fit(&i.title, room - chip.width() - tag.width());
+                    let mut tag = tag;
+                    let mut spare = tag_room.saturating_sub(tag.width());
+                    for name in &i.tags {
+                        let needed = name.width() + 4;
+                        if needed <= spare {
+                            tag.push_str("  [");
+                            tag.push_str(name);
+                            tag.push(']');
+                            spare -= needed;
+                        }
+                    }
+                    let title = fit(&i.title, room.saturating_sub(chip.width() + tag.width()));
                     let pad = room.saturating_sub(title.width() + chip.width() + tag.width()) + 1;
                     let info_style = if i.group == Group::Attention {
                         Style::new().fg(Color::Red)
@@ -1149,7 +1314,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
 
 fn field(label: &str, value: impl Into<String>) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("  {label:<10}"), dim()),
+        Span::styled(format!("  {label:<9} "), dim()),
         Span::raw(value.into()),
     ])
 }
@@ -1199,6 +1364,16 @@ fn run_diagnostics(status: &Value) -> Vec<Line<'static>> {
             ),
         ),
     ];
+    if let Some(result) = status
+        .get("result")
+        .filter(|result| result["evidence"].is_object())
+    {
+        lines.extend(
+            crate::gate_view::fields(result)
+                .into_iter()
+                .map(|(label, value)| field(&label, value)),
+        );
+    }
     for receipt in status["delivery"]["inbox"].as_array().into_iter().flatten() {
         lines.push(field(
             "delivery",
@@ -1284,6 +1459,28 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
             ),
         ]),
     ];
+    out.push(Line::default());
+    out.push(section("Tags"));
+    if i.tags.is_empty() {
+        out.push(field("tags", "[unset] — no assigned tags"));
+    } else {
+        for tag in &i.tags {
+            out.push(field("tag", tag.clone()));
+            match ui.snap.tags.get(tag) {
+                Some(instructions) if !instructions.is_empty() => markdown(instructions, &mut out),
+                Some(_) => out.push(Line::from(Span::styled("  No instructions.", dim()))),
+                None => out.push(Line::from(Span::styled(
+                    "  Definition removed — membership retained; no instructions available.",
+                    dim(),
+                ))),
+            }
+        }
+    }
+    out.push(Line::from(Span::styled(
+        "  t edit tags · T filter tags",
+        dim(),
+    )));
+    out.push(Line::default());
     out.push(field(
         "blockers",
         match i.blocker_mode {
@@ -1304,6 +1501,26 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         if let Some(action) = &wake.next_action {
             out.push(field("next", action.clone()));
         }
+    }
+    if let Some(result) = &i.gate_result {
+        out.push(Line::default());
+        out.push(section("Last accepted gate result"));
+        out.extend(
+            crate::gate_view::fields(&serde_json::json!(result))
+                .into_iter()
+                .map(|(label, value)| field(&label, value)),
+        );
+        out.push(field(
+            "recovery",
+            if i.state == State::Open {
+                format!("Inspect evidence before retrying; trk run {} --json", i.id)
+            } else {
+                format!(
+                    "Inspect claim before repair; trk show {} --with runs,claims --json",
+                    i.id
+                )
+            },
+        ));
     }
 
     if !i.links.is_empty() {
@@ -1388,10 +1605,49 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         if let Some(r) = &w.reason {
             out.push(field("for", r.clone()));
         }
-        match &w.check {
+        let gated = w
+            .accepted
+            .as_ref()
+            .and_then(|accepted| match &accepted.payload {
+                trk_core::waits::WaitPayload::Gated { gate } => Some(gate),
+                _ => None,
+            });
+        if let Some(gate) = gated {
+            out.push(field("kind", "gated"));
+            out.push(field("gate", gate.gate.clone()));
+            out.push(field(
+                "pass",
+                match gate.on_pass {
+                    OnPass::Close => "closes the issue",
+                    OnPass::Wake => "wakes the same session",
+                },
+            ));
+            out.push(field("state", waiting_status(w, now)));
+            if let Some(next) = &w.next_check_at {
+                out.push(field("next", next.clone()));
+            }
+            if let Some(result) = &w.result {
+                out.extend(
+                    crate::gate_view::fields(&serde_json::json!(result))
+                        .into_iter()
+                        .map(|(label, value)| field(&label, value)),
+                );
+            } else {
+                out.push(field("last check", "not checked"));
+            }
+        } else {
+            out.push(field(
+                "kind",
+                if w.check.is_some() {
+                    "legacy_shell"
+                } else {
+                    "manual"
+                },
+            ));
+            match &w.check {
             None => out.push(field(
-                "condition",
-                "none: a person decides (x close, o reopen)",
+                "recovery",
+                format!("Human: trk resume {} --message \"<decision>\" --json; or trk close {} --json / trk reopen {} --json", i.id, i.id, i.id),
             )),
             Some(check) => {
                 out.push(field(
@@ -1438,6 +1694,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                     out.push(field("cwd", tilde(cwd)));
                 }
             }
+        }
         }
     }
     if i.wake_count > 0 {
@@ -1941,7 +2198,10 @@ fn hints(ui: &Ui) -> String {
         }
         .into();
     }
-    let mut keys = vec!["w Automation", "j/k move"];
+    let mut keys = vec!["w Automation", "j/k move", "T filter tags"];
+    if ui.issue().is_some() {
+        keys.push("t edit tags");
+    }
     keys.push(if ui.zoom { "⏎ list" } else { "⏎ details" });
     keys.push(if ui.group_epics {
         "E group: epic"
@@ -2084,8 +2344,24 @@ const HELP: &[(&str, &str)] = &[
     ("j k  PgDn PgUp", "scroll the details when they are open"),
     ("/", "filter by id, title, priority or group; Esc clears"),
     (
+        "T",
+        "filter by one tag or [unset]; combines with text; c clears tag filter",
+    ),
+    (
+        "t",
+        "edit issue tags: Space toggle, c clear draft, Enter save, Esc cancel",
+    ),
+    (
         "",
-        "Filtering reveals folded matches; Esc restores remembered folds",
+        "Tag picker: j/k choose, PgUp/PgDn pages, Home/End first/last",
+    ),
+    (
+        "",
+        "Tag picker: ←/→ or h/l scroll full name and instructions",
+    ),
+    (
+        "",
+        "Text/tag filters reveal folded matches; Esc clears both and restores folds",
     ),
     (
         "",
@@ -2119,10 +2395,148 @@ const HELP: &[(&str, &str)] = &[
     ("q  Ctrl-C", "quit"),
 ];
 
-fn overlay(frame: &mut Frame, ui: &Ui) {
+fn tag_picker(
+    frame: &mut Frame,
+    ui: &Ui,
+    id: Option<&str>,
+    selected: usize,
+    tags: &BTreeSet<String>,
+) -> u16 {
+    let options = ui.tag_options();
+    let filter = id.is_none();
+    let count = options.len() + usize::from(filter);
+    let selected = selected.min(count.saturating_sub(1));
+    let area = frame.area();
+    let width = area.width.min(88);
+    let height = area.height.min(26);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 3,
+        width,
+        height,
+    );
+    let title = match id {
+        Some(id) => format!(
+            " Tags · {id} · {}/{} ",
+            usize::from(count > 0) + selected,
+            count
+        ),
+        None => format!(" Filter tags · {}/{} ", selected + 1, count),
+    };
+    let block = Block::bordered()
+        .title(title)
+        .border_style(Style::new().fg(Color::Yellow));
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    if inner.is_empty() {
+        return 0;
+    }
+    let hints = Paragraph::new(vec![
+        Line::from("↑/↓ j/k choose · PgUp/PgDn · Home/End"),
+        Line::from(if filter {
+            "Enter apply · c clear filter · Esc cancel"
+        } else {
+            "Space toggle · Enter save · c clear draft · Esc cancel"
+        }),
+        Line::from("←/→ h/l scroll name/instructions"),
+    ])
+    .style(dim())
+    .wrap(Wrap { trim: false });
+    let hint_height = hints
+        .line_count(inner.width)
+        .min(inner.height.saturating_sub(1) as usize) as u16;
+    let content_height = inner.height.saturating_sub(hint_height);
+    let description_height = content_height.saturating_sub(1) / 2;
+    let [choices, description, keys] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(description_height),
+        Constraint::Length(hint_height),
+    ])
+    .areas(inner);
+    let top = selected.saturating_sub(choices.height.saturating_sub(1) as usize);
+    let names = std::iter::once("")
+        .take(usize::from(filter))
+        .chain(options.iter().map(String::as_str));
+    let lines: Vec<Line> = names
+        .enumerate()
+        .skip(top)
+        .take(choices.height as usize)
+        .map(|(n, name)| {
+            let chosen = if filter {
+                ui.tag_filter.as_deref() == Some(name)
+            } else {
+                tags.contains(name)
+            };
+            let label = if filter && n == 0 {
+                "[unset] — no assigned tags".to_string()
+            } else if !ui.snap.tags.contains_key(name) {
+                format!("{name} (definition removed)")
+            } else {
+                name.to_string()
+            };
+            let line = Line::from(format!(
+                "{}{} {}",
+                if n == selected { "›" } else { " " },
+                if chosen { "[x]" } else { "[ ]" },
+                fit(&label, choices.width.saturating_sub(5) as usize),
+            ));
+            if n == selected {
+                line.style(Style::new().add_modifier(Modifier::REVERSED))
+            } else {
+                line
+            }
+        })
+        .collect();
+    if count == 0 {
+        frame.render_widget(
+            Paragraph::new("No tags defined or assigned.").style(dim()),
+            choices,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines), choices);
+    }
+    let name = if filter && selected == 0 {
+        None
+    } else {
+        options.get(selected.saturating_sub(usize::from(filter)))
+    };
+    let mut lines = vec![];
+    if let Some(name) = name {
+        lines.push(Line::from(Span::styled(name.clone(), bold())));
+        match ui.snap.tags.get(name) {
+            Some(text) if !text.is_empty() => markdown(text, &mut lines),
+            Some(_) => lines.push(Line::from("No instructions.")),
+            None => lines.push(Line::from(
+                "Definition removed — existing membership may be retained or removed; cannot newly assign.",
+            )),
+        }
+    } else if filter {
+        lines.push(Line::from(Span::styled("[unset]", bold())));
+        lines.push(Line::from(
+            "Matches issues with no assigned tags, not removed definitions.",
+        ));
+    }
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max_scroll = paragraph
+        .line_count(description.width.max(1))
+        .saturating_sub(description.height as usize)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        paragraph.scroll((ui.tag_scroll.min(max_scroll), 0)),
+        description,
+    );
+    frame.render_widget(hints, keys);
+    ui.tag_scroll.min(max_scroll)
+}
+
+fn overlay(frame: &mut Frame, ui: &mut Ui) {
     let id = ui.issue().map(|i| i.id.clone()).unwrap_or_default();
     let keys = |text: &str| Line::from(Span::styled(text.to_string(), dim()));
     match &ui.mode {
+        Mode::Tags { id, selected, tags } => {
+            ui.tag_scroll = tag_picker(frame, ui, id.as_deref(), *selected, tags);
+        }
         Mode::Help => popup(
             frame,
             "Keys",
@@ -2461,6 +2875,7 @@ mod automation_tests {
         assert!(worker_state(&w).contains("full"));
         ui.snap.workers.push(w);
         ui.filter = "hidden-by-filter".into();
+        ui.tag_filter = Some("hidden-tag".into());
         ui.group_epics = true;
         ui.refilter(None);
         ui.select_slot(usize::MAX);
@@ -2471,6 +2886,8 @@ mod automation_tests {
         assert!(ui.zoom);
         assert!(!ui.automation);
         assert!(ui.group_epics);
+        assert!(ui.filter.is_empty());
+        assert!(ui.tag_filter.is_none());
     }
 
     #[test]
@@ -2590,5 +3007,354 @@ mod automation_tests {
         assert!(!flattened.contains("worker beta?"), "{text}");
         assert!(flattened.contains("not cancelled"), "{text}");
         assert!(flattened.contains("y yes"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use serde_json::json;
+    use trk_core::ops::NewIssue;
+    use trk_core::{Store, StoreOpts};
+
+    #[test]
+    fn unknown_gate_detail_and_rows_render_evidence_not_manual_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                c.create(NewIssue {
+                    title: "External report".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let mut snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        let accepted = json!({
+            "wait_id":"w-report", "revision":1, "accepted_at":"2026-12-08T10:00:00Z",
+            "pending_work":"Read deployment report", "obligations":{}, "kind":"gated",
+            "gate":"project.gates.unknown", "definition_fingerprint":"pinned",
+            "inputs":{}, "context":{}, "handler":{},
+            "display":{"fields":[{"key":"ready", "label":"Report readiness", "type":"boolean"}]},
+            "schedule":{"interval_seconds":60, "timeout_ms":1000, "next_check_at":"2026-12-08T10:00:00Z"},
+            "on_pass":"wake", "purpose":"prerequisite"
+        });
+        let result = json!({
+            "result_id":"result-report", "wait_id":"w-report", "attempt_id":"attempt-report",
+            "started_at":"2026-12-08T10:00:00Z", "finished_at":"2026-12-08T10:00:01Z",
+            "last_checked_at":"2026-12-08T10:00:01Z", "accepted":accepted,
+            "evidence":{"kind":"observation", "observation":{
+                "protocol":"gate-v1", "outcome":"needs_attention", "summary":"Report unavailable",
+                "primary_link":{"label":"Report", "url":"https://reports.example.org/42"},
+                "facts":{"ready":{"type":"boolean", "value":null, "unknown_reason":"provider unavailable"}}
+            }},
+            "wake":{"status":"failed", "detail":"Original terminal gone"}
+        });
+        let mut waiting = accepted;
+        waiting["phase"] = json!("stalled");
+        waiting["due"] = json!(true);
+        waiting["result"] = result;
+        snap.issues[0].state = State::Waiting;
+        snap.issues[0].group = Group::Waiting;
+        snap.issues[0].waiting = Some(serde_json::from_value(waiting).unwrap());
+        let ui = Ui::new("test".into(), snap, store.now());
+        let issue = &ui.snap.issues[0];
+        assert!(row_info(issue, ui.now).contains("due · no runner"));
+        let row = row_more(issue, &ui);
+        assert!(row.contains("gated project.gates.unknown"));
+        assert!(row.contains("needs_attention: Report unavailable"));
+        let text = detail_lines(issue, None, &ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "Report readiness",
+            "unknown: provider unavailable",
+            "https://reports.example.org/42",
+            "2026-12-08T10:00:01Z",
+            "needs_attention",
+            "delivery",
+            "Original terminal gone",
+            "Read deployment report",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert!(!text.contains("a person decides"));
+        assert!(!text.contains("trk resume"));
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use trk_core::ops::NewIssue;
+    use trk_core::{Store, StoreOpts};
+
+    fn fixture() -> Ui {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                for title in ["Roof repair", "Roof paint", "Garden"] {
+                    c.create(NewIssue {
+                        title: title.into(),
+                        ..Default::default()
+                    })?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let snap = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        let mut ui = Ui::new("test".into(), snap, store.now());
+        ui.group_epics = false;
+        ui.snap
+            .tags
+            .insert("repair".into(), "Inspect every joint.".into());
+        ui.snap.tags.insert("paint".into(), String::new());
+        for issue in &mut ui.snap.issues {
+            match issue.title.as_str() {
+                "Roof repair" => {
+                    issue.tags.insert("repair".into());
+                }
+                "Garden" => {
+                    issue.tags.insert("removed".into());
+                }
+                _ => {}
+            }
+        }
+        ui.refilter(None);
+        ui
+    }
+
+    fn screen(ui: &mut Ui, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, ui)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn tag_filter_composes_with_text_and_unset_excludes_removed_definitions() {
+        let mut ui = fixture();
+        ui.filter = "roof".into();
+        ui.tag_filter = Some("repair".into());
+        ui.refilter(None);
+        assert_eq!(
+            ui.rows
+                .iter()
+                .map(|n| ui.snap.issues[*n].title.as_str())
+                .collect::<Vec<_>>(),
+            ["Roof repair"]
+        );
+        ui.tag_filter = Some(String::new());
+        ui.refilter(None);
+        assert_eq!(
+            ui.rows
+                .iter()
+                .map(|n| ui.snap.issues[*n].title.as_str())
+                .collect::<Vec<_>>(),
+            ["Roof paint"]
+        );
+        ui.filter.clear();
+        ui.tag_filter = Some("removed".into());
+        ui.refilter(None);
+        assert_eq!(ui.issue().unwrap().title, "Garden");
+    }
+
+    #[test]
+    fn tag_filter_reveals_matches_and_restores_unfiltered_folds() {
+        let mut ui = fixture();
+        let group = ui.snap.issues[0].group;
+        ui.restore_focus(Some(Focus::Section(group)));
+        assert!(ui.toggle_header());
+        assert!(ui.visible.iter().all(|n| !matches!(n, Node::Issue { .. })));
+        ui.tag_filter = Some("repair".into());
+        ui.refilter(None);
+        assert!(ui.visible.iter().any(|node| matches!(
+            node, Node::Issue { index, .. } if ui.snap.issues[*index].title == "Roof repair"
+        )));
+        ui.restore_focus(Some(Focus::Section(group)));
+        assert!(ui.toggle_header());
+        ui.tag_filter = Some(String::new());
+        ui.refilter(None);
+        assert!(ui.visible.iter().any(|node| matches!(
+            node, Node::Issue { index, .. } if ui.snap.issues[*index].title == "Roof paint"
+        )));
+        ui.tag_filter = None;
+        ui.refilter(None);
+        assert!(ui.visible.iter().all(|n| !matches!(n, Node::Issue { .. })));
+    }
+
+    #[test]
+    fn membership_can_remove_draft_only_tag_after_snapshot_refresh() {
+        let mut ui = fixture();
+        let id = ui
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Garden")
+            .unwrap()
+            .id
+            .clone();
+        let selected = ui
+            .tag_options()
+            .iter()
+            .position(|name| name == "removed")
+            .unwrap();
+        ui.mode = Mode::Tags {
+            id: Some(id.clone()),
+            selected,
+            tags: BTreeSet::from(["removed".into()]),
+        };
+        for issue in &mut ui.snap.issues {
+            issue.tags.remove("removed");
+        }
+        assert!(ui.tag_options().contains(&"removed".to_string()));
+        assert!(ui.tag_key(KeyCode::Char(' ')).is_none());
+        let saved = ui.tag_key(KeyCode::Enter).unwrap();
+        assert_eq!(saved, (id, BTreeSet::new()));
+        assert_eq!(ui.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn membership_cancel_discards_clear_and_removed_tags_cannot_be_newly_assigned() {
+        let mut ui = fixture();
+        let issue = ui
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Roof repair")
+            .unwrap();
+        let id = issue.id.clone();
+        let original = issue.tags.clone();
+        let selected = ui
+            .tag_options()
+            .iter()
+            .position(|name| name == "removed")
+            .unwrap();
+        ui.mode = Mode::Tags {
+            id: Some(id.clone()),
+            selected,
+            tags: original.clone(),
+        };
+        ui.tag_key(KeyCode::Char(' '));
+        assert!(matches!(&ui.mode, Mode::Tags { tags, .. } if tags == &original));
+        ui.tag_key(KeyCode::Char('c'));
+        assert!(matches!(&ui.mode, Mode::Tags { tags, .. } if tags.is_empty()));
+        assert!(ui.tag_key(KeyCode::Esc).is_none());
+        assert_eq!(
+            ui.snap.issues.iter().find(|i| i.id == id).unwrap().tags,
+            original
+        );
+        ui.tag_filter = Some("repair".into());
+        ui.mode = Mode::Tags {
+            id: None,
+            selected: 0,
+            tags: BTreeSet::new(),
+        };
+        ui.tag_key(KeyCode::Esc);
+        assert_eq!(ui.tag_filter.as_deref(), Some("repair"));
+        ui.mode = Mode::Tags {
+            id: None,
+            selected: 0,
+            tags: BTreeSet::new(),
+        };
+        ui.tag_key(KeyCode::Enter);
+        assert_eq!(ui.tag_filter.as_deref(), Some(""));
+        assert_eq!(ui.issue().unwrap().title, "Roof paint");
+        ui.mode = Mode::Tags {
+            id: None,
+            selected: 0,
+            tags: BTreeSet::new(),
+        };
+        ui.tag_key(KeyCode::Char('c'));
+        assert!(ui.tag_filter.is_none());
+        assert_eq!(ui.rows.len(), 3);
+    }
+
+    #[test]
+    fn list_tags_only_use_spare_width_and_detail_keeps_full_names_and_instructions() {
+        let mut ui = fixture();
+        let name = "長いタグ".repeat(30);
+        let issue = ui
+            .snap
+            .issues
+            .iter_mut()
+            .find(|i| i.title == "Roof repair")
+            .unwrap();
+        issue.tags.insert(name.clone());
+        let id = issue.id.clone();
+        ui.refilter(Some(&id));
+        let text = screen(&mut ui, 38, 14);
+        assert!(text.contains("Roof"), "{text}");
+        assert!(!text.contains("[repair]"), "{text}");
+        let text = screen(&mut ui, 140, 18);
+        assert!(text.contains("[repair]"), "{text}");
+        let details = detail_lines(ui.issue().unwrap(), None, &ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(details.contains(&name));
+        assert!(details.contains("Inspect every joint."));
+        assert!(details.contains("Definition removed"));
+        let unset = ui
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Roof paint")
+            .unwrap();
+        let details = detail_lines(unset, None, &ui)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(details.contains("[unset] — no assigned tags"));
+        assert!(!details.contains("Definition removed"));
+    }
+
+    #[test]
+    fn many_picker_options_keep_selection_and_controls_visible_on_narrow_screen() {
+        let mut ui = fixture();
+        for n in 0..60 {
+            ui.snap
+                .tags
+                .insert(format!("tag-{n:02}"), format!("Instructions {n}"));
+        }
+        ui.mode = Mode::Tags {
+            id: None,
+            selected: 0,
+            tags: BTreeSet::new(),
+        };
+        ui.tag_key(KeyCode::End);
+        let text = screen(&mut ui, 34, 20);
+        assert!(text.contains("›[ ] tag-59"), "{text}");
+        assert!(text.contains("Enter apply"), "{text}");
+        assert!(text.contains("Esc cancel"), "{text}");
+        assert!(text.contains("Instructions 59"), "{text}");
+        let name = "z".repeat(200);
+        ui.snap.tags.insert(
+            name,
+            format!("{}\nFINAL INSTRUCTIONS", "long instructions ".repeat(50)),
+        );
+        ui.tag_key(KeyCode::End);
+        for _ in 0..100 {
+            ui.tag_key(KeyCode::Right);
+        }
+        let text = screen(&mut ui, 34, 20);
+        assert!(text.contains("FINAL INSTRUCTIONS"), "{text}");
+        assert!(text.contains("Esc cancel"), "{text}");
     }
 }

@@ -179,10 +179,16 @@ impl Ctx<'_> {
             issue_type: issue.issue_type.clone(),
             blocker_mode: issue.blocker_mode,
             epic: issue.epic.clone(),
+            tags: issue.tags.clone(),
             close_reason: issue.close_reason.clone(),
             wake_count: (issue.wake_count > 0
                 && matches!(issue.state, State::Waiting | State::Claimed))
             .then_some(issue.wake_count),
+            gate_result: if waiting.is_none() {
+                self.issue_gate_result(&issue.id)?
+            } else {
+                None
+            },
             waiting,
             claim: claim.map(|claim| self.claim_view(claim)).transpose()?,
             deps: with.deps.then_some(Dependencies {
@@ -288,6 +294,23 @@ impl Ctx<'_> {
             )?);
         }
         Ok(out)
+    }
+
+    /// Test one issue against the shared query without ordering, limits or hydration.
+    pub fn query_matches(&self, id: &str, q: &str) -> Result<bool> {
+        let terms = query::parse(q)?;
+        let mut compiled = query::compile(&terms, self)?;
+        compiled
+            .params
+            .push(rusqlite::types::Value::Text(id.into()));
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM issue_view i WHERE ({}) AND i.id = ?)",
+                compiled.where_sql
+            ),
+            rusqlite::params_from_iter(compiled.params.iter()),
+            |row| row.get(0),
+        )?)
     }
 
     /// `trk log`: the merged timeline of one issue.

@@ -71,7 +71,7 @@ impl Lock<'_> {
     fn start_checked(
         &mut self,
         cmd: &mut Command,
-        expected: Option<(&str, &str, i64)>,
+        expected: Option<(&str, &str)>,
     ) -> std::io::Result<()> {
         self.child = Some(cmd.spawn()?);
         let child = self.child.as_mut().unwrap();
@@ -83,10 +83,9 @@ impl Lock<'_> {
             .store()
             .and_then(|mut s| {
                 s.write(&self.actor, false, |c| {
-                    if let Some((issue, wait_id, revision)) = expected
-                        && (c.issue_revision(issue)? != revision
-                            || c.accepted_wait(issue)?
-                                .is_none_or(|wait| wait.wait_id != wait_id))
+                    if let Some((issue, wait_id)) = expected
+                        && c.accepted_wait(issue)?
+                            .is_none_or(|wait| wait.wait_id != wait_id)
                     {
                         return Err(Error::new(
                             Code::InvalidState,

@@ -158,6 +158,7 @@ pub(super) fn run(
     id: &str,
     title: &str,
     worker: Option<(&str, usize, bool)>,
+    selection_query: Option<&str>,
 ) -> Result<Out> {
     let config = env.schema2.as_ref().expect("schema-2 environment");
     let human = env.actor()?;
@@ -203,6 +204,7 @@ pub(super) fn run(
             config.compiler().compile(CompileInput {
                 issue,
                 epics: &epics,
+                note: args.note.as_deref(),
                 overrides: overrides.clone(),
                 session: SessionContext {
                     project_root: &project_root,
@@ -249,10 +251,6 @@ pub(super) fn run(
     issue["state"] = json!("claimed");
     issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref())});
     let mut plan = compile(&issue, &actor, &terminal, &trk_env)?;
-    if let Some(note) = args.note.as_deref() {
-        plan.briefing
-            .push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
-    }
     plan.availability = decisions.availability;
     for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
         target.availability = source.availability;
@@ -306,6 +304,7 @@ pub(super) fn run(
     };
     let mut attempt = None;
     let run = store.write(&actor, false, |c| {
+        crate::query::revalidate(c, id, selection_query)?;
         if let Some((name, slots, supervised)) = worker {
             attempt = Some(
                 if supervised {
@@ -336,11 +335,6 @@ pub(super) fn run(
         issue["claim"]["authority_generation"] = json!(run.authority_generation);
         trk_env.insert("TRK_RUN_ID".into(), run.id.clone());
         let mut prepared = compile(&issue, &actor, &terminal, &trk_env)?;
-        if let Some(note) = args.note.as_deref() {
-            prepared
-                .briefing
-                .push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
-        }
         prepared.availability = std::mem::take(&mut plan.availability);
         for (target, source) in prepared.launchers.iter_mut().zip(&plan.launchers) {
             target.availability = source.availability.clone();

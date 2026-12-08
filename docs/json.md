@@ -46,6 +46,9 @@ default; use `trk show ID --verbose --json` for the previous detailed issue
 representation, including content origins, routing provenance and recorded plans.
 Version 8 makes waiting objects explicit accepted snapshots: manual waits omit all
 gate and execution fields, while shell compatibility waits use `kind: "legacy_shell"`.
+Existing conditionless waits map to manual; shell waits are neither converted to
+named gates nor executed by migration. See the [inventory/drain/replace/hold
+procedure](waiting-and-queue.md#migration-inventory-drain-replace-or-hold).
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
@@ -255,6 +258,7 @@ The normal issue representation contains:
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `content` | Tagged original content: `{"kind":"legacy_description","text":"..."}` for legacy issues, or `{"kind":"fields","fields":["name", "..."],"answers":{"name":"original text"}}` for named answers. `fields` is the filing-time order; `show --verbose` also includes `origin`, the catalog's field-list provenance. Empty lists and historical names survive later type changes/removal. `description` remains unchanged for legacy issues and is empty for fields content. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
+| `tags` | Sorted, duplicate-free tag-name array; old and untagged issues return `[]`. Removed definitions remain visible on existing members. |
 | `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
@@ -315,6 +319,10 @@ and `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring t
 The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
 `epic_totals` maps epic names with members to their total issue counts across every
 state, including closed issues and archived epics. Unassigned issues are excluded.
+Every dashboard issue also includes its sorted `tags` array. The snapshot's top-level
+`tags` object maps configured tag names to their literal instruction text; historical
+memberships can include names absent from this menu. Menu changes affect the snapshot etag.
+
 The terminal dashboard uses these totals independently of its search and folds.
 
 ### Accepted waits
@@ -340,6 +348,34 @@ reconstruct acceptance from current configuration or query a provider.
 historical claim exists); it is not active authority. Replacing a wait creates a
 new ID/revision and preserves the old acceptance record.
 
+Named-gate `waiting.result` and optional issue-level `gate_result` use a
+`GateResultRecord`, not the queue pass's `result` string:
+
+| Result fields | Meaning |
+| --- | --- |
+| `result_id`, `wait_id`, `attempt_id` | Exact durable result, accepted wait and runner attempt identities. |
+| `started_at`, `finished_at`, `last_checked_at` | Runner observation times; reading a view does not refresh them. |
+| `accepted` | The immutable acceptance snapshot, including `gate`, inputs, display schema, obligations and `pending_work`. |
+| `evidence.kind: "observation"` | `evidence.observation` contains the validated `outcome` (`pending`, `satisfied`, `needs_attention`), summary and typed facts. Unknown facts remain explicit; they are not inferred successes. |
+| `evidence.kind: "runner_error"` | `evidence.error` contains an execution/protocol `kind`, `code` and bounded `diagnostic` (`text`, `original_bytes`, `truncated`); no successful observation is fabricated. |
+| `attestations` | Optional independently captured capability evidence, not a handler's self-authorization. |
+| `disposition`, `wake` | Optional lifecycle application and wake/delivery details, separate from gate evidence. |
+
+The pinned display schema supplies fact labels and allowed links for all views.
+Provider unavailability or later configuration changes do not rewrite historical
+facts. A satisfied prerequisite can still reopen with pending work after failed
+delivery; a successful delivery does not make `needs_attention` a success.
+Inspect exact evidence and current claim authority before following the
+[recovery commands](waiting-and-queue.md#reading-evidence-and-recovering-work).
+
+When no wait is active, `show`, `list` and dashboard issue objects may expose
+`gate_result`: the latest result of the latest accepted wait, retained after
+completion, reopening or delivery failure. A newer manual wait or a new gate
+without an observation hides older evidence instead of presenting it as current.
+`waiting.result` remains the active wait's result. Neither issue-level field is
+a claim restoration cause: `claim.result` and a session/run's `result` still refer
+only to the exact result named by that claim's immediate `cause`.
+
 A restored claim's optional `cause` is read from that exact claim's restoration
 event, not inferred through ancestry. Human continuation identifies
 `human_resume` or `chat_reply` with the exact wait/event; it never invents a gate
@@ -350,8 +386,10 @@ and durable run diagnostics expose the same immediate cause and its exact persis
 ### Waiting schedule and queue runner
 
 `show`, `list`, `ready`, `sessions`, and `dashboard` share the waiting schedule.
-For legacy shell waits, `due` means a condition exists and its next-run time has
-arrived (or is unset). It can remain false while a condition is already running.
+For executable waits, `due` means the current next-run time has arrived (or is
+unset for a legacy shell wait). It can remain false while a check is already
+running. Named gates use their accepted schedule and live `next_run_at`; a manual
+wait has no execution fields and `derived.due` is false.
 
 | Waiting field | Meaning |
 | --- | --- |
@@ -456,17 +494,20 @@ disabled queue merges.
 ```
 
 `at` is the RFC 3339 snapshot timestamp. `runner` has the same shape and liveness
-rules as `dashboard.queue_runner` above, or is null. `running` is one condition
-object or null; `queued`, `scheduled`, and `stalled` are arrays of condition
-objects. Human waits without a condition are excluded.
+rules as `dashboard.queue_runner` above, or is null. `running` is one executable
+wait object or null; `queued`, `scheduled`, and `stalled` are arrays of those
+objects. Manual waits are excluded.
 
-Every condition object contains `issue` (issue ID), `title`, and the flattened
-waiting fields: `condition`, `next_run_at`, `last_run_at`, `last_exit`, `reason`,
-`on_pass`, `interval`, `cwd`, `due`, `phase`, `queue_position`, `eta_at`,
-`started_at`, and `estimated_duration_ms`. These retain the waiting-field
-semantics and nullability documented above; there is no nested `waiting` object.
-The additional `elapsed_ms` measures physical time since the running condition
-started, independently of `TRK_NOW`; it is null for non-running conditions.
+Each object contains `issue` (issue ID), `title` and the flattened
+[accepted-wait](#accepted-waits) payload for its `kind`, plus live schedule fields:
+`next_run_at`, `last_run_at`, `last_exit`, `reason`, `due`, `phase`,
+`queue_position`, `eta_at`, `started_at` and `estimated_duration_ms`.
+Named gates carry their accepted gate identity, typed inputs, display schema and
+optional exact `result`; they do not acquire a `condition` field. Only
+`legacy_shell` carries `condition`, `interval`, `cwd` and its legacy `on_pass`.
+There is no nested `waiting` object. The additional `elapsed_ms` measures physical
+time since the running check started, independently of `TRK_NOW`; it is null for
+non-running checks.
 
 Queued entries are ordered by their one-based shared `queue_position`; scheduled
 entries by `next_run_at`, then issue ID; stalled entries by the shared queue
@@ -504,6 +545,12 @@ A normal single `trk queue run --json` pass returns data shaped like:
 }
 ```
 
+The table below describes the legacy shell exit-code mapping. Named gates retain
+the same lifecycle result strings, but their actual `pending` / `satisfied` /
+`needs_attention` observation or runner error is stored separately in the exact
+[gate result](#accepted-waits). Do not infer gate evidence from a synthetic exit
+code, queue disposition or delivery status.
+
 | `result` | Outcome |
 | --- | --- |
 | `passed` | The condition exited 0 without timing out; the issue closed as done. |
@@ -522,7 +569,8 @@ are the issue's values read after processing, not a promise that another actor
 will not subsequently change them.
 
 `--dry-run` instead returns result entries with `result: "would_run"`, `issue`,
-`title`, `condition`, `reason`, `cwd` and `problem`; it does not run commands.
+`title`, `condition`, `reason`, `cwd` and `problem`; it invokes no handler, provider
+or shell command. A named-gate preview need not contain shell text.
 A busy queue is a successful result with `busy: true`, `holder` and `results`, not
 a `busy` error. Optional `gc` describes the advisory cleanup pass and its errors.
 A failed condition is also a **result**, not a command error: a completed pass exits

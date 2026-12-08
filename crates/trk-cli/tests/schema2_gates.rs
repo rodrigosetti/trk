@@ -1109,3 +1109,56 @@ fn script_admission_requires_explicit_policy_and_pinnable_operator_profile() {
     assert!(!fixture.root().join(".trk/admission-ran-handler").exists());
     assert!(!fixture.root().join(".trk/admission-ran-executor").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn legacy_conditionless_wait_migrates_as_manual_without_automatic_execution() {
+    let fixture = Fixture::new();
+    fixture.executable_config(CONFIG);
+    fixture.routable_claim();
+    fixture.ok(&["wait", &fixture.id, "--reason", "Choose the report source"]);
+    // Retain the legacy issue/claim records, removing only the tables absent
+    // from the old database, just as an upgrade from that version would see.
+    let store = trk_core::Store::open(
+        &fixture.root().join(".trk/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    store.conn().execute_batch(
+        "DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;",
+    ).unwrap();
+    drop(store);
+    let shown = fixture.ok(&["show", &fixture.id]);
+    let identity = shown["waiting"]["wait_id"].as_str().unwrap();
+    assert_eq!(shown["waiting"]["kind"], "manual");
+    assert_eq!(shown["tags"], serde_json::json!([]));
+    assert_eq!(shown["waiting"]["pending_work"], "Choose the report source");
+    assert!(shown["gate_result"].is_null());
+    for key in ["condition", "interval", "next_run_at", "result"] {
+        assert!(shown["waiting"].get(key).is_none(), "{key}: {shown:#}");
+    }
+    assert_eq!(fixture.discover()["manual"]["available"], true);
+    assert_eq!(
+        fixture.ok(&["queue", "run", "--no-gc"])["results"],
+        serde_json::json!([])
+    );
+    for args in [vec!["list"], vec!["queue", "list"], vec!["dashboard"]] {
+        let data = fixture.ok(&args);
+        let rows = if data.is_array() {
+            &data
+        } else {
+            &data["issues"]
+        };
+        let issue = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == fixture.id)
+            .unwrap();
+        assert_eq!(issue["state"], "waiting");
+        assert_eq!(issue["waiting"]["kind"], "manual");
+        assert_eq!(issue["waiting"]["wait_id"], identity);
+        assert!(issue["waiting"].get("result").is_none());
+    }
+    assert!(!fixture.root().join(".trk/admission-ran-handler").exists());
+}

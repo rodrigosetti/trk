@@ -111,6 +111,7 @@ pub struct DashIssue {
     pub title: String,
     pub priority: String,
     pub epic: Option<String>,
+    pub tags: std::collections::BTreeSet<String>,
     #[serde(rename = "type")]
     pub issue_type: String,
     pub state: State,
@@ -122,6 +123,9 @@ pub struct DashIssue {
     pub blocks: Vec<Edge>,
     pub session: Option<Session>,
     pub waiting: Option<Waiting>,
+    /// Historical result of the latest accepted wait when no wait is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_result: Option<crate::waits::GateResultRecord>,
     /// Latest wake diagnostic applicable to the current lifecycle revision.
     pub wake: Option<WakeDisposition>,
     /// Pointers the issue carries (a pull request, a preview), oldest first.
@@ -207,6 +211,8 @@ pub struct Dashboard {
     pub issues: Vec<DashIssue>,
     /// All members of each epic, including closed issues, independent of UI filters.
     pub epic_totals: BTreeMap<String, usize>,
+    /// Project-approved tag names and their literal instruction text.
+    pub tags: BTreeMap<String, String>,
     #[serde(rename = "queue_runner")]
     pub check_runner: Option<CheckRunner>,
     pub queue: QueueState,
@@ -229,6 +235,7 @@ impl Dashboard {
             counts,
             issues,
             epic_totals,
+            tags,
             check_runner,
             queue,
             workers,
@@ -345,6 +352,7 @@ impl Dashboard {
                 counts,
                 issues,
                 epic_totals,
+                tags,
                 runner,
                 queue,
                 WorkersContent(workers),
@@ -943,11 +951,17 @@ impl Ctx<'_> {
                 }
             };
             let links = links.remove(&i.id).unwrap_or_default();
+            let gate_result = if waiting.is_none() {
+                self.issue_gate_result(&i.id)?
+            } else {
+                None
+            };
             out.push(DashIssue {
                 id: i.id,
                 title: i.title,
                 priority: i.priority,
                 epic: i.epic,
+                tags: i.tags,
                 issue_type: i.issue_type,
                 state: i.state,
                 blocker_mode: i.blocker_mode,
@@ -957,6 +971,7 @@ impl Ctx<'_> {
                 blocks,
                 links,
                 session,
+                gate_result,
                 waiting,
                 wake,
                 wake_count: i.wake_count,
@@ -1039,6 +1054,7 @@ impl Ctx<'_> {
             counts,
             issues: out,
             epic_totals,
+            tags: self.opts.tags.clone(),
             queue: self.queue_with_runner(schedule.runner.clone())?,
             workers: Vec::new(),
             check_runner: schedule.runner,

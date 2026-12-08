@@ -374,11 +374,31 @@ are not inherited:
 [workers.backend]
 query = "@backend priority<=P1"
 slots = 2
+
+[workers.visual]
+query = "tag=visual-proof"
+slots = 1
 ```
 
 `query` uses the same filters and saved views as `trk ready`. Saved-view ordering
 and limits apply, but projected fields do not change selection. `slots` is a
 required positive integer.
+
+For `visual`, define `visual-proof` and its instructions in the shared project
+`[tags]` catalog ([tag configuration](configuration.md#project-approved-tags)),
+then assign it with `trk edit ID --add-tag visual-proof`. Workers use shared tags
+and saved views, not a worker-specific `tags` field. Compare the ready matches,
+one-shot launch preview, and capacity-aware worker preview without launching:
+
+```sh
+trk ready 'tag=visual-proof'
+trk run --query 'tag=visual-proof' --dry-run
+trk worker tick visual --dry-run
+```
+
+The selector is rechecked before admission. Removing `visual-proof` before
+admission excludes an issue from this worker; retagging after launch does not
+cancel its session, release its claim, or free its worker slot.
 
 ```sh
 trk worker tick backend --dry-run --json # inspect capacity and selected issue IDs

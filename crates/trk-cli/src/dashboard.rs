@@ -411,6 +411,7 @@ impl App<'_> {
             Mode::Filter => match key.code {
                 KeyCode::Esc => {
                     self.ui.filter.clear();
+                    self.ui.tag_filter = None;
                     self.ui.mode = Mode::Normal;
                     self.refilter();
                 }
@@ -425,6 +426,21 @@ impl App<'_> {
                 }
                 _ => {}
             },
+            Mode::Tags { .. } => {
+                if let Some((id, tags)) = self.ui.tag_key(key.code) {
+                    self.write(format!("updated tags on {id}"), |c| {
+                        c.edit(
+                            &id,
+                            Edit {
+                                tags: Some(tags),
+                                ..Default::default()
+                            },
+                        )
+                        .map(|_| ())
+                    });
+                }
+                self.load_detail();
+            }
             Mode::Input { kind, mut text } => match key.code {
                 KeyCode::Esc => self.ui.mode = Mode::Normal,
                 KeyCode::Enter => {
@@ -540,8 +556,9 @@ impl App<'_> {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc if zoom => self.ui.zoom = false,
-            KeyCode::Esc if !self.ui.filter.is_empty() => {
+            KeyCode::Esc if !self.ui.filter.is_empty() || self.ui.tag_filter.is_some() => {
                 self.ui.filter.clear();
+                self.ui.tag_filter = None;
                 self.refilter();
             }
             KeyCode::Esc => self.ui.status = None,
@@ -556,6 +573,13 @@ impl App<'_> {
             KeyCode::Char('/') => {
                 self.ui.zoom = false;
                 self.ui.mode = Mode::Filter;
+            }
+            KeyCode::Char('T') => {
+                self.ui.mode = Mode::Tags {
+                    id: None,
+                    selected: 0,
+                    tags: Default::default(),
+                };
             }
             KeyCode::Char('E') => {
                 self.ui.toggle_epics();
@@ -629,6 +653,13 @@ impl App<'_> {
                     }
                     KeyCode::Char('u') => self.fail(format!("{id} is not claimed")),
                     KeyCode::Char('p') => self.ui.mode = Mode::Priority,
+                    KeyCode::Char('t') => {
+                        self.ui.mode = Mode::Tags {
+                            id: Some(id),
+                            selected: 0,
+                            tags: self.ui.issue().unwrap().tags.clone(),
+                        };
+                    }
                     KeyCode::Char('e') => {
                         self.shell(terminal, &["edit", &id])?;
                     }
@@ -2673,7 +2704,7 @@ mod tests {
         );
         ui.mode = Mode::Help;
         let help = screen(&mut ui, 100, 40);
-        for shortcut in ["S", "X", "L"] {
+        for shortcut in ["S start queue", "X stop queue", "L queue log"] {
             assert!(!help.contains(shortcut), "{help}");
         }
         ui.automation = true;

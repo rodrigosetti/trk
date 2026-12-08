@@ -65,6 +65,7 @@ fn compile(
     let result = Compiler::new(catalog, None, graph).compile(CompileInput {
         issue,
         epics: &[],
+        note: None,
         overrides: Overrides::default(),
         session: SessionContext {
             project_root: root,
@@ -277,7 +278,14 @@ fn difficulty_sizes_compute_without_changing_task_authority_or_delivery() {
     let dir = tempfile::tempdir().unwrap();
     for composition in ["local", "github"] {
         let path = dir.path().join("config.toml");
-        std::fs::write(&path, configuration(composition)).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n[tags]\nincident = 'Record incident evidence.'\nhard = 'Explain difficult decisions.'\nsmall = 'Keep changes focused.'\n",
+                configuration(composition)
+            ),
+        )
+        .unwrap();
         let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
         let catalog = Catalog::resolve(None, &graph).unwrap();
         for (kind, priority, difficulty, profile, model, effort) in [

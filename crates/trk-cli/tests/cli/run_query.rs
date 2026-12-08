@@ -631,3 +631,165 @@ fn run_batch_competing_callers_launch_each_selected_issue_at_most_once() {
     );
     assert!(!e.trk_dir().join("worktrees").join(&fallback).exists());
 }
+
+#[test]
+fn tag_queries_compose_with_views_preserve_readiness_and_limit_distinct_issues() {
+    let e = Env::new();
+    configure(
+        &e,
+        r#"
+[tags]
+a = "First"
+b = "Second"
+[views.tagged]
+query = "tag in (a,b) type=bug"
+limit = 2
+"#,
+    );
+    e.ok(&["epic", "create", "backend"]);
+    let both = e.create(&[
+        "Both", "--tag", "a", "--tag", "b", "--type", "bug", "--epic", "backend", "-p", "P0",
+    ]);
+    let next = e.at(
+        "2026-11-20T11:00:00Z",
+        &[
+            "create", "Next", "--tag", "a", "--type", "bug", "--epic", "backend", "-p", "P1",
+        ],
+    );
+    e.create(&[
+        "Low", "--tag", "b", "--type", "bug", "--epic", "backend", "-p", "P3",
+    ]);
+    e.create(&["Wrong type", "--tag", "a", "--epic", "backend", "-p", "P0"]);
+    e.create(&["Wrong epic", "--tag", "a", "--type", "bug", "-p", "P0"]);
+    let blocker = e.create(&["Blocker"]);
+    e.create(&[
+        "Blocked",
+        "--tag",
+        "a",
+        "--type",
+        "bug",
+        "--epic",
+        "backend",
+        "-p",
+        "P0",
+        "--blocked-by",
+        &blocker,
+    ]);
+    for state in ["claimed", "waiting", "closed"] {
+        let id = e.create(&[
+            state, "--tag", "a", "--type", "bug", "--epic", "backend", "-p", "P0",
+        ]);
+        match state {
+            "claimed" => {
+                e.ok(&["claim", &id]);
+            }
+            "waiting" => {
+                e.ok(&["claim", &id]);
+                e.ok(&["wait", &id, "--reason", "Decision"]);
+            }
+            _ => {
+                e.ok(&["close", &id]);
+            }
+        }
+    }
+    let query = "@tagged epic=backend priority<=P1";
+    let inline = "tag in (a,b) type=bug epic=backend priority<=P1";
+    assert_eq!(
+        e.ok(&["list", query, "--limit", "20"]),
+        e.ok(&["list", inline, "--limit", "20"]),
+    );
+    let expected = json!([{"id": both}, {"id": next["id"]}]);
+    assert_eq!(e.ok(&["ready", query, "--fields", "id"]), expected);
+    assert_eq!(e.ok(&["ready", inline, "--fields", "id"]), expected);
+    assert_eq!(
+        e.ok(&[
+            "list",
+            "tag in (a,b) ready type=bug epic=backend priority<=P1",
+            "--limit",
+            "1",
+            "--fields",
+            "id",
+        ]),
+        json!([{"id": both}]),
+    );
+    let preview = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--limit",
+        "3",
+        "--harness",
+        "omp",
+        "--dry-run",
+    ]);
+    assert_eq!(preview["results"].as_array().unwrap().len(), 2);
+    for (result, issue) in preview["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        assert_eq!(result["issue"], issue["id"]);
+    }
+    let launched = e.ok(&["run", "--query", query, "--limit", "3", "--harness", "omp"]);
+    assert_eq!(launched["results"].as_array().unwrap().len(), 2);
+    for (result, issue) in launched["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        assert_eq!(result["issue"], issue["id"]);
+        assert_eq!(result["status"], "started");
+    }
+}
+
+#[test]
+fn run_tag_query_revalidates_each_admission_without_replacing_lost_matches() {
+    let e = Env::new();
+    configure(&e, "[tags]\nvisual-proof = 'Inspect the surface'\n");
+    let first = e.create(&["First", "--tag", "visual-proof", "-p", "P0"]);
+    let removed = e.create(&["Retagged", "--tag", "visual-proof", "-p", "P1"]);
+    let third = e.create(&["Third", "--tag", "visual-proof", "-p", "P2"]);
+    let fallback = e.create(&["Outside batch", "--tag", "visual-proof", "-p", "P3"]);
+    set_launcher_argv(
+        &e,
+        "start",
+        vec![
+            "sh".into(),
+            "-c".into(),
+            "if [ \"$1\" = \"trk-$3\" ]; then \"$2\" edit \"$4\" --remove-tag visual-proof --json >/dev/null || exit; fi; printf '%s\\n' \"$1\" >> launches".into(),
+            "trk-launch".into(),
+            "{name}".into(),
+            assert_cmd::cargo::cargo_bin("trk").to_string_lossy().into_owned(),
+            first.clone(),
+            removed.clone(),
+        ],
+    );
+    let error = e.err(
+        &[
+            "run",
+            "--query",
+            "tag=visual-proof",
+            "--limit",
+            "3",
+            "--harness",
+            "omp",
+        ],
+        4,
+        "invalid_state",
+    );
+    assert_eq!(error["results"][0]["issue"], first);
+    assert_eq!(error["results"][0]["status"], "started");
+    assert_eq!(error["results"][1]["issue"], removed);
+    assert_eq!(error["results"][1]["error"]["code"], "invalid_state");
+    assert_eq!(error["results"][2]["issue"], third);
+    assert_eq!(error["results"][2]["status"], "started");
+    for id in [&removed, &fallback] {
+        assert_eq!(e.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
+    }
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("launches")).unwrap(),
+        format!("trk-{first}\ntrk-{third}\n"),
+    );
+}

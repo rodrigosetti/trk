@@ -64,6 +64,8 @@ pub struct CompileInput<'a> {
     /// The same show-shaped issue object used by check, preview and launch.
     pub issue: &'a Value,
     pub epics: &'a [Epic],
+    /// Literal one-time launch text, appended before lowering any delivery format.
+    pub note: Option<&'a str>,
     pub overrides: Overrides,
     pub session: SessionContext<'a>,
 }
@@ -565,6 +567,11 @@ impl<'g, 'p> Compiler<'g, 'p> {
         }
         briefing.push_str("\n\n");
         briefing.push_str(&gates.briefing());
+        if let Some(note) = input.note {
+            briefing.push_str("\n\n## One-time prompt note\n\n");
+            briefing.push_str(note);
+        }
+        prompt::append_tag_instructions(&mut briefing, &issue, &settings.tags)?;
         let object = context
             .as_object_mut()
             .expect("rendering context is an object");
