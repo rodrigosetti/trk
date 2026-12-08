@@ -450,6 +450,10 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
     cli(["--json", "install", "--from", join(repo, "seed"), "--prefix", "test"]);
     const legacy = "Legacy **description**\n\nSecond paragraph.\n";
+    const configPath = join(folder, ".trk", "config.toml");
+    const tagConfig = '\n[tags]\nmeasure-first = "Measure before changing code.\\nKeep the baseline."\nreview-carefully = "Review every affected caller."\n';
+    await writeFile(configPath, await readFile(configPath, "utf8") + tagConfig);
+    cli(["--json", "epic", "create", "panel-tags", "-d", "Panel acceptance fixture"]);
     const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue", "-d", legacy])).data;
     const longAnswer = "## Evidence\n\n" + "Multiline **Markdown** answer with Unicode 尾.\n\n".repeat(120) + "Last line.\n";
     const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--type", "bug", "-d", "Obsolete description"])).data;
@@ -483,6 +487,75 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     view.load(cx);
     await settle();
     assert.equal(view.error, null, "the embedded consumer must accept the current CLI's schema");
+    const tagged = JSON.parse(cli(["--json", "create", "Tagged panel issue", "--epic", "panel-tags", "--tag", "measure-first"])).data;
+    const sibling = JSON.parse(cli(["--json", "create", "Epic sibling", "--epic", "panel-tags"])).data;
+    const outside = JSON.parse(cli(["--json", "create", "Outside epic", "--tag", "measure-first"])).data;
+    view.load(cx);
+    await settle();
+    const click = (id) => {
+      const element = findElement(view.render(), id);
+      assert.ok(element, `missing rendered control ${id}`);
+      element.click({}, cx);
+    };
+    click("filter-epic");
+    click("filter-option-epic-panel-tags");
+    click("filter-tag");
+    click("filter-option-tag-measure-first");
+    view.render();
+    assert.deepEqual(view.order, [tagged.id]);
+    assert.equal(findElement(view.render(), `row-${outside.id}`), undefined);
+    click("clear-tag");
+    view.render();
+    assert.deepEqual(new Set(view.order), new Set([tagged.id, sibling.id]));
+    assert.equal(view.filters.epic, "panel-tags");
+    view.select(tagged.id, cx);
+    await settle();
+    assert.ok(content(view.render()).includes("Measure before changing code.\nKeep the baseline."));
+    click(`edit-${tagged.id}`);
+    click("tag-option-review-carefully");
+    click("tag-option-measure-first");
+    click("prompt-cancel");
+    assert.deepEqual(JSON.parse(cli(["--json", "show", tagged.id])).data.tags, ["measure-first"]);
+    click(`edit-${tagged.id}`);
+    click("tag-option-review-carefully");
+    click("prompt-ok");
+    await settle();
+    assert.deepEqual(view.data.issues.find((i) => i.id === tagged.id).tags, ["measure-first", "review-carefully"]);
+    click(`edit-${tagged.id}`);
+    click("tag-option-measure-first");
+    click("prompt-ok");
+    await settle();
+    click("filter-tag");
+    click("filter-option-tag-measure-first");
+    assert.ok(content(view.render()).includes("No issues match these filters."));
+    click("clear-tag");
+    view.select(tagged.id, cx);
+    await settle();
+    // Removing a definition must retain and explain the assignment, not hide it.
+    await writeFile(configPath, (await readFile(configPath, "utf8")).replace('review-carefully = "Review every affected caller."\n', ""));
+    view.load(cx);
+    await settle();
+    assert.ok(content(view.render()).includes("Definition removed. This assignment is retained until explicitly removed."));
+    click(`edit-${tagged.id}`);
+    assert.ok(content(findElement(view.render(), "tag-option-review-carefully"))[0].includes("definition removed"));
+    click("tag-option-review-carefully");
+    click("prompt-ok");
+    await settle();
+    assert.deepEqual(view.data.issues.find((i) => i.id === tagged.id).tags, []);
+    view.ask({ kind: "create" });
+    view.input.set_value("Created with multiple tags");
+    // Restore the catalog; refresh must not reset in-progress choices.
+    await writeFile(configPath, await readFile(configPath, "utf8") + 'review-carefully = "Review every affected caller."\n');
+    view.load(cx);
+    await settle();
+    click("tag-option-measure-first");
+    click("tag-option-review-carefully");
+    click("prompt-ok");
+    await settle();
+    const createdWithTags = view.data.issues.find((i) => i.title === "Created with multiple tags");
+    assert.deepEqual(createdWithTags.tags, ["measure-first", "review-carefully"]);
+    assert.equal(view.filters.epic, "panel-tags", "creating must not discard independent filters");
+    click("clear-epic");
     let tree = view.render();
     assert.ok(content(findElement(tree, `row-${issue.id}`)).includes(issue.title));
     view.select(issue.id, cx);
@@ -841,6 +914,48 @@ function sortIssues() {
 }
 
 const sortContext = { notify() {}, stop_propagation() {} };
+
+test("tag filters compose with issue search; empty catalogs and long orphan names remain usable", async () => {
+  const { view, commands, executions } = await dashboard(spaceState());
+  const longTags = ["a-very-long-tag-name-".repeat(5), "another-long-tag-name-".repeat(5)];
+  const issues = sortIssues();
+  issues[0].tags = longTags;
+  issues[0].links = [{ url: "https://example.com/review", label: "Review" }];
+  view.data = { issues, tags: {} };
+  view.context = { root: "/current-project", cwd: "/current-project" };
+  const click = (id) => findElement(view.render(), id).click({}, sortContext);
+  for (const width of [280, 640, 1000]) {
+    view.size = { width };
+    view.selected = "a";
+    view.detail = { id: "a", tags: longTags };
+    view.open = true;
+    const tree = view.render();
+    for (const tag of longTags) assert.equal(findElement(tree, `tag-row-a-${tag}`).tooltipText, tag);
+    assert.ok(findElement(tree, "copy-row-a"));
+    assert.ok(findElement(tree, "link-row-a-0"));
+    assert.ok(findElement(tree, "edit-a"));
+    assert.ok(content(tree).includes("Definition removed. This assignment is retained until explicitly removed."));
+  }
+  click(`tag-row-a-${longTags[0]}`);
+  view.ask({ kind: "filter" });
+  view.input.set_value("A");
+  view.submit(sortContext);
+  view.render();
+  assert.deepEqual(view.order, ["a"]);
+  click("clear-tag");
+  assert.equal(view.filters.text, "A");
+  view.render();
+  assert.deepEqual(view.order, ["a"]);
+  click("clear-text");
+  view.ask({ kind: "create" });
+  assert.ok(content(view.render()).includes("No project tags defined."));
+  click("prompt-cancel");
+  assert.equal(executions.length, 0);
+  click("edit-a");
+  click("prompt-editor");
+  assert.equal(commands.at(-1).name, "terminal.open");
+  assert.deepEqual(commands.at(-1).args.argv, ["trk", "edit", "a"]);
+});
 
 test("default priority order matches the dashboard's priority then oldest-first order", async () => {
   const { view } = await dashboard(spaceState());

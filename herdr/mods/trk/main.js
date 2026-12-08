@@ -86,6 +86,8 @@ const TYPE_TONES = new Map([
 const CUSTOM_TYPE_TONES = ["working", "blocked", "done", "accent", "ansi5", "ansi6"];
 const PROMPTS = {
   create: { label: "New issue", placeholder: "Title", submit: "Create" },
+  edit: { label: "Edit issue tags", submit: "Save tags" },
+  filter: { label: "Filter issues", placeholder: "Issue ID or title", submit: "Filter" },
   note: { label: "Note", placeholder: "What happened", submit: "Add note" },
   send: { label: "Type into the session", placeholder: "Text for the session's terminal", submit: "Send" },
   resume: { label: "Resume the waiting session", placeholder: "Authorization and instructions (required)", submit: "Resume" },
@@ -190,6 +192,8 @@ export default class Trk extends View {
     this.status = null;
     this.confirm = null;
     this.prompt = null;
+    this.filters = { epic: null, tag: null, text: "" };
+    this.filterMenu = null;
     this.size = null;
     this.listWidth = null;
     this.context = null;
@@ -317,6 +321,8 @@ export default class Trk extends View {
     this.selected = root ? props()?.select ?? null : null;
     this.open = Boolean(this.selected);
     this.prompt = null; this.confirm = null; this.status = null;
+    this.filters = { epic: null, tag: null, text: "" };
+    this.filterMenu = null;
     this.expandedChecks.clear();
     this.workerSelected = null;
     this.workerSlot = 0;
@@ -590,9 +596,10 @@ export default class Trk extends View {
   }
 
   ask(prompt) {
-    this.prompt = prompt;
+    if (this.busy) return;
+    this.prompt = { ...prompt, tags: new Set(prompt.tags ?? []), original: new Set(prompt.tags ?? []) };
     this.confirm = null;
-    this.input.set_value("");
+    this.input.set_value(prompt.kind === "filter" ? this.filters.text : "");
     this.input.focus();
   }
 
@@ -601,11 +608,19 @@ export default class Trk extends View {
     if (!p) return;
     // Typed text may start with a dash: it is passed so it never reads as an option.
     const text = this.input.value().trim();
-    if (!text && p.kind !== "close") return;
+    if (!text && !["close", "edit", "filter"].includes(p.kind)) return;
     this.prompt = null;
     this.handle.focus();
     const id = p.id;
-    if (p.kind === "create") this.act(cx, "create", ["create", `--title=${text}`]);
+    if (p.kind === "filter") { this.setFilter("text", text, cx); return; }
+    if (p.kind === "edit") {
+      const args = ["edit", id];
+      for (const tag of p.tags) if (!p.original.has(tag)) args.push(`--add-tag=${tag}`);
+      for (const tag of p.original) if (!p.tags.has(tag)) args.push(`--remove-tag=${tag}`);
+      if (args.length > 2) this.act(cx, `edit tags ${id}`, args);
+      else cx.notify();
+    }
+    else if (p.kind === "create") this.act(cx, "create", ["create", `--title=${text}`, ...[...p.tags].map((tag) => `--tag=${tag}`)]);
     else if (p.kind === "note") this.act(cx, `note ${id}`, ["note", id, "--", text]);
     else if (p.kind === "send") this.act(cx, `send ${id}`, ["send", id, "--", text]);
     else if (p.kind === "resume") this.act(cx, `resume ${id}`, ["resume", id, "--", text]);
@@ -613,6 +628,29 @@ export default class Trk extends View {
       const reason = variant ?? "done";
       this.act(cx, `close ${id} (${reason})`, ["close", id, ...(reason === "abandoned" ? ["--abandoned"] : []), ...(text ? [`--message=${text}`] : [])]);
     }
+  }
+
+  openEditor(prompt) {
+    this.prompt = null;
+    this.reveal();
+    const args = prompt.kind === "edit" ? ["edit", prompt.id]
+      : ["create", ...[...prompt.tags].map((tag) => `--tag=${tag}`)];
+    run("terminal.open", { argv: ["trk", ...(this.context.dir ? ["--dir", this.context.dir] : []), ...args], folder: this.context.root, place: "down" });
+  }
+
+  setFilter(key, value, cx) {
+    this.filters[key] = value;
+    this.filterMenu = null;
+    this.confirm = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  matches(issue) {
+    const { epic, tag, text } = this.filters;
+    return (epic === null || (issue.epic ?? "") === epic)
+      && (tag === null || (issue.tags ?? []).includes(tag))
+      && (!text || `${issue.id} ${issue.title}`.toLowerCase().includes(text.toLowerCase()));
   }
 
   /** Explicit native navigation relinquishes the fixed selection, never blur. */
@@ -699,6 +737,7 @@ export default class Trk extends View {
     if (!issue) { this.say(`${id} is no longer in the active issue snapshot; refresh to inspect ownership.`, "error"); cx.notify(); return; }
     this.folded.delete(this.groupOf(issue));
     this.foldedEpics.delete(JSON.stringify([this.groupOf(issue), issue.epic ?? null]));
+    this.filters = { epic: null, tag: null, text: "" };
     this.select(id, cx);
   }
 
@@ -965,6 +1004,11 @@ export default class Trk extends View {
         .child(h_flex().min_w(0).gap(4).items_start()
           .when(!status, (el) => el.child(svg("mods/trk/spinner.svg").size(12).mt(3).flex_none().text_color(t.working).spin(900)))
           .child(div().flex_1().min_w(0).whitespace_normal().line_height("18px").text_color(on ? t.foreground : issue.group === "blocked" ? t.muted : t.foreground).child(issue.title)))
+        .when(Boolean(issue.tags?.length), (el) => el.child(h_flex().id(`tags-row-${issue.id}`).min_w(0).flex_wrap().gap(4)
+          .children(issue.tags.map((tag) => div().id(`tag-row-${issue.id}-${tag}`).min_w(0).max_w_full().px(5).rounded(4)
+            .bg(t.raised).text_size(10.5).text_color(t.muted).tooltip(tag).cursor_pointer()
+            .on_click((_e, cx) => { cx.stop_propagation(); this.setFilter("tag", tag, cx); })
+            .child(div().min_w(0).max_w(130).truncate().child(tag))))))
         .when(Boolean(status || epic || issue.links?.length), (el) => el.child(h_flex().min_w(0).flex_wrap().gap(4).items_center()
           .when(Boolean(issue.links?.length), (el) => el.child(this.link(t, issue, 0, "row").max_w_full()))
           .when((issue.links?.length ?? 0) > 1, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${issue.links.length - 1}`)))
@@ -984,11 +1028,29 @@ export default class Trk extends View {
     const spec = PROMPTS[p.kind];
     return v_flex().id("prompt").gap(6).p(8).rounded(8).bg(t.surface).border_1().border_color(t.border)
       .child(div().text_size(11).text_color(t.dim).child(p.id ? `${spec.label} · ${p.id}` : spec.label))
-      .child(Input.new(this.input).h(30).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
-      .child(h_flex().gap(6).justify_end()
+      .when(p.kind !== "edit", (el) => el.child(Input.new(this.input).h(30).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(["create", "edit"].includes(p.kind), (el) => el.child(this.tagChoices(t, p)))
+      .child(h_flex().gap(6).flex_wrap().justify_end()
+        .when(["create", "edit"].includes(p.kind), (el) => el.child(this.button(t, "prompt-editor", "Open full editor…", (cx) => { this.openEditor(p); cx.notify(); })))
         .child(this.button(t, "prompt-cancel", "Cancel", (cx) => { this.prompt = null; this.handle.focus(); cx.notify(); }))
         .when(p.kind === "close", (el) => el.child(this.button(t, "prompt-abandon", "Abandoned", (cx) => this.submit(cx, "abandoned"), { danger: true })))
         .child(this.button(t, "prompt-ok", spec.submit, (cx) => this.submit(cx), { primary: true })));
+  }
+
+  tagChoices(t, prompt) {
+    const catalog = this.data?.tags ?? {};
+    const names = [...new Set([...Object.keys(catalog), ...prompt.original])].sort();
+    return v_flex().id("tag-choices").min_w(0).gap(4)
+      .child(div().text_size(11).text_color(t.dim).child(names.length ? "Tags · select any" : "No project tags defined."))
+      .child(v_flex().id("tag-options").max_h(160).min_w(0).gap(3).overflow_y_scrollbar()
+        .children(names.map((tag) => div().id(`tag-option-${tag}`).min_w(0).px(6).py(4).rounded(4)
+          .bg(prompt.tags.has(tag) ? t.selected : t.raised).text_size(11.5).text_color(t.foreground)
+          .whitespace_normal().cursor_pointer().tooltip(catalog[tag] ?? "Definition removed; existing membership can be removed.")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            prompt.tags.has(tag) ? prompt.tags.delete(tag) : prompt.tags.add(tag);
+            cx.notify();
+          }).child(`${prompt.tags.has(tag) ? "☑" : "☐"} ${tag}${Object.hasOwn(catalog, tag) ? "" : " · definition removed"}`))));
   }
 
   actions(t, issue) {
@@ -1004,7 +1066,7 @@ export default class Trk extends View {
     if (issue.state === "waiting") list.push(this.button(t, `resume-${id}`, "Resume…", ask("resume"), { tip: "Authorize the waiting session to continue (v)" }));
     if (issue.state === "waiting" && hasCheck(issue.waiting)) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's check, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
-    list.push(this.button(t, `edit-${id}`, "Edit", () => { this.reveal(); run("terminal.open", { argv: ["trk", "edit", id], folder: this.context.root, place: "down" }); }, { tip: "Open trk edit in a pane below" }));
+    list.push(this.button(t, `edit-${id}`, "Edit", (cx) => { this.ask({ kind: "edit", id, tags: issue.tags }); cx.notify(); }, { tip: "Assign or remove tags, or open the full issue editor" }));
     if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
     if (issue.state === "waiting") list.push(this.button(t, `reopen-${id}`, "Reopen", (cx) => { if (this.confirmed(`reopen-${id}`, cx)) this.act(cx, `reopen ${id}`, ["reopen", id]); }, { danger: true }));
     list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
@@ -1080,6 +1142,8 @@ export default class Trk extends View {
       .when(issue.blocks.length > 0, (el) => el.child(edges("blocks", issue.blocks)))
       .child(this.prompt?.id === issue.id ? this.promptBox(t) : this.actions(t, issue))
       .when(Boolean(d?.failed), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(d.failed)))
+      .children((d?.tags ?? issue.tags ?? []).map((tag) => section(`Tag · ${tag}`,
+        this.data?.tags?.[tag] ?? "Definition removed. This assignment is retained until explicitly removed.")))
       .children(content?.kind === "fields"
         ? content.fields.map((name) => section(name, content.answers[name]))
         : legacy ? [section("Description", legacy)] : [])
@@ -1171,6 +1235,32 @@ export default class Trk extends View {
         .tooltip("Toggle grouping by epic (e)")
         .on_click((_e, cx) => { cx.stop_propagation(); this.toggleGrouping(cx); })
         .child(`Group: ${this.group === "epic" ? "Epic" : "Off"}`));
+  }
+
+  filterRow(t) {
+    const { epic, tag, text } = this.filters;
+    const menu = this.filterMenu;
+    const catalog = this.data?.tags ?? {};
+    const names = menu === "epic"
+      ? [...new Set((this.data?.issues ?? []).map((i) => i.epic ?? ""))].sort()
+      : menu === "tag" ? [...new Set([...Object.keys(catalog), ...(this.data?.issues ?? []).flatMap((i) => i.tags ?? []), ...(tag ? [tag] : [])])].sort() : [];
+    const control = (key, label, value) => h_flex().min_w(0).gap(3).items_center()
+      .child(this.button(t, `filter-${key}`, `${label}: ${value === null ? "All" : value.length > 24 ? value.slice(0, 23) + "…" : value || "No epic"}`, (cx) => {
+        this.filterMenu = menu === key ? null : key; cx.notify();
+      }, { primary: value !== null, tip: value ?? `Filter by ${label.toLowerCase()}` }))
+      .when(value !== null, (el) => el.child(this.button(t, `clear-${key}`, "×", (cx) => this.setFilter(key, null, cx), { tip: `Clear only ${label.toLowerCase()} filter` })));
+    return v_flex().id("filters").min_w(0).flex_none().px(8).py(4).gap(4)
+      .child(h_flex().min_w(0).flex_wrap().gap(6).items_center()
+        .child(control("epic", "Epic", epic))
+        .child(control("tag", "Tag", tag))
+        .child(this.button(t, "filter-text", text ? `Issue: ${text.length > 24 ? text.slice(0, 23) + "…" : text}` : "Issue: All", (cx) => { this.ask({ kind: "filter" }); cx.notify(); }, { tip: text || "Filter by issue ID or title" }))
+        .when(Boolean(text), (el) => el.child(this.button(t, "clear-text", "×", (cx) => this.setFilter("text", "", cx), { tip: "Clear only issue filter" }))))
+      .when(Boolean(menu), (el) => el.child(v_flex().id("filter-options").min_w(0).max_h(160).gap(3).overflow_y_scrollbar()
+        .when(!names.length, (el) => el.child(div().text_color(t.dim).child(menu === "tag" ? "No project tags defined." : "No epics.")))
+        .children(names.map((name) => div().id(`filter-option-${menu}-${name}`).min_w(0).px(6).py(4).rounded(4).bg(t.raised)
+          .text_size(11.5).text_color(t.foreground).whitespace_normal().cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); this.setFilter(menu, name, cx); })
+          .child(name || "No epic")))));
   }
 
   viewRow(t) {
@@ -1353,7 +1443,7 @@ export default class Trk extends View {
       .size_full().min_h(0).bg(t.chrome).text_color(t.foreground).text_size(12.8);
     const name = (props()?.fixedTab ? this.want.cwd ?? "" : this.context?.root ?? this.context?.cwd ?? "").split("/").filter(Boolean).pop() ?? "";
     root.child(this.header(t, name, now)).child(this.viewRow(t));
-    if (this.view === "issues") root.child(this.sortRow(t));
+    if (this.view === "issues") root.child(this.sortRow(t)).child(this.filterRow(t));
 
     if (!this.data) {
       const text = this.error ?? "Reading…";
@@ -1368,7 +1458,7 @@ export default class Trk extends View {
       return root.child(this.queueView(t, now)).when(Boolean(footer), (el) => el.child(footer));
     }
 
-    const issues = this.data.issues;
+    const issues = this.data.issues.filter((i) => this.matches(i));
     const comparator = issueComparator(this.sort);
     const groups = GROUPS.map((g) => {
       const members = issues.filter((i) => this.groupOf(i) === g.id).sort(comparator);
@@ -1382,7 +1472,7 @@ export default class Trk extends View {
     }).filter((g) => g.members.length);
     this.order = groups.flatMap((g) => this.folded.has(g.id) ? [] : g.buckets.flatMap((b) => b.folded ? [] : b.members.map((i) => i.id)));
     // Also covers refreshes and turning grouping back on around a flat-mode selection.
-    if (groups.some((g) => g.buckets.some((b) => b.folded && b.members.some((i) => i.id === this.selected)))) {
+    if (this.data.issues.some((i) => i.id === this.selected && !this.matches(i)) || groups.some((g) => g.buckets.some((b) => b.folded && b.members.some((i) => i.id === this.selected)))) {
       this.selected = null;
       this.detail = null;
       this.open = false;
@@ -1432,8 +1522,10 @@ export default class Trk extends View {
         if (this.listWidth !== width) { this.listWidth = width; cx.notify(); }
       })
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
+      .when(this.prompt?.kind === "filter", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_size(11.5).text_color(t.blocked).child(this.error)))
-      .when(issues.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child("Nothing open. New files an issue; `trk run` starts an agent on it.")))
+      .when(issues.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.data.issues.length
+        ? "No issues match these filters." : "Nothing open. New files an issue; `trk run` starts an agent on it.")))
       .children(rows);
 
     const footer = this.statusFooter(t);
