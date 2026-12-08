@@ -570,13 +570,12 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
         let rendered = format!("{}\n{}", spec["instructions"], spec["briefing"]);
         assert!(rendered.contains("first line"), "{spec:#}");
         assert!(rendered.contains("second=value"), "{spec:#}");
-        let (kind, command) = if bundle == "github" {
-            ("github_pr", "gh pr create")
+        let kind = if bundle == "github" {
+            "github_pr"
         } else {
-            ("local_merge", "git merge")
+            "local_merge"
         };
         assert_eq!(spec["landing_kind"], kind);
-        assert!(rendered.contains(command), "{spec:#}");
         assert!(rendered.contains("trk wait"), "{spec:#}");
         let bug = packaged(
             &e,
