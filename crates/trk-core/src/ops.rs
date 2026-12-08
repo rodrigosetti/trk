@@ -10,6 +10,8 @@
 //! closed  → open               reopen
 //! ```
 
+use std::collections::BTreeSet;
+
 use rand::RngExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
@@ -85,6 +87,7 @@ pub struct NewIssue {
     pub priority: Option<String>,
     pub difficulty: Option<String>,
     pub issue_type: Option<String>,
+    pub tags: BTreeSet<String>,
     pub epic: Option<String>,
     pub blocker_mode: BlockerMode,
     /// Issues that block the new one.
@@ -105,6 +108,11 @@ pub struct Edit {
     pub priority: Option<String>,
     pub difficulty: Option<Option<String>>,
     pub issue_type: Option<String>,
+    /// Complete membership replacement; unchanged orphan tags are retained.
+    pub tags: Option<BTreeSet<String>>,
+    pub add_tags: BTreeSet<String>,
+    pub remove_tags: BTreeSet<String>,
+    pub clear_tags: bool,
     pub epic: Option<Option<String>>,
     pub blocker_mode: Option<BlockerMode>,
 }
@@ -476,6 +484,19 @@ impl Ctx<'_> {
         }
     }
 
+    fn check_tags<'a>(&self, tags: impl IntoIterator<Item = &'a String>) -> Result<()> {
+        for tag in tags {
+            if !self.opts.tags.contains_key(tag) {
+                return Err(
+                    Error::new(Code::InvalidField, format!("unknown tag '{tag}'"))
+                        .with_detail("allowed", json!(self.opts.tags.keys().collect::<Vec<_>>()))
+                        .with_hint("choose a tag from the configured [tags] definitions"),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn field_content(
         &self,
         issue_type: &str,
@@ -508,6 +529,7 @@ impl Ctx<'_> {
         if let Some(difficulty) = &new.difficulty {
             check_difficulty(difficulty)?;
         }
+        self.check_tags(&new.tags)?;
         let issue_type =
             self.selected_type(new.issue_type.as_deref().unwrap_or(&self.opts.default_type))?;
         let content = if self.opts.type_fields.is_some() {
@@ -570,8 +592,8 @@ impl Ctx<'_> {
         };
         self.conn.execute(
             "INSERT INTO issue (id, state, title, description, priority, type,
-                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content)
-             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)",
+                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content, tags)
+             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 title,
@@ -584,6 +606,7 @@ impl Ctx<'_> {
                 new.blocker_mode.as_str(),
                 new.difficulty,
                 content.as_ref().map(serde_json::to_string).transpose()?,
+                serde_json::to_string(&new.tags)?,
             ],
         )?;
         let mut payload = json!({
@@ -591,6 +614,7 @@ impl Ctx<'_> {
             "description": new.description, "priority": priority,
             "difficulty": new.difficulty, "type": issue_type,
             "blocker_mode": new.blocker_mode,
+            "tags": new.tags,
             "followup_of": followup_of,
         });
         if let Some(content) = content {
@@ -621,6 +645,25 @@ impl Ctx<'_> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let mut changes = Map::new();
+        // Explicit additions must be valid even when a later removal cancels
+        // them. Replacement documents may round-trip existing orphan tags.
+        self.check_tags(&e.add_tags)?;
+        if let Some(tags) = &e.tags {
+            self.check_tags(tags.difference(&issue.tags))?;
+        }
+        if e.tags.is_some() || e.clear_tags || !e.add_tags.is_empty() || !e.remove_tags.is_empty() {
+            let mut tags = if e.clear_tags {
+                BTreeSet::new()
+            } else {
+                e.tags.unwrap_or_else(|| issue.tags.clone())
+            };
+            tags.extend(e.add_tags);
+            tags.retain(|tag| !e.remove_tags.contains(tag));
+            if tags != issue.tags {
+                changes.insert("tags".into(), json!({"from": issue.tags, "to": tags}));
+                issue.tags = tags;
+            }
+        }
         let target_type = e.issue_type.as_deref().unwrap_or(&issue.issue_type).trim();
         let type_changed = target_type != issue.issue_type;
         if e.issue_type.is_some() {
@@ -721,6 +764,12 @@ impl Ctx<'_> {
         }
         if changes.is_empty() {
             return Ok(changes);
+        }
+        if changes.contains_key("tags") {
+            self.conn.execute(
+                "UPDATE issue SET tags = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(&issue.tags)?],
+            )?;
         }
         if changes.contains_key("content") {
             self.conn.execute(

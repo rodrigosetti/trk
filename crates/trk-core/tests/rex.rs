@@ -826,6 +826,7 @@ fn migration_preserves_existing_runs_without_inventing_rex_bindings() {
              DROP TRIGGER run_session_issue_end;
              DROP TABLE run_session;
              DROP TABLE omp_instance; DROP TABLE omp_run;
+             ALTER TABLE issue DROP COLUMN tags;
              DROP TABLE rex_run; DROP TABLE rex_binding; PRAGMA user_version = 20;",
         )
         .unwrap();

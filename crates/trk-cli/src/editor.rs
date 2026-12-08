@@ -2,7 +2,7 @@
 //! front matter between `+++` lines. Legacy descriptions remain the markdown body.
 //! Validation failures reopen the document without saving any issue changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::Command;
 
@@ -22,6 +22,7 @@ pub struct Doc {
     pub issue_type: String,
     pub epic: String,
     pub difficulty: String,
+    pub tags: BTreeSet<String>,
     pub description: String,
     pub answers: Option<Vec<(String, String)>>,
 }
@@ -91,6 +92,14 @@ pub fn document(errors: &[String], d: &Doc) -> String {
         "difficulty = {}  # small, standard or hard; empty clears it (not priority)\n",
         toml_str(&d.difficulty)
     ));
+    s.push_str("tags     = [");
+    for (index, tag) in d.tags.iter().enumerate() {
+        if index > 0 {
+            s.push_str(", ");
+        }
+        s.push_str(&toml_str(tag));
+    }
+    s.push_str("]  # configured tags; empty clears them\n");
     if let Some(answers) = &d.answers {
         s.push_str(
             "# Each field requires a nonblank answer. Edit text inside the triple quotes.\n",
@@ -152,6 +161,17 @@ pub fn parse(doc: &str) -> Result<Doc> {
         description: body.trim().to_string(),
         ..Default::default()
     };
+    if let Some(tags) = table.remove("tags") {
+        let tags = tags
+            .as_array()
+            .ok_or_else(|| bad("'tags' must be an array of strings".into()))?;
+        for tag in tags {
+            let tag = tag
+                .as_str()
+                .ok_or_else(|| bad("'tags' must be an array of strings".into()))?;
+            d.tags.insert(tag.to_owned());
+        }
+    }
     if let Some(fields) = table.remove("fields") {
         let fields = fields
             .as_array()
@@ -304,6 +324,7 @@ mod tests {
             issue_type: "change".into(),
             epic: "reliability".into(),
             difficulty: "hard".into(),
+            tags: BTreeSet::from(["orphan".into(), "quoted \"tag\"".into()]),
             description: "Some context\n\nMore.".into(),
             answers: None,
         };
@@ -323,5 +344,47 @@ mod tests {
         assert!(parse("no front matter").is_err());
         assert!(parse("+++\nowner = \"x\"\n+++\n").is_err());
         assert!(parse("+++\ntitle = \"Missing type\"\n+++\n").is_err());
+    }
+
+    #[test]
+    fn empty_tags_roundtrip() {
+        let d = Doc {
+            issue_type: "change".into(),
+            ..Default::default()
+        };
+        assert_eq!(parse(&document(&[], &d)).unwrap(), d);
+        assert!(
+            parse("+++\ntype = \"change\"\n+++\n")
+                .unwrap()
+                .tags
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn tags_deduplicate() {
+        let d = parse("+++\ntype = \"change\"\ntags = [\"z\", \"a\", \"z\"]\n+++\n").unwrap();
+        assert_eq!(d.tags, BTreeSet::from(["a".into(), "z".into()]));
+    }
+
+    #[test]
+    fn tags_require_string_array() {
+        for value in [
+            "\"tag\"",
+            "1",
+            "{}",
+            "[1]",
+            "[\"tag\", false]",
+            "[[\"tag\"]]",
+        ] {
+            let error =
+                parse(&format!("+++\ntype = \"change\"\ntags = {value}\n+++\n")).unwrap_err();
+            assert_eq!(error.code(), Code::BadArgs);
+            assert!(
+                error
+                    .message()
+                    .contains("'tags' must be an array of strings")
+            );
+        }
     }
 }

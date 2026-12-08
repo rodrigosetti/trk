@@ -226,6 +226,8 @@ pub struct IssueView {
     #[serde(default)]
     pub blocker_mode: BlockerMode,
     pub epic: Option<String>,
+    #[serde(default)]
+    pub tags: std::collections::BTreeSet<String>,
     pub close_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_count: Option<u32>,

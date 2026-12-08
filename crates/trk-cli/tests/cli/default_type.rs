@@ -795,3 +795,84 @@ fn sections_editor_unrelated_edits_keep_snapshot_without_active_catalog() {
     assert_eq!(edited["priority"], "P1");
     assert_eq!(edited["content"], before["content"]);
 }
+
+#[test]
+fn tags_editor_creates_edits_preserves_orphans_and_rejects_unknown_atomically() {
+    for e in [Env::named(), Env::with_install(false)] {
+        let path = e.trk_dir().join("config.toml");
+        let mut config = std::fs::read_to_string(&path).unwrap();
+        config.push_str("\n[tags]\nalpha = 'Measure'\nzulu = 'Verify'\n");
+        std::fs::write(&path, &config).unwrap();
+        let schema2 = config.contains("schema = 2");
+        let issue_type = if schema2 { "feature" } else { "change" };
+        let content = if schema2 {
+            "[[fields]]\nname = \"scope\"\ntext = \"Tags\"\n[[fields]]\nname = \"acceptance_criteria\"\ntext = \"Sets\"\n+++\n"
+        } else {
+            "+++\nLegacy description\n"
+        };
+        let doc = format!(
+            "+++\ntitle = \"Editor tags\"\npriority = \"P2\"\ntype = \"{issue_type}\"\ntags = [\"zulu\", \"alpha\", \"zulu\"]\n{content}"
+        );
+        let invalid_create = doc.replace(
+            "[\"zulu\", \"alpha\", \"zulu\"]",
+            "[\"alpha\", \"unknown\"]",
+        );
+        let script = format!(
+            "if [ -e \"$EDITED\" ]; then exit 1; fi\ntouch \"$EDITED\"\n{}",
+            write_editor_doc(&invalid_create)
+        );
+        let output = run_editor(&e, &["create"], &script);
+        assert!(!output.status.success());
+        assert_eq!(e.ok(&["list"]), json!([]));
+        std::fs::remove_file(e.dir.path().join("type-editor-ran")).unwrap();
+        let output = run_editor(&e, &["create"], &write_editor_doc(&doc));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows = e.ok(&["list"]);
+        let id = rows[0]["id"].as_str().unwrap();
+        assert_eq!(rows[0]["tags"], json!(["alpha", "zulu"]));
+        std::fs::write(&path, config.replace("zulu = 'Verify'", "")).unwrap();
+        let output = run_editor(&e, &["edit", id], "cp \"$1\" \"$CAPTURE\"\nexit 0\n");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let captured =
+            std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+        assert!(captured.contains("\"zulu\""));
+        assert_eq!(e.ok(&["show", id])["tags"], json!(["alpha", "zulu"]));
+        let before = e.ok(&["log", id]);
+        let invalid = doc.replace("\"Editor tags\"", "\"Must rollback\"").replace(
+            "[\"zulu\", \"alpha\", \"zulu\"]",
+            "[\"alpha\", \"unknown\"]",
+        );
+        let script = format!(
+            "if [ -e \"$EDITED\" ]; then exit 1; fi\ntouch \"$EDITED\"\n{}",
+            write_editor_doc(&invalid)
+        );
+        let output = run_editor(&e, &["edit", id], &script);
+        assert!(!output.status.success());
+        assert_eq!(e.ok(&["show", id])["title"], "Editor tags");
+        assert_eq!(e.ok(&["log", id]), before);
+        let cleared = doc.replace("[\"zulu\", \"alpha\", \"zulu\"]", "[]");
+        let output = run_editor(&e, &["edit", id, "--dry-run"], &write_editor_doc(&cleared));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(e.ok(&["show", id])["tags"], json!(["alpha", "zulu"]));
+        assert_eq!(e.ok(&["log", id]), before);
+        let output = run_editor(&e, &["edit", id], &write_editor_doc(&cleared));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(e.ok(&["show", id])["tags"], json!([]));
+    }
+}

@@ -255,6 +255,7 @@ The normal issue representation contains:
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
 | `content` | Tagged original content: `{"kind":"legacy_description","text":"..."}` for legacy issues, or `{"kind":"fields","fields":["name", "..."],"answers":{"name":"original text"}}` for named answers. `fields` is the filing-time order; `show --verbose` also includes `origin`, the catalog's field-list provenance. Empty lists and historical names survive later type changes/removal. `description` remains unchanged for legacy issues and is empty for fields content. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
+| `tags` | Sorted, duplicate-free tag-name array; old and untagged issues return `[]`. Removed definitions remain visible on existing members. |
 | `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
@@ -315,6 +316,10 @@ and `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring t
 The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
 `epic_totals` maps epic names with members to their total issue counts across every
 state, including closed issues and archived epics. Unassigned issues are excluded.
+Every dashboard issue also includes its sorted `tags` array. The snapshot's top-level
+`tags` object maps configured tag names to their literal instruction text; historical
+memberships can include names absent from this menu. Menu changes affect the snapshot etag.
+
 The terminal dashboard uses these totals independently of its search and folds.
 
 ### Accepted waits

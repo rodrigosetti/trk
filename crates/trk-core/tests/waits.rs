@@ -582,7 +582,7 @@ fn migration_preserves_manual_and_even_empty_looking_shell_identity_without_runn
             [&shell],
         )
         .unwrap();
-    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; PRAGMA user_version = 24;").unwrap();
+    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;").unwrap();
     drop(store);
     let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
     let manual = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();

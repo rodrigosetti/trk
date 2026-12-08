@@ -203,6 +203,9 @@ enum Cmd {
         /// Existing active epic; omit when none fits
         #[arg(long)]
         epic: Option<String>,
+        /// Assign a configured tag (repeatable)
+        #[arg(long = "tag", value_name = "NAME")]
+        tags: Vec<String>,
         /// An incoming blocker; only closing as done can satisfy it (repeatable)
         #[arg(long = "blocked-by", value_name = "ID")]
         blocked_by: Vec<String>,
@@ -253,6 +256,15 @@ enum Cmd {
         /// Remove the issue's epic
         #[arg(long)]
         clear_epic: bool,
+        /// Add a configured tag (repeatable)
+        #[arg(long = "add-tag", value_name = "NAME")]
+        add_tags: Vec<String>,
+        /// Remove a tag, including one no longer configured (repeatable)
+        #[arg(long = "remove-tag", value_name = "NAME")]
+        remove_tags: Vec<String>,
+        /// Remove all tags
+        #[arg(long, conflicts_with_all = ["add_tags", "remove_tags"])]
+        clear_tags: bool,
         /// Require every blocker (all) or one blocker (any) to finish as done
         #[arg(long, value_parser = ["all", "any"])]
         blocker_mode: Option<String>,

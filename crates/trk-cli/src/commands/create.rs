@@ -22,6 +22,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             difficulty,
             issue_type,
             epic,
+            tags,
             blocked_by,
             blocks,
             blocker_mode,
@@ -43,6 +44,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 difficulty,
                 issue_type,
                 epic,
+                tags: tags.into_iter().collect(),
                 blocked_by,
                 blocks,
                 blocker_mode: BlockerMode::parse(&blocker_mode)
@@ -82,6 +84,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 .unwrap_or_else(|| env.user.issues.default_type.clone()),
             epic: new.epic.clone().unwrap_or_default(),
             difficulty: new.difficulty.clone().unwrap_or_default(),
+            tags: new.tags.clone(),
             answers: new.answers.clone(),
             description: if type_fields.is_some() {
                 new.description.clone()
@@ -108,6 +111,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 difficulty: (!d.difficulty.trim().is_empty()).then_some(d.difficulty),
                 issue_type: Some(d.issue_type),
                 epic: (!d.epic.trim().is_empty()).then(|| d.epic.trim().to_string()),
+                tags: d.tags,
                 description: if placeholder {
                     String::new()
                 } else {

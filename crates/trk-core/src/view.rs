@@ -179,6 +179,7 @@ impl Ctx<'_> {
             issue_type: issue.issue_type.clone(),
             blocker_mode: issue.blocker_mode,
             epic: issue.epic.clone(),
+            tags: issue.tags.clone(),
             close_reason: issue.close_reason.clone(),
             wake_count: (issue.wake_count > 0
                 && matches!(issue.state, State::Waiting | State::Claimed))

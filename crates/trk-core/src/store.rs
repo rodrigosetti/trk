@@ -4,6 +4,7 @@
 //! leases, validate, check claims, write rows, append events, commit. Reads
 //! use deferred transactions.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -16,7 +17,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
      i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content, i.tags";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -39,6 +40,9 @@ pub struct StoreOpts {
     /// Project type names accepted when creating an issue or setting its type.
     /// Callers supply names from `.trk/types/*.toml`; reads do not validate them.
     pub known_types: Vec<String>,
+    /// Configured tag names and their descriptions; existing memberships remain
+    /// readable when a definition is removed.
+    pub tags: BTreeMap<String, String>,
     /// None retains legacy creation rules. In fields mode, the catalog supplies
     /// only active types and their effective field lists/provenance. This is a
     /// write-validation input, never a source for historical reads.
@@ -59,6 +63,7 @@ impl Default for StoreOpts {
             prefix: "trk".into(),
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
+            tags: BTreeMap::new(),
             type_fields: None,
             run_authority: None,
         }
@@ -371,7 +376,7 @@ pub fn schema_version() -> u32 {
     migrations().len() as u32
 }
 
-fn migrations() -> [M<'static>; 25] {
+fn migrations() -> [M<'static>; 26] {
     [
         M::up(include_str!("schema_v1.sql")),
         M::up(include_str!("resume_chat.sql")).foreign_key_check(),
@@ -406,6 +411,9 @@ fn migrations() -> [M<'static>; 25] {
         M::up(include_str!("run_session.sql")).foreign_key_check(),
         M::up(include_str!("inbox.sql")).foreign_key_check(),
         M::up(include_str!("waits.sql")).foreign_key_check(),
+        M::up(
+            "ALTER TABLE issue ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array');",
+        ),
     ]
 }
 
@@ -775,6 +783,13 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
         priority: r.get(4)?,
         difficulty: r.get(22)?,
         issue_type: r.get(5)?,
+        tags: serde_json::from_str(&r.get::<_, String>(24)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                24,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
         close_reason: r.get(6)?,
         waiting_reason: r.get(7)?,
         waiting_check: r.get(8)?,

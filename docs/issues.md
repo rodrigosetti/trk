@@ -237,3 +237,20 @@ Unrelated edits preserve membership in an archived epic. The interactive editor 
 project timeline, including `epic_create`, `epic_rename` and `epic_archive` events with no
 issue ID. Assigning or clearing membership records an issue `set` event.
 
+## Tags
+
+Project-approved tag names and instruction text are listed by `trk tag list`.
+Assign several with `trk create TITLE --tag NAME --tag OTHER`.
+Edit membership with repeatable `trk edit ID --add-tag NAME --remove-tag OTHER`,
+or remove every membership with `trk edit ID --clear-tags`. Clear cannot be
+combined with add/remove. Assignments are atomic and duplicate-free; unknown
+names return `invalid_field` with allowed names in `error.allowed`.
+
+The issue editor round-trips `tags = ["name", "other"]` in TOML front matter;
+an empty array or removing the key clears membership. Unrelated edits preserve
+tags. Removing a configured definition does not remove existing memberships:
+they remain visible and can be retained or removed without restoring the definition.
+Create history includes tags; membership changes record a `set` event.
+`--dry-run` validates and previews tag changes without saving them.
+
+

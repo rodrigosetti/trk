@@ -59,6 +59,7 @@ CREATE TABLE issue (
   -- Legacy SQL fallback is inert: Ctx::create always supplies the configured type.
   type             TEXT NOT NULL DEFAULT 'code-change'   -- routes the issue to an agent
                    CHECK (length(trim(type)) > 0),
+  tags             TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array'),
   close_reason     TEXT CHECK (close_reason IN ('done', 'abandoned')),
   blocker_mode     TEXT NOT NULL DEFAULT 'all' CHECK (blocker_mode IN ('all', 'any')),
   -- waiting
