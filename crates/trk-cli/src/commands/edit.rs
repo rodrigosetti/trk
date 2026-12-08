@@ -118,7 +118,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         .schema2
         .as_ref()
         .map(crate::schema2::Schema2::type_fields);
-    let v = editor::edit_loop(&doc, type_fields.as_ref(), |d| {
+    let v = editor::edit_loop(&doc, type_fields.as_ref(), &env.user.tags, |d| {
         if d.answers.is_some() && !d.description.is_empty() {
             return Err(bad_args("named answers replace the generic description")
                 .with_hint("preserve needed legacy text in the named fields, then explicitly remove the body below +++"));

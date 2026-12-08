@@ -73,7 +73,7 @@ fn multiline(s: &str) -> String {
     text
 }
 
-pub fn document(errors: &[String], d: &Doc) -> String {
+pub fn document(errors: &[String], d: &Doc, catalog: &BTreeMap<String, String>) -> String {
     let mut s = String::from("+++\n");
     for e in errors {
         s.push_str(&format!("# error: {e}\n"));
@@ -100,6 +100,21 @@ pub fn document(errors: &[String], d: &Doc) -> String {
         s.push_str(&toml_str(tag));
     }
     s.push_str("]  # configured tags; empty clears them\n");
+    s.push_str("# Allowed tags (definitions stay in project config):\n");
+    if catalog.is_empty() {
+        s.push_str("#   none configured\n");
+    }
+    for (name, instructions) in catalog {
+        s.push_str(&format!("#   {name}\n"));
+        for line in instructions.lines() {
+            s.push_str(&format!("#     {line}\n"));
+        }
+    }
+    for name in d.tags.iter().filter(|name| !catalog.contains_key(*name)) {
+        s.push_str(&format!(
+            "#   {name}: definition removed; retain or remove this assignment\n"
+        ));
+    }
     if let Some(answers) = &d.answers {
         s.push_str(
             "# Each field requires a nonblank answer. Edit text inside the triple quotes.\n",
@@ -217,6 +232,7 @@ pub fn parse(doc: &str) -> Result<Doc> {
 pub fn edit_loop<T>(
     initial: &Doc,
     type_fields: Option<&BTreeMap<String, FieldList>>,
+    catalog: &BTreeMap<String, String>,
     mut apply: impl FnMut(Doc) -> Result<T>,
 ) -> Result<T> {
     let editor = std::env::var("VISUAL")
@@ -229,7 +245,7 @@ pub fn edit_loop<T>(
     let path = file.path();
     let mut displayed_type = initial.issue_type.trim().to_owned();
     let mut displayed_fields = initial.answers.is_some();
-    let mut doc = document(&[], initial);
+    let mut doc = document(&[], initial, catalog);
     loop {
         std::fs::File::create(path)?.write_all(doc.as_bytes())?;
         let status = Command::new("sh")
@@ -269,7 +285,7 @@ pub fn edit_loop<T>(
                 displayed_fields = true;
                 // Prepare missing target sections without dropping historical
                 // text, but let validation accept a complete draft on this save.
-                cleaned = document(&[], &d);
+                cleaned = document(&[], &d, catalog);
             }
             apply(d)
         });
@@ -328,7 +344,7 @@ mod tests {
             description: "Some context\n\nMore.".into(),
             answers: None,
         };
-        let text = document(&["bad priority".into()], &d);
+        let text = document(&["bad priority".into()], &d, &BTreeMap::new());
         assert!(text.contains("# error: bad priority"));
         let mut structured = d.clone();
         structured.description.clear();
@@ -339,7 +355,10 @@ mod tests {
             ),
             ("acceptance_criteria".into(), "second".into()),
         ]);
-        assert_eq!(parse(&document(&[], &structured)).unwrap(), structured);
+        assert_eq!(
+            parse(&document(&[], &structured, &BTreeMap::new())).unwrap(),
+            structured
+        );
         assert_eq!(parse(&text).unwrap(), d);
         assert!(parse("no front matter").is_err());
         assert!(parse("+++\nowner = \"x\"\n+++\n").is_err());
@@ -352,7 +371,7 @@ mod tests {
             issue_type: "change".into(),
             ..Default::default()
         };
-        assert_eq!(parse(&document(&[], &d)).unwrap(), d);
+        assert_eq!(parse(&document(&[], &d, &BTreeMap::new())).unwrap(), d);
         assert!(
             parse("+++\ntype = \"change\"\n+++\n")
                 .unwrap()
@@ -386,5 +405,26 @@ mod tests {
                     .contains("'tags' must be an array of strings")
             );
         }
+    }
+
+    #[test]
+    fn catalog_instructions_are_literal_comments_and_stale_tags_remain_removable() {
+        let d = Doc {
+            issue_type: "change".into(),
+            tags: BTreeSet::from(["retired".into()]),
+            ..Default::default()
+        };
+        let catalog = BTreeMap::from([(
+            "measure-first".into(),
+            "Measure {{ literal }}\n+++\nthen compare".into(),
+        )]);
+        let text = document(&[], &d, &catalog);
+        assert!(text.contains(
+            "#   measure-first\n#     Measure {{ literal }}\n#     +++\n#     then compare"
+        ));
+        assert!(text.contains("retired: definition removed"));
+        assert_eq!(parse(&text).unwrap(), d);
+        let cleared = text.replace("tags     = [\"retired\"]", "tags     = []");
+        assert!(parse(&cleared).unwrap().tags.is_empty());
     }
 }

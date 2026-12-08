@@ -844,6 +844,10 @@ fn tags_editor_creates_edits_preserves_orphans_and_rejects_unknown_atomically() 
         let captured =
             std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
         assert!(captured.contains("\"zulu\""));
+        assert!(captured.contains("#   alpha\n#     Measure"));
+        assert!(
+            captured.contains("#   zulu: definition removed; retain or remove this assignment")
+        );
         assert_eq!(e.ok(&["show", id])["tags"], json!(["alpha", "zulu"]));
         let before = e.ok(&["log", id]);
         let invalid = doc.replace("\"Editor tags\"", "\"Must rollback\"").replace(

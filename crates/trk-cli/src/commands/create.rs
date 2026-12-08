@@ -100,7 +100,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
         {
             doc.set_fields(&fields.fields);
         }
-        editor::edit_loop(&doc, type_fields.as_ref(), |d| {
+        editor::edit_loop(&doc, type_fields.as_ref(), &env.user.tags, |d| {
             let description = d.description.trim();
             let placeholder = type_fields.is_none()
                 && description.starts_with("<!--")
