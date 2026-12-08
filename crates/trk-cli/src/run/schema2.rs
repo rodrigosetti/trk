@@ -146,7 +146,7 @@ fn write_files(
             crate::env::git_exclude(
                 &plan.workspace.cwd,
                 &format!("/{}", relative.to_string_lossy()),
-            );
+            )?;
         }
     }
     Ok(installed.warnings)

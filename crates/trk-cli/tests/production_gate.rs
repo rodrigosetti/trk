@@ -108,6 +108,9 @@ impl Fixture {
             dir: tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap(),
             id: String::new(),
         };
+        // Keep installation and readonly Git discovery inside this fixture,
+        // rather than inheriting the repository enclosing CARGO_MANIFEST_DIR.
+        f.git(&["init", "-q", "-b", "main"]);
         f.ok(&["install", "--minimal", "--prefix", "prod"]);
         f.write("config.toml", CONFIG);
         f.write("executor", EXECUTOR);
@@ -150,8 +153,38 @@ impl Fixture {
         )
         .unwrap()
     }
+    fn isolate_git(&self, command: &mut Command) {
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"GIT_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .env(
+                "GIT_CEILING_DIRECTORIES",
+                self.dir.path().canonicalize().unwrap(),
+            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        self.isolate_git(&mut command);
+        let output = command
+            .current_dir(self.dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    }
     fn command(&self, now: &str) -> Command {
         let mut c = Command::new(assert_cmd::cargo::cargo_bin("trk"));
+        self.isolate_git(&mut c);
         c.current_dir(self.dir.path())
             .env("TRK_USER_DIR", self.dir.path().join("user"))
             .env("TRK_DIR", self.path(""))
@@ -206,6 +239,33 @@ impl Fixture {
             })
             .unwrap()
     }
+}
+
+#[test]
+fn installation_excludes_skills_only_in_the_disposable_repository() {
+    let f = Fixture::new();
+    let root = f.dir.path().canonicalize().unwrap();
+    let common = f.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    assert_eq!(
+        std::path::Path::new(&common).canonicalize().unwrap(),
+        root.join(".git")
+    );
+    f.write(
+        "config.toml",
+        &CONFIG.replace("path = \"\"", "path = \"fixture-skill\""),
+    );
+    f.ok(&["install"]);
+    assert!(root.join("fixture-skill/SKILL.md").is_file());
+    assert!(
+        std::fs::read_to_string(root.join(".git/info/exclude"))
+            .unwrap()
+            .lines()
+            .any(|line| line == "/fixture-skill")
+    );
+    assert_eq!(
+        f.git(&["check-ignore", "fixture-skill/SKILL.md"]),
+        "fixture-skill/SKILL.md"
+    );
 }
 
 #[test]

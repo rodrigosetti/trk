@@ -12,6 +12,12 @@ fn commands_require_an_installed_project() {
             .env("HOME", dir.path().join("home"))
             .env("TRK_USER_DIR", dir.path().join("user-config"))
             .env("TRK_ACTOR", "human:alice@example.com")
+            // Keep this intentionally non-Git fixture isolated even when TMPDIR
+            // is inside a managed checkout; explicit location also bounds the
+            // metadata-only discovery path used by read-only commands.
+            .env("GIT_CEILING_DIRECTORIES", dir.path())
+            .arg("--dir")
+            .arg(bare.join(".trk"))
             .env_remove("TRK_DIR")
             .env_remove("TRK_FORMAT")
             .arg("--json")

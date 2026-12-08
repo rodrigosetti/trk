@@ -96,3 +96,21 @@ fn disabled_skill_installs_and_excludes_nothing() {
         ""
     );
 }
+
+#[test]
+fn install_and_run_report_exclude_read_failures_without_losing_user_data() {
+    let e = Env::new();
+    let id = e.create(&["Exclude failure", "--type", "research"]);
+    let exclude = e.repo().join(".git/info/exclude");
+    std::fs::remove_file(&exclude).unwrap();
+    std::fs::create_dir(&exclude).unwrap();
+    let user_data = exclude.join("user-data");
+    std::fs::write(&user_data, b"/.claude/\n/.omp/\n").unwrap();
+    for args in [vec!["install"], vec!["run", &id, "--print"]] {
+        let (code, result) = e.run(&args);
+        assert_ne!(code, 0, "{result:#}");
+        assert_eq!(result["ok"], false, "{result:#}");
+        assert_eq!(std::fs::read(&user_data).unwrap(), b"/.claude/\n/.omp/\n");
+    }
+    assert!(e.ok(&["show", &id])["claim"].is_null());
+}

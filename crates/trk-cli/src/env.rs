@@ -150,23 +150,58 @@ fn exclude_file(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Exclude a root-anchored pattern relative to `dir`, shared by all worktrees.
-pub fn git_exclude(dir: &Path, pattern: &str) {
-    let Some(ex) = exclude_file(dir) else { return };
-    let prefix = git(dir, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{ErrorKind, Write};
+
+    let Some(ex) = exclude_file(dir) else {
+        return Ok(());
+    };
+    let prefix = git(dir, &["rev-parse", "--show-prefix"])
+        .ok_or_else(|| std::io::Error::other("could not resolve Git exclude prefix"))?;
     let pattern = format!("/{prefix}{}", pattern.trim_start_matches('/'));
-    let current = std::fs::read_to_string(&ex).unwrap_or_default();
-    if current.lines().any(|l| l == pattern) {
-        return;
+    let parent = ex.parent().expect("Git exclude parent");
+    fs::create_dir_all(parent)?;
+    // Keep a separate, permanent inode: exclude itself is replaced on publication.
+    // All worktrees resolve this lock in their shared Git common directory.
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join("exclude.trk.lock"))?;
+    lock.lock()?;
+    let mut current = match fs::read(&ex) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if current
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == pattern.as_bytes())
+    {
+        return Ok(());
     }
-    let _ = std::fs::create_dir_all(ex.parent().unwrap());
-    let mut s = current;
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
+    if !current.is_empty() && !current.ends_with(b"\n") {
+        current.push(b'\n');
     }
-    s.push_str(&pattern);
-    s.push('\n');
-    let _ = std::fs::write(&ex, s);
+    current.extend_from_slice(pattern.as_bytes());
+    current.push(b'\n');
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    match fs::metadata(&ex) {
+        Ok(metadata) => file.as_file().set_permissions(metadata.permissions())?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    file.write_all(&current)?;
+    file.as_file().sync_all()?;
+    file.persist(&ex).map_err(|error| error.error)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "env/git_exclude_tests.rs"]
+mod git_exclude_tests;
 
 /// Where the project's `.trk/` is, or would be installed.
 pub struct Location {

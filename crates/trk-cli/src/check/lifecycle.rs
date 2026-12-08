@@ -54,7 +54,7 @@ pub(crate) fn run(
     result
 }
 
-fn exclude_runtime(env: &Env) {
+fn exclude_runtime(env: &Env) -> Result<()> {
     for name in [
         "queue.log",
         "queue-control.lock",
@@ -62,9 +62,10 @@ fn exclude_runtime(env: &Env) {
         "worker-dispatch.lock",
     ] {
         if let Ok(path) = env.dir.join(name).strip_prefix(&env.root) {
-            git_exclude(&env.root, &format!("/{}", path.display()));
+            git_exclude(&env.root, &format!("/{}", path.display()))?;
         }
     }
+    Ok(())
 }
 
 // Never unlink this file: concurrent callers must lock the same inode. Rust's
@@ -78,7 +79,7 @@ pub(crate) fn try_control(env: &Env) -> Result<Option<File>> {
 }
 
 fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
-    exclude_runtime(env);
+    exclude_runtime(env)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

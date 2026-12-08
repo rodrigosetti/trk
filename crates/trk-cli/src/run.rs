@@ -915,7 +915,7 @@ pub(crate) fn run_one(
                 if checkout.is_some()
                     && let Ok(rel) = p.strip_prefix(&cwd)
                 {
-                    crate::env::git_exclude(&cwd, &format!("/{}", rel.to_string_lossy()));
+                    crate::env::git_exclude(&cwd, &format!("/{}", rel.to_string_lossy()))?;
                 }
             }
         }

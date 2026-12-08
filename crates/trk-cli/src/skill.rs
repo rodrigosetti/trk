@@ -131,7 +131,7 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
     }
     if is_git {
         if let Ok(relative) = lock_path.strip_prefix(root) {
-            git_exclude(root, &format!("/{}", relative.display()));
+            git_exclude(root, &format!("/{}", relative.display()))?;
         }
         for rel in paths(config) {
             // Paths outside the project cannot be tracked or excluded here.
@@ -139,7 +139,7 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
             let Ok(relative) = full.strip_prefix(root) else {
                 continue;
             };
-            git_exclude(root, &format!("/{}", relative.display()));
+            git_exclude(root, &format!("/{}", relative.display()))?;
         }
     }
     let data = json!({
