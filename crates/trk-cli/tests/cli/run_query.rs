@@ -674,7 +674,9 @@ fn run_batch_competing_callers_launch_each_selected_issue_at_most_once() {
         } else {
             &envelope["error"]
         };
-        let results = batch["results"].as_array().unwrap();
+        let results = batch["results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("batch result missing: {envelope:#}"));
         assert_eq!(results.len(), 2, "{envelope:#}");
         for (result, id) in results.iter().zip([&first, &second]) {
             assert_eq!(result["issue"], *id);
