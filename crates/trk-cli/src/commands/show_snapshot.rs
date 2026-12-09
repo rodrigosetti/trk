@@ -7,6 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 use trk_core::Store;
@@ -98,6 +99,20 @@ impl SourceGuard {
             _exclusive: exclusive,
         })
     }
+
+    fn copy_to(&mut self, source: &Path, destination: &Path) -> Result<()> {
+        io::copy(&mut self.database, &mut File::create(destination)?)?;
+        for suffix in ["-wal", "-journal"] {
+            match File::open(sidecar(source, suffix)) {
+                Ok(mut file) => {
+                    io::copy(&mut file, &mut File::create(sidecar(destination, suffix))?)?;
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The caller must have no SQLite connections to the source: POSIX record locks
@@ -107,18 +122,7 @@ impl SourceGuard {
 pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
     let physical = std::fs::canonicalize(source)?;
     let source = physical.as_path();
-    let mut guard = SourceGuard::acquire(source, true)?;
-    io::copy(&mut guard.database, &mut File::create(destination)?)?;
-    for suffix in ["-wal", "-journal"] {
-        match File::open(sidecar(source, suffix)) {
-            Ok(mut file) => {
-                io::copy(&mut file, &mut File::create(sidecar(destination, suffix))?)?;
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
+    SourceGuard::acquire(source, true)?.copy_to(source, destination)
 }
 
 fn read_only_uri(source: &Path, parameter: &str) -> String {
@@ -140,59 +144,89 @@ fn read_only_uri(source: &Path, parameter: &str) -> String {
     uri
 }
 
+fn admission_guard(
+    source: &Path,
+    freeze_wal: bool,
+    deadline: Instant,
+) -> Result<Option<SourceGuard>> {
+    match SourceGuard::acquire(source, freeze_wal) {
+        Ok(guard) => Ok(Some(guard)),
+        Err(error) if error.code() == Code::Busy => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(error);
+            }
+            // acquire has dropped every partial lock. The next attempt must
+            // observe sidecars again: another opener may have initialized WAL.
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Run before opening any source SQLite connections, including read-only ones.
 /// Existing writable connections in this process can bypass readonly_shm by
 /// sharing their WAL index; closing probe descriptors also releases their locks.
 pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
-    // Even read-only SQLite opens can adjust WAL/SHM ownership when run as root.
-    // SAFETY: geteuid has no arguments or memory-safety preconditions.
-    if unsafe { libc::geteuid() } != 0 {
-        let physical = std::fs::canonicalize(source)?;
-        {
-            let guard = SourceGuard::acquire(&physical, false)?;
-            let wal = sidecar(&physical, "-wal").try_exists()?;
-            let journal = sidecar(&physical, "-journal").try_exists()?;
-            let parameter = match (wal, guard.shm.is_some(), journal) {
-                // Recheck absence while the shared database lock prevents cleanup.
-                (false, false, false) => Some("immutable=1"),
-                // The database lock prevents cleanup between this check and open.
-                // readonly_shm alone would still create a missing WAL.
-                (true, true, false) => Some("readonly_shm=1"),
-                _ => None,
-            };
-            if let Some(parameter) = parameter {
-                let conn = Connection::open_with_flags(
-                    read_only_uri(&physical, parameter),
-                    OpenFlags::SQLITE_OPEN_READ_ONLY
-                        | OpenFlags::SQLITE_OPEN_URI
-                        | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                )?;
-                conn.busy_timeout(std::time::Duration::from_millis(5000))?;
-                let result = Store::validate_upgrade(&conn, source);
-                let changed = parameter == "immutable=1"
-                    && (sidecar(&physical, "-wal").try_exists()?
-                        || sidecar(&physical, "-shm").try_exists()?
-                        || sidecar(&physical, "-journal").try_exists()?);
-                if !changed {
-                    match &result {
-                        // A read-only WAL index may require recovery or lack a usable
-                        // read mark. Only the disposable copy may perform recovery.
-                        Err(Error::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
-                            if matches!(
-                                error.code,
-                                rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen
-                            ) => {}
-                        _ => return result,
+    let physical = std::fs::canonicalize(source)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // Even read-only SQLite opens can adjust WAL/SHM ownership when run as root.
+        // SAFETY: geteuid has no arguments or memory-safety preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            {
+                let Some(guard) = admission_guard(&physical, false, deadline)? else {
+                    continue;
+                };
+                let wal = sidecar(&physical, "-wal").try_exists()?;
+                let journal = sidecar(&physical, "-journal").try_exists()?;
+                let parameter = match (wal, guard.shm.is_some(), journal) {
+                    // Recheck absence while the shared database lock prevents cleanup.
+                    (false, false, false) => Some("immutable=1"),
+                    // The database lock prevents cleanup between this check and open.
+                    // readonly_shm alone would still create a missing WAL.
+                    (true, true, false) => Some("readonly_shm=1"),
+                    _ => None,
+                };
+                if let Some(parameter) = parameter {
+                    let conn = Connection::open_with_flags(
+                        read_only_uri(&physical, parameter),
+                        OpenFlags::SQLITE_OPEN_READ_ONLY
+                            | OpenFlags::SQLITE_OPEN_URI
+                            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )?;
+                    conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))?;
+                    let result = Store::validate_upgrade(&conn, source);
+                    let changed = parameter == "immutable=1"
+                        && (sidecar(&physical, "-wal").try_exists()?
+                            || sidecar(&physical, "-shm").try_exists()?
+                            || sidecar(&physical, "-journal").try_exists()?);
+                    if !changed {
+                        match &result {
+                            // A read-only WAL index may require recovery or lack a usable
+                            // read mark. Only the disposable copy may perform recovery.
+                            Err(Error::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                                if matches!(
+                                    error.code,
+                                    rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen
+                                ) => {}
+                            _ => return result,
+                        }
                     }
                 }
+                // Drop SQLite before the guard, and both before reacquiring locks:
+                // closing SQLite descriptors can release this process's record locks.
             }
-            // Drop SQLite before the guard, and both before reacquiring locks:
-            // closing SQLite descriptors can release this process's record locks.
         }
+        let Some(mut guard) = admission_guard(&physical, true, deadline)? else {
+            continue;
+        };
+        let snapshot = tempfile::tempdir()?;
+        let database = snapshot.path().join(crate::env::DB_NAME);
+        guard.copy_to(&physical, &database)?;
+        drop(guard);
+        let conn = Connection::open(&database)?;
+        return Store::validate_upgrade(&conn, source);
     }
-    let snapshot = tempfile::tempdir()?;
-    let database = snapshot.path().join(crate::env::DB_NAME);
-    copy(source, &database)?;
-    let conn = Connection::open(&database)?;
-    Store::validate_upgrade(&conn, source)
 }

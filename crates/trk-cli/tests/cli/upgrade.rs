@@ -1508,7 +1508,10 @@ fn install_and_apply_refuse_unsupported_wal_databases_without_creating_a_shared_
             let (status, envelope) = e.run(&args);
             assert_ne!(status, 0, "{args:?}");
             assert_eq!(envelope["error"]["code"], code, "{envelope:#}");
-            assert_eq!(envelope["error"]["database"], json!(database));
+            assert_eq!(
+                envelope["error"]["database"],
+                json!(std::fs::canonicalize(&database).unwrap())
+            );
             assert_unchanged(&e.trk_dir(), before);
             assert!(!shm.exists());
         }
