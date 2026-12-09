@@ -672,7 +672,7 @@ pub(crate) fn run_one(
     schema2::run(env, store, a, &id, &title, worker, selection_query)
 }
 
-/// Session liveness comes from a known local terminal.
+/// Recorded-launcher terminal presence, not harness readiness or claim authority.
 pub fn session_alive(
     launcher: &Launcher,
     host: Option<&str>,
@@ -722,6 +722,7 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
 struct RunStatus {
     #[serde(flatten)]
     run: RunView,
+    // Compatibility field: historical harness-aware semantics for embedded hosts.
     session_alive: Option<bool>,
     terminal_presence: Option<bool>,
     harness_ready: Option<bool>,
@@ -828,15 +829,20 @@ pub fn sessions(env: &Env) -> Result<Out> {
             r.run.claim.agent.clone().unwrap_or_default(),
             r.run.harness.clone().unwrap_or_default(),
             r.run.claim.terminal.clone().unwrap_or_default(),
-            r.run.claim.lease_until.clone().unwrap_or_default(),
+            match r.run.claim.lease_until.as_deref() {
+                Some(until) if r.run.state == State::Waiting => format!("historical {until}"),
+                Some(until) => until.into(),
+                None => String::new(),
+            },
             match r.terminal_presence {
-                Some(true) => "terminal restored".into(),
-                Some(false) => "disconnected".into(),
+                Some(true) => "present".into(),
+                Some(false) => "absent".into(),
                 None => "unknown".into(),
             },
             match r.harness_ready {
                 Some(true) => "ready".into(),
-                Some(false) | None => "agent unverified".into(),
+                Some(false) => "not ready".into(),
+                None => "unknown".into(),
             },
             r.claim_authority.into(),
             r.recovery.clone().unwrap_or_default(),
@@ -868,8 +874,8 @@ pub fn history(env: &Env, id: &str) -> Result<Out> {
         "PHASE",
         "CLAIM",
         "WAIT REASON",
-        "TERMINAL",
-        "AGENT",
+        "PRESENCE",
+        "READY",
         "DELIVERY",
         "OUTCOME",
         "RECOVERY",
@@ -886,14 +892,15 @@ pub fn history(env: &Env, id: &str) -> Result<Out> {
                 .and_then(|w| w.reason.clone())
                 .unwrap_or_default(),
             match status.terminal_presence {
-                Some(true) => "terminal restored",
-                Some(false) => "disconnected",
+                Some(true) => "present",
+                Some(false) => "absent",
                 None => "unknown",
             }
             .into(),
             match status.harness_ready {
-                Some(true) => "verified",
-                _ => "agent unverified",
+                Some(true) => "ready",
+                Some(false) => "not ready",
+                None => "unknown",
             }
             .into(),
             status.delivery["inbox"]

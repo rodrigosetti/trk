@@ -389,12 +389,108 @@ test("working rows prefix the title once and omit empty metadata without losing 
   assert.deepEqual(content(view.row({}, issue, Date.now(), columns)),
     ["P2", issue.id, issue.type, issue.title, "review required"]);
   issue.attention = [];
-  for (const [status, label] of [["idle", "omp idle"], ["done", "finished"]]) {
+  for (const [status, label] of [["idle", "omp idle"], ["done", "agent done"]]) {
     view.agentsBy.set("t3", { status });
     issue.session.agent = "omp";
     assert.deepEqual(content(view.row({}, issue, Date.now(), columns)),
       ["P2", issue.id, issue.type, issue.title, label]);
   }
+});
+
+test("rendered session presence uses the recorded launcher, independently of Herdr agent reports and authority", async () => {
+  const now = Date.now();
+  for (const [alive, label] of [[true, "present"], [false, "absent"], [null, "unknown"]]) {
+    for (const visible of [false, true]) {
+      const state = { ...spaceState(), panes: [], agents: [], terminals: [] };
+      if (visible) {
+        state.agents.push({ address: "recorded", status: "working" });
+        state.terminals.push({ address: "recorded", state: "live" });
+      }
+      const { view, commands } = await dashboard(state);
+      const issue = { ...sortIssues()[0], state: "claimed", group: "running", session: {
+        terminal: "recorded", launcher: "custom-profile", agent: "implementer", harness: "omp",
+        active: true, alive, lease_until: new Date(now - 60000).toISOString(),
+        diagnostics: { terminal_presence: alive, harness_ready: null, claim_authority: "expired" },
+      } };
+      view.data = { issues: [issue] };
+      view.selected = issue.id;
+      view.open = true;
+      const tree = view.render();
+      const detail = content(findElement(tree, `detail-${issue.id}`));
+      assert.ok(detail.includes(`${label} · recorded`), `${label}, visible ${visible}`);
+      assert.ok(detail.includes("readiness") && detail.includes("unknown"));
+      assert.ok(detail.some((text) => text.startsWith("expired · lease ")));
+      assert.equal(detail.includes("observed working in Herdr"), visible);
+      assert.ok(!detail.some((text) => /terminal gone|ended|disconnected|^running$/.test(text)));
+      assert.equal(Boolean(findElement(tree, `go-${issue.id}`)), visible);
+      assert.ok(findElement(tree, `send-${issue.id}`), "launcher delivery does not require a Herdr pane");
+      view.go(issue);
+      if (visible) assert.equal(commands.at(-1).name, "terminal.peek");
+      else {
+        assert.equal(commands.length, 0);
+        assert.match(view.status.text, new RegExp(`not visible in Herdr; recorded-launcher presence ${label}$`));
+      }
+      assert.equal(issue.state, "claimed", "presence and agent observations do not change lifecycle");
+    }
+  }
+});
+
+test("invisible Rex and tmux sessions stay unknown and waiting leases are historical without claim authority", async () => {
+  for (const launcher of ["rex", "tmux"]) {
+    const { view, commands } = await dashboard({ ...spaceState(), panes: [], terminals: [], agents: [] });
+    const issue = { ...sortIssues()[0], state: "waiting", group: "waiting", waiting: {
+      kind: "manual", pending_work: "Await a decision",
+    }, session: {
+      terminal: "retained-terminal", launcher, harness: "omp", active: false,
+      lease_until: "2026-11-20T10:35:00Z", alive: null,
+    } };
+    view.data = { issues: [issue] };
+    view.selected = issue.id;
+    view.open = true;
+    let tree = view.render();
+    let detail = content(findElement(tree, `detail-${issue.id}`));
+    assert.ok(detail.includes("unknown · retained-terminal"), launcher);
+    assert.ok(detail.some((text) => text.startsWith("none · historical lease ")));
+    assert.ok(!detail.some((text) => /terminal gone|ended|disconnected|^running$/.test(text)));
+    assert.ok(findElement(tree, `resume-${issue.id}`));
+    assert.ok(findElement(tree, `send-${issue.id}`));
+    assert.equal(findElement(tree, `go-${issue.id}`), undefined);
+    view.key({ key: "p" }, sortContext);
+    assert.equal(commands.length, 0, "Peek must not target an invisible non-Herdr terminal");
+    for (const [alive, label] of [[true, "present"], [false, "absent"]]) {
+      issue.session.alive = alive;
+      tree = view.render();
+      detail = content(findElement(tree, `detail-${issue.id}`));
+      assert.ok(detail.includes(`${label} · retained-terminal`), `${launcher}: ${label}`);
+      assert.ok(detail.some((text) => text.startsWith("none · historical lease ")));
+    }
+  }
+});
+
+test("terminal presence does not imply harness readiness or resurrect a claim, and local done is only an agent report", async () => {
+  const state = { ...spaceState(), panes: [], terminals: [],
+    agents: [{ address: "retained", status: "done" }] };
+  const { view } = await dashboard(state);
+  const issue = { ...sortIssues()[0], state: "claimed", group: "running", session: {
+    terminal: "retained", launcher: "rex", alive: true, active: true,
+    diagnostics: { terminal_presence: null, harness_ready: false, claim_authority: "none" },
+  } };
+  view.data = { issues: [issue] };
+  view.selected = issue.id;
+  view.open = true;
+  let tree = view.render();
+  let detail = content(findElement(tree, `detail-${issue.id}`));
+  assert.ok(detail.includes("unknown · retained"), "an explicit unknown probe must not reuse older alive data");
+  assert.ok(detail.includes("not ready") && detail.includes("none"));
+  assert.ok(detail.includes("observed done in Herdr"));
+  assert.ok(content(findElement(tree, `row-${issue.id}`)).includes("agent done"));
+  assert.ok(!detail.includes("finished"));
+  issue.session.diagnostics.terminal_presence = true;
+  issue.session.diagnostics.harness_ready = true;
+  tree = view.render();
+  detail = content(findElement(tree, `detail-${issue.id}`));
+  assert.ok(detail.includes("present · retained"));
+  assert.ok(detail.includes("ready") && detail.includes("none"));
 });
 
 test("unclaim failures show the CLI recovery hint in the dashboard status", async () => {

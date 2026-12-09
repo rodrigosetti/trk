@@ -76,6 +76,7 @@ impl Resource {
 #[derive(Serialize)]
 struct IssueResult {
     id: String,
+    // Compatibility key for launcher-owned terminal resources (Rex: only the block).
     session: Resource,
     session_dir: Resource,
     worktree: Resource,
@@ -807,7 +808,7 @@ pub fn run(
             if dry_run { " (dry-run)" } else { "" }
         ));
         for (name, resource) in [
-            ("session", &issue["session"]),
+            ("terminal", &issue["session"]),
             ("session_dir", &issue["session_dir"]),
             ("worktree", &issue["worktree"]),
             ("branch", &issue["branch"]),

@@ -332,6 +332,10 @@ Run and session diagnostics keep independent facts separate:
 
 - `terminal_presence` is `true`, `false`, or `null` (unknown) for the recorded
   terminal. Connection failures and unsupported probes are unknown, not absence.
+  Pretty `sessions` and `runs` output labels these observations `present`, `absent`
+  and `unknown`, not restoration or disconnection. They do not prove that a harness
+  is running. Waiting session lease timestamps are marked `historical`; the claim
+  has ended even if the terminal remains present.
 - `harness_ready` is independently verified readiness, or unknown. A visible pane
   or bare shell is not proof of a running harness.
 - `claim_authority` is `claimed`, `expired`, or `none`; presence and readiness

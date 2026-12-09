@@ -120,6 +120,13 @@ function countdown(iso, now) {
 const hasCheck = (waiting) => waiting?.kind === "gated";
 const waitLabel = (waiting) => hasCheck(waiting) ? `gated wait · ${waiting.gate}` : "manual wait";
 
+// Only the recorded launcher's probe establishes presence, never local UI visibility.
+function terminalPresence(session) {
+  const alive = session?.diagnostics && Object.hasOwn(session.diagnostics, "terminal_presence")
+    ? session.diagnostics.terminal_presence : session?.alive;
+  return alive === true ? "present" : alive === false ? "absent" : "unknown";
+}
+
 function gateSchedule(waiting, runner, now) {
   if (!hasCheck(waiting)) return "decision";
   const phase = waiting.phase ?? (runner ? "scheduled" : "stalled");
@@ -446,14 +453,14 @@ export default class Trk extends View {
     }
   }
 
-  /** What Herdr knows about an issue's session terminal. */
+  /** Recorded launcher presence and independent, local Herdr observations. */
   session(issue) {
     const address = issue.session?.terminal;
     if (!address) return null;
     const agent = this.agentsBy.get(address);
     const pane = this.panesBy.get(address);
     const live = this.liveTerminals.has(address);
-    return { address, agent, pane, live, status: agent?.status ?? pane?.status ?? null };
+    return { address, agent, pane, live, presence: terminalPresence(issue.session), status: agent?.status ?? pane?.status ?? null };
   }
 
   /** Why this issue needs the person: trk's reasons, then an agent Herdr says is blocked. */
@@ -468,6 +475,7 @@ export default class Trk extends View {
   }
 
   readSessions() {
+    // These collections govern Herdr navigation and agent reports, not launcher presence.
     this.agentsBy = new Map(agents().map((a) => [a.address, a]));
     this.panesBy = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
     this.liveTerminals = new Set(terminals().filter((x) => x.state === "live").map((x) => x.address));
@@ -659,7 +667,7 @@ export default class Trk extends View {
   go(issue) {
     const s = this.session(issue);
     if (!s) return this.say(`${issue.id} has no session terminal`, "error");
-    if (!s.live && !s.pane) return this.say(`${issue.id}: its terminal ${s.address} is gone`, "error");
+    if (!s.live && !s.pane) return this.say(`${issue.id}: terminal ${s.address} is not visible in Herdr; recorded-launcher presence ${s.presence}`, "error");
     const space = s.pane && spaces().find((sp) => sp.tabs.some((tab) => tab.id === s.pane.tab));
     if (s.pane || (props()?.focus === "agent" && s.agent)) this.reveal(space?.id);
     if (props()?.focus === "agent" && s.agent) return run("agent.focus", { terminal: s.address });
@@ -835,7 +843,10 @@ export default class Trk extends View {
     else if (k === "e") this.toggleGrouping(cx);
     else if (!issue) return;
     else if (k === "a") { this.go(issue); cx.notify(); }
-    else if (k === "p" && issue.session?.terminal) run("terminal.peek", { terminal: issue.session.terminal });
+    else if (k === "p") {
+      const s = this.session(issue);
+      if (s && (s.live || s.pane)) run("terminal.peek", { terminal: s.address });
+    }
     else if (k === "m") { this.open = true; this.ask({ kind: "note", id: issue.id }); cx.notify(); }
     else if (k === "s" && issue.session?.terminal) { this.open = true; this.ask({ kind: "send", id: issue.id }); cx.notify(); }
     else if (k === "v" && issue.state === "waiting") { this.open = true; this.ask({ kind: "resume", id: issue.id }); cx.notify(); }
@@ -967,7 +978,7 @@ export default class Trk extends View {
     const s = this.session(issue);
     if (issue.state === "claimed") {
       if (s?.status === "working") return null;
-      if (s?.status === "done") return div().flex_none().text_size(10.5).text_color(t.done).child("finished");
+      if (s?.status === "done") return div().flex_none().text_size(10.5).text_color(t.done).child("agent done");
       const who = issue.session?.agent ?? short(issue.session?.actor);
       return div().flex_none().max_w(120).truncate().text_size(10.5).text_color(t.dim).child(s?.status === "idle" ? `${who} idle` : who);
     }
@@ -1058,7 +1069,7 @@ export default class Trk extends View {
     if (reachable) list.push(this.button(t, `go-${id}`, "Go to session", (cx) => { this.go(issue); cx.notify(); }, { primary: true, tip: "Show the session's terminal (a)" }));
     if (reachable && s.pane) list.push(this.button(t, `peek-${id}`, "Peek", () => run("terminal.peek", { terminal: s.address }), { tip: "Peek at it over this tab (p)" }));
     if (this.runnable(issue)) list.push(this.button(t, `run-${id}`, "Run", (cx) => { if (this.confirmed(`run-${id}`, cx)) this.act(cx, `run ${id}`, ["run", id], 120000); }, { primary: true, tip: "Start an agent session on this issue" }));
-    if (reachable) list.push(this.button(t, `send-${id}`, "Send…", ask("send"), { tip: "Type text into the session's terminal (s)" }));
+    if (s) list.push(this.button(t, `send-${id}`, "Send…", ask("send"), { tip: "Send text through the recorded session launcher (s)" }));
     if (issue.state === "waiting") list.push(this.button(t, `resume-${id}`, "Resume…", ask("resume"), { tip: "Authorize the waiting session to continue (v)" }));
     if (issue.state === "waiting" && hasCheck(issue.waiting)) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's check, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
@@ -1083,6 +1094,9 @@ export default class Trk extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); if (this.data.issues.some((i) => i.id === b.id)) this.select(b.id, cx); })
         .child(div().flex_none().child(b.id)).child(div().flex_1().min_w(0).truncate().child(b.title)).child(div().flex_none().text_color(t.dim).child(b.close_reason ?? b.state)))));
     const session = issue.session ?? issue.claim ?? d?.claim;
+    const diagnostics = session?.diagnostics;
+    const authority = diagnostics?.claim_authority ?? (issue.state !== "claimed" || session?.active === false
+      ? "none" : session?.lease_until && Date.parse(session.lease_until) <= now ? "expired" : "claimed");
     const notes = (d?.notes ?? []).slice(-6);
     const events = (d?.events ?? []).slice(-8).reverse();
     const content = d?.content;
@@ -1109,10 +1123,17 @@ export default class Trk extends View {
       .when(Boolean(session), (el) => el.child(line("session", [
         session?.agent ?? short(session?.actor),
         session?.harness,
-        s ? (s.status ?? (s.live ? "running" : "terminal gone")) : session?.alive === false ? "ended" : null,
-        session?.lease_until ? `lease ${ago(session.lease_until, now)}` : null,
+        session?.launcher ? `launcher ${session.launcher}` : null,
         issue.wake_count ? `${issue.wake_count}/${this.data.max_wakes} wakes` : null,
       ].filter(Boolean).join(" · "))))
+      .when(Boolean(session), (el) => el
+        .child(line("terminal", `${terminalPresence(session)}${session.terminal ? ` · ${session.terminal}` : " · no recorded terminal"}`))
+        .when(Boolean(s?.status), (el) => el.child(line("agent", `observed ${s.status} in Herdr`)))
+        .child(line("readiness", diagnostics?.harness_ready === true ? "ready" : diagnostics?.harness_ready === false ? "not ready" : "unknown"))
+        .child(line("claim", [
+          authority,
+          session.lease_until ? `${issue.state === "waiting" ? "historical lease" : "lease"} ${ago(session.lease_until, now)}` : null,
+        ].filter(Boolean).join(" · "))))
       .when(Boolean(session?.cause), (el) => el.child(line("restored", [
         session.cause.kind, session.cause.wait_id, session.cause.result_id,
         session.cause.event_id ?? session.cause.event,
