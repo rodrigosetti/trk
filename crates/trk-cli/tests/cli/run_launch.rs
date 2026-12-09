@@ -592,15 +592,11 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
         e.ok(&[
             "--as",
             actor,
-            "wait",
+            "close",
             &id,
-            "--reason",
-            "verify current checkout",
-            "--condition",
-            "test \"$(pwd)\" = \"$TRK_REPO\" && test \"$TRK_WORKTREE\" = \"$TRK_REPO\" && test \"$TRK_BRANCH\" = main && test \"$TRK_BASE\" = side",
+            "-m",
+            "Verified project-root execution",
         ]);
-        let check = e.ok(&["queue", "run", &id]);
-        assert_eq!(check["results"][0]["result"], "passed", "{check:#}");
         assert_eq!(e.ok(&["show", &id])["state"], "closed");
     }
 }

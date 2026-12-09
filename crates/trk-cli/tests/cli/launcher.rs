@@ -726,12 +726,12 @@ fn named_missing_operations_are_skipped_and_do_not_borrow_other_profiles() {
             .as_table_mut()
             .unwrap()
             .insert(
-                "bare".into(),
-                toml::Value::try_from(json!({
-                    "start": ["tmux", "new-session", "-s", "{name}", "-c", "{cwd}", "{shell_command}"]
-                }))
-                .unwrap(),
-            );
+            "bare".into(),
+            toml::Value::try_from(json!({
+                "start": ["tmux", "new-session", "-s", "{name}", "-c", "{cwd}", "{shell_command}"]
+            }))
+            .unwrap(),
+        );
     });
     let (id, gate) = tmux.launch_with_gate("exit 1");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "bare");

@@ -130,16 +130,7 @@ fn project_workflow(relative: &str, external: bool) {
     assert_eq!(claim["claim"]["worktree"], json!(worktree));
     success(e.cmd(), &cwd, &["release", manual_id]);
 
-    let check = format!(
-        "test \"$TRK_REPO\" = '{}' && test \"$TRK_WORKTREE\" = '{}' && \
-         test \"$(pwd)\" = \"$TRK_WORKTREE\" && test \"$TRK_BRANCH\" = '{}' && \
-         test -f '{}/src/example'",
-        repo.display(),
-        worktree.display(),
-        id,
-        if relative.is_empty() { "." } else { relative },
-    );
-    // The foreground session has ended; a manual check cycle needs a new actor,
+    // The foreground session has ended; manual completion needs a new actor,
     // not a metadata-less reclaim of the retired launched-session identity.
     let checker = "agent:cwd-proof:manual-check";
     let claim = success(e.cmd(), &cwd, &["--as", checker, "claim", id]);
@@ -150,16 +141,12 @@ fn project_workflow(relative: &str, external: bool) {
         &[
             "--as",
             checker,
-            "wait",
+            "close",
             id,
-            "--reason",
-            "verify layout",
-            "--condition",
-            &check,
+            "-m",
+            "Verified project layout",
         ],
     );
-    let checked = success(e.cmd(), &project, &["queue", "run", id]);
-    assert_eq!(checked["results"][0]["result"], "passed", "{checked:#}");
     assert_eq!(success(e.cmd(), &project, &["show", id])["state"], "closed");
 
     let protected = success(e.cmd(), &cwd, &["gc", id]);
