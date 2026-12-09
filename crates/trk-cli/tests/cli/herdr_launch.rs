@@ -746,64 +746,124 @@ fn herdr_failure_evidence_releases_only_proven_preflight_admissions() {
 }
 
 #[test]
-fn herdr_preflight_failure_preserves_newer_claims_even_for_same_actor() {
-    for same_actor in [false, true] {
-        let ui = Herdr::new();
-        ui.space("first", "First", &ui.root(), None);
-        ui.space("second", "Second", &ui.root(), None);
-        let id = ui.issue("Concurrent launch authority");
-        std::fs::write(ui.e.dir.path().join("pause-preflight"), "").unwrap();
-        let mut command = ui.cmd();
-        command.args(["--json", "run", &id, "--harness", "harnesses.omp"]);
-        let launch = std::thread::spawn(move || command.output().unwrap());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ui.e.dir.path().join("preflight-ready").exists() {
-            if std::time::Instant::now() >= deadline {
-                panic!("preflight did not pause: {:?}", launch.join().unwrap());
+fn launch_completion_preserves_replacement_admissions() {
+    for stage in ["preflight", "prepare", "bind"] {
+        for replacement in ["original", "different", "same"] {
+            let same_actor = replacement == "same";
+            let ui = Herdr::new();
+            if stage == "prepare" {
+                ui.e.configure(|config| {
+                    config["workflows"]["fixture"] = toml::Value::try_from(json!({
+                        "extends": "std.workflows.repository_change"
+                    }))
+                    .unwrap();
+                    config["bindings"]["landing"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert(
+                            "workflows.fixture".into(),
+                            "std.landings.local_merge".into(),
+                        );
+                });
+                use std::os::unix::fs::PermissionsExt;
+                let git = ui.bin.join("git");
+                std::fs::write(
+                    &git,
+                    r#"#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = add ]; then
+    touch "$TRK_TEST_HERDR/preflight-ready"
+    attempt=0
+    while [ ! -f "$TRK_TEST_HERDR/preflight-continue" ]; do
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 500 ] || exit 1
+        sleep 0.01
+    done
+    echo 'worktree creation refused' >&2
+    exit 1
+fi
+exec "$TRK_TEST_REAL_GIT" "$@"
+"#,
+                )
+                .unwrap();
+                std::fs::set_permissions(git, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            ui.space("first", "First", &ui.root(), None);
+            if stage == "preflight" {
+                ui.space("second", "Second", &ui.root(), None);
+            }
+            let id = ui.issue("Concurrent launch authority");
+            std::fs::write(ui.e.dir.path().join("pause-preflight"), "").unwrap();
+            let mut command = ui.cmd();
+            let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|path| path.join("git"))
+                .find(|path| path.is_file())
+                .unwrap();
+            command.env("TRK_TEST_REAL_GIT", real_git);
+            command.args(["--json", "run", &id, "--harness", "harnesses.omp"]);
+            let launch = std::thread::spawn(move || command.output().unwrap());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ui.e.dir.path().join("preflight-ready").exists() {
+                if std::time::Instant::now() >= deadline {
+                    panic!("launch did not pause: {:?}", launch.join().unwrap());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let original = ui.e.ok(&["show", &id]);
+            let actor = original["claim"]["actor"].as_str().unwrap();
+            if same_actor {
+                let mut wait = ui.e.cmd();
+                wait.env("TRK_ACTOR", actor);
+                resume::success(wait, &["wait", &id, "--reason", "Test newer generation"]);
+                let mut resume = ui.e.cmd();
+                resume.env("TRK_ACTOR", actor);
+                resume::success(
+                    resume,
+                    &[
+                        "resume",
+                        &id,
+                        "--chat-reply",
+                        "--message",
+                        "Continue the test",
+                    ],
+                );
+            } else if replacement == "different" {
+                let mut release = ui.e.cmd();
+                release.env("TRK_ACTOR", actor);
+                resume::success(release, &["release", &id]);
+                let mut claim = ui.e.cmd();
+                claim.env("TRK_ACTOR", "agent:omp:newer-session");
+                resume::success(claim, &["claim", &id]);
+            }
+            let before = ui.e.ok(&["show", &id])["claim"].clone();
+            std::fs::write(ui.e.dir.path().join("preflight-continue"), "").unwrap();
+            let output = launch.join().unwrap();
+            assert_eq!(output.status.success(), stage == "bind", "{output:?}");
+            let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+            if replacement == "original" && stage != "bind" {
+                assert_eq!(issue["state"], "open", "{stage}");
+                assert!(issue["claim"].is_null());
+                assert_eq!(issue["runs"][0]["phase"], "ended");
+            } else {
+                assert_eq!(issue["state"], "claimed", "{stage}, {replacement}");
+                if replacement == "original" {
+                    assert_eq!(issue["claim"]["terminal"], "worker/terminal-1");
+                } else {
+                    assert_eq!(issue["claim"], before, "{stage}, {replacement}");
+                }
+                assert_eq!(
+                    issue["runs"][0]["phase"],
+                    if replacement == "different" {
+                        "ended"
+                    } else {
+                        "started"
+                    }
+                );
+            }
+            if same_actor {
+                assert_eq!(issue["claim"]["authority_generation"], 2);
+            }
+            assert_eq!(ui.creations().len(), usize::from(stage == "bind"));
         }
-        let original = ui.e.ok(&["show", &id]);
-        let actor = original["claim"]["actor"].as_str().unwrap();
-        if same_actor {
-            let mut wait = ui.e.cmd();
-            wait.env("TRK_ACTOR", actor);
-            resume::success(wait, &["wait", &id, "--reason", "Test newer generation"]);
-            let mut resume = ui.e.cmd();
-            resume.env("TRK_ACTOR", actor);
-            resume::success(
-                resume,
-                &[
-                    "resume",
-                    &id,
-                    "--chat-reply",
-                    "--message",
-                    "Continue the test",
-                ],
-            );
-        } else {
-            let mut release = ui.e.cmd();
-            release.env("TRK_ACTOR", actor);
-            resume::success(release, &["release", &id]);
-            let mut claim = ui.e.cmd();
-            claim.env("TRK_ACTOR", "agent:omp:newer-session");
-            resume::success(claim, &["claim", &id]);
-        }
-        let before = ui.e.ok(&["show", &id])["claim"].clone();
-        std::fs::write(ui.e.dir.path().join("preflight-continue"), "").unwrap();
-        let output = launch.join().unwrap();
-        assert!(!output.status.success());
-        let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
-        assert_eq!(issue["state"], "claimed");
-        assert_eq!(issue["claim"], before);
-        assert_eq!(
-            issue["runs"][0]["phase"],
-            if same_actor { "started" } else { "ended" }
-        );
-        if same_actor {
-            assert_eq!(issue["claim"]["authority_generation"], 2);
-        }
-        assert!(ui.creations().is_empty());
     }
 }
 
