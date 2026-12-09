@@ -319,12 +319,12 @@ fn invoke(
     interrupt.check()?;
     lock.start_checked(
         &mut command,
-        Some((
+        (
             gate.context["issue"]
                 .as_str()
                 .ok_or_else(|| invalid("missing trusted issue identity"))?,
             &accepted.wait_id,
-        )),
+        ),
     )?;
     drop(command);
     let started = Instant::now();

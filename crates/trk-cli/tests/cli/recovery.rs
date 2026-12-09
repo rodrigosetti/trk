@@ -67,7 +67,9 @@ args = ["{}"]
         )
         .unwrap();
         let id = env.create(&["Recover original execution"]);
-        live(&env, &["run", &id, "--harness", "idle"]);
+        let gate = env.gate(&id, "echo repair; exit 1");
+        std::fs::write(output.join("gate"), gate).unwrap();
+        live(&env, &["run", &id, "--harness", "harnesses.idle"]);
         let shell = std::fs::read_to_string(output.join("shell")).unwrap();
         let mut command = StdCommand::new("sh");
         command
@@ -137,7 +139,7 @@ fn original_supervisor_automatically_recovers_and_preserves_lifecycle_and_wake_r
         r#"
 trk renew "$TRK_ISSUE" --json > renewed
 trk note "$TRK_ISSUE" 'continuing in place' --json > noted
-trk wait "$TRK_ISSUE" --reason verification --condition 'echo repair; exit 1' --json > waiting
+trk wait "$TRK_ISSUE" --reason verification --gate "$(cat gate)" --json > waiting
 trk queue run "$TRK_ISSUE" --no-gc --json > checked
 trk show "$TRK_ISSUE" --with all --json > history
 trk renew "$TRK_ISSUE" --json > renewed_again
@@ -243,7 +245,7 @@ fn copied_actor_run_and_terminal_cannot_rebind_the_original_supervisor() {
 fn waiting_and_same_run_wakes_are_not_ownership_loss() {
     let mut session = Session::new(
         r#"
-trk wait "$TRK_ISSUE" --reason verification --condition 'exit 1' --json > waiting
+trk wait "$TRK_ISSUE" --reason verification --gate "$(cat gate)" --json > waiting
 while [ ! -f wake ]; do sleep 0.02; done
 trk renew "$TRK_ISSUE" --json > renewed
 trk close "$TRK_ISSUE" --json > closed

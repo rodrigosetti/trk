@@ -58,8 +58,7 @@ pub(crate) struct CheckExecution {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CheckPreview {
-    #[serde(rename = "condition")]
-    pub check: Option<String>,
+    pub gate: String,
     pub reason: Option<String>,
     pub cwd: Option<PathBuf>,
     pub problem: Option<String>,

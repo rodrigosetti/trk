@@ -275,7 +275,7 @@ fn check_gc_shared_pane_preserves_metadata_until_current_terminal_protection_cle
 }
 
 #[test]
-fn check_closing_shared_waiting_session_marks_only_its_custom_tab_name() {
+fn human_closing_manual_waiting_session_marks_only_its_custom_tab_name() {
     for historical in [false, true] {
         for name in [
             "My custom issue tab",
@@ -284,10 +284,6 @@ fn check_closing_shared_waiting_session_marks_only_its_custom_tab_name() {
         ] {
             let fixture = GcEnv::new();
             check_gc_config(&fixture, "gc = false");
-            // This regression exercises marking, not condition-message delivery.
-            fixture
-                .e
-                .set_config("[\"hc\", \"send\", \"{name}\", \"{text}\"]", "[]");
             let mut ui = shared_ui(true);
             ui["spaces"][0]["tabs"][0]["name"] = json!(name);
             install_ui(&fixture, &ui);
@@ -303,18 +299,10 @@ fn check_closing_shared_waiting_session_marks_only_its_custom_tab_name() {
                 .as_str()
                 .unwrap()
                 .to_owned();
-            fixture.e.ok(&[
-                "--as",
-                &actor,
-                "wait",
-                &id,
-                "--condition",
-                "exit 0",
-                "--reason",
-                "testing",
-            ]);
-            let result = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
-            assert_eq!(result["results"][0]["result"], "passed");
+            fixture
+                .e
+                .ok(&["--as", &actor, "wait", &id, "--reason", "testing"]);
+            resume::success(fixture.cmd(), &["close", &id, "-m", "Reviewed"]);
             let calls = fixture.calls("herdr");
             let effects: Vec<_> = calls
                 .lines()

@@ -40,8 +40,8 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
             scheduled: Vec::new(),
             stalled: Vec::new(),
         };
-        // Reuse execution order, not HashMap iteration order. Human waits are
-        // deliberately absent: they have no check to schedule.
+        // Reuse execution order, not HashMap iteration order. Manual waits are
+        // deliberately absent: they never execute.
         for issue in c.check_queue(true)? {
             let waiting = shared
                 .waiting
@@ -62,7 +62,11 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
                 waiting,
                 elapsed_ms,
             };
-            match check.waiting.phase.expect("condition has a schedule phase") {
+            match check
+                .waiting
+                .phase
+                .expect("named gate has a schedule phase")
+            {
                 CheckPhase::Running => snapshot.running = Some(check),
                 CheckPhase::Queued => snapshot.queued.push(check),
                 CheckPhase::Scheduled => snapshot.scheduled.push(check),
@@ -131,7 +135,7 @@ fn section(text: &mut String, label: &str, checks: &[ScheduleCheck], phase: Chec
     }
     let mut table = comfy_table::Table::new();
     table.load_style(comfy_table::presets::NOTHING);
-    let mut header = vec!["ISSUE", "TITLE", "CONDITION"];
+    let mut header = vec!["ISSUE", "TITLE", "GATE"];
     match phase {
         CheckPhase::Running => header.push("ELAPSED"),
         CheckPhase::Queued => header.extend(["POSITION", "ETA"]),
@@ -144,7 +148,10 @@ fn section(text: &mut String, label: &str, checks: &[ScheduleCheck], phase: Chec
         let mut row = vec![
             comfy_table::Cell::new(&check.issue),
             comfy_table::Cell::new(&check.title),
-            comfy_table::Cell::new(wait.check.as_deref().unwrap_or("")),
+            comfy_table::Cell::new(match wait.accepted.as_ref().map(|wait| &wait.payload) {
+                Some(trk_core::waits::WaitPayload::Gated { gate }) => gate.gate.as_str(),
+                _ => "",
+            }),
         ];
         match phase {
             CheckPhase::Running => row.push(comfy_table::Cell::new(check.elapsed_ms.map_or_else(

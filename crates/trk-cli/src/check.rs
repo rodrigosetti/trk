@@ -1,9 +1,7 @@
-//! `trk queue run`: run waiting conditions, one at a time.
+//! `trk queue run`: observe accepted named gates, one at a time.
 //!
-//! A condition is a shell command an agent left behind. Exit 0 closes the issue
-//! or wakes its session for post-pass work, 75 means retry, and anything
-//! else wakes its live session or returns it to open with the output as a note.
-//! Only one queue runner runs at a time, so conditions that merge never race.
+//! Manual waits never execute. Exact durable observations are applied separately
+//! from completion evidence and claim-bound follow-up delivery.
 
 mod gate;
 pub(crate) mod lifecycle;
@@ -20,12 +18,12 @@ use view::{CheckExecution, CheckOutcome, CheckPreview};
 use restart::Executable;
 pub(crate) use restart::resume;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,11 +33,11 @@ use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, CHECK_RETRY_EXIT, Issue, OnPass, State};
-use trk_core::ops::{CHECK_OUTPUT_TAIL, CheckResult, CheckRun};
-use trk_core::system::{Liveness, group_liveness, hostname, process_liveness};
+use trk_core::ops::{CheckResult, CheckRun};
+use trk_core::system::{Liveness, group_liveness, hostname};
 use trk_core::wake::{WakeDisposition, WakeStatus};
 
-use crate::env::{Env, git};
+use crate::env::Env;
 use crate::render::{Out, Renderer, until};
 
 pub struct CheckArgs {
@@ -64,14 +62,10 @@ struct Lock<'a> {
 }
 
 impl Lock<'_> {
-    fn start(&mut self, cmd: &mut Command) -> std::io::Result<()> {
-        self.start_checked(cmd, None)
-    }
-
     fn start_checked(
         &mut self,
         cmd: &mut Command,
-        expected: Option<(&str, &str)>,
+        (issue, wait_id): (&str, &str),
     ) -> std::io::Result<()> {
         self.child = Some(cmd.spawn()?);
         let child = self.child.as_mut().unwrap();
@@ -83,9 +77,8 @@ impl Lock<'_> {
             .store()
             .and_then(|mut s| {
                 s.write(&self.actor, false, |c| {
-                    if let Some((issue, wait_id)) = expected
-                        && c.accepted_wait(issue)?
-                            .is_none_or(|wait| wait.wait_id != wait_id)
+                    if c.accepted_wait(issue)?
+                        .is_none_or(|wait| wait.wait_id != wait_id)
                     {
                         return Err(Error::new(
                             Code::InvalidState,
@@ -117,9 +110,7 @@ impl Lock<'_> {
             // If cleanup cannot establish safety, leave the durable lock for
             // recovery instead of ever starting another check.
             if grace.elapsed() >= Duration::from_secs(5) {
-                return Err(std::io::Error::other(
-                    "condition process group did not stop",
-                ));
+                return Err(std::io::Error::other("gate process group did not stop"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -157,7 +148,7 @@ impl Lock<'_> {
                     )
                     .with_detail("queue_lock_release_failed", true)
                     .with_hint(
-                        "stop the runner; ownership is retained until its condition group is gone",
+                        "stop the runner; ownership is retained until its gate process group is gone",
                     ));
                 }
             }
@@ -214,20 +205,20 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
     }
 }
 
-/// Human resume serializes claim restoration and delivery with condition subprocesses.
+/// Human resume serializes claim restoration and delivery with gate subprocesses.
 pub(crate) fn with_queue_lock<T>(env: &Env, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let actor = env.actor()?.to_string();
     let mut lock = lock(env, &actor)?.map_err(|holder| {
         Error::new(Code::InvalidState, "waiting queue is busy; resume refused")
             .with_detail("holder", holder)
-            .with_hint("wait for the in-flight condition and retry `trk resume`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
+            .with_hint("wait for the in-flight gate and retry `trk resume`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
     })?;
     let result = f();
     lock.release()?;
     result
 }
 
-/// Serialize GC with conditions, not with unrelated database writers. Previews
+/// Serialize GC with gates, not with unrelated database writers. Previews
 /// inspect ownership without persisting a lock or keeping a transaction open.
 pub(crate) fn with_gc_lock<T>(
     env: &Env,
@@ -238,7 +229,7 @@ pub(crate) fn with_gc_lock<T>(
     let busy = |holder| {
         Error::new(Code::InvalidState, "waiting queue is busy; gc refused")
             .with_detail("holder", holder)
-            .with_hint("wait for the in-flight condition and retry `trk gc`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
+            .with_hint("wait for the in-flight gate and retry `trk gc`; for a stale holder, ask a human to inspect it and run `trk queue unlock`")
     };
     if dry_run {
         let host = hostname();
@@ -261,41 +252,9 @@ pub(crate) fn with_gc_lock<T>(
     result
 }
 
-/// Where a condition runs and what it sees.
-struct Place {
-    cwd: PathBuf,
-    repo: Option<PathBuf>,
-    branch: String,
-}
-
-fn place(env: &Env, issue: &Issue) -> std::result::Result<Place, String> {
-    let repo = env.checkout();
-    let cwd = match &issue.wait_cwd {
-        Some(w) if Path::new(w).is_dir() => PathBuf::from(w),
-        Some(w) => {
-            return Err(format!(
-                "the condition's directory {w} no longer exists, so the condition cannot run"
-            ));
-        }
-        None => match &repo {
-            Some(r) => r.clone(),
-            None => env.root.clone(),
-        },
-    };
-    let branch = git(&cwd, &["branch", "--show-current"])
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| issue.id.clone());
-    Ok(Place { cwd, repo, branch })
-}
-
 fn kill_group(pgid: u32, signal: i32) {
     // SAFETY: kill takes scalar arguments; a negative PID addresses the group.
     unsafe { libc::kill(-(pgid as i32), signal) };
-}
-
-fn runner_alive(pid: i64) -> bool {
-    // Unknown liveness cannot establish that it is safe to take the lock.
-    process_liveness(pid) != Liveness::Gone
 }
 
 fn holder_alive(pid: i64, started: &str) -> bool {
@@ -364,197 +323,13 @@ impl Drop for Interrupt {
     }
 }
 
-/// Old runners wrote these files. Only remove recognized logs whose process is
-/// definitely gone; the caller holds the queue lock, so no condition can race us.
-fn clean_check_logs(env: &Env) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(env.checks_dir()) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".log"))
-            .and_then(|name| name.rsplit_once('-'))
-            .and_then(|(_, pid)| pid.parse::<i64>().ok())
-        else {
-            continue;
-        };
-        if !runner_alive(pid) && entry.file_type()?.is_file() {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
-}
-
-/// Drain output without blocking timeout/signal handling or growing a file.
-struct CheckOutput {
-    reader: UnixStream,
-    tail: VecDeque<u8>,
-    truncated: bool,
-    eof: bool,
-}
-
-impl CheckOutput {
-    /// Limit each drain so a continuously writing child cannot starve the
-    /// runner. After group cleanup this also bounds reads from escaped writers.
-    fn drain(&mut self) -> std::io::Result<bool> {
-        let mut buf = [0; CHECK_OUTPUT_TAIL];
-        for _ in 0..128 {
-            let n = match self.reader.read(&mut buf) {
-                Ok(0) => {
-                    self.eof = true;
-                    return Ok(false);
-                }
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(true),
-                Err(e) => return Err(e),
-            };
-            let discard = (self.tail.len() + n).saturating_sub(CHECK_OUTPUT_TAIL);
-            self.truncated |= discard > 0;
-            self.tail.drain(..discard);
-            self.tail.extend(&buf[..n]);
-        }
-        Ok(true)
-    }
-
-    fn wait(&self) -> std::io::Result<()> {
-        if self.eof {
-            std::thread::sleep(Duration::from_millis(50));
-            return Ok(());
-        }
-        let mut fd = libc::pollfd {
-            fd: self.reader.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: fd points to one initialized pollfd for the duration of poll.
-        if unsafe { libc::poll(&mut fd, 1, 50) } < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() != std::io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(mut self, suffix: &str) -> String {
-        const TRUNCATED: &str = "[trk] output truncated; showing tail\n";
-        let text = String::from_utf8_lossy(self.tail.make_contiguous());
-        // Lossy UTF-8 decoding and the timeout diagnostic must fit the same
-        // budget as the captured bytes, including the truncation marker.
-        let truncated = self.truncated || text.len() + suffix.len() > CHECK_OUTPUT_TAIL;
-        let marker = if truncated { TRUNCATED } else { "" };
-        let budget = CHECK_OUTPUT_TAIL - marker.len() - suffix.len();
-        let mut start = text.len().saturating_sub(budget);
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        let mut output = String::with_capacity(marker.len() + text.len() - start + suffix.len());
-        output.push_str(marker);
-        output.push_str(&text[start..]);
-        output.push_str(suffix);
-        output
-    }
-}
-
-/// Run the condition with `sh -c` in its own process group, with stdout and stderr
-/// captured together, for at most `timeout`.
-fn run_check(
-    env: &Env,
-    issue: &Issue,
-    check: &str,
-    p: &Place,
-    timeout: Duration,
-    lock: &mut Lock<'_>,
-    interrupt: &Interrupt,
-) -> std::io::Result<CheckRun> {
-    let (reader, writer) = UnixStream::pair()?;
-    reader.set_nonblocking(true)?;
-    let mut output = CheckOutput {
-        reader,
-        tail: VecDeque::with_capacity(CHECK_OUTPUT_TAIL),
-        truncated: false,
-        eof: false,
-    };
-    let err = writer.try_clone()?;
-    let mut cmd = Command::new("sh");
-    // The gate prevents a crash between spawn and durable group registration
-    // from leaving an untracked command running. EOF means do not execute.
-    cmd.args([
-        "-c",
-        "IFS= read -r start || exit 125; [ \"$start\" = run ] || exit 125; exec sh -c \"$1\"",
-        "trk-condition",
-        check,
-    ])
-    .current_dir(&p.cwd)
-    .stdin(Stdio::piped())
-    .stdout(OwnedFd::from(writer))
-    .stderr(OwnedFd::from(err))
-    .env("TRK_ISSUE", &issue.id)
-    .env("TRK_WORKTREE", &p.cwd)
-    .env("TRK_BRANCH", &p.branch)
-    .env("TRK_BASE", env.base())
-    .env("TRK_VERIFY", &env.user.run.verify)
-    .env("TRK_DIR", env.dir_env())
-    // The check is not an agent: it must not inherit a session's identity.
-    .env_remove("TRK_ACTOR")
-    .env_remove("TRK_RUN_ID")
-    .env_remove("TRK_AUTHORITY_GENERATION")
-    .process_group(0);
-    match &p.repo {
-        Some(r) => cmd.env("TRK_REPO", r),
-        None => cmd.env_remove("TRK_REPO"),
-    };
-    interrupt.check()?;
-    lock.start(&mut cmd)?;
-    drop(cmd);
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        interrupt.check()?;
-        let busy = output.drain()?;
-        if let Some(st) = lock.child.as_mut().unwrap().try_wait()? {
-            break Some(st);
-        }
-        if started.elapsed() >= timeout {
-            timed_out = true;
-            break None;
-        }
-        if !busy {
-            output.wait()?;
-        }
-    };
-    // Also stop background descendants after a successful shell exit.
-    lock.finish()?;
-    interrupt.check()?;
-    output.drain()?;
-    let diagnostic = if timed_out {
-        format!(
-            "\n[trk] killed after {}s: the condition timeout ([queue] timeout in config.toml)\n",
-            timeout.as_secs()
-        )
-    } else {
-        String::new()
-    };
-    Ok(CheckRun {
-        exit: status.and_then(|s| s.code()),
-        timed_out,
-        output: output.finish(&diagnostic),
-    })
-}
-
 #[derive(Default)]
 struct Pass {
     results: Vec<CheckView>,
     gc: Option<Value>,
 }
 
-/// Cleanup is advisory and separate from recording condition outcomes. Real passes
+/// Cleanup is advisory and separate from recording gate outcomes. Real passes
 /// already own the queue lock; previews only inspect queue ownership.
 fn sweep(env: &Env, a: &CheckArgs) -> Option<Value> {
     if a.id.is_some() || a.no_gc || !env.user.check.gc {
@@ -694,11 +469,7 @@ fn pass_locked(
     mut queue_lock: Option<&mut Lock<'_>>,
 ) -> Result<std::result::Result<Pass, Value>> {
     let actor = env.actor()?.to_string();
-    let timeout = env.check_timeout()?;
     let mut store = env.store()?;
-    if queue_lock.is_some() {
-        clean_check_logs(env)?;
-    }
     let queue: Vec<Issue> = match &a.id {
         Some(id) => {
             let issue = store.read(None, |c| {
@@ -717,7 +488,7 @@ fn pass_locked(
                 return Err(Error::new(
                     Code::InvalidState,
                     format!(
-                        "{} is {}{}; there is no condition to run",
+                        "{} is {}{}; there is no named gate to run",
                         issue.id,
                         issue.state,
                         if issue.state == State::Waiting {
@@ -740,15 +511,27 @@ fn pass_locked(
     if a.dry_run {
         let mut out = vec![];
         for i in &queue {
-            let p = place(env, i);
+            let accepted = store.read(None, |c| c.accepted_wait(&i.id))?;
+            let Some(trk_core::waits::AcceptedWait {
+                payload: trk_core::waits::WaitPayload::Gated { gate },
+                ..
+            }) = accepted
+            else {
+                continue;
+            };
+            let cwd = gate.handler["cwd"].as_str().map(PathBuf::from);
+            let problem = cwd
+                .as_ref()
+                .filter(|path| !path.is_dir())
+                .map(|path| format!("the gate's directory {} no longer exists", path.display()));
             out.push(CheckView {
                 issue: i.id.clone(),
                 title: i.title.clone(),
                 outcome: CheckOutcome::WouldRun(CheckPreview {
-                    check: i.waiting_check.clone(),
+                    gate: gate.gate,
                     reason: i.waiting_reason.clone(),
-                    cwd: p.as_ref().ok().map(|p| p.cwd.clone()),
-                    problem: p.err(),
+                    cwd,
+                    problem,
                 }),
             });
         }
@@ -765,25 +548,20 @@ fn pass_locked(
         if executable.changed()? {
             break;
         }
-        let (current, revision, accepted) = store.read(None, |c| {
-            Ok((
-                c.issue(&i.id)?,
-                c.issue_revision(&i.id)?,
-                c.accepted_wait(&i.id)?,
-            ))
-        })?;
+        let (current, accepted) =
+            store.read(None, |c| Ok((c.issue(&i.id)?, c.accepted_wait(&i.id)?)))?;
         let Some(accepted) = accepted else {
             continue;
         };
-        if current.state != State::Waiting
-            || matches!(accepted.payload, trk_core::waits::WaitPayload::Manual)
-        {
+        if current.state != State::Waiting {
             continue;
         }
+        let trk_core::waits::WaitPayload::Gated { gate: pinned } = &accepted.payload else {
+            continue;
+        };
         // A pending isolated script grants only a scheduled fresh observation.
         // Explicit IDs and --all must not turn it into an unscheduled replay.
-        if let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload
-            && gate.handler.get("executor").is_some()
+        if pinned.handler.get("executor").is_some()
             && current.last_check_at.is_some()
             && let Some(next) = current.next_check_at.as_deref()
             && let Ok(next) = next.parse::<jiff::Timestamp>()
@@ -792,74 +570,49 @@ fn pass_locked(
             continue;
         }
         let i = &current;
-        let check = i.waiting_check.clone().unwrap_or_default();
+        let timeout_seconds = pinned.schedule.timeout_ms.div_ceil(1000) as i64;
         store.write(&actor, false, |c| {
-            c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout.as_secs() as i64)
+            c.check_lock_current(lock.pid, hostname(), Some(&i.id), timeout_seconds)
         })?;
         let started = Instant::now();
-        let mut gate_record = None;
-        let run = if let trk_core::waits::WaitPayload::Gated { gate: pinned } = &accepted.payload {
-            gate_record = gate::observe(
-                env, i, &accepted, pinned, &mut store, &actor, lock, interrupt,
-            )?;
-            gate_record.as_ref().map_or_else(
-                || CheckRun {
-                    exit: None,
-                    timed_out: false,
-                    output: "Accepted wait changed during execution.".into(),
-                },
-                |record| gate::telemetry(&record.evidence),
-            )
-        } else {
-            match place(env, i) {
-                Ok(p) => match run_check(env, i, &check, &p, timeout, lock, interrupt) {
-                    Ok(run) => run,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::Interrupted || lock.child.is_some() =>
-                    {
-                        return Err(e.into());
-                    }
-                    Err(e) => CheckRun {
-                        exit: None,
-                        timed_out: false,
-                        output: format!("[trk] could not start the condition: {e}\n"),
-                    },
-                },
-                Err(why) => CheckRun {
-                    exit: None,
-                    timed_out: false,
-                    output: format!("[trk] {why}\n"),
-                },
-            }
-        };
-        let named = matches!(accepted.payload, trk_core::waits::WaitPayload::Gated { .. });
-        let check = gate_record.as_ref().map_or(check, |record| {
-            let trk_core::waits::WaitPayload::Gated { gate } = &record.accepted.payload else {
-                unreachable!("gate results have gated acceptance");
-            };
-            format!(
-                "Named gate {}; exact durable result {}",
-                gate.gate, record.result_id
-            )
-        });
+        let gate_record = gate::observe(
+            env, i, &accepted, pinned, &mut store, &actor, lock, interrupt,
+        )?;
+        let run = gate_record.as_ref().map_or_else(
+            || CheckRun {
+                exit: None,
+                timed_out: false,
+                output: "Accepted wait changed during execution.".into(),
+            },
+            |record| gate::telemetry(&record.evidence),
+        );
+        let gate_detail = gate_record.as_ref().map_or_else(
+            || format!("Named gate {}", pinned.gate),
+            |record| {
+                format!(
+                    "Named gate {}; exact durable result {}",
+                    pinned.gate, record.result_id
+                )
+            },
+        );
         let duration_ms = started.elapsed().as_millis() as u64;
         store.write(&actor, false, |c| {
-            c.check_lock_current(lock.pid, hostname(), None, timeout.as_secs() as i64)
+            c.check_lock_current(lock.pid, hostname(), None, timeout_seconds)
         })?;
         interrupt.check()?;
         let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
-        let failed = !(named && gate_record.is_none())
+        let failed = gate_record.is_some()
             && (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)));
         let mut wake = WakeDisposition {
             status: WakeStatus::NotRequested,
-            detail: "This condition result does not request a session wake.".into(),
+            detail: "This gate result does not request a session wake.".into(),
             next_action: None,
         };
         let session = if failed && i.wake_count >= env.user.check.max_wakes {
             wake = WakeDisposition {
                 status: WakeStatus::WakeCapExhausted,
                 detail: format!(
-                    "The failed-condition wake cap of {} is exhausted; no wake was attempted.",
+                    "The failed-gate wake cap of {} is exhausted; no wake was attempted.",
                     env.user.check.max_wakes
                 ),
                 next_action: Some(format!(
@@ -882,126 +635,69 @@ fn pass_locked(
         let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
             let result = if let Some(record) = &gate_record {
                 c.restore_gate_result(&i.id, &record.result_id, session.as_ref().map(|s| s.claim))?
-            } else if named {
-                CheckResult::Skipped
             } else {
-                c.check_record(
-                    &i.id,
-                    &check,
-                    revision,
-                    &run,
-                    session.as_ref().map(|s| s.claim),
-                )?
+                CheckResult::Skipped
             };
             Ok((result, c.issue_revision(&i.id)?))
         })?;
-        if let CheckResult::PassWoken { claim } = result {
-            let message = format!(
-                "The waiting condition passed for {}. Your claim has been restored with a fresh lease. \
-                 Complete the pending work under the selected workflow and delivery policy. \
-                 The issue is not closed and dependents remain blocked. Another successful \
-                 pass-wake requires explicit one-shot human authorization.\n\nPending work: {}\n\nCondition:\n{check}",
-                i.id,
-                i.waiting_reason
-                    .as_deref()
-                    .unwrap_or("(no reason supplied)"),
-            );
-            if let Err(problem) = deliver_wake(
-                &store,
-                i,
-                claim,
-                session.as_ref(),
-                &actor,
-                "condition-pass-wake",
-                &message,
-            ) {
-                wake = problem;
-                let reopened = store.write(&actor, false, |c| {
-                    let reopened = c.check_wake_failed(&i.id, claim)?;
-                    recorded_revision = c.issue_revision(&i.id)?;
-                    Ok(reopened)
-                })?;
-                result = if reopened {
-                    CheckResult::PassReopened
-                } else {
-                    CheckResult::Skipped
-                };
+        if let CheckResult::PassWoken { claim } | CheckResult::Woken { claim } = result {
+            let passed = matches!(result, CheckResult::PassWoken { .. });
+            let (source, message) = if passed {
+                (
+                    "gate-pass-wake",
+                    format!(
+                        "The named gate passed for {}. Your claim has been restored with a fresh lease. \
+                     Complete the pending work under the selected workflow and delivery policy. \
+                     The issue is not closed and dependents remain blocked. Another successful \
+                     pass-wake requires explicit one-shot human authorization.\n\nPending work: {}\n\n{gate_detail}",
+                        i.id, accepted.pending_work,
+                    ),
+                )
             } else {
-                wake = delivered_wake();
-                store.write(&actor, false, |c| {
-                    c.record_wait_delivery(
-                        &i.id,
-                        claim,
-                        "delivered",
-                        "Wake delivered to the original waiting session.",
-                    )?;
-                    Ok(())
-                })?;
-            }
-        } else if let CheckResult::Woken { claim } = result {
-            let wake_count = store.read(None, |c| Ok(c.issue(&i.id)?.wake_count))?;
-            let reason = if run.timed_out {
-                "timed out".to_string()
-            } else {
-                run.exit
-                    .map(|code| format!("exited with status {code}"))
-                    .unwrap_or_else(|| "could not run".to_string())
+                let wake_count = store.read(None, |c| Ok(c.issue(&i.id)?.wake_count))?;
+                (
+                    "gate-wake",
+                    format!(
+                        "The named gate needs attention for {} (wake {wake_count} of {}). Your claim has been restored. \
+                     Repair the reported failure within the selected workflow's authority, then submit \
+                     the named gate again, or release if this session cannot repair it.\n\n{gate_detail}\n\nOutput:\n{}",
+                        i.id,
+                        env.user.check.max_wakes,
+                        run.output.trim_end(),
+                    ),
+                )
             };
-            let output = run.output.trim_end();
-            let mut start = output.len().saturating_sub(CHECK_OUTPUT_TAIL);
-            while !output.is_char_boundary(start) {
-                start += 1;
-            }
-            let message = format!(
-                "The waiting condition failed for {} ({reason}; wake {wake_count} of {}). Your claim has been restored. \
-                 Address the failure using the condition output below and the issue's notes. \
-                 Then end the session again, normally by calling wait with a corrected condition, \
-                 or release if the failure cannot be fixed by this session.\
-                 \n\nCondition:\n{check}\n\nOutput:\n{}",
-                i.id,
-                env.user.check.max_wakes,
-                if output.is_empty() {
-                    "(no output)"
-                } else {
-                    &output[start..]
-                },
-            );
-            if let Err(problem) = deliver_wake(
-                &store,
-                i,
-                claim,
-                session.as_ref(),
-                &actor,
-                "condition-wake",
-                &message,
-            ) {
-                wake = problem;
-                let reopened = store.write(&actor, false, |c| {
-                    let reopened = c.check_wake_failed(&i.id, claim)?;
-                    recorded_revision = c.issue_revision(&i.id)?;
-                    Ok(reopened)
-                })?;
-                result = if reopened {
-                    CheckResult::Failed
-                } else {
-                    CheckResult::Skipped
-                };
-            } else {
-                wake = delivered_wake();
-                store.write(&actor, false, |c| {
-                    c.record_wait_delivery(
-                        &i.id,
-                        claim,
-                        "delivered",
-                        "Wake delivered to the original waiting session.",
-                    )?;
-                    Ok(())
-                })?;
+            match deliver_wake(&store, i, claim, session.as_ref(), &actor, source, &message) {
+                Err(problem) => {
+                    wake = problem;
+                    let reopened = store.write(&actor, false, |c| {
+                        let reopened = c.check_wake_failed(&i.id, claim)?;
+                        recorded_revision = c.issue_revision(&i.id)?;
+                        Ok(reopened)
+                    })?;
+                    result = match (reopened, passed) {
+                        (false, _) => CheckResult::Skipped,
+                        (true, true) => CheckResult::PassReopened,
+                        (true, false) => CheckResult::Failed,
+                    };
+                }
+                Ok(()) => {
+                    wake = delivered_wake();
+                    store.write(&actor, false, |c| {
+                        c.record_wait_delivery(
+                            &i.id,
+                            claim,
+                            "delivered",
+                            "Wake delivered to the original waiting session.",
+                        )?;
+                        Ok(())
+                    })?;
+                }
             }
         } else if result == CheckResult::Passed {
             // Passing UI updates remain advisory, including the Herdr marker.
             let message = format!(
-                "Informational update: the waiting condition passed for {}. The issue is closed; no further action is required.",
+                "Informational update: the named gate passed for {}. The issue is closed; no further action is required.",
                 i.id
             );
             let _ = crate::run::notify_waiting_session(env, &i.id, &message, true);
@@ -1010,7 +706,7 @@ fn pass_locked(
             wake = WakeDisposition {
                 status: WakeStatus::Stale,
                 detail: format!(
-                    "{} changed while running its condition or delivering; newer state was left untouched. {}",
+                    "{} changed while observing its gate or delivering; newer state was left untouched. {}",
                     i.id, wake.detail
                 ),
                 next_action: Some(format!(
@@ -1137,13 +833,13 @@ fn line(v: &CheckView, r: &Renderer) -> String {
         CheckOutcome::Skipped(_) => format!(
             "{} {id}  {}  {title}",
             r.warning("-"),
-            r.warning("changed while running its condition or delivering its wake")
+            r.warning("changed while observing its gate or delivering its wake")
         ),
         CheckOutcome::WouldRun(preview) => {
             let mut s = format!(
                 "{id}  {title}\n    {}  {}",
-                r.activity("condition"),
-                preview.check.as_deref().unwrap_or("")
+                r.activity("gate"),
+                preview.gate,
             );
             if let Some(c) = &preview.cwd {
                 s.push_str(&format!("\n    {}     {}", r.activity("in"), c.display()));
@@ -1170,7 +866,7 @@ fn busy_text(h: &Value) -> String {
         && hostname().is_some_and(|host| h["host"].as_str() == Some(host))
     {
         return format!(
-            "waiting queue ownership is retained by this runner (pid {}, pgid {}); its condition process group may still be running. Stop this runner and inspect the group before recovery",
+            "waiting queue ownership is retained by this runner (pid {}, pgid {}); its gate process group may still be running. Stop this runner and inspect the group before recovery",
             h["pid"], h["pgid"],
         );
     }
@@ -1210,7 +906,7 @@ pub fn unlock(env: &Env) -> Result<Out> {
                 "pid": pid, "host": host, "started_at": started, "pgid": pgid,
             }),
         )
-        .with_hint("stop the runner and its condition process group before unlocking"));
+        .with_hint("stop the runner and its gate process group before unlocking"));
     }
     let unlocked = store.write(actor, false, |c| c.check_lock_unlock(holder.as_ref()))?;
     let holder = holder.map(|(pid, host, started, pgid)| {
@@ -1266,7 +962,7 @@ pub fn list(env: &Env) -> Result<Out> {
     } else {
         let mut table = comfy_table::Table::new();
         table.load_style(comfy_table::presets::NOTHING);
-        table.set_header(["ISSUE", "CONDITION", "REASON", "NEXT RUN", "LAST EXIT"]);
+        table.set_header(["ISSUE", "WAIT", "REASON", "NEXT RUN", "LAST CHECK"]);
         for issue in &issues {
             let waiting = issue
                 .waiting
@@ -1274,14 +970,13 @@ pub fn list(env: &Env) -> Result<Out> {
                 .expect("waiting issue has waiting details");
             table.add_row([
                 issue.id.as_str(),
-                waiting.check.as_deref().unwrap_or("(human decision)"),
+                match waiting.accepted.as_ref().map(|wait| &wait.payload) {
+                    Some(trk_core::waits::WaitPayload::Gated { gate }) => gate.gate.as_str(),
+                    _ => "(human decision)",
+                },
                 waiting.reason.as_deref().unwrap_or(""),
                 waiting.next_check_at.as_deref().unwrap_or(""),
-                waiting
-                    .last_check_exit
-                    .map(|n| n.to_string())
-                    .as_deref()
-                    .unwrap_or(""),
+                waiting.last_check_at.as_deref().unwrap_or(""),
             ]);
         }
         text.push_str(&table.to_string());
@@ -1441,9 +1136,9 @@ pub fn check(
             let results = completed;
             let mut text = if results.is_empty() {
                 if a.all || a.id.is_some() {
-                    renderer.activity("no waiting issue has a condition")
+                    renderer.activity("no waiting issue has a named gate")
                 } else {
-                    renderer.activity("no condition is due")
+                    renderer.activity("no gate is due")
                 }
             } else {
                 results

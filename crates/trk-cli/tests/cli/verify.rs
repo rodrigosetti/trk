@@ -1,18 +1,5 @@
 use super::*;
 
-fn recipe() -> &'static str {
-    include_str!("../../../../seed/prompts/_landing.merge.md.j2")
-        .split_once("Merge your branch")
-        .unwrap()
-        .1
-        .split_once("```sh\n")
-        .unwrap()
-        .1
-        .split_once("```")
-        .unwrap()
-        .0
-}
-
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = StdCommand::new("git")
         .current_dir(repo)
@@ -54,11 +41,11 @@ fn commit_file(repo: &Path, name: &str, contents: &str) {
 
 fn issue(e: &Env, title: &str) -> (String, PathBuf, String) {
     let id = e.create(&[title]);
-    let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    let spec = e.ok(&["run", &id, "--print"]);
     (
         id,
-        PathBuf::from(spec["worktree"].as_str().unwrap()),
-        spec["actor"].as_str().unwrap().to_owned(),
+        PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap()),
+        spec["identity"]["actor"].as_str().unwrap().to_owned(),
     )
 }
 
@@ -67,7 +54,15 @@ fn wait(e: &Env, id: &str, worktree: &Path, actor: &str) {
         .cmd()
         .current_dir(worktree)
         .env("TRK_ACTOR", actor)
-        .args(["--json", "wait", id, "--condition", recipe()])
+        .args([
+            "--json",
+            "wait",
+            id,
+            "--gate",
+            "local-merged",
+            "--reason",
+            "land verified revision",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -224,7 +219,7 @@ fn conflicting_base_merge_is_aborted_without_landing() {
 }
 
 #[test]
-fn empty_and_legacy_verify_configuration_override_the_inherited_environment() {
+fn empty_and_default_verification_ignore_untrusted_environment() {
     for verify in [Some(""), None] {
         let e = Env::new();
         configure(&e, verify);
@@ -254,9 +249,10 @@ fn base_advancing_during_verification_cannot_land_an_unverified_merge() {
     let e = Env::new();
     configure(
         &e,
-        Some(
-            "git -C \"$TRK_REPO\" commit -q --allow-empty -m base-advanced-during-verify || exit 1; echo base-advanced-during-verify",
-        ),
+        Some(&format!(
+            "git -C '{}' commit -q --allow-empty -m base-advanced-during-verify || exit 1; echo base-advanced-during-verify",
+            e.repo().display(),
+        )),
     );
     let (id, worktree, actor) = issue(&e, "Base moves during verification");
     commit_file(&worktree, "issue-only", "must not land\n");
@@ -265,8 +261,6 @@ fn base_advancing_during_verification_cannot_land_an_unverified_merge() {
     wait(&e, &id, &worktree, &actor);
     let result = e.ok(&["queue", "run", &id]);
     assert_eq!(result["results"][0]["result"], "failed", "{result:#}");
-    let output = result["results"][0]["output"].as_str().unwrap();
-    assert!(output.contains("base-advanced-during-verify"), "{output}");
     let after = git(&e.repo(), &["rev-parse", "HEAD"]);
     assert_ne!(after, before);
     assert_eq!(git(&e.repo(), &["rev-parse", "HEAD^"]), before);
@@ -278,5 +272,11 @@ fn base_advancing_during_verification_cannot_land_an_unverified_merge() {
     assert!(!e.repo().join("issue-only").exists());
     assert_no_merge(&e.repo());
     assert_no_merge(&worktree);
-    assert_open_with_output(&e, &id, "base-advanced-during-verify");
+    let shown = e.ok(&["show", &id]);
+    assert_eq!(shown["state"], "open");
+    let observation = &shown["gate_result"]["evidence"]["observation"];
+    assert_eq!(observation["outcome"], "needs_attention");
+    assert_eq!(observation["facts"]["base_oid"]["value"], before);
+    assert_eq!(observation["facts"]["verified_oid"]["value"], issue_head);
+    assert_eq!(observation["facts"]["published_oid"]["value"], Value::Null);
 }

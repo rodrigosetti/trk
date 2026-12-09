@@ -3,8 +3,8 @@
 A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
 in `.trk/`; humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
 an issue and starts an agent session through a configured available launcher, preparing
-a Git worktree when the issue type requests one and Git is available. Waiting conditions
-form a serialized queue that can verify and land the work.
+a Git worktree when the issue type requests one and Git is available. Named waiting gates
+form a serialized queue that can verify and land the work; manual waits never execute.
 
 **Beta software.** Keep backups of project state. The versioned JSON envelope
 (`schema_version` and error codes) is intended to be stable.
@@ -106,9 +106,9 @@ When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.
 
-**Safety:** agents write conditions that run later, unattended, **as you**. Inspect an
-issue's full command with `trk show <ID>` or preview all currently queued commands,
-including those not yet due, with `trk queue run --all --dry-run` before starting a watcher.
+**Safety:** discover eligible standard or custom project gates with `trk gates --issue <ID>`.
+Inspect accepted inputs and evidence with `trk show <ID>` and preview the queue with
+`trk queue run --all --dry-run`. Gate handlers are trusted executables; raw shell waits are unsupported.
 
 For Claude Code, see the [unattended permission policy](docs/configuration.md#claude-code-permissions)
 and [live verification notes](docs/development.md#notes-on-the-implementation).

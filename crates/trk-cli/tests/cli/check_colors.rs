@@ -85,10 +85,10 @@ fn check_colors_terminal_results_and_plain_payloads() {
     }
     assert!(text.contains("\x1b[1m"), "{text:?}");
     assert!(text.contains("\x1b[36m"), "{text:?}");
-    assert!(text.contains("\x1b[32mpassed → closed"), "{text:?}");
+    assert!(text.contains("open"), "{text:?}");
     assert!(text.contains("\x1b[36mretry (exit 75)"), "{text:?}");
     assert!(
-        text.contains("\x1b[31m") && text.contains("failed (exit 3)"),
+        text.contains("\x1b[31m") && text.contains("failed (exit 1)"),
         "{text:?}"
     );
     assert!(
@@ -97,9 +97,12 @@ fn check_colors_terminal_results_and_plain_payloads() {
     );
 
     let command = "printf 'uncolored payload'; exit 75";
-    e.ok(&["wait", &retry, "--condition", command]);
+    let waiting = e.wait_gate(&retry, command, &[]);
     let preview = terminal.run(&e, &["queue", "run", &retry, "--dry-run"], None);
-    assert!(preview.contains(command), "{preview:?}");
+    assert!(
+        preview.contains(waiting["waiting"]["gate"].as_str().unwrap()),
+        "{preview:?}"
+    );
 }
 
 #[test]

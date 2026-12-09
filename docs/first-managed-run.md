@@ -182,11 +182,11 @@ For this first run, leave automatic checks off until you inspect the proposed
 landing. Check `trk queue status --json`; if already enabled, stopping it is a
 human decision affecting all waiting issues in this project. Also account for
 any manually running watcher. The agent commits its scoped change and submits
-the standard local landing condition with `trk wait`; it must not close as done
+`local-merged` gate with `trk wait --gate local-merged`; it must not close as done
 merely because it has a commit.
 
-Once the issue is waiting, inspect its diff, evidence and **full condition**.
-Conditions execute shell commands as your OS user:
+Once waiting, inspect its diff, accepted gate identity, inputs and evidence.
+The gate invokes the trusted verification command before guarded publication:
 
 ```sh
 trk show orch-4kq --json
@@ -196,13 +196,13 @@ trk show orch-4kq --json
 ```
 
 The real queue pass, not the dry-run, performs verification and the local merge.
-With the standard landing recipe, `passed` means the condition succeeded and the
-issue closed as done. Confirm the change is now in your primary checkout.
-`woken` means failure output was delivered to the original session for repair;
-`failed` means the issue reopened, including when wake delivery was unavailable.
-Inspect the output and current state rather than assuming completion. A custom
-`--on-pass wake` wait instead returns `pass_woken` or `pass_reopened`: passing is
-then a prerequisite for remaining work, not closure.
+With the standard landing gate, `passed` means matching completion evidence
+closed the issue as done. Confirm the change is now in your primary checkout.
+`woken` means repair work was delivered to the restored original session;
+`failed` means the issue reopened, including when delivery was unavailable.
+Inspect exact evidence and the current claim rather than assuming completion.
+A prerequisite or supported `--on-pass wake` gate instead returns `pass_woken`
+or `pass_reopened`: satisfaction permits remaining work, not closure.
 
 After this first inspected landing, you may opt into automatic queue passes:
 

@@ -1,8 +1,12 @@
 //! Store-level tests of the four-state machine.
 
+mod common;
+
+use trk_core::gate::{GateObservation, GateOutcome};
 use trk_core::model::OnPass;
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, Edit, NewIssue, WaitOpts};
+use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
+use trk_core::waits::GateEvidence;
 use trk_core::{Code, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
@@ -58,31 +62,35 @@ fn claim(s: &mut Store, actor: &str, id: &str) {
     .unwrap();
 }
 
-fn wait(s: &mut Store, actor: &str, id: &str, check: Option<&str>, reason: Option<&str>) {
+fn wait(s: &mut Store, actor: &str, id: &str, gate: Option<&str>, reason: Option<&str>) {
     s.write(actor, false, |c| {
-        c.wait(
-            id,
-            WaitOpts {
-                check: check.map(String::from),
-                reason: reason.map(String::from),
-                ..Default::default()
-            },
-        )
+        if let Some(name) = gate {
+            let mut gate = common::gate(name, OnPass::Close);
+            gate.schedule.next_check_at = c.now.to_string();
+            c.wait_gated(id, reason.unwrap_or("Complete the pending work"), gate)
+        } else {
+            c.wait(
+                id,
+                WaitOpts {
+                    reason: reason.map(String::from),
+                    ..Default::default()
+                },
+            )
+        }
     })
     .unwrap();
 }
 
-fn run(exit: i32, output: &str) -> CheckRun {
-    CheckRun {
-        exit: Some(exit),
-        timed_out: false,
-        output: output.into(),
-    }
-}
-
-fn record(s: &mut Store, id: &str, check: &str, r: &CheckRun) -> CheckResult {
+fn record(s: &mut Store, id: &str, observation: &GateObservation) -> CheckResult {
     s.write(HUMAN, false, |c| {
-        c.check_record(id, check, c.issue_revision(id)?, r, None)
+        common::record_evidence(
+            c,
+            id,
+            GateEvidence::Observation {
+                observation: observation.clone(),
+            },
+            None,
+        )
     })
     .unwrap()
 }
@@ -333,7 +341,14 @@ fn ready_means_open_with_every_blocker_completed() {
     assert_eq!(v["derived"]["blocked_by"][0], a.as_str());
     assert_eq!(v["derived"]["progress"]["closed"], 0);
 
-    assert_eq!(record(&mut s, &a, "true", &run(0, "")), CheckResult::Passed);
+    assert_eq!(
+        record(
+            &mut s,
+            &a,
+            &common::observation(GateOutcome::Satisfied, "done")
+        ),
+        CheckResult::Passed
+    );
     assert_eq!(ids(&s, "ready"), vec![b.clone()]);
     let v = s.read(None, |c| c.show(&b, With::default())).unwrap();
     assert_eq!(v["derived"]["progress"]["closed"], 1);
@@ -603,13 +618,7 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     // Only a claimed issue can start waiting.
     let e = s
         .write(HUMAN, false, |c| {
-            c.wait(
-                &id,
-                WaitOpts {
-                    check: Some("true".into()),
-                    ..Default::default()
-                },
-            )
+            c.wait_gated(&id, "Complete work", common::gate("ready", OnPass::Close))
         })
         .unwrap_err();
     assert_eq!(e.code(), Code::InvalidState);
@@ -620,16 +629,10 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
         .unwrap_err();
     assert_eq!(e.code(), Code::InvalidField);
     s.write(AGENT, false, |c| {
-        c.wait(
-            &id,
-            WaitOpts {
-                check: Some("git merge feature".into()),
-                interval: Some(jiff::SignedDuration::from_mins(2)),
-                reason: Some("merge into main".into()),
-                force: false,
-                on_pass: OnPass::Close,
-            },
-        )
+        let mut gate = common::gate("merge-ready", OnPass::Close);
+        gate.schedule.interval_seconds = 120;
+        gate.schedule.next_check_at = c.now.to_string();
+        c.wait_gated(&id, "merge into main", gate)
     })
     .unwrap();
     let i = s.read(None, |c| c.issue(&id)).unwrap();
@@ -641,11 +644,10 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     let claims = s.read(None, |c| c.claims(&id)).unwrap();
     assert_eq!(claims[0].release_reason.as_deref(), Some("waiting"));
     let v = s.read(None, |c| c.show(&id, With::default())).unwrap();
-    assert_eq!(v["waiting"]["condition"], "git merge feature");
-    assert_eq!(v["waiting"]["interval"], 120);
+    assert_eq!(v["waiting"]["gate"], "merge-ready");
+    assert_eq!(v["waiting"]["schedule"]["interval_seconds"], 120);
     assert_eq!(v["waiting"]["next_run_at"], "2026-11-20T10:00:00Z");
     assert!(v["waiting"]["last_run_at"].is_null());
-    assert!(v["waiting"]["last_exit"].is_null());
     for legacy in ["check", "next_check_at", "last_check_at", "last_check_exit"] {
         assert!(v["waiting"].get(legacy).is_none(), "{legacy}");
     }
@@ -653,7 +655,7 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     assert_eq!(runs[0]["waiting"], v["waiting"]);
     let events = s.read(None, |c| c.events(&id)).unwrap();
     let waiting = events.iter().find(|event| event.op == "wait").unwrap();
-    assert_eq!(waiting.payload["condition"], "git merge feature");
+    assert_eq!(waiting.payload["gate"], "merge-ready");
     assert!(waiting.payload.get("check").is_none());
     assert_eq!(ids(&s, "next-run<=2026-11-20T10:00:00Z"), vec![id.clone()]);
     assert_eq!(v["derived"]["due"], true);
@@ -669,7 +671,7 @@ fn waiting_releases_the_claim_and_keeps_the_worktree() {
     assert_eq!(e.code(), Code::InvalidState);
     wait(&mut s, HUMAN, &id, Some("true"), None);
     let i = s.read(None, |c| c.issue(&id)).unwrap();
-    assert_eq!(i.waiting_check.as_deref(), Some("true"));
+    assert!(s.read(None, |c| c.accepted_wait(&id)).unwrap().is_some());
     assert_eq!(i.wait_cwd.as_deref(), Some("/tmp/wt"));
     assert_eq!(i.check_interval, Some(300));
 }
@@ -720,11 +722,19 @@ fn waiting_ends_lifecycle_ownership_but_not_collaboration() {
                 .unwrap(),
             "reopen" => s.write(HUMAN, false, |c| c.reopen(&id, None)).unwrap(),
             "pass" => assert_eq!(
-                record(&mut s, &id, "check", &run(0, "")),
+                record(
+                    &mut s,
+                    &id,
+                    &common::observation(GateOutcome::Satisfied, "done")
+                ),
                 CheckResult::Passed
             ),
             "fail" => assert_eq!(
-                record(&mut s, &id, "check", &run(1, "")),
+                record(
+                    &mut s,
+                    &id,
+                    &common::observation(GateOutcome::NeedsAttention, "repair")
+                ),
                 CheckResult::Failed
             ),
             _ => unreachable!(),
@@ -771,96 +781,60 @@ fn collaboration_does_not_change_the_latest_waiting_session() {
 }
 
 #[test]
-fn a_check_passes_retries_or_fails() {
+fn a_gate_passes_retries_or_fails() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     claim(&mut s, AGENT, &id);
-    wait(
-        &mut s,
-        AGENT,
-        &id,
-        Some("check-pr 12"),
-        Some("PR 12 merged"),
-    );
-    let before = ops_of(&s, &id);
-
-    // 75: retry. No event; due again one interval later.
+    wait(&mut s, AGENT, &id, Some("pr-merged"), Some("PR 12 merged"));
     s.opts.now = Some(ts("2026-11-20T10:01:00Z"));
     assert_eq!(
-        record(&mut s, &id, "check-pr 12", &run(75, "still open")),
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::Pending, "still open")
+        ),
         CheckResult::Retry
     );
-    let i = s.read(None, |c| c.issue(&id)).unwrap();
-    assert_eq!(i.state, State::Waiting);
-    assert_eq!(i.last_check_exit, Some(75));
-    assert_eq!(i.next_check_at.as_deref(), Some("2026-11-20T10:06:00Z"));
-    assert_eq!(i.updated_at, "2026-11-20T10:00:00Z");
-    assert_eq!(ops_of(&s, &id), before);
+    let issue = s.read(None, |c| c.issue(&id)).unwrap();
+    assert_eq!(issue.state, State::Waiting);
+    assert_eq!(issue.next_check_at.as_deref(), Some("2026-11-20T10:06:00Z"));
+    assert_eq!(issue.updated_at, "2026-11-20T10:00:00Z");
     assert!(s.read(None, |c| c.check_queue(false)).unwrap().is_empty());
     assert_eq!(s.read(None, |c| c.check_queue(true)).unwrap().len(), 1);
     s.opts.now = Some(ts("2026-11-20T10:06:00Z"));
     assert_eq!(s.read(None, |c| c.check_queue(false)).unwrap().len(), 1);
-
-    // A run of a command the issue no longer waits on is dropped.
     assert_eq!(
-        record(&mut s, &id, "something else", &run(0, "")),
-        CheckResult::Skipped
-    );
-    assert_eq!(state(&s, &id), State::Waiting);
-
-    // Anything else: open again, with the output in a note.
-    assert_eq!(
-        record(&mut s, &id, "check-pr 12", &run(3, "boom\n")),
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::NeedsAttention, "merge conflict")
+        ),
         CheckResult::Failed
     );
-    let i = s.read(None, |c| c.issue(&id)).unwrap();
-    assert_eq!(i.state, State::Open);
-    assert_eq!(i.waiting_check, None);
-    assert_eq!(i.wait_cwd, None);
-    let notes = s.read(None, |c| c.notes(&id)).unwrap();
-    let body = notes.last().unwrap()["body"].as_str().unwrap();
-    assert!(body.contains("exited with 3"), "{body}");
-    assert!(body.contains("boom"), "{body}");
-    assert!(body.contains("check-pr 12"), "{body}");
-    assert!(body.contains("PR 12 merged"), "{body}");
-    assert_eq!(ids(&s, "ready"), vec![id.clone()]);
-
-    // 0: closed as done.
-    claim(&mut s, AGENT2, &id);
-    wait(&mut s, AGENT2, &id, Some("true"), None);
+    assert_eq!(state(&s, &id), State::Open);
+    let shown = s.read(None, |c| c.show(&id, With::default())).unwrap();
     assert_eq!(
-        record(&mut s, &id, "true", &run(0, "")),
+        shown["gate_result"]["evidence"]["observation"]["summary"],
+        "merge conflict"
+    );
+    assert_eq!(
+        shown["gate_result"]["accepted"]["pending_work"],
+        "PR 12 merged"
+    );
+    assert_eq!(ids(&s, "ready"), vec![id.clone()]);
+    claim(&mut s, AGENT2, &id);
+    wait(&mut s, AGENT2, &id, Some("pr-merged"), None);
+    assert_eq!(
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::Satisfied, "merged")
+        ),
         CheckResult::Passed
     );
-    let i = s.read(None, |c| c.issue(&id)).unwrap();
-    assert_eq!(i.state, State::Closed);
-    assert_eq!(i.close_reason.as_deref(), Some("done"));
-    let ops = ops_of(&s, &id);
-    assert_eq!(&ops[ops.len() - 2..], ["check", "close"]);
-}
-
-#[test]
-fn a_timeout_or_a_killed_check_is_a_failure() {
-    let (_d, mut s) = setup();
-    for r in [
-        CheckRun {
-            exit: None,
-            timed_out: true,
-            output: "slow".into(),
-        },
-        CheckRun {
-            exit: Some(75),
-            timed_out: true,
-            output: String::new(),
-        },
-        CheckRun::default(),
-    ] {
-        let id = create(&mut s, "Work");
-        claim(&mut s, AGENT, &id);
-        wait(&mut s, AGENT, &id, Some("sleep 999"), None);
-        assert_eq!(record(&mut s, &id, "sleep 999", &r), CheckResult::Failed);
-        assert_eq!(state(&s, &id), State::Open);
-    }
+    let issue = s.read(None, |c| c.issue(&id)).unwrap();
+    assert_eq!(issue.state, State::Closed);
+    assert_eq!(issue.close_reason.as_deref(), Some("done"));
 }
 
 #[test]
@@ -890,11 +864,12 @@ fn a_failed_check_restores_the_waiting_session_with_a_fresh_claim() {
 
     let result = s
         .write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(1, "merge conflict\n"),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::NeedsAttention, "merge conflict"),
+                },
                 Some(original.id),
             )
         })
@@ -930,34 +905,31 @@ fn a_failed_check_restores_the_waiting_session_with_a_fresh_claim() {
     let issue = s.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(issue.state, State::Claimed);
     assert!(issue.waiting_reason.is_none());
-    assert!(issue.waiting_check.is_none());
     assert!(issue.check_interval.is_none());
     assert!(issue.next_check_at.is_none());
     assert!(issue.last_check_at.is_none());
-    assert!(issue.last_check_exit.is_none());
     assert!(issue.wait_cwd.is_none());
 
     let events = s.read(None, |c| c.events(&id)).unwrap();
-    let recent = &events[events.len() - 3..];
-    assert_eq!(recent[0].op, "note");
-    let body = recent[0].payload["body"].as_str().unwrap();
-    assert!(body.contains("waiting session has been resumed"), "{body}");
-    assert!(!body.contains("open again"), "{body}");
-    assert!(body.contains("merge conflict"), "{body}");
-    assert!(body.contains("land the branch"), "{body}");
-    assert!(body.contains("/tmp/session-worktree"), "{body}");
-    assert_eq!(recent[1].op, "check");
-    assert_eq!(recent[1].payload["result"], "failed");
-    assert_eq!(recent[1].payload["exit"], 1);
-    assert_eq!(serde_json::to_value(&recent[1]).unwrap()["op"], "condition");
-    assert_eq!(recent[2].op, "claim");
-    assert_eq!(recent[2].actor, HUMAN);
-    assert_eq!(recent[2].payload["claimant"], AGENT);
-    assert_eq!(recent[2].payload["claim"], claim);
-    assert_eq!(recent[2].payload["resumed_from"], original.id);
-    assert_eq!(recent[2].payload["from"], "waiting");
-    assert_eq!(recent[2].payload["by_condition"], true);
-    assert_eq!(recent[2].payload["launcher"], "local-terminal");
+    let restored = events
+        .iter()
+        .rev()
+        .find(|event| event.op == "claim")
+        .unwrap();
+    assert_eq!(restored.actor, HUMAN);
+    assert_eq!(restored.payload["claimant"], AGENT);
+    assert_eq!(restored.payload["claim"], claim);
+    assert_eq!(restored.payload["resumed_from"], original.id);
+    assert_eq!(restored.payload["from"], "waiting");
+    assert_eq!(restored.payload["launcher"], "local-terminal");
+    assert_eq!(restored.payload["restoration_cause"]["kind"], "gate_result");
+    let cause = &restored.payload["restoration_cause"];
+    let evidence = s
+        .read(None, |c| {
+            c.gate_result(cause["result_id"].as_str().unwrap())
+        })
+        .unwrap();
+    assert_eq!(evidence.accepted.pending_work, "land the branch");
     assert!(!events.iter().any(|e| e.op == "reopen"));
     // The original actor can immediately work on the issue again.
     s.write(AGENT, false, |c| c.note(&id, "resolving", None))
@@ -979,11 +951,12 @@ fn wake_cap_persists_across_waits_and_store_reopens() {
         );
         let result = s
             .write(HUMAN, false, |c| {
-                c.check_record(
+                common::record_evidence(
+                    c,
                     &id,
-                    "merge",
-                    c.issue_revision(&id)?,
-                    &run(1, "conflict"),
+                    GateEvidence::Observation {
+                        observation: common::observation(GateOutcome::NeedsAttention, "conflict"),
+                    },
                     Some(active.id),
                 )
             })
@@ -1004,11 +977,12 @@ fn wake_cap_persists_across_waits_and_store_reopens() {
     assert_eq!(s.read(None, |c| c.issue(&id)).unwrap().wake_count, 2);
     assert_eq!(
         s.write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(1, "final conflict"),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::NeedsAttention, "final conflict"),
+                },
                 Some(active.id),
             )
         })
@@ -1019,10 +993,12 @@ fn wake_cap_persists_across_waits_and_store_reopens() {
     assert_eq!(s.read(None, |c| c.issue(&id)).unwrap().wake_count, 2);
     assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
     assert_eq!(s.read(None, |c| c.claims(&id)).unwrap().len(), 3);
-    let notes = s.read(None, |c| c.notes(&id)).unwrap();
-    let body = notes.last().unwrap()["body"].as_str().unwrap();
-    assert!(body.contains("wake cap of 2 reached"), "{body}");
-    assert!(body.contains("final conflict"), "{body}");
+    let shown = s.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert_eq!(shown["gate_result"]["disposition"]["disposition"], "failed");
+    assert_eq!(
+        shown["gate_result"]["evidence"]["observation"]["summary"],
+        "final conflict"
+    );
     claim(&mut s, AGENT, &id);
     assert_eq!(s.read(None, |c| c.issue(&id)).unwrap().wake_count, 0);
 }
@@ -1036,13 +1012,7 @@ fn stealing_a_resumed_claim_starts_a_fresh_wake_budget() {
     wait(&mut s, AGENT, &id, Some("merge"), None);
     assert!(matches!(
         s.write(HUMAN, false, |c| {
-            c.check_record(
-                &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(1, "conflict"),
-                Some(active.id),
-            )
+            common::record(c, &id, GateOutcome::NeedsAttention, Some(active.id))
         })
         .unwrap(),
         CheckResult::Woken { .. }
@@ -1071,13 +1041,7 @@ fn zero_wake_cap_reopens_without_restoring_a_live_candidate() {
     wait(&mut s, AGENT, &id, Some("merge"), None);
     assert_eq!(
         s.write(HUMAN, false, |c| {
-            c.check_record(
-                &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(1, "conflict"),
-                Some(active.id),
-            )
+            common::record(c, &id, GateOutcome::NeedsAttention, Some(active.id))
         })
         .unwrap(),
         CheckResult::Failed
@@ -1107,13 +1071,7 @@ fn stale_or_foreign_resume_candidates_reopen_instead() {
         let candidate = candidate.or(Some(stale.id));
         assert_eq!(
             s.write(HUMAN, false, |c| {
-                c.check_record(
-                    &id,
-                    "merge",
-                    c.issue_revision(&id)?,
-                    &run(1, "failed"),
-                    candidate,
-                )
+                common::record(c, &id, GateOutcome::NeedsAttention, candidate)
             })
             .unwrap(),
             CheckResult::Failed
@@ -1121,82 +1079,34 @@ fn stale_or_foreign_resume_candidates_reopen_instead() {
         assert_eq!(state(&s, &id), State::Open);
         assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
         assert_eq!(s.read(None, |c| c.claims(&id)).unwrap(), history);
-        let notes = s.read(None, |c| c.notes(&id)).unwrap();
-        let body = notes.last().unwrap()["body"].as_str().unwrap();
-        assert!(body.contains("open again"), "{body}");
-        assert!(!body.contains("has been resumed"), "{body}");
     }
 }
 
 #[test]
-fn passing_retrying_and_stale_checks_ignore_resume_candidates() {
+fn passing_and_pending_gates_ignore_resume_candidates() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     claim(&mut s, AGENT, &id);
     let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
     wait(&mut s, AGENT, &id, Some("merge"), None);
-    let events = s.read(None, |c| c.events(&id)).unwrap();
-    for (check, exit, expected) in [
-        ("other command", 1, CheckResult::Skipped),
-        ("merge", 75, CheckResult::Retry),
-        ("merge", 0, CheckResult::Passed),
+    for (outcome, expected) in [
+        (GateOutcome::Pending, CheckResult::Retry),
+        (GateOutcome::Satisfied, CheckResult::Passed),
     ] {
         assert_eq!(
-            s.write(HUMAN, false, |c| {
-                c.check_record(
-                    &id,
-                    check,
-                    c.issue_revision(&id)?,
-                    &run(exit, ""),
-                    Some(original.id),
-                )
-            })
+            s.write(HUMAN, false, |c| common::record(
+                c,
+                &id,
+                outcome,
+                Some(original.id)
+            ))
             .unwrap(),
             expected
         );
         assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
         assert_eq!(s.read(None, |c| c.claims(&id)).unwrap().len(), 1);
-        if expected != CheckResult::Passed {
-            assert_eq!(
-                serde_json::to_value(s.read(None, |c| c.events(&id)).unwrap()).unwrap(),
-                serde_json::to_value(&events).unwrap()
-            );
-        }
     }
     assert_eq!(state(&s, &id), State::Closed);
-}
-
-#[test]
-fn timed_out_and_killed_checks_can_restore_the_waiting_session() {
-    let (_d, mut s) = setup();
-    for (exit, timed_out) in [
-        (None, true),
-        (Some(75), true),
-        (Some(0), true),
-        (None, false),
-    ] {
-        let id = create(&mut s, "Work");
-        claim(&mut s, AGENT, &id);
-        let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
-        wait(&mut s, AGENT, &id, Some("slow"), None);
-        let result = s
-            .write(HUMAN, false, |c| {
-                c.check_record(
-                    &id,
-                    "slow",
-                    c.issue_revision(&id)?,
-                    &CheckRun {
-                        exit,
-                        timed_out,
-                        output: "partial output".into(),
-                    },
-                    Some(original.id),
-                )
-            })
-            .unwrap();
-        assert!(matches!(result, CheckResult::Woken { .. }));
-        assert_eq!(state(&s, &id), State::Claimed);
-    }
 }
 
 #[test]
@@ -1206,14 +1116,23 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
         let id = create(&mut s, "Work");
         claim(&mut s, AGENT, &id);
         let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
+        assert!(
+            !s.write(HUMAN, false, |c| c.check_wake_failed(&id, original.id))
+                .unwrap()
+        );
+        assert_eq!(
+            s.read(None, |c| c.active_claim(&id)).unwrap().unwrap().id,
+            original.id
+        );
         wait(&mut s, AGENT, &id, Some("merge"), None);
         let result = s
             .write(HUMAN, false, |c| {
-                c.check_record(
+                common::record_evidence(
+                    c,
                     &id,
-                    "merge",
-                    c.issue_revision(&id)?,
-                    &run(1, "conflict"),
+                    GateEvidence::Observation {
+                        observation: common::observation(GateOutcome::NeedsAttention, "conflict"),
+                    },
                     Some(original.id),
                 )
             })
@@ -1258,6 +1177,13 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
         if changed {
             assert_eq!(state(&s, &id), State::Open);
             assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
+            let dashboard = s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap();
+            let row = dashboard.issues.iter().find(|row| row.id == id).unwrap();
+            assert!(
+                row.attention
+                    .iter()
+                    .any(|reason| reason == "gate needs attention; open again")
+            );
             let history = s.read(None, |c| c.claims(&id)).unwrap();
             assert_eq!(history[1].release_reason.as_deref(), Some("unclaimed"));
             let events = s.read(None, |c| c.events(&id)).unwrap();
@@ -1271,7 +1197,6 @@ fn failed_wake_delivery_only_releases_the_exact_still_active_claim() {
             );
             assert_eq!(recent[1].op, "release");
             assert_eq!(recent[1].payload["claim"], claim);
-            assert_eq!(recent[1].payload["condition_wake_failed"], true);
             assert!(
                 !s.write(HUMAN, false, |c| c.check_wake_failed(&id, claim))
                     .unwrap()
@@ -1940,7 +1865,11 @@ fn dashboard_groups_issues_by_what_they_need() {
     claim(&mut s, AGENT2, &bounced);
     wait(&mut s, AGENT2, &bounced, Some("false"), None);
     assert_eq!(
-        record(&mut s, &bounced, "false", &run(1, "boom")),
+        record(
+            &mut s,
+            &bounced,
+            &common::observation(GateOutcome::NeedsAttention, "boom")
+        ),
         CheckResult::Failed
     );
     let done = create(&mut s, "Done");
@@ -2185,14 +2114,10 @@ fn routable_claim(s: &mut Store, id: &str, actor: &str) {
 
 fn wait_for_pass_wake(s: &mut Store, id: &str, actor: &str) {
     s.write(actor, false, |c| {
-        c.wait(
+        c.wait_gated(
             id,
-            WaitOpts {
-                check: Some("merge".into()),
-                reason: Some("run the post-merge deployment".into()),
-                on_pass: OnPass::Wake,
-                ..Default::default()
-            },
+            "run the post-merge deployment",
+            common::gate("merge", OnPass::Wake),
         )
     })
     .unwrap();
@@ -2230,11 +2155,12 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     wait(&mut s, AGENT, &id, Some("merge"), None);
     let failed = s
         .write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(1, "conflict"),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::NeedsAttention, "conflict"),
+                },
                 Some(original.id),
             )
         })
@@ -2246,12 +2172,15 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     wait_for_pass_wake(&mut s, &id, AGENT);
     let revision = s.read(None, |c| c.issue_revision(&id)).unwrap();
     assert_eq!(
-        record(&mut s, &id, "merge", &run(75, "pending")),
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::Pending, "pending")
+        ),
         CheckResult::Retry
     );
     let issue = s.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(issue.waiting_on_pass, OnPass::Wake);
-    assert_eq!(issue.last_check_exit, Some(75));
     assert_eq!(s.read(None, |c| c.issue_revision(&id)).unwrap(), revision);
     let shown = s.read(None, |c| c.show(&id, With::default())).unwrap();
     assert_eq!(shown["waiting"]["on_pass"], "wake");
@@ -2269,7 +2198,14 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     s.opts.now = Some(ts("2026-11-20T11:00:00Z"));
     let result = s
         .write(HUMAN, false, |c| {
-            c.check_record(&id, "merge", revision, &run(0, "merged"), Some(previous))
+            common::record_evidence(
+                c,
+                &id,
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::Satisfied, "merged"),
+                },
+                Some(previous),
+            )
         })
         .unwrap();
     let CheckResult::PassWoken { claim: restored } = result else {
@@ -2290,7 +2226,6 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     assert_eq!(issue.state, State::Claimed);
     assert_eq!(issue.wake_count, 1);
     assert_eq!(issue.waiting_on_pass, OnPass::Close);
-    assert!(issue.waiting_check.is_none());
     assert!(issue.waiting_reason.is_none());
     assert!(issue.next_check_at.is_none());
     assert!(ids(&s, "blocked").contains(&dependent));
@@ -2302,14 +2237,7 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     let mut s = Store::open(&d.path().join("trk.db"), opts).unwrap();
     let error = s
         .write(AGENT, false, |c| {
-            c.wait(
-                &id,
-                WaitOpts {
-                    check: Some("merge".into()),
-                    on_pass: OnPass::Wake,
-                    ..Default::default()
-                },
-            )
+            c.wait_gated(&id, "follow-up work", common::gate("merge", OnPass::Wake))
         })
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidState);
@@ -2317,53 +2245,55 @@ fn passing_wake_restores_metadata_without_spending_the_failure_budget() {
     // A second ordinary checked wait closes; no pass-wake loop.
     wait(&mut s, AGENT, &id, Some("merge"), None);
     assert_eq!(
-        record(&mut s, &id, "merge", &run(0, "")),
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::Satisfied, "merged")
+        ),
         CheckResult::Passed
     );
     assert!(ids(&s, "ready").contains(&dependent));
 }
 
 #[test]
-fn wake_requires_a_check_and_replacements_invalidate_check_snapshots() {
+fn replacing_a_gate_invalidates_its_exact_result() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     routable_claim(&mut s, &id, AGENT);
     let original = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
-    let error = s
-        .write(AGENT, false, |c| {
-            c.wait(
+    wait_for_pass_wake(&mut s, &id, AGENT);
+    let result = s
+        .write(HUMAN, false, |c| {
+            let accepted = c.accepted_wait(&id)?.unwrap();
+            c.record_gate_result(
                 &id,
-                WaitOpts {
-                    reason: Some("a decision".into()),
-                    on_pass: OnPass::Wake,
-                    ..Default::default()
+                &accepted.wait_id,
+                "stale-attempt",
+                &c.now.to_string(),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::Satisfied, "merged"),
                 },
             )
         })
-        .unwrap_err();
-    assert_eq!(error.code(), Code::InvalidField);
-    assert_eq!(state(&s, &id), State::Claimed);
-    wait_for_pass_wake(&mut s, &id, AGENT);
-    let revision = s.read(None, |c| c.issue_revision(&id)).unwrap();
+        .unwrap()
+        .unwrap();
     wait(&mut s, HUMAN, &id, Some("merge"), None);
     assert_eq!(
-        s.write(HUMAN, false, |c| c.check_record(
+        s.write(HUMAN, false, |c| c.restore_gate_result(
             &id,
-            "merge",
-            revision,
-            &run(0, ""),
-            Some(original.id),
+            &result.result_id,
+            Some(original.id)
         ))
         .unwrap(),
         CheckResult::Skipped,
     );
     assert_eq!(state(&s, &id), State::Waiting);
     assert_eq!(
-        s.read(None, |c| c.issue(&id)).unwrap().waiting_on_pass,
-        OnPass::Close
-    );
-    assert_eq!(
-        record(&mut s, &id, "merge", &run(0, "")),
+        record(
+            &mut s,
+            &id,
+            &common::observation(GateOutcome::Satisfied, "merged")
+        ),
         CheckResult::Passed
     );
 }
@@ -2377,17 +2307,36 @@ fn passing_wake_without_the_original_live_session_reopens_with_pending_work() {
         wait_for_pass_wake(&mut s, &id, AGENT);
         let result = s
             .write(HUMAN, false, |c| {
-                c.check_record(&id, "merge", c.issue_revision(&id)?, &run(0, ""), candidate)
+                common::record_evidence(
+                    c,
+                    &id,
+                    GateEvidence::Observation {
+                        observation: common::observation(GateOutcome::Satisfied, "merged"),
+                    },
+                    candidate,
+                )
             })
             .unwrap();
         assert_eq!(result, CheckResult::PassReopened);
         assert_eq!(result.as_str(), "pass_reopened");
         assert_eq!(state(&s, &id), State::Open);
         assert!(s.read(None, |c| c.active_claim(&id)).unwrap().is_none());
-        let notes = s.read(None, |c| c.notes(&id)).unwrap();
-        let body = notes.last().unwrap()["body"].as_str().unwrap();
-        assert!(body.contains("still pending"), "{body}");
-        assert!(body.contains("post-merge deployment"), "{body}");
+        let dashboard = s.read(None, |c| c.dashboard(0, &|_, _, _| None)).unwrap();
+        let row = dashboard.issues.iter().find(|row| row.id == id).unwrap();
+        assert!(
+            row.attention
+                .iter()
+                .any(|reason| reason == "gate satisfied; follow-up pending")
+        );
+        let shown = s.read(None, |c| c.show(&id, With::default())).unwrap();
+        assert_eq!(
+            shown["gate_result"]["evidence"]["observation"]["outcome"],
+            "satisfied"
+        );
+        assert_eq!(
+            shown["gate_result"]["accepted"]["pending_work"],
+            "run the post-merge deployment"
+        );
     }
 }
 
@@ -2401,11 +2350,12 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
         wait_for_pass_wake(&mut s, &id, AGENT);
         let result = s
             .write(HUMAN, false, |c| {
-                c.check_record(
+                common::record_evidence(
+                    c,
                     &id,
-                    "merge",
-                    c.issue_revision(&id)?,
-                    &run(0, ""),
+                    GateEvidence::Observation {
+                        observation: common::observation(GateOutcome::Satisfied, "merged"),
+                    },
                     Some(original.id),
                 )
             })
@@ -2454,39 +2404,44 @@ fn failed_wake_handoff_uses_the_immediate_wait_result() {
                 if prior_pass {
                     wait_for_pass_wake(&mut s, &id, AGENT);
                     s.write(HUMAN, false, |c| {
-                        c.check_record(
+                        common::record_evidence(
+                            c,
                             &id,
-                            "merge",
-                            c.issue_revision(&id)?,
-                            &run(0, "A passed"),
+                            GateEvidence::Observation {
+                                observation: common::observation(
+                                    GateOutcome::Satisfied,
+                                    "A passed",
+                                ),
+                            },
                             Some(c.session_claim(&id)?.unwrap().id),
                         )
                     })
                     .unwrap();
                 }
-                let mut result_seq = 0;
+                let mut result_id = String::new();
                 for attempt in 0..if repeat { 2 } else { 1 } {
                     wait(&mut s, AGENT, &id, Some("check-B"), Some("pending-B"));
                     let result = s
                         .write(HUMAN, false, |c| {
-                            c.check_record(
+                            common::record_evidence(
+                                c,
                                 &id,
-                                "check-B",
-                                c.issue_revision(&id)?,
-                                &run(2, &format!("B evidence {attempt}")),
+                                GateEvidence::Observation {
+                                    observation: common::observation(
+                                        GateOutcome::NeedsAttention,
+                                        &format!("B evidence {attempt}"),
+                                    ),
+                                },
                                 Some(c.session_claim(&id)?.unwrap().id),
                             )
                         })
                         .unwrap();
                     assert!(matches!(result, CheckResult::Woken { .. }));
-                    result_seq = s
-                        .read(None, |c| c.events(&id))
+                    result_id = s
+                        .read(None, |c| c.issue_gate_result(&id))
                         .unwrap()
-                        .into_iter()
-                        .rev()
-                        .find(|e| e.op == "check")
                         .unwrap()
-                        .seq;
+                        .result_id;
                 }
                 let claim = s.read(None, |c| c.active_claim(&id)).unwrap().unwrap().id;
                 // Recovery must survive loss of the old process and its terminal.
@@ -2505,7 +2460,6 @@ fn failed_wake_handoff_uses_the_immediate_wait_result() {
                 assert_eq!(state(&s, &id), State::Open);
                 let notes = s.read(None, |c| c.notes(&id)).unwrap();
                 let body = notes.last().unwrap()["body"].as_str().unwrap();
-                assert!(body.contains("check-B"), "{body}");
                 assert!(body.contains("pending-B"), "{body}");
                 assert!(
                     body.contains(if repeat {
@@ -2521,9 +2475,9 @@ fn failed_wake_handoff_uses_the_immediate_wait_result() {
                 assert!(body.contains(&format!("trk run {id}")), "{body}");
                 let events = s.read(None, |c| c.events(&id)).unwrap();
                 let release = events.iter().rev().find(|e| e.op == "release").unwrap();
-                assert_eq!(release.payload["restoration_cause"]["event"], result_seq);
+                assert_eq!(release.payload["restoration_cause"]["result_id"], result_id);
                 assert_ne!(release.payload["passed"], true);
-                assert_eq!(release.payload["restoration_cause"]["condition"], "check-B");
+                assert_eq!(release.payload["restoration_cause"]["kind"], "gate_result");
                 assert_eq!(
                     s.read(None, |c| c.issue(&id)).unwrap().wake_count,
                     if repeat { 2 } else { 1 }
@@ -2541,11 +2495,12 @@ fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
         routable_claim(&mut s, &id, AGENT);
         wait_for_pass_wake(&mut s, &id, AGENT);
         s.write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(0, ""),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::Satisfied, "merged"),
+                },
                 Some(c.session_claim(&id)?.unwrap().id),
             )
         })
@@ -2570,14 +2525,7 @@ fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
             .unwrap();
         let error = s
             .write(AGENT, false, |c| {
-                c.wait(
-                    &id,
-                    WaitOpts {
-                        check: Some("another".into()),
-                        on_pass: OnPass::Wake,
-                        ..Default::default()
-                    },
-                )
+                c.wait_gated(&id, "follow-up work", common::gate("another", OnPass::Wake))
             })
             .unwrap_err();
         assert_eq!(error.code(), Code::InvalidState);
@@ -2599,7 +2547,6 @@ fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
         let release = events.iter().rev().find(|e| e.op == "release").unwrap();
         let cause = &release.payload["restoration_cause"];
         assert_eq!(cause["kind"], "human_resume");
-        assert_eq!(cause["condition"], "human-check");
         assert_eq!(cause["reason"], "human pending work");
         let note = events
             .iter()
@@ -2628,11 +2575,12 @@ fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
     wait_for_pass_wake(&mut s, &id, AGENT);
     let result = s
         .write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "merge",
-                c.issue_revision(&id)?,
-                &run(0, ""),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::Satisfied, "merged"),
+                },
                 Some(original.id),
             )
         })
@@ -2643,24 +2591,22 @@ fn pass_wake_marker_follows_restored_claim_lineage_but_not_fresh_claims() {
     wait(&mut s, AGENT, &id, Some("finish"), None);
     let result = s
         .write(HUMAN, false, |c| {
-            c.check_record(
+            common::record_evidence(
+                c,
                 &id,
-                "finish",
-                c.issue_revision(&id)?,
-                &run(1, "failed"),
+                GateEvidence::Observation {
+                    observation: common::observation(GateOutcome::NeedsAttention, "failed"),
+                },
                 Some(restored),
             )
         })
         .unwrap();
     assert!(matches!(result, CheckResult::Woken { .. }));
     assert_eq!(
-        s.write(AGENT, false, |c| c.wait(
+        s.write(AGENT, false, |c| c.wait_gated(
             &id,
-            WaitOpts {
-                check: Some("merge".into()),
-                on_pass: OnPass::Wake,
-                ..Default::default()
-            }
+            "follow-up work",
+            common::gate("merge", OnPass::Wake)
         ))
         .unwrap_err()
         .code(),
@@ -2715,14 +2661,7 @@ fn wake_admission_rejects_missing_routes_without_releasing_claim() {
         let events = s.read(None, |c| c.events(&id)).unwrap();
         let error = s
             .write(AGENT, false, |c| {
-                c.wait(
-                    &id,
-                    WaitOpts {
-                        check: Some("exit 0".into()),
-                        on_pass: OnPass::Wake,
-                        ..Default::default()
-                    },
-                )
+                c.wait_gated(&id, "follow-up work", common::gate("ready", OnPass::Wake))
             })
             .unwrap_err();
         assert_eq!(error.code(), Code::InvalidField, "{missing}");
@@ -2750,14 +2689,7 @@ fn wake_admission_does_not_fall_back_to_an_older_bound_claim() {
     let events = s.read(None, |c| c.events(&id)).unwrap();
     let error = s
         .write(HUMAN, false, |c| {
-            c.wait(
-                &id,
-                WaitOpts {
-                    check: Some("exit 0".into()),
-                    on_pass: OnPass::Wake,
-                    ..Default::default()
-                },
-            )
+            c.wait_gated(&id, "follow-up work", common::gate("ready", OnPass::Wake))
         })
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidField);

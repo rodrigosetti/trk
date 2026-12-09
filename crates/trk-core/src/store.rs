@@ -15,8 +15,8 @@ use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::*;
 
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
-     i.priority, i.type, i.close_reason, i.waiting_reason, i.waiting_check, i.check_interval, \
-     i.next_check_at, i.last_check_at, i.last_check_exit, i.wait_cwd, i.created_by, i.created_at, \
+     i.priority, i.type, i.close_reason, i.waiting_reason, i.check_interval, \
+     i.next_check_at, i.last_check_at, i.wait_cwd, i.created_by, i.created_at, \
      i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content, i.tags";
 
 #[derive(Debug, Clone)]
@@ -770,10 +770,10 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
         state: state_col(r, 1)?,
         title: r.get(2)?,
         description: r.get(3)?,
-        content: match r.get::<_, Option<String>>(23)? {
+        content: match r.get::<_, Option<String>>(21)? {
             Some(content) => serde_json::from_str(&content).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    23,
+                    21,
                     rusqlite::types::Type::Text,
                     Box::new(error),
                 )
@@ -781,37 +781,35 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
             None => crate::content::IssueContent::LegacyDescription { text: r.get(3)? },
         },
         priority: r.get(4)?,
-        difficulty: r.get(22)?,
+        difficulty: r.get(20)?,
         issue_type: r.get(5)?,
-        tags: serde_json::from_str(&r.get::<_, String>(24)?).map_err(|error| {
+        tags: serde_json::from_str(&r.get::<_, String>(22)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
-                24,
+                22,
                 rusqlite::types::Type::Text,
                 Box::new(error),
             )
         })?,
         close_reason: r.get(6)?,
         waiting_reason: r.get(7)?,
-        waiting_check: r.get(8)?,
-        check_interval: r.get(9)?,
-        next_check_at: r.get(10)?,
-        last_check_at: r.get(11)?,
-        last_check_exit: r.get(12)?,
-        wait_cwd: r.get(13)?,
-        created_by: r.get(14)?,
-        created_at: r.get(15)?,
-        updated_at: r.get(16)?,
-        closed_at: r.get(17)?,
-        wake_count: r.get(18)?,
-        epic: r.get(19)?,
+        check_interval: r.get(8)?,
+        next_check_at: r.get(9)?,
+        last_check_at: r.get(10)?,
+        wait_cwd: r.get(11)?,
+        created_by: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+        closed_at: r.get(15)?,
+        wake_count: r.get(16)?,
+        epic: r.get(17)?,
         waiting_on_pass: {
-            let action: String = r.get(20)?;
+            let action: String = r.get(18)?;
             match action.as_str() {
                 "close" => OnPass::Close,
                 "wake" => OnPass::Wake,
                 _ => {
                     return Err(rusqlite::Error::FromSqlConversionFailure(
-                        20,
+                        18,
                         rusqlite::types::Type::Text,
                         format!("unknown on_pass action '{action}'").into(),
                     ));
@@ -819,10 +817,10 @@ pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
             }
         },
         blocker_mode: {
-            let mode: String = r.get(21)?;
+            let mode: String = r.get(19)?;
             BlockerMode::parse(&mode).ok_or_else(|| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    21,
+                    19,
                     rusqlite::types::Type::Text,
                     format!("unknown blocker mode '{mode}'").into(),
                 )

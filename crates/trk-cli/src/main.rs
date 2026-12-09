@@ -323,50 +323,33 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// End work without closing: claimed → waiting, until a condition passes or a human decides
+    /// End work without closing: claimed → waiting, for a named gate or human decision
     #[command(
-        after_help = "The condition runs later, by `trk queue run`, with `sh -c` in the claim's worktree.\n\
-        Exit 0 closes the issue as done by default; --on-pass wake wakes the same live session\n\
-        for a final turn instead. Exit 75 means retry after --every;\n\
-        any other exit or timeout wakes the original live session, otherwise reopens the issue;\n\
-        the output is kept in a note. Failed wake delivery also reopens the issue.\n\
+        after_help = "Without --gate the issue waits for a human decision; manual waits never execute.\n\
+        Named gates accept typed --param NAME=JSON inputs and run later through `trk queue run`.\n\
+        Inspect eligible contracts with `trk gates --issue ID`. Gate policy controls scheduling,\n\
+        completion evidence and whether success closes the issue or wakes its original session.\n\
         [queue] max_wakes caps failure wakes per session (default 5; 0 disables failure waking).\n\
-        At the cap, failures reopen with an output note. A fresh claim resets the count.\n\
-        Pass wakes do not consume that budget. If waking is unavailable, the issue reopens\n\
-        with the pending reason. A pass-woken session must close or use a close-on-pass wait.\n\
-        Without --condition or --gate the issue waits for a human decision.\n\
-        Named gates accept typed --param NAME=JSON inputs; inspect eligible contracts with `trk gates --issue ID`.\n\
+        Successful follow-up is one-shot and does not consume that budget. Unavailable sessions\n\
+        or failed delivery reopen pending work without changing a replacement claim.\n\
         On an issue that is already waiting, this replaces its accepted wait."
     )]
     Wait {
         /// Issue ID or unique ID prefix to put into waiting
         id: String,
-        /// Shell command that decides the issue's fate (text, @file, or @-)
-        #[arg(short = 'c', long = "condition")]
-        condition: Option<String>,
         /// Eligible named gate (inspect with trk gates --issue ID)
-        #[arg(long, conflicts_with = "condition")]
+        #[arg(long)]
         gate: Option<String>,
         /// Typed gate input; repeat for each NAME=JSON value (strings need JSON quotes)
-        #[arg(
-            long = "param",
-            value_name = "NAME=JSON",
-            requires = "gate",
-            conflicts_with = "condition"
-        )]
+        #[arg(long = "param", value_name = "NAME=JSON", requires = "gate")]
         params: Vec<String>,
         /// Immutable UTF-8 script submission for the gate's unique script input (at most 16 KiB)
-        #[arg(
-            long,
-            value_name = "FILE",
-            requires = "gate",
-            conflicts_with = "condition"
-        )]
+        #[arg(long, value_name = "FILE", requires = "gate")]
         script_file: Option<std::path::PathBuf>,
         /// On success, close or wake the same live session (prerequisite gates require wake)
         #[arg(long, value_parser = ["close", "wake"])]
         on_pass: Option<String>,
-        /// Time between runs, e.g. 2m, 1h (default: [queue] interval, 5m)
+        /// Policy-permitted gate interval override, e.g. 2m, 1h
         #[arg(long, value_name = "DURATION")]
         every: Option<String>,
         /// What the issue is waiting for
@@ -389,8 +372,8 @@ enum Cmd {
     },
     /// Resume the original live waiting session
     #[command(
-        after_help = "A human may authorize a resume with or without a condition. An original agent may\n\
-        report a genuine, unmarked human chat reply with --chat-reply, only for a conditionless\n\
+        after_help = "A human may authorize a resume from a manual or named-gate wait. An original agent may\n\
+        report a genuine, unmarked human chat reply with --chat-reply, only for a manual\n\
         wait with [wait] chat_resume enabled. Restores the original live session's claim;\n\
         never starts a replacement. `trk send` alone never restores a claim."
     )]
@@ -599,7 +582,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum QueueCmd {
-    /// List waiting issues, their conditions, and runner status (the default)
+    /// List manual and named-gate waits and runner status (the default)
     List,
     /// Show the whole check schedule without acquiring the queue or running anything
     Schedule,
@@ -626,11 +609,11 @@ enum QueueCmd {
         #[arg(short = 'n', long, default_value_t = 20)]
         lines: usize,
     },
-    /// Run due conditions serially
+    /// Observe due named gates serially
     Run {
-        /// Run only this issue's condition, due or not
+        /// Observe this issue's named gate, respecting its replay policy
         id: Option<String>,
-        /// Run every condition, due or not
+        /// Observe every named gate, respecting each gate's replay policy
         #[arg(long)]
         all: bool,
         /// Keep running; PAUSE bounds idle sleep and sets cleanup cadence (default 30s)
@@ -643,7 +626,7 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Human-only recovery after verifying that the old conditions have stopped
+    /// Human-only recovery after verifying that old gate processes have stopped
     Unlock,
 }
 

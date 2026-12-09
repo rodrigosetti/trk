@@ -362,7 +362,8 @@ def reconcile_locked(request, context, directory, identity, ledger):
             merge_head = Path(text(issue, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
             if merged.returncode == 1 and merge_head.exists() and merge_head.read_text().strip() == ledger["base_oid"] and oid(issue, "HEAD") == accepted:
                 git(issue, "merge", "--abort")
-            diagnostic = "Integration conflict or failure: " + bounded(merged.stderr.decode(errors="replace"))
+            diagnostic = "Integration conflict or failure: " + bounded(
+                (merged.stdout[:1400] + b" " + merged.stderr[:1400]).decode(errors="replace"))
             record(directory, ledger, "failed", error=diagnostic)
             raise Attention(diagnostic)
         combined = oid(issue, "HEAD")

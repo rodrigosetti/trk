@@ -281,16 +281,12 @@ fn live_policy_edit_and_missing_selected_workflow_require_explicit_reselection()
 }
 
 #[test]
-fn zero_gates_and_legacy_configuration_still_offer_manual_waiting() {
+fn zero_gates_still_offer_manual_waiting() {
     let fixture = Fixture::new();
     fixture.config(&CONFIG.replace("gates = [\"gates.report\"]", "gates = []"));
     let discovery = fixture.discover();
     assert_eq!(discovery["manual"]["available"], true);
     assert!(discovery["gates"].as_array().unwrap().is_empty());
-    fixture.config("[issues]\nprefix = 'gate'\ndefault_type = 'change'\n");
-    let legacy = fixture.discover();
-    assert_eq!(legacy["manual"]["available"], true);
-    assert!(legacy["gates"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -620,7 +616,7 @@ fn invalid_named_admissions_retain_the_claim_and_never_invoke_a_handler() {
 }
 
 #[test]
-fn gate_and_legacy_or_manual_parameter_modes_are_mutually_exclusive() {
+fn removed_shell_options_and_manual_parameter_modes_are_rejected() {
     let fixture = Fixture::new();
     fixture.ok(&["claim", &fixture.id]);
     for options in [
@@ -1112,22 +1108,11 @@ fn script_admission_requires_explicit_policy_and_pinnable_operator_profile() {
 
 #[cfg(unix)]
 #[test]
-fn legacy_conditionless_wait_migrates_as_manual_without_automatic_execution() {
+fn manual_wait_round_trips_without_automatic_execution() {
     let fixture = Fixture::new();
     fixture.executable_config(CONFIG);
     fixture.routable_claim();
     fixture.ok(&["wait", &fixture.id, "--reason", "Choose the report source"]);
-    // Retain the legacy issue/claim records, removing only the tables absent
-    // from the old database, just as an upgrade from that version would see.
-    let store = trk_core::Store::open(
-        &fixture.root().join(".trk/trk.db"),
-        trk_core::StoreOpts::default(),
-    )
-    .unwrap();
-    store.conn().execute_batch(
-        "DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;",
-    ).unwrap();
-    drop(store);
     let shown = fixture.ok(&["show", &fixture.id]);
     let identity = shown["waiting"]["wait_id"].as_str().unwrap();
     assert_eq!(shown["waiting"]["kind"], "manual");

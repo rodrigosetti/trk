@@ -11,7 +11,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use serde_json::Value;
 use trk_core::State;
-use trk_core::config::fmt_duration;
 use trk_core::content::IssueContent;
 use trk_core::dashboard::{CheckPhase, DashIssue, Dashboard, Detail, Group, QueueStatus, Waiting};
 use trk_core::model::{Edge, Event, OnPass, parse_ts};
@@ -23,7 +22,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub enum Input {
     Note,
     Send,
-    Resume { id: String },
 }
 
 /// Something that asks for a yes first.
@@ -599,8 +597,8 @@ pub fn describe(e: &Event) -> String {
     match e.op.as_str() {
         "create" => "created".into(),
         "resume_chat" => "session reported a human chat reply; resumed".into(),
-        "claim" if (p["by_condition"] == true || p["by_check"] == true) => {
-            "woken after a failed condition".into()
+        "claim" if p["restoration_cause"]["kind"] == "gate_result" => {
+            "woken after a gate result".into()
         }
         "claim" => match p["agent"].as_str() {
             Some(a) => format!("claimed ({a})"),
@@ -619,25 +617,13 @@ pub fn describe(e: &Event) -> String {
             p["gate"].as_str().unwrap_or("unknown"),
             first_line(reason.unwrap_or(""))
         ),
-        "wait" => match (p["condition"].is_string() || p["check"].is_string(), reason) {
-            (true, Some(r)) => format!("waiting on a condition: {}", first_line(r)),
-            (true, None) => "waiting on a condition".into(),
-            (false, Some(r)) => format!("waiting for a decision: {}", first_line(r)),
-            (false, None) => "waiting for a decision".into(),
+        "wait" => match reason {
+            Some(r) => format!("waiting for a decision: {}", first_line(r)),
+            None => "waiting for a decision".into(),
         },
-        "condition" | "check" => match (p["result"].as_str(), p["exit"].as_i64()) {
-            (Some("passed"), _) => "condition passed".into(),
-            (_, _) if p["timed_out"] == true => "condition timed out".into(),
-            (_, Some(code)) => format!("condition failed (exit {code})"),
-            _ => "condition failed".into(),
-        },
-        "close" if (p["by_condition"] == true || p["by_check"] == true) => {
-            "closed by its condition".into()
-        }
+        "close" if p["by_gate"] == true => "closed by its gate".into(),
         "close" => format!("closed ({})", reason.unwrap_or("done")),
-        "reopen" if (p["by_condition"] == true || p["by_check"] == true) => {
-            "open again after a failed condition".into()
-        }
+        "reopen" if p["cause"]["kind"] == "gate_result" => "open again after a gate result".into(),
         "reopen" => "reopened".into(),
         "note" => format!("note: {}", first_line(p["body"].as_str().unwrap_or(""))),
         "set" if p["queue"]["to"].is_boolean() => {
@@ -746,9 +732,9 @@ fn waiting_status(w: &Waiting, now: jiff::Timestamp) -> String {
             Some(t) if !w.due || w.eta_at.is_some() => {
                 let seconds = until(t, now).unwrap_or(0);
                 if seconds > 0 {
-                    format!("condition in {}", span_secs(seconds))
+                    format!("gate in {}", span_secs(seconds))
                 } else {
-                    "condition now".into()
+                    "gate now".into()
                 }
             }
             _ => "due · no runner".into(),
@@ -881,7 +867,13 @@ fn checks_status(ui: &Ui) -> Line<'static> {
         .snap
         .issues
         .iter()
-        .filter(|i| i.waiting.as_ref().is_some_and(|w| w.check.is_some()))
+        .filter(|i| {
+            i.waiting.as_ref().is_some_and(|w| {
+                w.accepted.as_ref().is_some_and(|accepted| {
+                    matches!(accepted.payload, trk_core::waits::WaitPayload::Gated { .. })
+                })
+            })
+        })
         .count();
     match &queue.runner {
         Some(r) => {
@@ -955,13 +947,12 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
         if let Some(accepted) = &w.accepted {
             parts.extend(match &accepted.payload {
                 trk_core::waits::WaitPayload::Manual => Some("manual".into()),
-                trk_core::waits::WaitPayload::LegacyShell { .. } => None,
                 trk_core::waits::WaitPayload::Gated { gate } => {
                     Some(format!("gated {}", gate.gate))
                 }
             });
         }
-        if w.check.is_none() && w.phase.is_some() {
+        if w.phase.is_some() {
             parts.push(waiting_status(w, now));
         }
         if let Some(result) = &w.result {
@@ -969,19 +960,6 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
         }
         if let Some(r) = &w.reason {
             parts.push(format!("for {}", first_line(r)));
-        }
-        if let Some(check) = &w.check {
-            parts.push(format!("condition `{}`", first_line(check)));
-            if i.group == Group::Attention {
-                parts.push(waiting_status(w, now));
-            }
-            if let Some(at) = &w.last_check_at {
-                parts.push(match w.last_check_exit {
-                    Some(75) => format!("retry {}", relative(at, now)),
-                    Some(code) => format!("exit {code} {}", relative(at, now)),
-                    None => format!("ran {}", relative(at, now)),
-                });
-            }
         }
     }
     if let Some(result) = &i.gate_result {
@@ -1062,9 +1040,6 @@ fn row_more(i: &DashIssue, ui: &Ui) -> String {
     if !i.blocks.is_empty() {
         let ids: Vec<&str> = i.blocks.iter().map(|b| b.id.as_str()).collect();
         parts.push(format!("blocker for {}", ids.join(", ")));
-    }
-    if i.waiting.as_ref().is_some_and(|wait| wait.check.is_some()) {
-        parts.push("legacy_shell".into());
     }
     parts.join(" · ")
 }
@@ -1636,72 +1611,18 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
                 out.push(field("last check", "not checked"));
             }
         } else {
+            out.push(field("kind", "manual"));
             out.push(field(
-                "kind",
-                if w.check.is_some() {
-                    "legacy_shell"
-                } else {
-                    "manual"
-                },
-            ));
-            match &w.check {
-            None => out.push(field(
                 "recovery",
                 format!("Human: trk resume {} --message \"<decision>\" --json; or trk close {} --json / trk reopen {} --json", i.id, i.id, i.id),
-            )),
-            Some(check) => {
-                out.push(field(
-                    "pass",
-                    match w.on_pass {
-                        OnPass::Close => "closes the issue",
-                        OnPass::Wake => "wakes the same session",
-                    },
-                ));
-                let mut lines = check.lines();
-                out.push(Line::from(vec![
-                    Span::styled(format!("  {:<10}", "condition"), dim()),
-                    Span::styled(
-                        lines.next().unwrap_or("").to_string(),
-                        Style::new().fg(Color::Cyan),
-                    ),
-                ]));
-                for l in lines {
-                    out.push(Line::from(Span::styled(
-                        format!("  {:<10}{l}", ""),
-                        Style::new().fg(Color::Cyan),
-                    )));
-                }
-                out.push(field("state", waiting_status(w, now)));
-                let next = match w.next_check_at.as_deref() {
-                    _ if w.due => "due now".to_string(),
-                    Some(t) => relative(t, now),
-                    None => "due now".to_string(),
-                };
-                let every = w
-                    .interval
-                    .map(|s| format!(" · every {}", fmt_duration(s)))
-                    .unwrap_or_default();
-                out.push(field("next", format!("{next}{every}")));
-                if let Some(at) = &w.last_check_at {
-                    let exit = match w.last_check_exit {
-                        Some(75) => "retry (exit 75)".to_string(),
-                        Some(c) => format!("exit {c}"),
-                        None => "ran".to_string(),
-                    };
-                    out.push(field("last", format!("{exit}, {}", relative(at, now))));
-                }
-                if let Some(cwd) = &w.cwd {
-                    out.push(field("cwd", tilde(cwd)));
-                }
-            }
-        }
+            ));
         }
     }
     if i.wake_count > 0 {
         out.push(field(
             "wakes",
             format!(
-                "{} of {} failed-condition wakes used",
+                "{} of {} gate-attention wakes used",
                 i.wake_count, ui.snap.max_wakes
             ),
         ));
@@ -1725,10 +1646,10 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         .peekable();
     if runs.peek().is_some() {
         out.push(Line::default());
-        out.push(section("Condition history · newest first"));
+        out.push(section("Gate check history · newest first"));
         for run in runs {
             out.push(field(
-                "condition",
+                "check",
                 format!(
                     "{} · {} · {}ms",
                     run.result,
@@ -1847,8 +1768,6 @@ fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {
             let who = format!("  {}", short_actor(&e.actor));
             let room = width.saturating_sub(when.width() + id.width() + who.width());
             let color = match e.op.as_str() {
-                "condition" | "check" if e.payload["result"] == "passed" => Color::Green,
-                "condition" | "check" => Color::Red,
                 "close" => Color::Green,
                 "claim" => Color::Cyan,
                 "note" => Color::Yellow,
@@ -2254,7 +2173,6 @@ fn footer(frame: &mut Frame, area: Rect, ui: &Ui) {
             match kind {
                 Input::Note => "note",
                 Input::Send => "send text only",
-                Input::Resume { .. } => "resume + send (Enter submit · Esc cancel)",
             },
             text,
         )),
@@ -2552,10 +2470,7 @@ fn overlay(frame: &mut Frame, ui: &mut Ui) {
         Mode::Confirm(c) => {
             let (title, text) = match c {
                 Confirm::Run => ("Run", format!("Start an agent session on {id}?")),
-                Confirm::Reopen => (
-                    "Reopen",
-                    format!("Return {id} to open and drop its condition?"),
-                ),
+                Confirm::Reopen => ("Reopen", format!("Return {id} to open and end its wait?")),
                 Confirm::Release => (
                     "Release",
                     format!("Release the claim on {id}? Its session is not stopped."),
@@ -2702,7 +2617,7 @@ mod wake_tests {
                     &CheckRun {
                         exit: Some(1),
                         timed_out: false,
-                        output: "**condition evidence**\n<raw output>".into(),
+                        output: "**gate diagnostics**\n<raw output>".into(),
                     },
                     25,
                     Some(&WakeDisposition {
@@ -2726,8 +2641,8 @@ mod wake_tests {
         assert!(text.contains("Automation wake"));
         assert!(text.contains("Original terminal is gone"));
         assert!(text.contains("Start a new session"));
-        assert!(text.contains("Condition history"));
-        assert!(text.contains("**condition evidence**\n<raw output>"));
+        assert!(text.contains("Gate check history"));
+        assert!(text.contains("**gate diagnostics**\n<raw output>"));
         assert!(!text.contains("waiting for your decision"));
     }
 }

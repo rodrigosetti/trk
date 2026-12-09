@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn pretty_output() {
     let e = Env::new();
-    let a = e.waiting("Add claim leases", "git merge --no-edit no-such-branch");
+    let a = e.waiting("Add claim leases", "exit 1");
     let b = e.create(&["Enable leases", "--blocked-by", &a]);
     e.ok(&[
         "claim",
@@ -35,13 +35,12 @@ fn pretty_output() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    // The unattended command is shown in full.
-    assert!(
-        text.contains("git merge --no-edit no-such-branch"),
-        "{text}"
-    );
-    assert!(text.contains("every  5m"), "{text}");
-    assert!(text.contains("pass   closes the issue"), "{text}");
+    let gate = e.ok(&["show", &a])["waiting"]["gate"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains(&gate), "{text}");
+    assert!(text.contains("wakes"), "{text}");
     assert!(text.contains(&format!("blocker for {b}")), "{text}");
     let out = e
         .cmd()
@@ -65,19 +64,12 @@ fn checked_wait_surfaces_describe_the_pass_action_without_color() {
     for (policy, action) in [("close", "closes"), ("wake", "wakes")] {
         let ui = WaitingUi::new();
         let e = &ui.e;
-        let id = e.create(&["Checked waiting surface"]);
-        ui.claim(&id, "exact-origin", false);
-        let waiting = e.ok(&[
-            "wait",
+        let id = ui.landing();
+        let waiting = e.wait_named(
             &id,
-            "--force",
-            "--condition",
-            "exit 75",
-            "--on-pass",
-            policy,
-            "-r",
-            "review pending",
-        ]);
+            "local-merged",
+            &["--on-pass", policy, "-r", "review pending"],
+        );
         assert_eq!(waiting["waiting"]["on_pass"], policy);
         assert_eq!(
             e.ok(&["dashboard"])["issues"][0]["waiting"]["on_pass"],

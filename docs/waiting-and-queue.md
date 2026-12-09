@@ -8,10 +8,10 @@ launches a detached runner.
 A reason-only request accepts an explicit `manual` wait: it needs no executor,
 has no due time and is never checked, even by `queue run --all`. Manual requests
 reject `--every` and explicit `--on-pass` options, including `close`, without
-releasing the claim. Shell conditions (`--condition` / `-c`) remain a separately
-labelled `legacy_shell` compatibility path, not named gates or manual waits.
+releasing the claim. Raw shell waits are not supported; executable waits must select
+an eligible named gate.
 
-JSON schema 8 gives each accepted wait a stable `wait_id`, lifecycle revision,
+JSON schema 9 gives each accepted wait a stable `wait_id`, lifecycle revision,
 acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
@@ -88,8 +88,8 @@ Each `--param NAME=JSON` supplies a JSON value, not shell text. Quote JSON strin
 as above; integers are unquoted. Unknown, repeated, missing, out-of-range and
 wrong-type inputs fail before releasing the claim. Parameters cannot override
 trusted handler context or the recorded issue, workflow, repository and session.
-`--gate` and legacy `--condition` are mutually exclusive; `--param` requires a
-gate. Named waits require a nonblank reason and reject `--force`. Prerequisite
+`--param` requires a gate. Named waits require a nonblank reason and reject
+`--force`. Prerequisite
 gates always wake for pending work; `--on-pass close` cannot turn one into a
 completion gate. Existing wake-route and same-session restoration rules still apply.
 
@@ -236,7 +236,7 @@ The file is read once, bounded to 16 KiB of UTF-8, and stored as immutable conte
 plus SHA-256. Do not put secrets in submissions: immutable scripts are retained
 in issue history. A subsequent path edit cannot change the accepted script.
 `--script-file` supplies the unique required script parameter; another submission,
-manual waiting, legacy conditions and `--on-pass close` are rejected.
+manual waiting and `--on-pass close` are rejected.
 
 The same boundary applies to any custom gate declaring a script parameter:
 one required script, prerequisite purpose and exactly `script:observe` permission.
@@ -286,118 +286,48 @@ failure or restored-claim expiry never authorizes replay. A replacement must ins
 the digest, evidence, policy and pending work and explicitly accept a new wait.
 Dry-run obtains no credentials and invokes no transport or script.
 
-### Legacy shell conditions
+### Landing and running the queue
 
-These examples are for explicitly reviewed compatibility waits, not the standard
-bundle's landing workflow. Prefer its discovered `local-merged` or `pr-merged`
-gate for new branch delivery. Reading or migrating an old command never executes
-it; deliberately running its queue entry does.
+Select the completion gate supplied by the project's landing policy; do not
+replace it with an inline merge or PR-polling command.
 
 ```sh
-# Merge your branch only after verifying the merged result in the issue worktree.
-local_condition=$(cat <<'CONDITION'
-cd "$TRK_WORKTREE" || exit 1
-git merge --no-edit "$TRK_BASE" || { git merge --abort 2>/dev/null; exit 1; }
-if [ -n "$TRK_VERIFY" ]; then
-  sh -c "$TRK_VERIFY" || exit 1
-fi
-cd "$TRK_REPO" || exit 1
-[ "$(git branch --show-current)" = "$TRK_BASE" ] || exit 1
-git merge --ff-only "$TRK_BRANCH" || exit 1
-CONDITION
-)
-trk wait orch-4kq -r "verify and merge into base branch" --condition "$local_condition"
+trk gates --issue orch-4kq --json
+# Local delivery:
+trk wait orch-4kq --gate local-merged --reason "Land the verified revision" --json
+# GitHub delivery instead (replace 12 with the actual PR):
+trk wait orch-4kq --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --json
+# A human decision instead:
+trk wait orch-4kq --reason "SQLite or Dolt?" --json
 
-# Done once the PR is merged; wake for conflicts or failed head-commit CI.
-# gh's built-in jq filter reads the head commit's check runs and statuses.
-# Retry transport failures up to three attempts, two seconds apart; other errors fail now.
-pr_condition=$(cat <<'CONDITION'
-error_file=$(mktemp) || exit 1
-trap 'rm -f "$error_file"' 0
-attempt=1
-while :; do
-  if result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
-  if .state == "MERGED" then "merged"
-  elif .state == "CLOSED" then "PR closed without merging"
-  elif .mergeable == "CONFLICTING" then "PR conflicts with base branch \(.baseRefName)"
-  else
-    .headRefOid as $head |
-    [.statusCheckRollup[]? |
-      select(
-        (.__typename == "CheckRun" and .status == "COMPLETED" and
-          (.conclusion | IN("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))) or
-        (.__typename == "StatusContext" and (.state | IN("FAILURE", "ERROR")))
-      ) |
-      "\(.name // .context): \(.conclusion // .state) \(.detailsUrl // .targetUrl // "")"
-    ] |
-    if length > 0 then "CI failed on head \($head):\n" + join("\n")
-    else "waiting" end
-  end
-  ' 2>"$error_file"); then
-    break
-  fi
-  case "$(cat "$error_file")" in
-    *"error connecting to "*|*"i/o timeout"*|*"TLS handshake timeout"*|*"connection refused"*|*"connection reset by peer"*)
-      if [ "$attempt" -lt 3 ]; then
-        attempt=$((attempt + 1))
-        sleep 2
-        continue
-      fi
-      ;;
-  esac
-  printf "%s\n" "could not read PR status" >&2
-  cat "$error_file" >&2
-  exit 1
-done
-case "$result" in
-  merged) exit 0 ;;
-  waiting) exit 75 ;;
-  *) printf "%s\n" "$result"; exit 1 ;;
-esac
-CONDITION
-)
-trk wait orch-4kq -r "PR 12 merged" --every 10m -c "$pr_condition"
-
-# Waiting on a person: no condition. A human can close, resume the live session, or reopen.
-trk wait orch-4kq -r "SQLite or Dolt?"
-
-trk queue                     # list waiting issues and their conditions
-trk queue schedule            # inspect running, queued, future and stalled conditions
-trk queue schedule --json     # the same read-only schedule snapshot for scripts
-trk queue run                 # run the conditions that are due, one at a time
-trk queue start               # human-only: enable and launch/adopt a detached watcher
-trk queue status              # inspect intent and live runner without changing anything
-trk queue log --follow        # follow the detached runner's log
-trk queue stop                # human-only: disable and stop local watchers
-trk queue run --watch         # optional foreground watcher; stays attached to this terminal
-trk queue run orch-4kq        # run one now
-trk queue run --dry-run       # preview conditions and eligible cleanup without changing anything
-trk queue run --no-gc         # run conditions without automatic cleanup (also works with --watch)
-trk queue unlock        # human-only stale-lock recovery; inspect/stop old conditions first
-trk list state=waiting    # what is waiting, on what, and when its condition runs next
+trk queue                     # list accepted waits
+trk queue schedule --json     # read stored execution and schedule information
+trk queue run                 # execute due gates, serialized
+trk queue run orch-4kq        # check this gate now
+trk queue run --dry-run       # preview due gates and eligible cleanup
+trk queue run --no-gc         # execute without automatic cleanup
+trk queue status              # inspect queue intent and liveness
+trk queue start               # human-only: enable detached execution
+trk queue stop                # human-only: disable detached execution
+trk queue unlock              # human-only: verified stale-lock recovery
 ```
 
-The PR example retries connection failures and dial, TLS handshake, or read timeouts
-within each condition run, not across queue passes. After three failed attempts it
-fails with `could not read PR status` and the actual error; authentication,
-permission, and other query errors fail immediately. Pending checks and unknown
-mergeability remain waiting unless a conflict, failed head CI, or closed-unmerged
-PR is present. Review threads and merging remain manual unless a person asks.
+`local-merged` verifies the accepted issue revision combined with the base in the
+issue worktree, then guards publication to the primary checkout. Its journal
+and receipt bind the delivered revision; interrupted publication is reconciled
+rather than blindly repeated. Empty `[run] verify` skips verification, not landing.
+The gate requires an actual issue branch/worktree.
 
-To continue work after a successful condition instead of closing immediately, set
-`--on-pass wake` on that wait:
+`pr-merged` observes the bound repository, base, head and PR. It does not merge a
+PR or resolve review threads. Unknown CI or thread facts stay unknown, not
+successful. Completion requires the bound merge evidence, not merely a green
+check or a handler's assertion.
 
-```sh
-trk wait orch-4kq -r "PR merged; publish the release afterward" -c "$pr_condition" --on-pass wake
-```
-
-`--on-pass close` is the default, including when omitted; `wake` requires a condition.
-On exit 0, wake restores the same eligible live session's claim with a fresh lease
-before delivering the passed-condition message and pending reason. Finish that pending
-work, then explicitly close the issue. This successful pass wake neither consumes
-the failure-wake budget nor changes `wake_count`, even when `[queue] max_wakes = 0`.
-The same session cannot request another successful pass-wake without explicit
-one-shot human authorization (`resume --allow-pass-wake`).
+For pending work after a satisfied gate, select `--on-pass wake` where supported;
+prerequisites always wake. Successful continuation is one-shot per original
+session across gates, independent of `[queue] max_wakes`. Only an explicit human
+`resume --allow-pass-wake` grants another. Exhaustion never turns pending work
+into completion.
 
 Wake-on-pass admission rejects sessions with no statically routable wake target
 (missing terminal, unknown/nonlocal host, or unavailable launcher/send configuration).
@@ -432,7 +362,7 @@ labels, green successes, yellow warnings/skips, and red failures. Status text an
 remain visible without color. Styling follows the CLI's terminal detection: `NO_COLOR`
 (even empty), `--no-color`, or redirected stdout disables it. JSON/JSONL remain unstyled;
 `--watch` retains its human-readable progress stream even with a JSON format selected.
-Previewed shell commands and paths are not colored.
+Previewed paths are not colored.
 
 `--watch` wakes for the earliest `next_run_at`, polling the store every 250ms
 to notice new or changed waits. On an idle watcher, due conditions normally start
@@ -553,9 +483,9 @@ redirection. Queue logs and control files are local, Git-excluded runtime state.
 ### Inspecting the schedule
 
 `trk queue schedule` reads the same runner, executable-wait phases and ETA estimates
-as the dashboards. It executes no gates, shell conditions or cleanup and does not
-acquire the queue lock, so it can be used while another process runs the queue.
-Manual waits are excluded; named gates do not need a shell condition to appear.
+as the dashboards. It executes no gates or cleanup and does not acquire the
+queue lock, so it can be used while another process runs the queue.
+Manual waits are excluded.
 
 Pretty output shows the runner's PID and host, busy/idle status, next pass and
 pause, followed by Running (with elapsed time), Queued (one-based position and
@@ -571,9 +501,9 @@ but have no ETA.
 snapshot timestamp; `runner` is the dashboard runner object or null; `running`
 is one condition object or null; the other groups are arrays. Each condition
 contains `issue`, `title`, the flattened kind-specific waiting fields (not a nested
-`waiting` object), and `elapsed_ms`. Named gates retain gate identity and evidence;
-only legacy shell entries carry a shell command. Elapsed milliseconds are an integer
-only for the running check and null otherwise. See the [JSON reference](json.md#queue-schedule)
+`waiting` object), and `elapsed_ms`. Gates retain identity and evidence.
+Elapsed milliseconds are an integer only for the running check and null otherwise.
+See the [JSON reference](json.md#queue-schedule)
 for the complete field contract.
 
 This is a schedule, not an execution preview: plain `trk queue run --dry-run`
@@ -605,7 +535,7 @@ ETAs as space permits. Herdr's Upcoming queue shows the same schedule.
 
 Waiting rows and details in `trk list`, `trk show` and the dashboards distinguish
 `running 12s`, `queued #2 · ~40s`, a future check and `due · no runner`.
-A gate or legacy shell wait's due time is its earliest eligibility, not a promise
+A gate's due time is its earliest eligibility, not a promise
 that it starts then: checks run serially and a watcher may be paused between passes.
 Manual waits have no queue phase, position, ETA or running timestamp.
 
@@ -742,61 +672,33 @@ trk list type=change --sort type
 trk ready type=research --sort type
 ```
 
-The condition runs with `sh -c` in the worktree root recorded by the claim, not the
-session's possibly nested launch directory. With no recorded worktree, it falls
-back to the primary checkout root (the project root outside Git). A worktreeless
-session launched at `repo/services/api` therefore has conditions run at `repo`.
-`TRK_WORKTREE` is this condition cwd, even when it is not a Git worktree.
-The environment also includes `TRK_ISSUE`, `TRK_BRANCH`, `TRK_BASE` (the resolved
-base branch) and `TRK_VERIFY` (`[run] verify`, default empty).
-`TRK_REPO` is the primary checkout root and is unset outside Git. Its exit code decides:
+### Gate execution and restoration
 
-| Exit | Meaning | Result |
-| --- | --- | --- |
-| 0 | pass (PR merged) | closes as done by default; `--on-pass wake` restores the original eligible session for pending work, or reopens with a passed-condition/pending-work note |
-| 75 | retry (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | stays waiting; condition runs again after `--every` (default `[queue] interval`, 5m) |
-| anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; record the command's output in a note |
+Handlers return structured `gate-v1` observations, not shell exit-code decisions.
+`pending` preserves waiting and schedules another eligible observation;
+`satisfied` applies the accepted continuation policy and completion evidence
+requirements; `needs_attention` and runner errors return repair work.
+A nonzero handler exit, including 75, is an execution error, not a retry signal.
 
-The PR states above describe the example, not built-in PR handling. The agent opens
-the PR and waits; trk closes the issue when it merges. The agent fixes reported
-base-branch conflicts and failed head-commit CI unattended. Review threads and
-merging belong to the human unless they ask the agent to handle them.
-The condition names the conflicting base or prints failed jobs and their URLs. It
-does not block on CI or review. Conditions must be non-interactive, non-blocking
-(no `--watch`) and safe to repeat.
+The local landing gate alone runs the trusted `[run] verify` command in its
+bound worktree. Include dependency setup if required. Empty verification skips
+only verification; any failure prevents publication. Choose verification that
+fits the gate timeout and is safe to repeat before publication.
 
-Configure `[run] verify` in `.trk/config.toml` as an opaque shell command, for example
-`verify = "npm ci && npm test"`. It is also available to prompt templates as `{{ verify }}`.
-The local recipe merges the current base into the issue worktree, aborts merge conflicts,
-then runs the command there if nonempty. Any verification failure (including exit 75)
-fails the condition and leaves the primary checkout untouched. Only the verified result is
-fast-forwarded into the primary checkout after checking its branch. Empty verification
-skips only the command. This local landing verification applies only when the issue type uses an issue
-worktree and branch; a type opting out has no issue branch to merge or test. The PR recipe is unchanged.
-Include dependency setup in the command if the worktree needs it. Verification uses the
-whole condition's `[queue] timeout` (default 10m) and holds the serialized queue; choose a fast
-subset or increase the timeout for slow suites.
+Automatic restoration requires the original session's terminal confirmed live
+on its known local host and its pinned launcher's send operation. Failure wakes
+are capped by `[queue] max_wakes` (default `5`; `0` disables failure wakes).
+The cap check and increment occur atomically with restoration, before delivery;
+a failed send still consumes that wake. Waiting preserves the count. Successful
+one-shot follow-up uses its separate allowance, not the failure cap.
 
-A failed condition restores the original session's claim with a fresh lease when its terminal
-is confirmed live on the claim's known local host, its pinned launcher provides `send`,
-and its wake count is below `[queue] max_wakes`. 
-The cap defaults to `5`; `0` disables waking.
-Each restored claim increments the session's persistent count, even if sending fails.
-Entering or updating `wait` preserves it. A fresh explicit claim (including `--force`)
-resets it to zero; repeating a claim as its current claimant does not.
-The session receives `wake N of M`, the output and a prompt to fix only what the
-condition reported, then end the new turn, normally with the same `trk wait ID`. If the same failure keeps returning, it should `release` with the evidence
-instead of repeating indefinitely. While waiting, it can still add notes and
-receive requests from the human.
-If the cap is reached, the issue reopens with a note saying `wake cap of M reached`
-and retaining the condition output. A gone session or failed send also reopens the issue.
-`trk show` displays a `wakes` line for a nonzero count while claimed or waiting;
-issue JSON includes top-level `wake_count` only in those cases.
-`trk queue run --json` distinguishes `woken` from `failed` (reopened); both include output.
-trk interprets only the condition's exit code, not PRs or CI.
-
-A passing condition with the default `on_pass: "close"` still best-effort sends an
-informational message that the issue is closed. Exit 75 does not notify or restore a claim.
+Every result is bound to its accepted wait identity, revision and attempt.
+Stale observations cannot mutate a replacement wait or claim. Restoration
+records the immediate result as its cause before sending. If delivery fails,
+compensation ends and reopens only that exact restored claim, never a later
+claim or state transition. Evidence and pending work remain available without
+the old terminal. Delivery means transport success, not acknowledgement or
+completion. Pending observations do not notify or restore a claim.
 
 With the Herdr driver, a passing condition that closes the issue also best-effort prepends `[closed] `
 to the current name of the owned issue tab in a shared project space, or of the
@@ -816,7 +718,7 @@ original arguments and environment. Replacement is checked before each queued
 issue and while idle in `--watch`; no manual watcher restart is needed. Before
 re-executing, it logs an executable-update notice and the binary path to stderr,
 leaving JSON stdout unchanged. One-shot results survive the restart, and completed
-conditions (including exit 75 with `--all` or an explicit ID) are not replayed within
+checks (including pending results with `--all` or an explicit ID) are not replayed within
 that pass. Already-printed watch results
 are not printed again. A temporarily missing executable is retried until it returns;
 an exec failure reports an error without undoing recorded outcomes.
@@ -867,59 +769,15 @@ A changed holder is refused rather than clearing a new lock; an already unlocked
 returns `unlocked: false` without an audit event. Retry the original condition, resume or GC
 command after recovery.
 
-A condition is written by an agent and runs later, unattended, as you. `trk show` always prints it in
-full, and `trk queue run --dry-run` shows the queue before anything runs.
+### Upgrade boundary
 
+Only `manual` and `gated` accepted waits are supported. Old shell-wait evidence
+is refused at the database upgrade boundary, not translated, relabelled manual
+or executed. Back up project state and follow the supported upgrade procedure;
+do not edit database rows or clear evidence to bypass the refusal.
 
-### Migration: inventory, drain, replace or hold
-
-Existing conditionless waits become `kind: "manual"`; they do not acquire a
-default gate, schedule or executor. Existing shell waits remain visibly
-`kind: "legacy_shell"` with their original command, cadence, cwd and continuation
-policy. No command-text matching, automatic conversion or migration-time execution
-occurs. Installing a bundle or changing its defaults does not rewrite accepted waits.
-
-1. **Inventory without execution.** Inspect each accepted command, pending work,
-   original session, landing obligation and last result:
-
-   ```sh
-   trk list state=waiting --json
-   trk queue --json
-   trk queue schedule --json
-   trk show orch-4kq --json
-   trk log orch-4kq --json
-   ```
-
-   Filter inventory JSON by `.waiting.kind == "legacy_shell"` rather than guessing
-   from a missing gate name. `trk queue run --dry-run --no-gc` previews due work
-   without execution, but read-only inventory also includes future waits.
-2. **Drain only reviewed commands.** If the original shell command is still wanted
-   and safe to repeat, explicitly run `trk queue run orch-4kq --json`. This really
-   executes that shell command and applies its original close/wake policy; it is
-   not a migration preview. Pending leaves the legacy wait in place. An ordinary
-   due queue pass or watcher can also execute it.
-3. **Replace deliberately.** Discover eligible gates with
-   `trk gates --issue orch-4kq --json`, then use the recovery path above to restore
-   the original claimant or start a human-authorized replacement. Inspect the old
-   evidence and finish any preparation before that claimant accepts
-   `trk wait orch-4kq --gate NAME --param NAME=JSON --reason "Remaining work" --json`
-   with the discovered inputs. Replacement allocates a new wait identity and
-   retains the old evidence; it does not translate or execute the old shell text.
-4. **Hold when no safe replacement is ready.** After the current queue execution
-   finishes, a human can replace a waiting entry with
-   `trk wait orch-4kq --reason "Review legacy command and choose a gate" --json`.
-   This is a new manual wait: no `--condition`, `--gate`, `--every` or `--on-pass`.
-   It preserves history and prevents automatic checks without reopening work for
-   workers. A waiting agent cannot perform this replacement without a restored claim.
-
-For a project-wide maintenance window, a human may first run `trk queue stop` and
-inspect `trk queue status --json`. This stops verified local waiting watchers,
-not workers; it reports remote runners rather than stopping their processes.
-Stop remaining watchers on their owning hosts too; do not race replacement
-against a live shell execution. `trk queue start` is an explicit human decision to resume
-automatic execution of all due waits, including any remaining legacy commands.
-
-Retired waiting-command spellings have no aliases; use `trk queue run`,
-`trk queue unlock` and `trk wait --condition` (`-c`) for the compatibility path.
-See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
-for earlier command migrations.
+Discover eligible project gates before accepting a replacement through the
+normal authorized lifecycle. If no safe gate represents the work, choose a
+manual decision wait. Custom project gates remain supported through the same
+typed catalog and execution protocol as standard gates; there is no raw-command
+compatibility route.

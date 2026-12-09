@@ -310,11 +310,182 @@ send       = ["hc", "send", "{name}", "{text}"]
         self.ok(&a)["id"].as_str().unwrap().to_string()
     }
 
-    /// Claim an issue and leave it waiting on `check`.
-    fn waiting(&self, title: &str, check: &str) -> String {
+    fn claim_gate(&self, id: &str) {
+        self.claim_gate_at(id, "2026-11-20T10:00:00Z");
+    }
+
+    fn gate_route(&self) {
+        self.configure(|config| {
+            config["launcher"]["profiles"]
+                .as_table_mut()
+                .unwrap()
+                .entry("gate-fixture")
+                .or_insert_with(|| {
+                    toml::Value::try_from(json!({"send": ["false"], "exists": ["false"]})).unwrap()
+                });
+        });
+    }
+
+    fn claim_gate_at(&self, id: &str, now: &str) {
+        self.gate_route();
+        let mut store = trk_core::Store::open(
+            &self.trk_dir().join("trk.db"),
+            trk_core::StoreOpts {
+                now: Some(now.parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store
+            .write("human:alice@example.com", false, |ctx| {
+                ctx.claim(
+                    id,
+                    trk_core::ops::ClaimOpts {
+                        worktree: Some(self.repo().to_string_lossy().into_owned()),
+                        terminal: Some(format!("gate-{id}")),
+                        host: Some(local_host()),
+                        launcher: Some("gate-fixture".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+    }
+
+    /// Author a project-owned executable gate, rather than submitting shell text to wait.
+    fn gate(&self, id: &str, body: &str) -> String {
+        self.gate_in(&self.repo(), id, body)
+    }
+
+    fn gate_in(&self, project: &Path, id: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        static NEXT_GATE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let name = format!(
+            "fixture-{}",
+            NEXT_GATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let mut command = self.cmd();
+        command.current_dir(project);
+        let shown = resume::success(command, &["show", id]);
+        let claim = if shown["claim"].is_object() {
+            &shown["claim"]
+        } else {
+            &shown["waiting"]["original_claim"]
+        };
+        let repo = self.repo();
+        let cwd = claim["worktree"]
+            .as_str()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo.clone());
+        let config_path = project.join(".trk/config.toml");
+        let mut text = std::fs::read_to_string(&config_path).unwrap();
+        let config: toml::Table = toml::from_str(&text).unwrap();
+        let base = config
+            .get("run")
+            .and_then(|run| run.get("base"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or("main");
+        let branch = StdCommand::new("git")
+            .current_dir(&cwd)
+            .args(["branch", "--show-current"])
+            .output()
+            .unwrap();
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let response = |outcome| {
+            quote(
+                &json!({
+                    "protocol": "gate-v1", "outcome": outcome, "summary": body, "facts": {}
+                })
+                .to_string(),
+            )
+        };
+        let handler = format!(
+            "#!/bin/sh\ncat >/dev/null\nexport TRK_ISSUE={} TRK_REPO={} TRK_WORKTREE={} TRK_BRANCH={} TRK_BASE={}\ncd {} || exit 1\nexec 3>&1\nexec >&2\nfinish() {{ status=$?; trap - 0; case \"$status\" in 0) printf '%s\\n' {} >&3;; 75) printf '%s\\n' {} >&3;; *) printf '%s\\n' {} >&3;; esac; exit 0; }}\ntrap finish 0\n{}\n",
+            quote(id),
+            quote(repo.to_str().unwrap()),
+            quote(cwd.to_str().unwrap()),
+            quote(String::from_utf8_lossy(&branch.stdout).trim()),
+            quote(base),
+            quote(cwd.to_str().unwrap()),
+            response("satisfied"),
+            response("pending"),
+            response("needs_attention"),
+            body,
+        );
+        let handler_path = project.join(".trk").join(&name);
+        std::fs::write(&handler_path, handler).unwrap();
+        std::fs::set_permissions(&handler_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let definition = format!(
+            "\n[gates.{name}]\ndescription = 'Fixture prerequisite'\npurpose = 'prerequisite'\nparameters = {{}}\npermissions = []\ninterval = '5m'\nhandler = {{ kind = 'executable', argv = ['./{name}'], protocol = 'gate-v1' }}\ndisplay = {{ fields = [], link_hosts = [] }}\n"
+        );
+        let issue_type = shown["type"].as_str().unwrap();
+        let workflow = config["routes"][issue_type]["workflow"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("workflows.")
+            .unwrap();
+        let header = format!("[workflows.{workflow}]");
+        if let Some(start) = text.find(&header) {
+            let start = start + header.len();
+            let end = text[start..]
+                .find("\n[")
+                .map_or(text.len(), |end| start + end);
+            let section = &text[start..end];
+            let gates = config["workflows"][workflow]
+                .get("gates")
+                .and_then(toml::Value::as_array);
+            let mut gates = gates.cloned().unwrap_or_default();
+            gates.push(format!("gates.{name}").into());
+            let line = format!("gates = {}", toml::Value::Array(gates));
+            let replacement = if let Some(start) = section.find("gates =") {
+                let end = start + section[start..].find(']').unwrap() + 1;
+                format!("{}{}{}", &section[..start], line, &section[end..])
+            } else {
+                format!("\n{line}{section}")
+            };
+            text.replace_range(start..end, &replacement);
+        } else {
+            text.push_str(&format!("\n{header}\nextends = 'std.workflows.repository_change'\ngates = ['gates.{name}']\n"));
+        }
+        text.push_str(&definition);
+        let mut replacement = tempfile::NamedTempFile::new_in(project.join(".trk")).unwrap();
+        replacement.write_all(text.as_bytes()).unwrap();
+        replacement.persist(config_path).unwrap();
+        name
+    }
+
+    fn wait_gate(&self, id: &str, body: &str, options: &[&str]) -> Value {
+        let gate = self.gate(id, body);
+        self.wait_named(id, &gate, options)
+    }
+
+    fn wait_named(&self, id: &str, gate: &str, options: &[&str]) -> Value {
+        let shown = self.ok(&["show", id]);
+        let claim = if shown["claim"].is_object() {
+            &shown["claim"]
+        } else {
+            &shown["waiting"]["original_claim"]
+        };
+        let mut command = self.cmd();
+        if let Some(actor) = claim["actor"].as_str() {
+            command.env("TRK_ACTOR", actor);
+        }
+        let mut args = vec!["wait", id, "--gate", gate];
+        if !options
+            .iter()
+            .any(|option| matches!(*option, "--reason" | "-r"))
+        {
+            args.extend(["--reason", "testing"]);
+        }
+        args.extend_from_slice(options);
+        resume::success(command, &args)
+    }
+
+    /// Claim an issue and leave it waiting on an authored project gate.
+    fn waiting(&self, title: &str, body: &str) -> String {
         let id = self.create(&[title]);
-        self.ok(&["claim", &id]);
-        self.ok(&["wait", &id, "--condition", check, "--reason", "testing"]);
+        self.claim_gate(&id);
+        self.wait_gate(&id, body, &[]);
         id
     }
 
@@ -387,37 +558,27 @@ fn issue_lifecycle_and_json_format() {
     e.ok(&["edit", &a, "--type", "change"]);
     assert_eq!(e.ok(&["show", &a])["type"], "change");
     e.ok(&["note", &a, "start with the sweep"]);
-    let v = e.ok(&["claim", &a]);
+    e.claim_gate(&a);
+    let v = e.ok(&["show", &a]);
     assert_eq!(v["state"], "claimed");
     assert_eq!(v["claim"]["actor"], "human:alice@example.com");
     assert!(v["claim"]["worktree"].as_str().unwrap().ends_with("/repo"));
 
-    // Wait with a check; the claim is released and the worktree kept.
-    let v = e.ok(&[
-        "wait",
-        &a,
-        "--condition",
-        "true",
-        "--every",
-        "2m",
-        "--reason",
-        "merge into main",
-    ]);
+    // The accepted gate releases the claim and freezes its schedule.
+    let v = e.wait_gate(&a, "true", &["--every", "2m", "--reason", "inspect report"]);
     assert_eq!(v["state"], "waiting");
     assert_eq!(v["claim"], Value::Null);
-    assert_eq!(v["waiting"]["condition"], "true");
-    assert_eq!(v["waiting"]["interval"], 120);
-    assert!(v["waiting"]["cwd"].as_str().unwrap().ends_with("/repo"));
+    assert_eq!(v["waiting"]["kind"], "gated");
+    assert_eq!(v["waiting"]["schedule"]["interval_seconds"], 120);
     assert_eq!(v["derived"]["due"], true);
     // A waiting blocker still blocks.
     assert!(e.ok(&["ready"]).as_array().unwrap().is_empty());
     assert_eq!(e.ok(&["list", "due"])[0]["id"], json!(a));
 
     let shown = e.ok(&["show", &a, "--with", "notes,events,claims"]);
-    assert_eq!(shown["routing"]["agent"], "implementer");
     let waiting = &shown["waiting"];
-    assert_eq!(waiting["kind"], "legacy_shell");
-    assert_eq!(waiting["pending_work"], "merge into main");
+    assert_eq!(waiting["kind"], "gated");
+    assert_eq!(waiting["pending_work"], "inspect report");
     assert_eq!(waiting["original_claim"]["issue_id"], a);
     let events = shown["events"].as_array().unwrap();
     let acceptance = events.iter().find(|event| event["op"] == "wait").unwrap();
@@ -432,14 +593,15 @@ fn issue_lifecycle_and_json_format() {
         shown["claims"][0]["worktree"]
     );
 
-    // The check passes: closed as done, and the dependent is ready.
+    // A prerequisite without a live session reopens for its pending work.
     let r = e.ok(&["queue", "run"]);
     assert_eq!(r["busy"], false);
-    assert_eq!(r["results"][0]["result"], "passed");
+    assert_eq!(r["results"][0]["result"], "pass_reopened");
     let v = e.ok(&["show", &a]);
-    assert_eq!(v["state"], "closed");
-    assert_eq!(v["close_reason"], "done");
+    assert_eq!(v["state"], "open");
+    assert_eq!(v["close_reason"], Value::Null);
     assert_eq!(v["waiting"], Value::Null);
+    e.ok(&["close", &a, "-m", "Report reviewed"]);
     assert_eq!(e.ok(&["ready"])[0]["id"], json!(b));
 
     // Close by hand with a note; reopen; cancel.
@@ -710,6 +872,10 @@ esac
     }
 
     fn claim(&self, id: &str, terminal: &str, _alive: bool) {
+        self.claim_at(id, terminal, None);
+    }
+
+    fn claim_at(&self, id: &str, terminal: &str, worktree: Option<&Path>) {
         let mut store = trk_core::Store::open(
             &self.e.trk_dir().join("trk.db"),
             trk_core::StoreOpts {
@@ -724,6 +890,7 @@ esac
                 c.claim(
                     id,
                     trk_core::ops::ClaimOpts {
+                        worktree: worktree.map(|path| path.to_string_lossy().into_owned()),
                         host: Some(local_host()),
                         terminal: Some(terminal.into()),
                         launcher: Some("herdr".into()),
@@ -738,7 +905,23 @@ esac
     fn waiting(&self, check: &str, alive: bool) -> String {
         let id = self.e.create(&["Issue title"]);
         self.claim(&id, "exact-origin", alive);
-        self.e.ok(&["wait", &id, "--force", "-c", check]);
+        self.e.wait_gate(&id, check, &[]);
+        id
+    }
+
+    fn landing(&self) -> String {
+        let id = self.e.create(&["Issue title"]);
+        let worktree = self.e.trk_dir().join("worktrees").join(&id);
+        assert!(
+            StdCommand::new("git")
+                .current_dir(self.e.repo())
+                .args(["worktree", "add", "-q", "-b", &id])
+                .arg(&worktree)
+                .status()
+                .unwrap()
+                .success()
+        );
+        self.claim_at(&id, "exact-origin", Some(&worktree));
         id
     }
 

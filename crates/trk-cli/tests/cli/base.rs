@@ -90,8 +90,8 @@ fn install_detects_origin_then_primary_branch_then_main() {
 }
 
 #[test]
-fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
-    // Both an explicit setting and legacy config detection must ignore the
+fn run_starts_at_base_and_local_gate_lands_on_that_base() {
+    // Both an explicit setting and primary branch detection must ignore the
     // unrelated branch currently checked out in the primary checkout.
     for explicit in [true, false] {
         let e = Env::new();
@@ -118,30 +118,26 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
         assert_ne!(git(&repo, &["rev-parse", "HEAD"]), base_commit);
 
         let id = e.create(&["Land on the configured base"]);
-        let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
-        let wt = PathBuf::from(spec["worktree"].as_str().unwrap());
+        let spec = e.ok(&["run", &id, "--print"]);
+        let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
         assert_eq!(git(&wt, &["rev-parse", "HEAD"]), base_commit);
         commit(&wt, "issue change");
         let issue_commit = git(&wt, &["rev-parse", "HEAD"]);
         git(&repo, &["checkout", "-q", base]);
 
-        // Execute the actual rendered seed recipe, not a separately maintained
-        // copy. Requiring TRK_BASE in the check also proves it is exported.
-        let preview = e.ok(&["agent", "preview", "implementer"]);
-        let instructions = preview["instructions"].as_str().unwrap();
-        let recipe = instructions
-            .split_once("```sh\n")
-            .unwrap()
-            .1
-            .split_once("```")
-            .unwrap()
-            .0;
-        let check = format!("[ \"$TRK_BASE\" = {base} ] || exit 2; {recipe}");
         let out = e
             .cmd()
             .current_dir(&wt)
-            .env("TRK_ACTOR", spec["actor"].as_str().unwrap())
-            .args(["--json", "wait", &id, "--condition", &check])
+            .env("TRK_ACTOR", spec["identity"]["actor"].as_str().unwrap())
+            .args([
+                "--json",
+                "wait",
+                &id,
+                "--gate",
+                "local-merged",
+                "--reason",
+                "land on configured base",
+            ])
             .output()
             .unwrap();
         assert!(
@@ -154,29 +150,4 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
         assert_eq!(git(&repo, &["rev-parse", "HEAD"]), issue_commit);
         assert_eq!(e.ok(&["show", &id])["state"], "closed");
     }
-}
-
-#[test]
-fn legacy_config_uses_primary_branch_from_linked_worktree() {
-    let e = Env::new();
-    let repo = e.repo();
-    git(&repo, &["branch", "-m", "develop"]);
-    e.set_config("base = \"main\"", "");
-    let linked = e.dir.path().join("linked");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "other",
-            linked.to_str().unwrap(),
-        ],
-    );
-    let id = e.create(&["Check the runtime primary branch fallback"]);
-    e.ok(&["claim", &id, "--worktree", linked.to_str().unwrap()]);
-    e.ok(&["wait", &id, "--condition", "[ \"$TRK_BASE\" = develop ]"]);
-    let result = e.ok(&["queue", "run", &id]);
-    assert_eq!(result["results"][0]["result"], "passed", "{result:#}");
 }

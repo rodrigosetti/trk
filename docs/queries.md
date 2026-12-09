@@ -47,7 +47,7 @@ ready  blocked  due  stale-lease
 | --- | --- |
 | `ready` | Open issues whose blocker mode is satisfied: every blocker done for `all`, one done for `any`, or no blockers in either mode |
 | `blocked` | Nonclosed issues whose blocker mode is not satisfied |
-| `due` | Waiting issues with a condition due now |
+| `due` | Waiting issues with a named gate eligible to run now; manual waits are never due |
 | `stale-lease` | Claims whose lease has expired; reading does not process lease expiry |
 
 A blocker counts only when its state is `closed` and its close reason is `done`.

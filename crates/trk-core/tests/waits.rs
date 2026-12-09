@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
 use trk_core::model::OnPass;
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, Edit, NewIssue, WaitOpts};
+use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
 use trk_core::{Code, State, Store, StoreOpts};
@@ -160,17 +160,11 @@ fn manual_wait_identity_survives_restart_and_replacement_without_execution_defau
             .unwrap()
             .is_empty()
     );
-    assert_eq!(
+    assert!(
         store
-            .write(HUMAN, false, |c| c.check_record(
-                &id,
-                "",
-                c.issue_revision(&id)?,
-                &CheckRun::default(),
-                None
-            ))
-            .unwrap(),
-        CheckResult::Skipped
+            .write(HUMAN, false, |c| c
+                .begin_gate_attempt(&id, waiting["wait_id"].as_str().unwrap()))
+            .is_err()
     );
     store
         .write(HUMAN, false, |c| {
@@ -200,21 +194,6 @@ fn invalid_acceptance_keeps_exact_claim() {
         WaitOpts::default(),
         WaitOpts {
             reason: Some(" ".into()),
-            ..Default::default()
-        },
-        WaitOpts {
-            reason: Some("decision".into()),
-            interval: Some(jiff::SignedDuration::from_secs(1)),
-            ..Default::default()
-        },
-        WaitOpts {
-            reason: Some("decision".into()),
-            on_pass: OnPass::Wake,
-            ..Default::default()
-        },
-        WaitOpts {
-            reason: Some("decision".into()),
-            check: Some(" ".into()),
             ..Default::default()
         },
     ] {
@@ -614,79 +593,6 @@ fn obsolete_and_replayed_results_cannot_restore_or_replace_a_new_wait() {
     assert_eq!(
         store.read(None, |c| c.show(&id, With::default())).unwrap()["waiting"]["pending_work"],
         "new decision"
-    );
-}
-
-#[test]
-fn migration_preserves_manual_and_even_empty_looking_shell_identity_without_running() {
-    let (dir, mut store, id, _claim) = setup();
-    store
-        .write(AGENT, false, |c| {
-            c.wait(
-                &id,
-                WaitOpts {
-                    reason: Some("legacy manual".into()),
-                    ..Default::default()
-                },
-            )
-        })
-        .unwrap();
-    let shell = store
-        .write(HUMAN, false, |c| {
-            let id = c.create(NewIssue {
-                title: "old shell".into(),
-                ..Default::default()
-            })?;
-            c.claim(&id, ClaimOpts::default())?;
-            c.wait(
-                &id,
-                WaitOpts {
-                    check: Some("false".into()),
-                    reason: Some("legacy shell".into()),
-                    ..Default::default()
-                },
-            )?;
-            Ok(id)
-        })
-        .unwrap();
-    store
-        .conn()
-        .execute(
-            "UPDATE issue SET waiting_check = ' ' WHERE id = ?1",
-            [&shell],
-        )
-        .unwrap();
-    store.conn().execute_batch("DROP TABLE wait_delivery; DROP TABLE legacy_wait_result; DROP TABLE gate_result; DROP TABLE accepted_wait; ALTER TABLE issue DROP COLUMN tags; PRAGMA user_version = 24;").unwrap();
-    drop(store);
-    let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
-    let manual = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
-    let legacy = store
-        .read(None, |c| c.accepted_wait(&shell))
-        .unwrap()
-        .unwrap();
-    assert_eq!(serde_json::to_value(&manual).unwrap()["kind"], "manual");
-    assert_eq!(
-        serde_json::to_value(&legacy).unwrap()["kind"],
-        "legacy_shell"
-    );
-    assert_eq!(serde_json::to_value(&legacy).unwrap()["condition"], " ");
-    assert!(manual.legacy_record.is_some());
-    let identity = manual.wait_id;
-    let store = reopen(&dir, store);
-    assert_eq!(
-        store
-            .read(None, |c| c.accepted_wait(&id))
-            .unwrap()
-            .unwrap()
-            .wait_id,
-        identity
-    );
-    assert!(
-        store
-            .read(None, |c| c.events(&shell))
-            .unwrap()
-            .iter()
-            .all(|event| event.op != "check")
     );
 }
 

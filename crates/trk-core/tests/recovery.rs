@@ -1,10 +1,13 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier};
 
+use trk_core::gate::GateOutcome;
 use trk_core::model::{Claim, OnPass};
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+use trk_core::ops::{CheckResult, ClaimOpts, NewIssue, WaitOpts};
 use trk_core::run::{RunAuthority, RunOpts, RunRecord};
 use trk_core::{Code, State, Store, StoreOpts};
 
@@ -111,34 +114,27 @@ fn recover(store: &mut Store, issue: &str) -> trk_core::Result<Claim> {
 
 fn waiting(store: &mut Store, issue: &str, condition: Option<&str>, on_pass: OnPass) {
     store
-        .write(OWNER, false, |c| {
-            c.wait(
+        .write(OWNER, false, |c| match condition {
+            Some(name) => c.wait_gated(
+                issue,
+                "Finish the pending work",
+                common::gate(name, on_pass),
+            ),
+            None => c.wait(
                 issue,
                 WaitOpts {
                     reason: Some("Finish the pending work".into()),
-                    check: condition.map(str::to_owned),
-                    on_pass,
                     ..Default::default()
                 },
-            )
+            ),
         })
         .unwrap();
 }
 
-fn check(store: &mut Store, issue: &str, claim: i64, exit: i32) -> CheckResult {
+fn check(store: &mut Store, issue: &str, claim: i64, outcome: GateOutcome) -> CheckResult {
     store
         .write(HUMAN, false, |c| {
-            c.check_record(
-                issue,
-                "condition",
-                c.issue_revision(issue)?,
-                &CheckRun {
-                    exit: Some(exit),
-                    output: "condition evidence".into(),
-                    ..Default::default()
-                },
-                Some(claim),
-            )
+            common::record(c, issue, outcome, Some(claim))
         })
         .unwrap()
 }
@@ -594,7 +590,7 @@ fn recovery_preserves_failure_evidence_and_does_not_reset_wake_budget() {
     let (original, run) = launch(&mut store, &issue, false);
     waiting(&mut store, &issue, Some("condition"), OnPass::Close);
     assert!(matches!(
-        check(&mut store, &issue, original.id, 1),
+        check(&mut store, &issue, original.id, GateOutcome::NeedsAttention),
         CheckResult::Woken { .. }
     ));
     let before = store.read(None, |c| c.events(&issue)).unwrap();
@@ -619,7 +615,12 @@ fn recovery_preserves_failure_evidence_and_does_not_reset_wake_budget() {
     waiting(&mut store, &issue, Some("condition"), OnPass::Close);
     store.opts.run_authority = None;
     assert_eq!(
-        check(&mut store, &issue, recovered.id, 1),
+        check(
+            &mut store,
+            &issue,
+            recovered.id,
+            GateOutcome::NeedsAttention
+        ),
         CheckResult::Failed
     );
     assert_eq!(
@@ -637,7 +638,7 @@ fn recovery_preserves_pass_wake_lineage_and_pending_work_on_subsequent_expiry() 
     let (original, run) = launch(&mut store, &issue, false);
     waiting(&mut store, &issue, Some("condition"), OnPass::Wake);
     assert!(matches!(
-        check(&mut store, &issue, original.id, 0),
+        check(&mut store, &issue, original.id, GateOutcome::Satisfied),
         CheckResult::PassWoken { .. }
     ));
     waiting(&mut store, &issue, None, OnPass::Close);
@@ -650,14 +651,10 @@ fn recovery_preserves_pass_wake_lineage_and_pending_work_on_subsequent_expiry() 
     assert_eq!(store.read(None, |c| c.issue(&issue)).unwrap().wake_count, 0);
     let error = store
         .write(OWNER, false, |c| {
-            c.wait(
+            c.wait_gated(
                 &issue,
-                WaitOpts {
-                    reason: Some("Try a second pass wake".into()),
-                    check: Some("condition".into()),
-                    on_pass: OnPass::Wake,
-                    ..Default::default()
-                },
+                "Try a second pass wake",
+                common::gate("condition", OnPass::Wake),
             )
         })
         .unwrap_err();

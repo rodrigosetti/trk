@@ -59,11 +59,11 @@ fn original_claim(ui: &WaitingUi, id: &str, terminal: Option<&str>) -> trk_core:
 }
 
 fn leave_waiting(ui: &WaitingUi, id: &str, check: Option<&str>) {
-    let mut args = vec!["wait", id, "--force", "--reason", "human decision"];
     if let Some(check) = check {
-        args.extend(["--condition", check]);
+        ui.e.wait_gate(id, check, &["--reason", "human decision"]);
+    } else {
+        ui.e.ok(&["wait", id, "--force", "--reason", "human decision"]);
     }
-    ui.e.ok(&args);
 }
 
 fn recovery_hint(error: &Value, id: &str) {
@@ -196,10 +196,7 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
         let id = ui.e.create(&["Human-authorized resume"]);
         let original = original_claim(&ui, &id, Some("exact-origin"));
         // Chat reporting and human authorization do not depend on a server.
-        ui.e.set_config(
-            "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-            r#"send = ["sh", "-c", "\"$TRK_TEST_BINARY\" --json show \"$TRK_TEST_ISSUE\" > \"$TRK_TEST_UI/at-send.json\" || exit; printf '%s\\n%s\\n' \"$0\" \"$1\" >> \"$TRK_TEST_UI/messages\"", "{name}", "{text}"]"#,
-        );
+        ui.e.configure(|config| { let replacement: toml::Table = toml::from_str(r#"send = ["sh", "-c", "\"$TRK_TEST_BINARY\" --json show \"$TRK_TEST_ISSUE\" > \"$TRK_TEST_UI/at-send.json\" || exit; printf '%s\\n%s\\n' \"$0\" \"$1\" >> \"$TRK_TEST_UI/messages\"", "{name}", "{text}"]"#).unwrap(); let profile = config["launcher"]["profiles"]["herdr"].as_table_mut().unwrap(); profile.remove("send"); profile.extend(replacement); });
         leave_waiting(&ui, &id, check);
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         assert_eq!(before["state"], "waiting");
@@ -408,10 +405,14 @@ fn resume_refuses_unavailable_original_sessions_without_replacement() {
         }
         leave_waiting(&ui, &id, None);
         if mode == "no-send" {
-            ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "",
-            );
+            ui.e.configure(|config| {
+                let replacement: toml::Table = toml::from_str("").unwrap();
+                let profile = config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap();
+                profile.remove("send");
+                profile.extend(replacement);
+            });
         }
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         let mut command = ui.cmd();
@@ -455,7 +456,7 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
         }
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         assert_eq!(before["state"], "waiting");
-        assert_eq!(before["waiting"]["condition"], STUBBORN_CHECK);
+        assert_eq!(before["waiting"]["kind"], "gated");
         assert_eq!(
             before["waiting"]["phase"],
             if stale_runner { "stalled" } else { "running" }
@@ -500,10 +501,14 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
         let ui = WaitingUi::new();
         let id = ui.waiting("exit 75", true);
         let before = ui.e.ok(&["show", &id, "--with", "claims"]);
-        ui.e.set_config(
-            "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-            send,
-        );
+        ui.e.configure(|config| {
+            let replacement: toml::Table = toml::from_str(send).unwrap();
+            let profile = config["launcher"]["profiles"]["herdr"]
+                .as_table_mut()
+                .unwrap();
+            profile.remove("send");
+            profile.extend(replacement);
+        });
         failure(
             ui.cmd(),
             &["resume", &id, "Continue after approval"],
@@ -561,10 +566,14 @@ fn original_agent_can_wait_resume_from_chat_and_close_without_human_impersonatio
     let before = ui.e.ok(&["show", &id, "--with", "all"]);
     let reply = "  Use option B.\nKeep the existing interface.  ";
     // The reply already reached this session; a send operation is not required.
-    ui.e.set_config(
-        "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-        "",
-    );
+    ui.e.configure(|config| {
+        let replacement: toml::Table = toml::from_str("").unwrap();
+        let profile = config["launcher"]["profiles"]["herdr"]
+            .as_table_mut()
+            .unwrap();
+        profile.remove("send");
+        profile.extend(replacement);
+    });
     let mut command = ui.cmd();
     command
         .env("TRK_ACTOR", &original.actor)
@@ -738,20 +747,7 @@ fn unmanaged_original_agent_can_report_a_chat_reply_and_finish() {
 fn spent_pass_wake(ui: &WaitingUi) -> (String, trk_core::model::Claim) {
     let id = ui.e.create(&["Continue after one successful wake"]);
     let original = original_claim(ui, &id, Some("exact-origin"));
-    success(
-        ui.cmd(),
-        &[
-            "wait",
-            &id,
-            "--force",
-            "--condition",
-            "exit 0",
-            "--reason",
-            "inspect pending report",
-            "--on-pass",
-            "wake",
-        ],
-    );
+    ui.e.wait_gate(&id, "exit 0", &["--reason", "inspect pending report"]);
     assert_eq!(ui.check(&id, "")["result"], "pass_woken");
     (id, original)
 }
@@ -781,8 +777,8 @@ fn pass_wake_requires_explicit_human_one_shot_continuation() {
             &[
                 "wait",
                 &id,
-                "--condition",
-                "exit 0",
+                "--gate",
+                &ui.e.gate(&id, "exit 0"),
                 "--reason",
                 "another report",
                 "--on-pass",
@@ -820,8 +816,8 @@ fn pass_wake_requires_explicit_human_one_shot_continuation() {
             &[
                 "wait",
                 &id,
-                "--condition",
-                "exit 0",
+                "--gate",
+                &ui.e.gate(&id, "exit 0"),
                 "--reason",
                 "authorized report",
                 "--on-pass",
@@ -837,8 +833,8 @@ fn pass_wake_requires_explicit_human_one_shot_continuation() {
             &[
                 "wait",
                 &id,
-                "--condition",
-                "exit 0",
+                "--gate",
+                &ui.e.gate(&id, "exit 0"),
                 "--reason",
                 "unauthorized loop",
                 "--on-pass",

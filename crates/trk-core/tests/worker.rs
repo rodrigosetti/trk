@@ -1,4 +1,8 @@
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, Edit, NewIssue, WaitOpts};
+mod common;
+
+use trk_core::gate::GateOutcome;
+use trk_core::model::OnPass;
+use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::worker::WorkerAttempt;
 use trk_core::{Code, State, Store, StoreOpts};
 
@@ -60,17 +64,19 @@ fn phase(store: &mut Store, attempt: &WorkerAttempt, phase: &str) -> bool {
         .unwrap()
 }
 
-fn wait(store: &mut Store, issue: &str, check: Option<&str>) {
+fn wait(store: &mut Store, issue: &str, gate: Option<&str>) {
     store
-        .write(OWNER, false, |ctx| {
-            ctx.wait(
+        .write(OWNER, false, |ctx| match gate {
+            Some(name) => {
+                ctx.wait_gated(issue, "Pending decision", common::gate(name, OnPass::Close))
+            }
+            None => ctx.wait(
                 issue,
                 WaitOpts {
                     reason: Some("Pending decision".into()),
-                    check: check.map(str::to_owned),
                     ..Default::default()
                 },
-            )
+            ),
         })
         .unwrap();
 }
@@ -219,17 +225,13 @@ fn condition_wake_retains_identity_and_failed_wake_delivery_ends_it() {
     let attempt = reserve(&mut store, &issue);
     phase(&mut store, &attempt, "launching");
     phase(&mut store, &attempt, "started");
-    wait(&mut store, &issue, Some("false"));
+    wait(&mut store, &issue, Some("review-ready"));
     let result = store
         .write(HUMAN, false, |ctx| {
-            ctx.check_record(
+            common::record(
+                ctx,
                 &issue,
-                "false",
-                ctx.issue_revision(&issue)?,
-                &CheckRun {
-                    exit: Some(1),
-                    ..Default::default()
-                },
+                GateOutcome::NeedsAttention,
                 Some(attempt.claim),
             )
         })
@@ -284,23 +286,14 @@ fn human_reopen_and_passing_condition_end_waiting_attempts() {
         let (_dir, mut store) = setup();
         let issue = create(&mut store);
         reserve(&mut store, &issue);
-        wait(&mut store, &issue, Some("true"));
+        wait(&mut store, &issue, Some("review-ready"));
         store
             .write(HUMAN, false, |ctx| {
                 if reopen {
                     ctx.reopen(&issue, None)
                 } else {
                     assert_eq!(
-                        ctx.check_record(
-                            &issue,
-                            "true",
-                            ctx.issue_revision(&issue)?,
-                            &CheckRun {
-                                exit: Some(0),
-                                ..Default::default()
-                            },
-                            None
-                        )?,
+                        common::record(ctx, &issue, GateOutcome::Satisfied, None)?,
                         CheckResult::Passed
                     );
                     Ok(())

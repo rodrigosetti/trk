@@ -62,6 +62,10 @@ pub(crate) fn current(env: &Env, issue: &Value, worktree: Option<&Path>) -> Resu
 pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
     // Snapshotting avoids creating SQLite sidecars or changing the source tracker.
     let (_snapshot, store) = env.snapshot_store()?;
+    for_issue_from_store(env, id, &store)
+}
+
+fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<GateDiscovery> {
     let (issue, claim, runs, events) = store.read(env.actor.as_deref(), |c| {
         let issue = c.show(id, With::default())?;
         let id = issue["id"].as_str().expect("shown issue identity");
@@ -210,7 +214,10 @@ pub(crate) fn accept(
     on_pass: Option<&str>,
     every: Option<&str>,
 ) -> Result<GatedWait> {
-    let discovery = for_issue(env, id)?;
+    // Wait admission is a lifecycle operation, not a sidecar-preserving probe.
+    // Cooperate with supervisor writes through SQLite instead of raw file locks.
+    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let discovery = for_issue_from_store(env, id, &store)?;
     let selected = discovery.select(name).map_err(admission_error)?;
     let schema = env
         .schema2
@@ -276,7 +283,6 @@ pub(crate) fn accept(
     } else {
         now
     };
-    let (_snapshot, store) = env.snapshot_store()?;
     let (issue, claim, plan) = store.read(env.actor.as_deref(), |c| {
         let issue = c.show(&discovery.issue, With::default())?;
         let claim = if issue["state"] == "waiting" {
@@ -738,7 +744,10 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
         git: env.git.clone(),
         project_git: env.project_git.clone(),
     };
-    let discovery = for_issue(&fresh, id)?;
+    // Queue/broker execution already holds SQLite source connections. A raw
+    // file snapshot would release their process-wide locks when its fds close.
+    let store = trk_core::Store::open_read_only(&fresh.db, fresh.store_opts()?)?;
+    let discovery = for_issue_from_store(&fresh, id, &store)?;
     let selected = discovery.select(&gate.gate).map_err(admission_error)?;
     if selected.definition_fingerprint != gate.definition_fingerprint {
         return Err(admission_error(

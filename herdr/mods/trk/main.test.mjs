@@ -1564,7 +1564,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     assert.ok(content(tree).includes("failed\n<raw output>"), "refresh preserves expanded output");
     await refresh([]);
     tree = view.render();
-    assert.ok(content(tree).includes("No recorded condition runs yet."));
+    assert.ok(content(tree).includes("No recorded gate checks yet."));
     assert.equal(view.expandedChecks.has(8), false, "evicted runs release expansion state");
     assert.ok(executions.every((e) => e.args.at(-1) === "dashboard"), "no buffered --watch command");
     assert.equal(executions[0].options.cwd, loc.cwd);
@@ -1572,14 +1572,13 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
   }
 });
 
-test("waiting details read canonical condition fields and dispatch queue run", async () => {
+test("waiting details read named gate fields and dispatch queue run", async () => {
   const { view } = await dashboard(spaceState());
   const issue = {
     ...sortIssues()[0], state: "waiting", group: "waiting",
     waiting: {
-      condition: "test -f ready", on_pass: "close", due: true,
-      next_run_at: "2026-11-25T12:30:00Z",
-      last_run_at: "2026-11-25T12:00:00Z", last_exit: 75,
+      kind: "gated", gate: "project.gates.ready", on_pass: "close", due: true,
+      schedule: { next_check_at: "2026-11-25T12:30:00Z" },
     },
   };
   view.data = { issues: [issue] };
@@ -1588,7 +1587,7 @@ test("waiting details read canonical condition fields and dispatch queue run", a
   const calls = [];
   view.act = (_cx, label, args, timeout) => calls.push({ label, args, timeout });
   const tree = view.render();
-  assert.ok(content(tree).includes("test -f ready"));
+  assert.ok(content(tree).includes("gated wait · project.gates.ready"));
   findElement(tree, `check-${issue.id}`).click({}, sortContext);
   assert.deepEqual(calls, [{
     label: `run ${issue.id}`, args: ["queue", "run", issue.id], timeout: 600000,
@@ -1611,13 +1610,13 @@ test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard a
   view.selected = "a";
   view.open = true;
   view.order = ["a", "b"];
-  assert.ok(content(view.render()).includes("No recorded condition runs yet."));
+  assert.ok(content(view.render()).includes("No recorded gate checks yet."));
   for (const key_char of ["j", "k", "o", "O", "e", "x"]) view.key({ key_char }, sortContext);
   assert.equal(view.selected, "a");
   assert.equal(view.prompt, null);
   assert.deepEqual(view.sort, { key: "priority", desc: false });
   findElement(view.render(), "queue-failed").click({}, sortContext);
-  assert.ok(content(view.render()).includes("No failed condition runs."));
+  assert.ok(content(view.render()).includes("No failed gate checks."));
 });
 
 async function queueDashboard(overrides = {}) {
@@ -2028,12 +2027,12 @@ test("superseded snapshots cannot clean legacy terminals or publish migration hi
   } finally { await h.view.close(); }
 });
 
-function waitingCondition(id, phase, waiting = {}) {
+function waitingGate(id, phase, waiting = {}) {
   return {
     ...sortIssues()[0], id, title: `Condition ${id}`, state: "waiting", group: "waiting", session: null,
     waiting: {
-      condition: "true", reason: "Waiting for a condition", phase, due: true, queue_position: null,
-      eta_at: null, started_at: null, next_run_at: null, estimated_duration_ms: 30000, ...waiting,
+      kind: "gated", gate: "project.gates.ready", pending_work: "Waiting for a gate", phase, due: true, queue_position: null,
+      eta_at: null, started_at: null, schedule: {}, estimated_duration_ms: 30000, ...waiting,
     },
   };
 }
@@ -2045,13 +2044,13 @@ test("Queue Upcoming orders running, queued positions, scheduled times and stall
   const runner = { pid: 1234, host: "local-host", timeout_seconds: 90, pause_seconds: 10, next_pass_at: at(8) };
   view.data = {
     queue_runner: runner, condition_runs: checkRuns(), issues: [
-      waitingCondition("late", "scheduled", { eta_at: at(120) }),
-      waitingCondition("second", "queued", { queue_position: 2, eta_at: at(45) }),
-      waitingCondition("stuck", "stalled"),
-      waitingCondition("active", "running", { started_at: at(-12) }),
-      waitingCondition("early", "scheduled", { eta_at: at(60) }),
-      waitingCondition("first", "queued", { queue_position: 1, eta_at: at(15) }),
-      waitingCondition("human", null, { condition: null }),
+      waitingGate("late", "scheduled", { eta_at: at(120) }),
+      waitingGate("second", "queued", { queue_position: 2, eta_at: at(45) }),
+      waitingGate("stuck", "stalled"),
+      waitingGate("active", "running", { started_at: at(-12) }),
+      waitingGate("early", "scheduled", { eta_at: at(60) }),
+      waitingGate("first", "queued", { queue_position: 1, eta_at: at(15) }),
+      waitingGate("human", null, { kind: "manual" }),
     ],
   };
   const text = content(view.queueView({}, now));
@@ -2078,9 +2077,10 @@ test("Queue visibly stalls without a runner and keeps scheduled deadlines distin
   const { view } = await dashboard(spaceState());
   const now = Date.parse("2026-11-28T12:00:00Z");
   view.data = { queue_runner: null, condition_runs: [], issues: [
-    waitingCondition("stuck", "stalled"),
-    waitingCondition("later", "scheduled", { due: false, next_run_at: "2026-11-28T12:01:00Z" }),
-    waitingCondition("human", null, { condition: null }),
+    waitingGate("stuck", "stalled"),
+    waitingGate("later", "scheduled", { due: false, next_run_at: "2026-11-28T12:01:00Z",
+      schedule: { next_check_at: "2026-11-28T11:00:00Z" } }),
+    waitingGate("human", null, { kind: "manual" }),
   ] };
   const text = content(view.queueView({}, now));
   assert.ok(text.includes("stalled · no runner"));
@@ -2092,20 +2092,19 @@ test("Queue visibly stalls without a runner and keeps scheduled deadlines distin
     assert.deepEqual(content(findElement(view.render(), "check-schedule")), ["no runner"]);
   }
   view.data.issues = [];
-  assert.ok(content(view.queueView({}, now)).includes("No upcoming conditions."));
+  assert.ok(content(view.queueView({}, now)).includes("No upcoming gates."));
 });
 
 test("waiting row and detail keep schedule phase distinct from due status", async () => {
   const { view } = await dashboard(spaceState());
   const now = Date.parse("2026-11-28T12:00:00Z");
-  const issue = waitingCondition("queued", "queued", { queue_position: 3, eta_at: "2026-11-28T12:00:45Z" });
+  const issue = waitingGate("queued", "queued", { queue_position: 3, eta_at: "2026-11-28T12:00:45Z" });
   view.data = { issues: [issue], queue_runner: { pid: 12 } };
   view.render();
   assert.deepEqual(content(view.badge({}, issue, now)), ["queued #3 · ETA in 45s"]);
   const text = content(view.detailView({}, issue, now));
   assert.ok(text.includes("schedule"));
   assert.ok(text.includes("queued #3 · ETA in 45s"));
-  assert.ok(text.includes("never run"));
   assert.ok(text.some((s) => s.startsWith("due now")), "eligibility is independent of queue position and ETA");
 });
 
@@ -2113,7 +2112,7 @@ test("Upcoming copies IDs without selecting and opens details once across queue 
   for (const width of [400, 1000]) {
     const state = spaceState();
     const { view, executions } = await dashboard(state);
-    const issue = waitingCondition("a", "running", { started_at: new Date().toISOString() });
+    const issue = waitingGate("a", "running", { started_at: new Date().toISOString() });
     view.view = "queue";
     view.size = { width };
     view.data = { issues: [issue], queue_runner: { pid: 12, timeout_seconds: 60 }, condition_runs: checkRuns() };
@@ -2173,7 +2172,7 @@ test("Automation scans many workers and opens a waiting slot's issue at narrow a
   for (const width of [280, 1000]) {
     const { view } = await dashboard({ ...spaceState(), props: { view: "queue", group: "epic" } });
     const issue = { ...sortIssues()[0], state: "waiting", group: "waiting", waiting: {
-      condition: "test -f landed", on_pass: "close", phase: "stalled", reason: "land the change",
+      kind: "gated", gate: "project.gates.landed", on_pass: "close", phase: "stalled", pending_work: "land the change",
     } };
     view.data = { issues: [issue], workers: automationWorkers(), queue: queueState("stopped") };
     view.context = { dir: "/project/.trk" };
@@ -2301,7 +2300,7 @@ test("unknown named gates render pinned labels, unknown facts and safe generic l
     const issue = {
       ...sortIssues()[0], state: "waiting", group: "waiting", session: null,
       waiting: { ...result.accepted, result, phase: "queued", due: true, queue_position: 2,
-        next_run_at: "2026-12-05T20:06:01Z", on_pass: "wake" },
+        schedule: { next_check_at: "2026-12-05T20:06:01Z" }, on_pass: "wake" },
     };
     view.data = { issues: [issue], condition_runs: [] };
     view.size = { width };
@@ -2322,21 +2321,20 @@ test("unknown named gates render pinned labels, unknown facts and safe generic l
     assert.equal(Object.hasOwn(findElement(tree, "gate-fact-link-detail-result-exact-report"), "click"), false, "removed URLs are not clickable");
     view.view = "queue";
     tree = view.render();
-    assert.ok(findElement(tree, `upcoming-${issue.id}`), "gates need no legacy shell condition to enter Upcoming");
+    assert.ok(findElement(tree, `upcoming-${issue.id}`), "named gates enter Upcoming");
     assert.ok(content(tree).includes("Report readiness"), "selected check details show accepted display evidence");
     assert.deepEqual(executions, [], "rendering never executes handlers or queries providers");
   }
 });
 
-test("manual waits have decisions but no executable schedule, unlike gated and legacy waits", async () => {
+test("manual waits have decisions but no executable schedule, unlike gated waits", async () => {
   const { view } = await dashboard(spaceState());
   const manual = { ...sortIssues()[0], state: "waiting", group: "waiting", session: null,
     waiting: { kind: "manual", pending_work: "Choose a report" } };
   const gated = { ...manual, id: "gate", waiting: { kind: "gated", gate: "team.gates.unknown",
     pending_work: "Read report", due: false, phase: "scheduled", on_pass: "wake",
     schedule: { next_check_at: "2026-12-10T12:00:00Z" } } };
-  const legacy = waitingCondition("legacy", "stalled", { kind: "legacy_shell" });
-  view.data = { issues: [manual, gated, legacy], condition_runs: [] };
+  view.data = { issues: [manual, gated], condition_runs: [] };
   const text = content(view.detailView({}, manual, Date.now()));
   assert.ok(text.includes("manual wait"));
   assert.ok(text.includes("Pending work: Choose a report"));
@@ -2349,7 +2347,6 @@ test("manual waits have decisions but no executable schedule, unlike gated and l
   const queue = view.queueView({}, Date.now());
   assert.equal(findElement(queue, `upcoming-${manual.id}`), undefined);
   assert.ok(findElement(queue, "upcoming-gate"));
-  assert.ok(content(findElement(queue, "upcoming-legacy")).includes("legacy shell wait"));
 });
 
 test("durable gate outcome survives delivery failure and is distinct from condition and runner errors", async () => {

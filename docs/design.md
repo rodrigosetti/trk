@@ -109,14 +109,14 @@ it is not a parent/child hierarchy or an implicit blocker.
 | --- | --- | --- |
 | `open` | `claimed` | Claim a ready issue |
 | `claimed` | `open` | CLI release, lease expiry, or reap of a confirmed-gone local session |
-| `claimed` | `waiting` | Claimant waits with a reason, condition, or both |
+| `claimed` | `waiting` | Claimant accepts a manual wait or an eligible named gate with a reason |
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
-| `waiting` | `waiting` | Condition returns 75, or a human replaces its waiting settings |
-| `waiting` | `claimed` | A successful condition with `on_pass: wake` or a failed condition restores its eligible live session, a human authorizes CLI resume, or the same waiting agent reports an actual human chat reply through CLI chat resume for an enabled conditionless wait |
-| `waiting` | `open` | A successful or failed condition cannot wake its session, or restored-claim delivery fails |
+| `waiting` | `waiting` | Gate observation is pending, or a human replaces the accepted wait |
+| `waiting` | `claimed` | Gate follow-up or repair restores the eligible original session; a human authorizes CLI resume; or the original manual waiting agent reports a genuine human chat reply when enabled |
+| `waiting` | `open` | Gate follow-up or repair cannot restore its session, or delivery to the exact restored claim fails |
 | `waiting` or `closed` | `open` | Human reopens |
-| `waiting` | `closed` | Condition passes with default `on_pass: close`, or passes again after a successful pass wake |
+| `waiting` | `closed` | A satisfied completion gate supplies valid bound evidence under its accepted close policy |
 
 Only a human can use `--force` on `release`, `close`, or `wait` to override another
 actor's claim; the override is recorded. In contrast, `claim --force` can replace
@@ -129,25 +129,23 @@ Closing an issue does not delete it.
 
 ### Waiting holds no claim
 
-Entering waiting ends the claim with reason `waiting`. A condition is initially
-due immediately and subsequently scheduled at its interval. No condition means the
-issue waits for a human rather than polling. The exit-code contract is deliberately
-small:
+Entering waiting ends the claim with reason `waiting`. Accepted waits have one
+of two kinds: `manual`, with no executable or schedule, and `gated`, with a pinned
+named definition, typed inputs, trusted context and schedule. Custom project
+gates use the same catalog and protocol as standard gates.
 
-- **0:** close as `done` by default; per-wait `on_pass: wake` instead restores the
-  same eligible live session's claim with a fresh lease for the pending wait reason.
-- **75:** remain waiting and schedule another condition; no history event or
-  `updated_at` change is generated.
-- **Anything else, including timeout:** record the failure and output tail, then
-  restore the original eligible session or reopen the issue.
+Handlers return `pending`, `satisfied` or `needs_attention` observations;
+execution/protocol failures are separate runner errors. Pending preserves waiting.
+Satisfied completion requires the selected landing's bound evidence; a satisfied
+prerequisite instead restores pending work. Accepted wait identity/revision,
+observation evidence, lifecycle disposition and delivery are separate records.
+Stale results cannot mutate a newer wait or claim.
 
-`on_pass` defaults to `close`; `wake` requires a condition. A successful pass wake does
-not consume the failure-wake budget or change `wake_count`, even when `[queue] max_wakes = 0`.
-The session finishes the pending work and explicitly closes; a subsequent passing condition closes normally,
-and a second pass-wake request may be refused. Unavailable restoration or delivery
-reopens with a note that the condition passed and its wait reason is still pending.
-Expiry of the restored claim's lease also opens with a pending-work note. Until
-closure as done, this blocker does not count toward dependent readiness. Direct close retains best-effort notification.
+Successful follow-up is one-shot per original session across gates and does not
+consume the failure-wake budget, even with `[queue] max_wakes = 0`. Only explicit
+human `resume --allow-pass-wake` grants one further follow-up. Ordinary resume
+does not replenish it. Unavailable restoration or delivery reopens pending work,
+never converts it to completion. Until closure as done this blocker is not done.
 
 Automatic restoration requires a confirmed-live terminal on the known local claim
 host and the original pinned launcher's send operation. Failed-condition restoration
@@ -220,11 +218,11 @@ previous note. SQLite triggers reject event updates/deletes and issue deletion.
 This is an application-level append-only record, not cryptographic tamper evidence
 against someone controlling the database file.
 
-Lifecycle events include creation, edits, claim starts/ends, waiting, condition outcomes,
-closure, reopening and blocker changes. Link changes use `set` events. Passing
-or failing conditions record an outcome and the transition they cause; exit 75 only
-updates scheduling metadata to avoid flooding history. Failed conditions retain the
-command and the last 4 KiB of output in a note for the next turn.
+Lifecycle events include creation, edits, claim starts/ends, accepted waits, gate
+dispositions, closure, reopening and blocker changes. Link changes use `set`
+events. Durable gate results retain the exact accepted wait, attempt, observation
+or runner error separately from scheduling and delivery. Repair and continuation
+notes preserve the immediate result and pending work for the next turn.
 
 Chat resume records a distinct `resume_chat` event with
 `{message, resumed_from, claim}` and an agent-attributed note beginning
@@ -260,20 +258,16 @@ Launched sessions and conditions receive `TRK_DIR` to preserve project identity.
 - A core write runs in one `BEGIN IMMEDIATE` transaction: register the actor,
   process lease expiry, validate permissions/invariants, mutate rows and append
   events, then commit. Failure rolls it back; core dry-run writes also roll back.
-- Conditions execute outside database transactions. Queue locking, durable process-group
-  registration and result recording are separate transactions. A spawned shell
-  cannot execute its condition until its group has been durably registered.
-- The queue serializes conditions, including merges. Shell exit, timeout and runner
-  interruption stop remaining group members and reap the shell before releasing
-  ownership. Cleanup failure retains the lock; interruption leaves the issue
-  waiting without recording a partial condition outcome.
-- Crash recovery takes over only when the same-host runner and its live group
-  members are gone. Unknown ownership fails closed. Conditions must not detach from
-  their process group.
-- Results validate the waiting command and lifecycle revision before changing an
-  issue. Stale results cannot overwrite a newer wait or claimant change.
-- Commands can run again after a crash between execution and result recording:
-  conditions must be non-interactive and repeat-safe, not assume exactly-once execution.
+- Gate handlers execute outside database transactions. Queue locking, durable
+  process-group registration and result recording are separate transactions.
+- The queue serializes gate executions and guarded landing. Timeout and runner
+  interruption stop owned process-group members before releasing ownership.
+  Uncertain ownership retains the lock; interrupted work remains recoverable.
+- Results validate the accepted wait identity, revision and attempt before
+  changing an issue. Stale results cannot overwrite a newer wait or claimant.
+- Local publication uses a durable journal and matching receipt to reconcile an
+  interrupted attempt. Observation replay is not unconditional permission to
+  repeat side effects; handlers must follow their declared replay contract.
 
 Normal read/write opens apply migrations using SQLite `user_version`; a database
 newer than the executable is refused, not downgraded or reset.
@@ -312,15 +306,16 @@ alternative to core operations.
 
 ## Trust boundary
 
-Conditions are shell commands, potentially written by an agent and executed later,
-unattended, with the invoking user's privileges. They run outside any sandbox the
-harness may have used. Process-group ownership prevents overlapping managed
-conditions; it does not sandbox commands or protect files and credentials. `trk queue run`
-runs only when started by the user; inspect the full command in `trk show` or the
-queue with `trk queue run --dry-run` before execution.
+Named executable gates run under their accepted, pinned execution contract.
+Manual waits never execute. Project and user configuration remain trusted inputs,
+including handler artifacts, launcher commands and templates. Process-group
+ownership prevents overlapping managed execution; it is not a sandbox.
+Inspect `trk gates --issue ID`, accepted evidence in `trk show ID`, and the queue
+preview before enabling a watcher. Custom gates remain available through the
+same typed protocol; raw shell waiting commands are not supported.
 
-Project and user configuration are trusted executable inputs, including launcher
-commands and templates; there is no separate trust boundary between those layers.
-External-service credentials, permissions, query failures and status interpretation
-belong to the condition command. `trk` interprets its exit code, not PR, CI or review
-semantics.
+Observation alone grants neither completion nor claim authority. Completion
+requires the selected landing's bound evidence. Restored claims name the exact
+result causing restoration; delivery compensation cannot reopen a replacement
+claim. The optional production gate additionally requires its explicitly enabled
+isolated executor and broker, never an implicit local-shell fallback.

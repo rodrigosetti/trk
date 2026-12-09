@@ -126,6 +126,31 @@ esac
         id
     }
 
+    fn launch_with_gate(&self, body: &str) -> (String, String) {
+        let id = self
+            .e
+            .create(&["Named launcher issue", "--type", "research"]);
+        let gate = self.e.gate(&id, body);
+        self.ok(&["run", &id, "--harness", "harnesses.omp"]);
+        (id, gate)
+    }
+
+    fn completion_policy(&self) {
+        self.e.configure(|config| {
+            config["workflows"]["fixture"] = toml::Value::try_from(json!({
+                "extends": "std.workflows.repository_change"
+            }))
+            .unwrap();
+            config["bindings"]["landing"]
+                .as_table_mut()
+                .unwrap()
+                .insert(
+                    "workflows.fixture".into(),
+                    "std.landings.local_merge".into(),
+                );
+        });
+    }
+
     fn pin_to_other_selection(&self) {
         self.e.set_config("use = [\"tmux\"]", "use = [\"hc\"]");
     }
@@ -512,18 +537,15 @@ fn named_custom_length_and_character_set_apply_before_start() {
 
 #[test]
 fn runs_describes_checked_wait_pass_actions_without_color() {
-    let tmux = Tmux::new();
-    let id = tmux.launch();
     for (policy, action) in [("close", "closes"), ("wake", "wakes")] {
-        tmux.e.ok(&[
-            "wait",
-            &id,
-            "--force",
-            "--condition",
-            "exit 75",
-            "--on-pass",
-            policy,
-        ]);
+        let tmux = Tmux::new();
+        let (id, gate) = if policy == "close" {
+            tmux.completion_policy();
+            (tmux.launch(), "local-merged".to_owned())
+        } else {
+            tmux.launch_with_gate("exit 75")
+        };
+        tmux.e.wait_named(&id, &gate, &["--on-pass", policy]);
         assert_eq!(tmux.ok(&["sessions"])[0]["waiting"]["on_pass"], policy);
         let out = tmux
             .cmd()
@@ -541,7 +563,8 @@ fn runs_describes_checked_wait_pass_actions_without_color() {
 #[test]
 fn named_tmux_resume_wake_notify_rename_and_gc_keep_the_pinned_profile() {
     let tmux = Tmux::new();
-    let id = tmux.launch();
+    tmux.completion_policy();
+    let (id, gate) = tmux.launch_with_gate("echo named wake evidence; exit 1");
     tmux.pin_to_other_selection();
     tmux.e.ok(&["wait", &id, "--force", "-r", "human decision"]);
     let resumed = tmux.ok(&["resume", &id, "continue with tmux"]);
@@ -552,30 +575,26 @@ fn named_tmux_resume_wake_notify_rename_and_gc_keep_the_pinned_profile() {
     );
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
 
-    tmux.e.ok(&[
-        "wait",
-        &id,
-        "--force",
-        "-c",
-        "echo named wake evidence; exit 1",
-    ]);
+    tmux.e.wait_named(&id, &gate, &[]);
     let checked = tmux.ok(&["queue", "run", &id]);
     assert_eq!(checked["results"][0]["result"], "woken");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
     assert!(tmux.text("messages").contains("named wake evidence"));
     assert!(
         tmux.text("messages")
-            .contains("[trk-delivery source=condition-wake actor=\"human:alice@example.com\"]\n")
+            .contains("[trk-delivery source=gate-wake actor=\"human:alice@example.com\"]\n")
     );
 
-    tmux.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
+    tmux.e.wait_named(&id, "local-merged", &[]);
     assert_eq!(
         tmux.ok(&["queue", "run", &id])["results"][0]["result"],
         "passed"
     );
-    assert!(tmux.text("messages").contains(
-        "[trk-delivery source=condition-notification actor=\"human:alice@example.com\"]\n"
-    ));
+    assert!(
+        tmux.text("messages").contains(
+            "[trk-delivery source=gate-notification actor=\"human:alice@example.com\"]\n"
+        )
+    );
     assert_eq!(tmux.text("renames"), "$41\n[closed] Named launcher issue\n");
     tmux.ok(&["gc", &id]);
     assert_eq!(tmux.text("closes"), "$41\n");
@@ -637,13 +656,26 @@ fn named_missing_operations_are_skipped_and_do_not_borrow_other_profiles() {
     let tmux = Tmux::new();
     tmux.e.set_config("use = [\"tmux\"]", "use = [\"bare\"]");
     tmux.e.set_config("[launcher.tmux]", "[launcher.bare]\nstart = [\"tmux\", \"new-session\", \"-s\", \"{name}\", \"-c\", \"{cwd}\", \"{shell_command}\"]\n\n[launcher.tmux]");
-    let id = tmux.launch();
+    let (id, gate) = tmux.launch_with_gate("exit 1");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "bare");
     tmux.ok(&["attach", &id]);
     tmux.ok(&["send", &id, "not delivered"]);
     assert_eq!(tmux.text("attachments"), "");
     assert_eq!(tmux.text("messages"), "");
-    tmux.e.ok(&["wait", &id, "--force", "-c", "exit 1"]);
+    // Accept while the route exists, then exercise its loss before delivery.
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]["bare"]
+            .as_table_mut()
+            .unwrap()
+            .insert("send".into(), toml::Value::try_from(["false"]).unwrap());
+    });
+    tmux.e.wait_named(&id, &gate, &[]);
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]["bare"]
+            .as_table_mut()
+            .unwrap()
+            .remove("send");
+    });
     assert_eq!(
         tmux.ok(&["queue", "run", &id])["results"][0]["result"],
         "failed"
@@ -766,88 +798,92 @@ fn named_attach_falls_back_to_attach_when_focus_is_missing() {
 #[test]
 fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
     for launcher in [None, Some("")] {
-        for (check, result, state) in [("exit 0", "passed", "closed"), ("exit 1", "failed", "open")]
-        {
-            let tmux = Tmux::new();
-            let id = tmux.launch();
-            // A pre-profile claim, with an address that still exists today.
-            let store = trk_core::Store::open(
-                &tmux.e.trk_dir().join("trk.db"),
-                trk_core::StoreOpts::default(),
+        let tmux = Tmux::new();
+        let (id, gate) = tmux.launch_with_gate("exit 1");
+        // A pre-profile claim, with an address that still exists today.
+        let store = trk_core::Store::open(
+            &tmux.e.trk_dir().join("trk.db"),
+            trk_core::StoreOpts::default(),
+        )
+        .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE claim SET launcher = ?1 WHERE issue_id = ?2",
+                (launcher, id.as_str()),
             )
             .unwrap();
-            store
-                .conn()
-                .execute(
-                    "UPDATE claim SET launcher = ?1 WHERE issue_id = ?2",
-                    (launcher, id.as_str()),
-                )
-                .unwrap();
-            store
-                .conn()
-                .execute(
-                    "UPDATE run SET launcher = ?1 WHERE issue_id = ?2",
-                    (launcher, id.as_str()),
-                )
-                .unwrap();
-            tmux.pin_to_other_selection();
+        store
+            .conn()
+            .execute(
+                "UPDATE run SET launcher = ?1 WHERE issue_id = ?2",
+                (launcher, id.as_str()),
+            )
+            .unwrap();
+        tmux.pin_to_other_selection();
+        let claimed = tmux.e.ok(&["show", &id]);
+        let rejected = tmux
+            .cmd()
+            .env("TRK_ACTOR", claimed["claim"]["actor"].as_str().unwrap())
+            .args(["--json", "wait", &id, "--gate", &gate, "-r", "cannot route"])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        let response: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert_eq!(response["error"]["code"], "invalid_field", "{response}");
+        assert_eq!(tmux.e.ok(&["show", &id])["claim"], claimed["claim"]);
 
-            for waiting in [false, true] {
-                if waiting {
-                    tmux.e.ok(&["wait", &id, "--force", "-c", check]);
-                }
-                let snapshot = tmux.ok(&["dashboard"]);
-                let issue = snapshot["issues"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|issue| issue["id"] == id)
-                    .unwrap();
-                assert!(issue["session"]["alive"].is_null(), "{issue}");
-                assert_eq!(issue["session"]["terminal"], "$41");
-                assert_eq!(issue["session"]["active"], !waiting);
-                let runs = tmux.ok(&["sessions"]);
-                assert_eq!(runs[0]["issue"], id);
-                assert!(runs[0]["session_alive"].is_null(), "{runs}");
-                assert_eq!(tmux.ok(&["reap"]), json!([]));
-
-                let mut operations = vec![
-                    vec!["attach", id.as_str()],
-                    vec!["send", id.as_str(), "do not deliver"],
-                ];
-                if waiting {
-                    operations.push(vec!["resume", id.as_str(), "do not restore"]);
-                }
-                for args in operations {
-                    let out = tmux.cmd().arg("--json").args(&args).output().unwrap();
-                    assert!(!out.status.success(), "{args:?}");
-                    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
-                    assert_eq!(response["error"]["code"], "invalid_state", "{response}");
-                }
-                assert_eq!(
-                    tmux.e.ok(&["show", &id])["state"],
-                    if waiting { "waiting" } else { "claimed" }
-                );
+        for waiting in [false, true] {
+            if waiting {
+                tmux.e
+                    .ok(&["wait", &id, "--force", "-r", "Historical human decision"]);
             }
+            let snapshot = tmux.ok(&["dashboard"]);
+            let issue = snapshot["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|issue| issue["id"] == id)
+                .unwrap();
+            assert!(issue["session"]["alive"].is_null(), "{issue}");
+            assert_eq!(issue["session"]["terminal"], "$41");
+            assert_eq!(issue["session"]["active"], !waiting);
+            let runs = tmux.ok(&["sessions"]);
+            assert_eq!(runs[0]["issue"], id);
+            assert!(runs[0]["session_alive"].is_null(), "{runs}");
+            assert_eq!(tmux.ok(&["reap"]), json!([]));
 
+            let mut operations = vec![
+                vec!["attach", id.as_str()],
+                vec!["send", id.as_str(), "do not deliver"],
+            ];
+            if waiting {
+                operations.push(vec!["resume", id.as_str(), "do not restore"]);
+            }
+            for args in operations {
+                let out = tmux.cmd().arg("--json").args(&args).output().unwrap();
+                assert!(!out.status.success(), "{args:?}");
+                let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(response["error"]["code"], "invalid_state", "{response}");
+            }
             assert_eq!(
-                tmux.ok(&["queue", "run", &id])["results"][0]["result"],
-                result
+                tmux.e.ok(&["show", &id])["state"],
+                if waiting { "waiting" } else { "claimed" }
             );
-            assert_eq!(tmux.e.ok(&["show", &id])["state"], state);
-            if state == "open" {
-                tmux.e.ok(&["close", &id]);
-            }
-            let gc = tmux.ok(&["gc", &id]);
-            assert!(gc.get("errors").is_none(), "{gc}");
-            assert_eq!(gc["issues"][0]["session"]["status"], "skipped", "{gc}");
-            assert!(tmux.e.dir.path().join("sessions/$41").exists());
-            for operation in ["attachments", "messages", "renames", "closes"] {
-                assert_eq!(tmux.text(operation), "", "{operation}");
-            }
-            let claims = tmux.e.ok(&["show", &id, "--with", "claims"]);
-            assert_eq!(claims["claims"][0]["launcher"], json!(launcher));
         }
+
+        assert_eq!(tmux.ok(&["queue", "run"])["results"], json!([]));
+        assert_eq!(tmux.e.ok(&["show", &id])["state"], "waiting");
+        tmux.e.ok(&["close", &id]);
+        let gc = tmux.ok(&["gc", &id]);
+        assert!(gc.get("errors").is_none(), "{gc}");
+        assert_eq!(gc["issues"][0]["session"]["status"], "skipped", "{gc}");
+        assert!(tmux.e.dir.path().join("sessions/$41").exists());
+        for operation in ["attachments", "messages", "renames", "closes"] {
+            assert_eq!(tmux.text(operation), "", "{operation}");
+        }
+        let claims = tmux.e.ok(&["show", &id, "--with", "claims"]);
+        assert_eq!(claims["claims"][0]["launcher"], json!(launcher));
     }
 }
 
@@ -1232,6 +1268,7 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
         let id = fixture
             .e
             .create(&["Unverified legacy worker", "--type", "research"]);
+        let gate = fixture.e.gate(&id, "echo cannot safely wake; exit 1");
         resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
         let original = fixture.e.ok(&["show", &id])["claim"].clone();
         let before_operations = ["messages", "hc-messages", "closes", "rex-calls"]
@@ -1249,13 +1286,7 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
                 toml::Value::try_from(vec!["missing-liveness-probe"]).unwrap(),
             );
         std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
-        fixture.e.ok(&[
-            "wait",
-            &id,
-            "--force",
-            "-c",
-            "echo cannot safely wake; exit 1",
-        ]);
+        fixture.e.wait_named(&id, &gate, &[]);
         let sessions = resume::success(legacy_command(&fixture), &["sessions"]);
         let session = sessions
             .as_array()
@@ -1326,19 +1357,16 @@ fn delayed_mixed_launcher_wake_cannot_finish_or_release_after_expiry_or_replacem
             let id = fixture
                 .e
                 .create(&["Delayed legacy wake", "--type", "research"]);
+            let gate = fixture
+                .e
+                .gate(&id, "echo retained failure evidence; exit 1");
             resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
+            fixture.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["rex"]).unwrap();
+            });
             fixture
                 .e
-                .set_config(&format!("use = [\"{profile}\"]"), "use = [\"rex\"]");
-            fixture.e.ok(&[
-                "wait",
-                &id,
-                "--force",
-                "-r",
-                "repair verification",
-                "-c",
-                "echo retained failure evidence; exit 1",
-            ]);
+                .wait_named(&id, &gate, &["--reason", "repair verification"]);
             let checked = resume::success(legacy_command(&fixture), &["queue", "run", &id]);
             assert_eq!(checked["results"][0]["result"], "woken", "{checked}");
             let restored = fixture.e.ok(&["show", &id])["claim"].clone();

@@ -133,11 +133,11 @@ fn active_restart(exit: i32, targeted: bool) {
     let results = response["data"]["results"].as_array().unwrap();
     assert_eq!(results.len(), if targeted { 1 } else { 2 });
     assert_eq!(results[0]["issue"], first);
-    assert_eq!(results[0]["exit"], exit);
+    assert_eq!(results[0]["exit"], if exit == 3 { 1 } else { exit });
     assert_eq!(
         results[0]["result"],
         match exit {
-            0 => "passed",
+            0 => "pass_reopened",
             75 => "retry",
             _ => "failed",
         }
@@ -152,10 +152,13 @@ fn active_restart(exit: i32, targeted: bool) {
         assert_eq!(e.ok(&["show", &first])["state"], "open");
     } else if exit == 75 {
         let issue = e.ok(&["show", &first]);
-        assert_eq!(issue["waiting"]["last_exit"], 75);
+        assert_eq!(
+            issue["waiting"]["result"]["evidence"]["observation"]["outcome"],
+            "pending"
+        );
         assert_eq!(issue["waiting"]["next_run_at"], "2026-11-20T10:05:00Z");
     } else {
-        assert_eq!(e.ok(&["show", &first])["state"], "closed");
+        assert_eq!(e.ok(&["show", &first])["state"], "open");
     }
     let executions = std::fs::read_to_string(e.repo().join("executions")).unwrap();
     let expected = if targeted {
@@ -168,7 +171,7 @@ fn active_restart(exit: i32, targeted: bool) {
         assert_eq!(e.ok(&["show", &second])["state"], "waiting");
     } else {
         assert_eq!(results[1]["issue"], second);
-        assert_eq!(results[1]["result"], "passed");
+        assert_eq!(results[1]["result"], "pass_reopened");
         assert_eq!(
             std::fs::read(e.repo().join("restart-env")).unwrap(),
             [0xff, b'x']
@@ -243,6 +246,9 @@ fn restart_while_watch_is_idle_preserves_emitted_results() {
         std::fs::read(e.repo().join("restart-env")).unwrap(),
         [0xff, b'x']
     );
-    assert_eq!(e.ok(&["show", &id])["waiting"]["last_exit"], 75);
+    assert_eq!(
+        e.ok(&["show", &id])["waiting"]["result"]["evidence"]["observation"]["outcome"],
+        "pending"
+    );
     assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }

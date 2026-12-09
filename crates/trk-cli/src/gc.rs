@@ -754,7 +754,7 @@ fn eligibility(
         Some("issue is not closed")
     } else if c.active_claim(id)?.is_some() {
         Some("issue has an active claim")
-    } else if issue.waiting_reason.is_some() || issue.waiting_check.is_some() {
+    } else if issue.waiting_reason.is_some() {
         Some("issue has waiting state")
     } else if issue.close_reason.as_deref() != Some("done")
         && !(abandoned && issue.close_reason.as_deref() == Some("abandoned"))

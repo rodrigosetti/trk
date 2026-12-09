@@ -38,7 +38,7 @@ These are required agent checks, not a promise that the CLI can distinguish an
 otherwise identical human shell from an agent tool missing its environment.
 
 Rex profiles support only native `omp`, `claude`, `codex` and `pi`
-invocations through their matching standard harnesses or legacy configuration.
+invocations through their matching compiled harness adapters.
 Compiled model, reasoning, environment, instruction files and briefing arguments
 are preserved. Arbitrary commands and shell wrappers are refused.
 Later send, wake and human resume deliver marked text as an explicit paste plus
@@ -63,9 +63,9 @@ inherited identity, rotate identities to escape a refusal, or substitute a human
 Use `trk show <ID> --json` for current context, `trk note <ID> "finding" --json`
 for durable findings, and `trk link <ID> URL --json` for deliverables. End your
 assigned turn with `trk close <ID> -m "outcome" --json` only when nothing remains,
-`trk wait <ID> --reason "pending work" --condition 'repeat-safe check' --json`
+`trk wait <ID> --gate NAME --reason "pending work" --json` with discovered inputs
 for external work, or `trk release <ID> -m "what remains and why" --json`.
-Omit the condition when only a person can decide. Keep autonomous follow-ups
+Omit `--gate` for a manual human decision. Keep autonomous follow-ups
 agent-attributed, including work requested by a human.
 
 ## Rules
@@ -130,7 +130,7 @@ for authentication, headless PATH/endpoint, qualified versions and local landing
 
 New `trk install` uses `--bundle local` implicitly; `--bundle github` selects PR
 delivery and requires authenticated `gh`. `--list-bundles` lists choices without
-writes; `--preset` and `--list-presets` remain aliases.
+writes. Removed preset flags have no aliases; use the bundle flags.
 Normal installs write full project/machine settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`
 `std = "builtin:standard@1"`, without copying agents, types or prompts.
@@ -140,13 +140,13 @@ inputs, authority and workflow contracts may change between releases without a
 new major. Review the current bundle and discover effective fields with `trk fields`.
 Imports expose names; `use` activates a composition.
 `--from FILE.toml` imports its canonical absolute path as `custom` and selects
-`custom.compositions.local`. Legacy `--from DIR` retains recursive copying;
-migrate directory seeds to an explicit manifest file. Custom-only and minimal
-installs never implicitly activate standard. Minimal retains identity/base
+`custom.compositions.local`; directory imports are unsupported. Custom-only and
+minimal installs never implicitly activate standard. Minimal retains identity/base
 settings and shared-user inheritance without local resource copies.
-Finish sessions and back up `.trk/` before upgrades. Ordinary upgrades preserve
-legacy configuration mode, custom data and resources; `--force` is destructive
-explicit reseeding, not migration.
+Finish sessions and back up `.trk/` before upgrades. Only explicit `schema = 2`
+configuration is supported. Unsupported or unversioned configurations refuse
+without writes; `--force` is not migration. Preserve historical issue content and
+pinned routing rather than inventing replacements.
 For mixed-launcher and skipped-release upgrades, review intervening migration notes
 and check retained active, waiting, ended and replacement attempts, not just a
 fresh-run preview. Preserve original routing, authority, history and unrelated
@@ -172,8 +172,7 @@ for all settings and agent, type, and prompt lookup rules.
 
 ## Create
 
-In legacy mode only the title is required, and `-d` supplies a description.
-Schema-2 creation instead requires the selected type's named nonblank text answers
+Creation requires the selected catalog type's named nonblank text answers
 via repeated `--field name=text`. To discover required fields without creating an
 issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
 default). The result includes ordered `fields` and their `origin`; an empty list
@@ -228,11 +227,9 @@ Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging. GitHub landing waits on a PR without granting
 authority to merge. Non-branch workflows receive neither recipe.
 
-Schema-2 types come from the active composition/catalog, not directory discovery.
-Inspect required text fields with `trk fields` as above. Legacy configs
-instead discover `types/*.toml` from project then user by whole filename.
-User-only legacy types need no local copy, including with `--minimal`.
-Removing a definition does not prevent historical reads.
+Types come from the active composition/catalog, not directory discovery.
+Inspect required text fields with `trk fields` as above. Removing a definition
+does not prevent historical reads; it never authorizes a silent fallback route.
 
 ## Epics
 
@@ -276,93 +273,39 @@ Notes are the issue's memory. When you close, say what was done; when you give a
 Use `wait` instead of `close` when your part is finished but the issue is not done until something else happens. It ends your claim.
 
 ```bash
-# Done once the PR is merged; wake for conflicts or failed head-commit CI.
-# gh's built-in jq filter reads the head commit's check runs and statuses.
-# Retry transport failures up to three attempts, two seconds apart; other errors fail now.
-pr_condition=$(cat <<'CONDITION'
-error_file=$(mktemp) || exit 1
-trap 'rm -f "$error_file"' 0
-attempt=1
-while :; do
-  if result=$(gh pr view 12 --json state,baseRefName,mergeable,headRefOid,statusCheckRollup --jq '
-  if .state == "MERGED" then "merged"
-  elif .state == "CLOSED" then "PR closed without merging"
-  elif .mergeable == "CONFLICTING" then "PR conflicts with base branch \(.baseRefName)"
-  else
-    .headRefOid as $head |
-    [.statusCheckRollup[]? |
-      select(
-        (.__typename == "CheckRun" and .status == "COMPLETED" and
-          (.conclusion | IN("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))) or
-        (.__typename == "StatusContext" and (.state | IN("FAILURE", "ERROR")))
-      ) |
-      "\(.name // .context): \(.conclusion // .state) \(.detailsUrl // .targetUrl // "")"
-    ] |
-    if length > 0 then "CI failed on head \($head):\n" + join("\n")
-    else "waiting" end
-  end
-  ' 2>"$error_file"); then
-    break
-  fi
-  case "$(cat "$error_file")" in
-    *"error connecting to "*|*"i/o timeout"*|*"TLS handshake timeout"*|*"connection refused"*|*"connection reset by peer"*)
-      if [ "$attempt" -lt 3 ]; then
-        attempt=$((attempt + 1))
-        sleep 2
-        continue
-      fi
-      ;;
-  esac
-  printf "%s\n" "could not read PR status" >&2
-  cat "$error_file" >&2
-  exit 1
-done
-case "$result" in
-  merged) exit 0 ;;
-  waiting) exit 75 ;;
-  *) printf "%s\n" "$result"; exit 1 ;;
-esac
-CONDITION
-)
-trk wait <ID> --json -r "PR 12 merged" --every 10m -c "$pr_condition"
-
-# Merge your branch only after verifying the merged result in the issue worktree.
-local_condition=$(cat <<'CONDITION'
-cd "$TRK_WORKTREE" || exit 1
-git merge --no-edit "$TRK_BASE" || { git merge --abort 2>/dev/null; exit 1; }
-if [ -n "$TRK_VERIFY" ]; then
-  sh -c "$TRK_VERIFY" || exit 1
-fi
-cd "$TRK_REPO" || exit 1
-[ "$(git branch --show-current)" = "$TRK_BASE" ] || exit 1
-git merge --ff-only "$TRK_BRANCH" || exit 1
-CONDITION
-)
-trk wait <ID> --json -r "verify and merge into base branch" --condition "$local_condition"
-
-# Waiting on a person: no condition.
-trk wait <ID> --json -r "Which store: SQLite or Dolt?"
+trk gates --issue <ID> --json
+# Use the selected landing policy, not both:
+trk wait <ID> --gate local-merged --reason "Land the verified revision" --json
+trk wait <ID> --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --json
+# Or wait for a human decision:
+trk wait <ID> --reason "Which store: SQLite or Dolt?" --json
 ```
 
-When a passing condition is only a prerequisite for more work, use per-wait
-`--on-pass wake`, for example:
+Only `manual` and `gated` waits exist. Manual waits have no executor, schedule or
+result and never run, even with `queue run --all`. They reject gate-only options.
+Discover the selected workflow's eligible gates before submitting typed
+`--param NAME=JSON` values. Project-defined gates use the same catalog and
+`gate-v1` executable contract as standard gates; do not author raw shell waits.
+An imported definition alone is not activation. Unknown inputs, wrong types,
+revoked handlers and unavailable required capabilities refuse rather than fall back.
 
-```bash
-trk wait <ID> --json -r "PR merged; publish the release afterward" -c "$pr_condition" --on-pass wake
-```
+Keep observation, accepted identity, completion evidence and delivery separate.
+A result is pinned to one wait/revision/attempt. `pending` stays waiting;
+`satisfied` completes only with the selected landing's valid receipt, or wakes
+pending work under the accepted continuation policy. `needs_attention` or an
+execution error returns repair work. Nonzero handler exits (including 75) are
+runner errors, not pending observations. Reads display stored evidence, not fresh
+provider queries; stale results cannot alter newer waits or claims.
 
-The default is `--on-pass close`; `wake` requires a condition. A successful wake
-restores the same eligible live session's claim and fresh lease before delivery.
-Finish the pending reason's work and explicitly close afterward. This does not
-consume `[queue] max_wakes` or change `wake_count`, even with a zero failure-wake
-budget. One successful pass-wake is allowed per original session across all gates.
-A second request is refused unless a human explicitly grants one further wake with
-`trk resume <ID> --allow-pass-wake --message "instructions" --json`.
-Ordinary human resume and chat-report resume do not replenish it. Agents must never
-invoke this human authorization path. Unavailable restoration, failed delivery, or
-expiry of the restored claim's lease opens the issue with a note that the condition
-passed but the wait reason remains pending. This blocker does not count until closed as done.
-Default direct-close passes retain best-effort informational notification.
+Prerequisites always wake. A completion gate may support `--on-pass wake` for
+remaining work; otherwise valid completion closes. One successful pass-wake is
+allowed per original session across gates, independent of the failure-wake cap.
+Only a human's `trk resume <ID> --allow-pass-wake --message "instructions" --json`
+grants one further successful wake. Ordinary resume and chat resume do not reset
+it. Unavailable restoration, failed delivery or restored-lease expiry opens with
+pending work, never silently closes. Delivery is not acknowledgement or completion.
+Failed delivery compensates only the exact restored claim: it cannot end a
+replacement claim or overwrite a later session action.
 
 The standard prerequisite `timer` gate resumes pending work at one durable deadline:
 `trk wait <ID> --gate timer --param 'after="20m"' --reason "inspect after cooldown" --json`.
@@ -371,27 +314,24 @@ It rejects invalid/ambiguous time, `--every` and `--on-pass close`. Relative tim
 binds once; early forced checks stay pending and overdue checks resume after
 downtime. It does not complete work or replace the selected landing gate.
 
-The condition is a shell command that `trk queue run` runs later, unattended, with `sh -c` in the recorded worktree root. Without a recorded worktree it falls back to the primary checkout root, or the project root outside Git. This is not necessarily the launch cwd: a worktreeless session at `repo/services/api` has conditions run at `repo`.
+`local-merged` binds the actual issue branch/worktree and accepted revision,
+verifies the combined result, then guards fast-forward publication to the primary
+checkout. Its journal reconciles interrupted publication; never substitute an
+inline merge recipe. `[run] verify` remains the trusted verification command;
+empty skips verification, not landing, and any verification failure prevents
+publication. Choose a repeat-safe command within the gate's timeout.
 
-| Exit | Meaning | Result |
-| --- | --- | --- |
-| 0 | pass (PR merged) | closes as done by default; `--on-pass wake` continues the same eligible session for pending work, or reopens with a passed-condition/pending-work note |
-| 75 | retry (CI pending, awaiting review, unresolved threads, approved but not merged, unknown mergeability) | remains waiting; condition runs again after `--every` (default 5m) |
-| anything else, or a timeout | error (base-branch conflict, failed head-commit CI, closed without merging, or query/authentication failure) | wake the original live session, otherwise reopen; keep the output in a note |
+`pr-merged` observes the bound PR, repository, base and head. It never grants
+permission to merge or resolve threads. Unknown CI/thread facts remain unknown;
+completion needs the bound merge evidence. Repair only reported problems within
+your authority when woken.
 
-The PR states describe the example, not built-in PR handling. By default the agent opens the PR and waits; trk closes the issue when it merges. The agent fixes reported base-branch conflicts and failed head-commit CI unattended. Review threads and merging belong to the human unless they ask the agent to handle them. The condition names the conflicting base or prints failed jobs and their URLs.
-
-The PR example tries each status lookup at most three times, two seconds apart,
-for connection failures and dial, TLS handshake, or read timeouts. Exhausted
-transport retries fail with `could not read PR status` and the actual error;
-authentication, permission, and other query errors fail immediately. Retries are
-bounded within a condition run; they do not turn an indefinite outage into exit 75.
-
-It may do the remaining work or only look. It may run more than once, so it must be safe to repeat, non-interactive and non-blocking (no `--watch`). Let real failures exit non-zero on their own; do not turn them into 75. It sees `TRK_ISSUE`, `TRK_WORKTREE` (the condition cwd, even without a Git worktree), `TRK_BRANCH`, `TRK_BASE` (the resolved base branch) and `TRK_VERIFY` (`[run] verify`, default empty). `TRK_REPO` is the primary checkout root and is unset outside Git. Use quoted `"$TRK_BASE"` in landing conditions rather than assuming a branch name.
-
-`[run] verify` is an opaque shell command in `.trk/config.toml`, also exposed to prompt templates as `{{ verify }}`. The local recipe merges the current base into the issue worktree, aborts conflicts, runs the command there if nonempty, then fast-forwards the guarded primary checkout. Verification failure, including exit 75, fails the condition rather than retrying. Empty verification skips only the command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test. Include dependency setup in the command if needed, for example `verify = "npm ci && npm test"`. The whole condition shares `[queue] timeout` (default 10m) and holds the serialized queue: use a fast subset or raise the timeout for slow suites. The PR recipe is unchanged.
-
-A failed condition restores the original claim with a fresh lease if its nonblank terminal is confirmed live on its known local claim host, `[launcher] send` is configured, and its wake count is below `[queue] max_wakes` (default `5`, also when omitted; `0` disables waking). Each restoration increments the persistent count, even if delivery fails. Entering or updating `wait` preserves it; a fresh explicit claim, including `--force`, resets it to zero, but an idempotent claim by the current claimant does not. The prompt includes `wake N of M` and the output to fix the failure and end again, normally with `wait`. At the cap, the issue reopens with a note saying `wake cap of M reached` and retaining the output. A gone or unknown session or failed send also leaves it open. trk only interprets exit codes, never PRs or CI.
+Failure restoration requires the original local session confirmed live and its
+pinned launcher's send operation. `[queue] max_wakes` defaults to `5`; `0` disables
+failure wakes, not successful follow-up. The cap check and count increment are
+atomic with restoration, before delivery, so a failed send consumes a wake.
+Waiting preserves that count. An unavailable session or exhausted budget reopens
+with evidence. Inspect the current claim before acting on any delayed delivery.
 
 Before acting on any wake or resume, including a delayed message, inspect
 `trk whoami --json` and `trk show <ID> --with runs,claims --json` in the actual
@@ -670,30 +610,25 @@ gone. Unconfirmed external launches retain their slot and claim across lease
 expiry; `trk reap` skips pending launches. Follow the tick's diagnostic: inspect
 the launcher before releasing ownership, never retry an uncertain launch blindly.
 
-`trk run` selects the first available launcher in configured `[launcher] use` order;
-`--foreground` instead uses the current terminal. The issue type's `worktree` setting
-defaults to `true`; `--agent` does not change it. Inside Git, `true` creates or reuses
-the issue branch/worktree and launches at the project's relative path within it.
-Outside Git, `true` launches in `.trk/sessions/<uuid>` without a branch or Git worktree.
-With `false`, launch cwd is the primary project root. Only actual Git worktrees are
-recorded in claims; launch cwd and condition cwd can differ as described under Waiting.
+`trk run` selects the first available launcher in configured `[launcher] use`
+order; `--foreground` instead uses the current terminal. The compiled workflow
+selects workspace policy. Only actual Git worktrees are recorded as worktrees;
+a session directory is not proof of an issue branch or landing authority.
+Current Rex, Herdr, hc and tmux backends remain supported. Retained attempts keep
+their pinned routing; today's configuration cannot silently reroute them.
 Agent preview without `--json` summarizes tool names, required arguments and descriptions,
 not their full input schemas.
 
-`trk run --agent NAME` overrides the agent for that run only, retaining the issue type's
-optional guidance. In legacy mode, types define inline TOML `guidance` as a
-MiniJinja string, including `{% include "prompts/_bug.md.j2" %}`.
-The rendered snippet is appended automatically under `## Type guidance`; omitting
-guidance leaves existing prompt output unchanged. Legacy types, agents and prompts
-resolve by whole filename, project then user; includes follow that order.
-Schema-2 resources instead resolve through the explicit catalog, and imported
-templates remain bundle-local. Project files are shared by all its worktrees.
+`trk run --agent NAME` requests an explicit agent override for that run, validated
+by the schema-2 compiler. Resources resolve through the explicit catalog and
+imported templates remain bundle-local. No directory-discovered type guidance,
+legacy harness preference or missing-resource fallback is used.
 
-Inspect rendered guidance and source provenance with `trk agent preview <agent> --issue ID`
-or `trk run ID --dry-run --json`. Sources identify inline guidance as
-`types/<name>.toml#guidance` and include referenced templates. `trk agent check`
-validates every routed type with a sample issue as well as the representative agent
-context, so invalid guidance or missing includes are reported before launch.
+Inspect compiled instructions and provenance with
+`trk agent preview <agent> --issue ID --json` or `trk run ID --dry-run --json`.
+`trk agent check` validates routed contexts before launch. Repair the owning
+manifest or template when compilation fails; preserve historical content and
+recorded routing rather than silently substituting another resource.
 
 ## Clean up closed issues
 

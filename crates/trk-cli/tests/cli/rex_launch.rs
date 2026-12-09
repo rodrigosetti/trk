@@ -1134,7 +1134,7 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                     } else {
                         config["launcher"]["local-rex"] = config["launcher"]["fallback"].clone();
                     }
-                } else {
+            let gate = (operation == "wake").then(|| rex.e.gate_in(&rex.project, &id, "exit 1"));
                     config[harnesses].as_table_mut().unwrap().remove("pi-host");
                     config["launcher"]["use"] = toml::Value::Array(vec![]);
                     let profiles = if schema2 {
@@ -1147,7 +1147,6 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                 std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
                 if operation != "send" {
                     let args = if operation == "wake" {
-                        vec!["wait", &id, "-c", "exit 1"]
                     } else {
                         vec!["wait", &id, "-r", "Historical human decision"]
                     };
@@ -1160,7 +1159,6 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                     let checked = rex.ok(&["queue", "run", &id]);
                     assert_eq!(checked["results"][0]["result"], "failed", "{checked:#}");
                     assert_ne!(rex.history(&id)["state"], "claimed");
-                } else {
                     let args = if operation == "send" {
                         vec!["send", &id, "Do not redirect historical input"]
                     } else {
@@ -1180,7 +1178,30 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                 assert!(rex.requests("session.new_window").is_empty());
                 assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
                 assert_eq!(rex.history(&id)["runs"][0]["id"], run);
+            if operation == "resume" {
+                rex.actor_ok(actor, &["wait", &id, "-r", "Historical human decision"]);
             }
+                // Historical embedded-host runs have no admissible native gate
+                // policy. Rejection must retain their claim, not redirect input.
+                let output = rex
+                    .cmd()
+                    .env("TRK_ACTOR", actor)
+                    .args([
+                        "--json",
+                        "wait",
+                        &id,
+                        "--gate",
+                        gate.as_deref().unwrap(),
+                        "--reason",
+                        "repair",
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success(), "{output:?}");
+                let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(response["error"]["code"], "invalid_field", "{response:#}");
+                assert_eq!(rex.history(&id), before);
+                assert_eq!(rex.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
         }
     }
 }
@@ -1717,6 +1738,10 @@ fn native_delivery_contract(harness: &str) {
     for (schema2, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
         let rex = Rex::native_harness(schema2, false, false, false, harness);
         let id = rex.issue();
+        let failure_gate = rex
+            .e
+            .gate_in(&rex.project, &id, "printf native-wake-evidence; exit 1");
+        let pass_gate = rex.e.gate_in(&rex.project, &id, "exit 0");
         rex.ok(&["run", &id]);
         rex.native_capture();
         let original = rex.history(&id);
@@ -1744,7 +1769,14 @@ fn native_delivery_contract(harness: &str) {
         rex.ok(&["send", &id, text]);
         rex.actor_ok(
             actor,
-            &["wait", &id, "-c", "printf native-wake-evidence; exit 1"],
+            &[
+                "wait",
+                &id,
+                "--gate",
+                &failure_gate,
+                "--reason",
+                "repair native session",
+            ],
         );
         let waiting = rex.history(&id);
         assert_eq!(waiting["state"], "waiting");
@@ -1763,8 +1795,8 @@ fn native_delivery_contract(harness: &str) {
             &[
                 "wait",
                 &id,
-                "-c",
-                "exit 0",
+                "--gate",
+                &pass_gate,
                 "--on-pass",
                 "wake",
                 "-r",

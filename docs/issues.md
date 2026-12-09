@@ -15,8 +15,8 @@ open → claimed → closed
 
 A turn ends by closing the issue, releasing it back to **open** for another session,
 or leaving it **waiting**: the work is done once something outside the session happens
-(a merge, a review, a decision). A waiting issue may carry a shell command;
-`trk queue run` runs those commands until each one passes, fails, or requests a retry.
+(a merge, a review, a decision). Choose a manual wait for a human decision or an
+eligible named gate. `trk queue run` executes due gates; manual waits never execute.
 
 ## Quick start
 

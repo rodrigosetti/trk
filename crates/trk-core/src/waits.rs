@@ -21,8 +21,6 @@ pub struct AcceptedWait {
     #[serde(default)]
     pub original_claim: Option<Claim>,
     pub obligations: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legacy_record: Option<Value>,
     #[serde(flatten)]
     pub payload: WaitPayload,
 }
@@ -34,12 +32,6 @@ pub enum WaitPayload {
     Gated {
         #[serde(flatten)]
         gate: GatedWait,
-    },
-    LegacyShell {
-        condition: String,
-        interval: i64,
-        on_pass: OnPass,
-        cwd: Option<String>,
     },
 }
 
@@ -276,7 +268,6 @@ impl Ctx<'_> {
             pending_work,
             original_claim,
             obligations,
-            legacy_record: None,
             payload,
         };
         self.conn.execute(
@@ -464,54 +455,6 @@ impl Ctx<'_> {
             params![event, claim, serde_json::to_string(&cause)?, status, detail],
         )?;
         Ok(event)
-    }
-}
-
-impl Ctx<'_> {
-    pub(crate) fn persist_legacy_result(
-        &self,
-        result_id: &str,
-        accepted: Option<&AcceptedWait>,
-        run: &crate::ops::CheckRun,
-        disposition: &str,
-    ) -> Result<()> {
-        let accepted = accepted
-            .ok_or_else(|| Error::new(Code::Internal, "legacy wait has no acceptance record"))?;
-        if !matches!(accepted.payload, WaitPayload::LegacyShell { .. }) {
-            return Err(Error::new(
-                Code::InvalidState,
-                "shell result requires a legacy shell wait",
-            ));
-        }
-        self.conn.execute(
-            "INSERT INTO legacy_wait_result(result_id,wait_id,snapshot) VALUES (?1,?2,?3)",
-            params![
-                result_id,
-                accepted.wait_id,
-                serde_json::to_string(&json!({
-                    "result_id": result_id, "wait_id": accepted.wait_id, "accepted": accepted,
-                    "kind": "legacy_shell", "exit": run.exit, "timed_out": run.timed_out,
-                    "output": crate::ops::tail(&run.output, crate::ops::CHECK_OUTPUT_TAIL),
-                    "truncated": run.output.len() > crate::ops::CHECK_OUTPUT_TAIL,
-                    "last_checked_at": self.ts(), "disposition": disposition,
-                }))?
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn legacy_wait_result(&self, result_id: &str) -> Result<Value> {
-        let snapshot: String = self
-            .conn
-            .query_row(
-                "SELECT snapshot FROM legacy_wait_result WHERE result_id = ?1",
-                [result_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| Error::new(Code::NotFound, "legacy result not found"))?;
-        serde_json::from_str(&snapshot)
-            .map_err(|e| Error::new(Code::Internal, format!("invalid legacy result: {e}")))
     }
 }
 

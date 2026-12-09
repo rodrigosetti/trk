@@ -6,7 +6,6 @@ use std::io::Write;
 use comfy_table::{Attribute, Cell, Color, Table, presets};
 use owo_colors::OwoColorize;
 use serde_json::{Value, json};
-use trk_core::config::fmt_duration;
 use trk_core::error::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,50 +508,8 @@ impl Renderer {
             if let Some(r) = w["pending_work"].as_str().or_else(|| w["reason"].as_str()) {
                 s.push_str(&format!("  {}    {r}\n", self.dim("for")));
             }
-            match w["condition"].as_str() {
-                Some(c) => {
-                    // The command runs unattended: always shown in full.
-                    let mut lines = c.lines();
-                    s.push_str(&format!(
-                        "  {}  {}\n",
-                        self.dim("condition"),
-                        lines.next().unwrap_or("")
-                    ));
-                    for l in lines {
-                        s.push_str(&format!("         {l}\n"));
-                    }
-                    s.push_str(&format!(
-                        "  {}   {}\n",
-                        self.dim("pass"),
-                        if w["on_pass"] == "wake" {
-                            "wakes the same session"
-                        } else {
-                            "closes the issue"
-                        }
-                    ));
-                    if let Some(cwd) = w["cwd"].as_str() {
-                        s.push_str(&format!("  {}     {cwd}\n", self.dim("in")));
-                    }
-                    s.push_str(&format!("  {}  {}\n", self.dim("state"), waiting_status(w)));
-                    s.push_str(&format!(
-                        "  {}  {}{}\n",
-                        self.dim("every"),
-                        w["interval"].as_i64().map(fmt_duration).unwrap_or_default(),
-                        w["next_run_at"]
-                            .as_str()
-                            .map(|t| self.dim(&format!(" · next {}", until(t))))
-                            .unwrap_or_default()
-                    ));
-                    if let Some(t) = w["last_run_at"].as_str() {
-                        s.push_str(&format!(
-                            "  {}   {} ago, exit {} (retry)\n",
-                            self.dim("last"),
-                            self.dim(&age(t)),
-                            w["last_exit"]
-                        ));
-                    }
-                }
-                None if w["kind"] == "gated" => {
+            match w["kind"].as_str() {
+                Some("gated") => {
                     s.push_str(&format!(
                         "  {}   {}\n",
                         self.dim("gate"),
@@ -569,7 +526,7 @@ impl Renderer {
                         }
                     }
                 }
-                None => s.push_str(&format!(
+                _ => s.push_str(&format!(
                     "  {}\n",
                     self.dim(&format!(
                         "manual wait; human: trk resume {id} --message \"<decision>\" --json; or trk close {id} --json / trk reopen {id} --json"
@@ -813,37 +770,17 @@ impl Renderer {
                 p["reason"].as_str().unwrap_or("")
             ),
             "wait" => format!(
-                "waiting{}{}",
+                "waiting{}; a human decides",
                 p["reason"]
                     .as_str()
                     .map(|r| format!(" for {}", short(r, 60)))
-                    .unwrap_or_default(),
-                match p["condition"].as_str().or_else(|| p["check"].as_str()) {
-                    Some(c) => format!(
-                        "; condition every {}: {}",
-                        p["interval"].as_i64().map(fmt_duration).unwrap_or_default(),
-                        short(c.lines().next().unwrap_or(""), 60)
-                    ),
-                    None => "; no condition, a human decides".to_string(),
-                }
+                    .unwrap_or_default()
             ),
-            "condition" | "check" => match p["result"].as_str() {
-                Some("passed") => "condition passed".to_string(),
-                _ if p["timed_out"].as_bool() == Some(true) => "condition timed out".to_string(),
-                _ => match p["exit"].as_i64() {
-                    Some(c) => format!("condition failed (exit {c})"),
-                    None => "condition failed".to_string(),
-                },
-            },
             "reopen" => format!(
                 "reopened from {}{}",
                 p["from"].as_str().unwrap_or(""),
-                if p["by_condition"]
-                    .as_bool()
-                    .or_else(|| p["by_check"].as_bool())
-                    == Some(true)
-                {
-                    " by its condition"
+                if p["cause"]["kind"] == "gate_result" {
+                    " by its gate"
                 } else {
                     ""
                 }
@@ -856,12 +793,8 @@ impl Renderer {
             "close" => format!(
                 "closed as {}{}",
                 p["reason"].as_str().unwrap_or(""),
-                if p["by_condition"]
-                    .as_bool()
-                    .or_else(|| p["by_check"].as_bool())
-                    == Some(true)
-                {
-                    " by its condition"
+                if p["by_gate"] == true {
+                    " by its gate"
                 } else {
                     ""
                 }
@@ -928,7 +861,7 @@ fn state_glyph(state: &str) -> &'static str {
     }
 }
 
-/// One line for a waiting issue: what it waits for and when its condition runs next.
+/// One line for a waiting issue: its pending work and next gate check.
 fn waiting_summary(w: &Value) -> String {
     let reason = w["pending_work"]
         .as_str()
@@ -940,7 +873,7 @@ fn waiting_summary(w: &Value) -> String {
     if let Some(result) = w.get("result") {
         when.push_str(&format!(" · {}", crate::gate_view::summary(result)));
     }
-    if w["kind"] == "gated" || w["condition"].is_string() {
+    if w["kind"] == "gated" {
         when.push_str(if w["on_pass"] == "wake" {
             " · pass wakes"
         } else {
@@ -954,8 +887,7 @@ fn waiting_summary(w: &Value) -> String {
 }
 
 fn waiting_status(w: &Value) -> String {
-    let gated = w["kind"] == "gated";
-    if !gated && !w["condition"].is_string() {
+    if w["kind"] != "gated" {
         return "needs a human".into();
     }
     match w["phase"].as_str() {
@@ -983,7 +915,7 @@ fn waiting_status(w: &Value) -> String {
             .or_else(|| w["schedule"]["next_check_at"].as_str())
         {
             Some(t) if !w["due"].as_bool().unwrap_or(false) || w["eta_at"].is_string() => {
-                format!("{} {}", if gated { "gate" } else { "condition" }, until(t))
+                format!("gate {}", until(t))
             }
             _ => "due · no runner".into(),
         },
@@ -1072,7 +1004,6 @@ pub fn field_value(i: &Value, name: &str) -> Value {
         "ready" => i["derived"]["ready"].clone(),
         "due" => i["derived"]["due"].clone(),
         "blocked-by" => i["derived"]["blocked_by"].clone(),
-        "condition" => i["waiting"]["condition"].clone(),
         "next-run" => i["waiting"]["next_run_at"].clone(),
         n => i.get(n).cloned().unwrap_or(Value::Null),
     }

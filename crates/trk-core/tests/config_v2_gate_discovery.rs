@@ -386,6 +386,33 @@ fn discovery_validation_rejects_a_changed_gate_definition() {
     );
 }
 
+#[test]
+fn unrelated_configuration_edits_preserve_accepted_gate_validation() {
+    let text = format!("{ROUTES}{}", gate("report-ready", "prerequisite"));
+    let (dir, _graph, catalog) = fixture(&text);
+    let discovery = discover(
+        &catalog,
+        "demo-8",
+        &catalog.types["task"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, format!("schema = 2\n# Unrelated policy shifts every gate source location.\n[launcher.profiles.delivery]\nsend = ['false']\n{text}")).unwrap();
+    let graph = ImportGraph::load(&path, &()).unwrap();
+    let changed = Catalog::resolve(None, &graph).unwrap();
+    let inputs = discovery
+        .validate_inputs(
+            &changed,
+            "report-ready",
+            [("report".into(), json!("rpt-42"))],
+            None,
+        )
+        .unwrap();
+    assert_eq!(inputs["report"], "rpt-42");
+}
+
 const SCRIPT_GATE: &str = r#"
 [gates.observation]
 description = "Observe a bounded production read model"

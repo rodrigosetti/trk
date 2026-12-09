@@ -1,5 +1,8 @@
-use trk_core::model::Claim;
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+mod common;
+
+use trk_core::gate::GateOutcome;
+use trk_core::model::{Claim, OnPass};
+use trk_core::ops::{CheckResult, ClaimOpts, NewIssue, WaitOpts};
 use trk_core::run::{RunAuthority, RunOpts, RunRecord};
 use trk_core::view::With;
 use trk_core::{State, Store, StoreOpts};
@@ -68,15 +71,19 @@ fn launch(store: &mut Store, issue: &str, actor: &str, worker: bool) -> (Claim, 
 
 fn wait(store: &mut Store, issue: &str, condition: Option<&str>) {
     store
-        .write(OWNER, false, |c| {
-            c.wait(
+        .write(OWNER, false, |c| match condition {
+            Some(name) => c.wait_gated(
+                issue,
+                "Pending external decision",
+                common::gate(name, OnPass::Close),
+            ),
+            None => c.wait(
                 issue,
                 WaitOpts {
                     reason: Some("Pending external decision".into()),
-                    check: condition.map(str::to_owned),
                     ..Default::default()
                 },
-            )
+            ),
         })
         .unwrap();
 }
@@ -85,7 +92,7 @@ fn wait(store: &mut Store, issue: &str, condition: Option<&str>) {
 fn restart_human_resume_keeps_run_and_worker_but_rotates_claim_authority() {
     let (dir, mut store, issue) = setup();
     let (original, run) = launch(&mut store, &issue, OWNER, true);
-    wait(&mut store, &issue, Some("exit 75"));
+    wait(&mut store, &issue, Some("review-ready"));
     let opts = store.opts.clone();
     drop(store);
     let mut store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
@@ -198,23 +205,14 @@ fn restart_human_resume_keeps_run_and_worker_but_rotates_claim_authority() {
 fn condition_wake_after_restart_keeps_original_run_and_fresh_lease() {
     let (dir, mut store, issue) = setup();
     let (original, run) = launch(&mut store, &issue, OWNER, true);
-    wait(&mut store, &issue, Some("false"));
+    wait(&mut store, &issue, Some("review-ready"));
     let mut opts = store.opts.clone();
     opts.now = Some("2026-12-02T00:00:00Z".parse().unwrap());
     drop(store);
     let mut store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
     let result = store
         .write(HUMAN, false, |c| {
-            c.check_record(
-                &issue,
-                "false",
-                c.issue_revision(&issue)?,
-                &CheckRun {
-                    exit: Some(1),
-                    ..Default::default()
-                },
-                Some(original.id),
-            )
+            common::record(c, &issue, GateOutcome::NeedsAttention, Some(original.id))
         })
         .unwrap();
     let CheckResult::Woken { claim } = result else {
@@ -367,31 +365,26 @@ fn ended_waiting_run_cannot_be_resurrected_by_condition_or_chat() {
         let (claim, run) = launch(&mut store, &issue, OWNER, true);
         store
             .write(OWNER, false, |c| {
-                c.wait(
+                c.wait_gated(
                     &issue,
-                    WaitOpts {
-                        reason: Some("Follow-up after condition".into()),
-                        check: Some("check".into()),
-                        on_pass: if pass {
-                            trk_core::model::OnPass::Wake
-                        } else {
-                            trk_core::model::OnPass::Close
-                        },
-                        ..Default::default()
-                    },
+                    "Follow-up after condition",
+                    common::gate(
+                        "review-ready",
+                        if pass { OnPass::Wake } else { OnPass::Close },
+                    ),
                 )?;
                 c.run_session_ended()
             })
             .unwrap();
         let result = store
             .write(HUMAN, false, |c| {
-                c.check_record(
+                common::record(
+                    c,
                     &issue,
-                    "check",
-                    c.issue_revision(&issue)?,
-                    &CheckRun {
-                        exit: Some(if pass { 0 } else { 1 }),
-                        ..Default::default()
+                    if pass {
+                        GateOutcome::Satisfied
+                    } else {
+                        GateOutcome::NeedsAttention
                     },
                     Some(claim.id),
                 )

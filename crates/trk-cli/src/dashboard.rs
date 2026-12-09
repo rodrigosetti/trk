@@ -781,14 +781,8 @@ impl App<'_> {
     }
 
     fn submit(&mut self, kind: Input, text: String) {
-        // Resume authorizes this issue, even if a concurrent update removes
-        // its row while the person is typing.
-        let id = match &kind {
-            Input::Resume { id } => id.clone(),
-            _ => match self.selected() {
-                Some((id, _)) => id,
-                None => return,
-            },
+        let Some((id, _)) = self.selected() else {
+            return;
         };
         match kind {
             Input::Note => {
@@ -800,11 +794,6 @@ impl App<'_> {
                 format!("sending to {id}"),
                 vec!["send".into(), id.clone(), text],
                 format!("sent to the session of {id}"),
-            ),
-            Input::Resume { .. } => self.background(
-                format!("resuming {id}"),
-                vec!["resume".into(), id.clone(), text],
-                format!("resumed {id}: original claim restored and instructions delivered"),
             ),
         }
     }
@@ -1082,6 +1071,27 @@ mod tests {
             .join("\n")
     }
 
+    fn gate() -> trk_core::waits::GatedWait {
+        use trk_core::waits::{GatePurpose, GateSchedule, GatedWait};
+        GatedWait {
+            gate: "project.gates.landed".into(),
+            definition_fingerprint: "pinned".into(),
+            inputs: serde_json::json!({}),
+            context: serde_json::json!({}),
+            handler: serde_json::json!({"kind":"executable", "argv":["./landed"], "protocol":"gate-v1"}),
+            display: serde_json::from_value(serde_json::json!({"fields":[]})).unwrap(),
+            schedule: GateSchedule {
+                interval_seconds: 300,
+                timeout_ms: 30_000,
+                next_check_at: "2026-11-20T10:00:00Z".into(),
+                deadline: None,
+            },
+            on_pass: trk_core::model::OnPass::Close,
+            purpose: GatePurpose::Completion,
+            obligations: serde_json::json!({}),
+        }
+    }
+
     fn sample() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let opts = StoreOpts {
@@ -1123,14 +1133,7 @@ mod tests {
             .unwrap();
         }
         s.write(AGENT, false, |c| {
-            c.wait(
-                &landing,
-                WaitOpts {
-                    check: Some("git merge --ff-only windows".into()),
-                    reason: Some("the merge into main".into()),
-                    ..Default::default()
-                },
-            )
+            c.wait_gated(&landing, "the merge into main", gate())
         })
         .unwrap();
         (dir, s)
@@ -1814,13 +1817,7 @@ mod tests {
             .unwrap();
         store
             .write(AGENT, false, |c| {
-                c.wait(
-                    &ids[2],
-                    WaitOpts {
-                        check: Some("true".into()),
-                        ..Default::default()
-                    },
-                )
+                c.wait_gated(&ids[2], "land the change", gate())
             })
             .unwrap();
         for id in &ids[3..] {
@@ -2205,7 +2202,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_wait_rows_and_details_describe_pass_actions() {
+    fn gated_wait_rows_and_details_describe_pass_actions() {
         let (_dir, store) = sample();
         for (policy, action) in [
             (trk_core::model::OnPass::Close, "closes"),
@@ -2218,7 +2215,13 @@ mod tests {
                 .iter()
                 .position(|issue| issue.waiting.is_some())
                 .unwrap();
-            ui.snap.issues[index].waiting.as_mut().unwrap().on_pass = policy;
+            let waiting = ui.snap.issues[index].waiting.as_mut().unwrap();
+            waiting.on_pass = policy;
+            if let trk_core::waits::WaitPayload::Gated { gate } =
+                &mut waiting.accepted.as_mut().unwrap().payload
+            {
+                gate.on_pass = policy;
+            }
             let id = ui.snap.issues[index].id.clone();
             ui.refilter(Some(&id));
             let text = screen(&mut ui, 180, 50);
@@ -2258,7 +2261,7 @@ mod tests {
                 None,
                 Some("2026-11-20T10:04:00Z"),
                 None,
-                "condition in 4m",
+                "gate in 4m",
             ),
             (CheckPhase::Stalled, None, None, None, "due · no runner"),
         ] {
@@ -2353,13 +2356,13 @@ mod tests {
             "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
-            "for the merge into main · condition `git merge --ff-only windows`",
+            "gated project.gates.landed · due · no runner · for the merge into main",
             "unblocks 1",
             "blocked by t-",
             "Lay the foundation (open)",
             "queue: stopped · no runner, 1 due",
             "Activity",
-            "waiting on a condition: the merge into main",
+            "waiting on gate project.gates.landed: the merge into main",
             "omp:012345",
             "a attach",
         ] {

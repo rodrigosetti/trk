@@ -156,11 +156,11 @@ nor worktree, and records no worktree path in its claim.
 `trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree`
 boolean; `true` expresses the type's setting, not a guarantee of a Git worktree.
 
-Condition cwd is separate from launch cwd: it uses the recorded worktree root,
-falling back to the primary checkout root when no worktree is recorded, or the
-project root outside Git. Thus a worktreeless session in `repo/services/api` launches
-there, but its condition runs at `repo`. `TRK_WORKTREE` is the condition cwd;
-`TRK_REPO` is the primary checkout root and is unset outside Git.
+Gate execution context is separate from launch cwd. Executable handlers use their
+pinned declaring directory and trusted accepted context, not a shell command in
+an inferred worktree. Local landing requires an actual issue branch/worktree;
+a session directory or primary-checkout cwd is not proof of landing authority.
+Manual waits have no execution directory or handler.
 
 Preview and launch validate the same configured worktree target before writing
 session files or claiming the issue. A dirty target is reused only when Git

@@ -100,10 +100,6 @@ impl Ctx<'_> {
                 .gate_result(result_id)
                 .map(RestorationResult::Gate)
                 .map(Some),
-            Some("condition") => self
-                .legacy_wait_result(result_id)
-                .map(RestorationResult::Legacy)
-                .map(Some),
             _ => Ok(None),
         }
     }
@@ -122,7 +118,7 @@ impl Ctx<'_> {
         };
         let ready = issue.state == State::Open && blocked_by.is_empty();
         let due = issue.state == State::Waiting
-            && (issue.waiting_check.is_some() || issue.next_check_at.is_some())
+            && issue.next_check_at.is_some()
             && issue
                 .next_check_at
                 .as_deref()

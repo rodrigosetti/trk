@@ -363,7 +363,7 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
                     .to_string(),
                     Flag::Due => {
                         params.push(SqlValue::Text(ctx.now().to_string()));
-                        "(i.state = 'waiting' AND (i.waiting_check IS NOT NULL OR EXISTS (SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id) AND json_extract(w.snapshot, '$.kind') = 'gated')) AND (i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?))".to_string()
+                        "(i.state = 'waiting' AND EXISTS (SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id) AND json_extract(w.snapshot, '$.kind') = 'gated') AND (i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?))".to_string()
                     }
                     Flag::StaleLease => {
                         params.push(SqlValue::Text(crate::model::fmt_ts(ctx.now())));

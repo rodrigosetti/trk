@@ -1272,7 +1272,11 @@ pub fn sessions(env: &Env) -> Result<Out> {
             r.run.claim.run_id.clone().unwrap_or_default(),
             r.run.claim.launcher.clone().unwrap_or_default(),
             r.run.state.to_string(),
-            match r.run.waiting.as_ref().filter(|w| w.check.is_some()) {
+            match r.run.waiting.as_ref().filter(|waiting| {
+                waiting.accepted.as_ref().is_some_and(|wait| {
+                    matches!(wait.payload, trk_core::waits::WaitPayload::Gated { .. })
+                })
+            }) {
                 Some(w) if w.on_pass == trk_core::model::OnPass::Wake => "pass wakes".into(),
                 Some(_) => "pass closes".into(),
                 None => String::new(),
@@ -1557,7 +1561,7 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
         let instructions = format!(
             "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
-             This manual resume does not consume or reset the automatic failed-condition wake budget. \
+             This manual resume does not consume or reset the automatic failed-gate wake budget. \
              {pass_policy}\n\n{message}"
         );
         let claim = store.write(&actor, false, |c| {
@@ -1909,7 +1913,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
         && let Some(session) = live_waiting_session(env, &claim, launcher)
     {
-        session.send("condition-notification", env.actor()?, text)?;
+        session.send("gate-notification", env.actor()?, text)?;
     }
     Ok(())
 }

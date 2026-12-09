@@ -33,7 +33,7 @@ fn check_gc_zero_grace_collects_issues_closed_in_the_same_pass() {
     fixture.claim(&id, Some(&path), "term-target", &fixture.host);
     fixture
         .e
-        .ok(&["wait", &id, "--condition", "exit 0", "--reason", "testing"]);
+        .wait_named(&id, "local-merged", &["--reason", "land and collect"]);
 
     let data = check_gc_at(&fixture, "2026-11-20T10:00:00Z", &["queue", "run"]);
     assert_eq!(data["results"][0]["issue"], id);
@@ -83,7 +83,7 @@ fn check_gc_explicit_id_does_not_sweep_other_closed_issues() {
         "2026-11-20T12:00:00Z",
         &["queue", "run", &waiting],
     );
-    assert_eq!(data["results"][0]["result"], "passed");
+    assert_eq!(data["results"][0]["result"], "pass_reopened");
     assert!(data.get("gc").is_none(), "{data:#}");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
@@ -153,12 +153,14 @@ fi
 "#,
     )
     .unwrap();
-    let waiting = fixture.e.waiting("Still closes", "exit 0");
+    let waiting = fixture
+        .e
+        .waiting("Still reopens for pending work", "exit 0");
 
     let data = check_gc_at(&fixture, "2026-11-20T12:00:00Z", &["queue", "run"]);
     assert_eq!(data["results"][0]["issue"], waiting);
-    assert_eq!(data["results"][0]["result"], "passed");
-    assert_eq!(fixture.e.ok(&["show", &waiting])["state"], "closed");
+    assert_eq!(data["results"][0]["result"], "pass_reopened");
+    assert_eq!(fixture.e.ok(&["show", &waiting])["state"], "open");
     assert!(
         data["gc"]["errors"]
             .as_array()
@@ -336,7 +338,7 @@ fn check_gc_watch_keeps_its_cadence_across_early_due_check_wakes() {
         "touch \"$TRK_REPO/early-check\"",
     );
     check_wait_until("the early due check to finish", || {
-        fixture.e.ok(&["show", &early])["state"] == "closed"
+        fixture.e.ok(&["show", &early])["state"] == "open"
     });
     assert!(
         path.exists(),

@@ -31,4 +31,4 @@ pub use model::State;
 pub use store::{Ctx, Store, StoreOpts};
 
 /// The version of the JSON output format.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;

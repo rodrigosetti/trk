@@ -1,5 +1,5 @@
 // trk dashboard for Herdr: the issues of the shown space's project, what needs
-// you, live sessions and waiting conditions. The data is `trk dashboard --json`
+// you, live sessions and waiting gates. The data is `trk dashboard --json`
 // (the snapshot the terminal dashboard draws); every action runs `trk` itself.
 //
 // Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue" }
@@ -116,13 +116,11 @@ function countdown(iso, now) {
   return Number.isFinite(ms) ? `in ${Math.max(0, Math.ceil(ms / 1000))}s` : null;
 }
 
-// Named gates and legacy shell waits execute; manual waits never have a schedule.
-const waitKind = (waiting) => waiting?.kind ?? (waiting?.condition ? "legacy_shell" : "manual");
-const hasCheck = (waiting) => Boolean(waiting && waitKind(waiting) !== "manual");
-const waitLabel = (waiting) => waitKind(waiting) === "gated" ? `gated wait · ${waiting.gate}`
-  : waitKind(waiting) === "legacy_shell" ? "legacy shell wait" : "manual wait";
+// Only named gates execute; manual waits never have a schedule.
+const hasCheck = (waiting) => waiting?.kind === "gated";
+const waitLabel = (waiting) => hasCheck(waiting) ? `gated wait · ${waiting.gate}` : "manual wait";
 
-function conditionSchedule(waiting, runner, now) {
+function gateSchedule(waiting, runner, now) {
   if (!hasCheck(waiting)) return "decision";
   const phase = waiting.phase ?? (runner ? "scheduled" : "stalled");
   const eta = countdown(waiting.eta_at, now);
@@ -154,8 +152,6 @@ function eventText(e) {
     case "claim": return "claimed";
     case "release": return `released${p.reason ? ` (${p.reason})` : ""}`;
     case "wait": return "started waiting";
-    case "condition":
-    case "check": return `condition ${p.result ?? ""}`.trim();
     case "close": return `closed ${p.reason ?? ""}`.trim();
     case "reopen": return "reopened";
     case "note": return (p.body ?? "note").split("\n")[0];
@@ -949,7 +945,7 @@ export default class Trk extends View {
         .child(line(`Delivery: ${wake.status}`, deliveryFailed ? t.blocked : t.dim))
         .when(Boolean(wake.detail), (el) => el.child(line(wake.detail, deliveryFailed ? t.blocked : t.muted))))
       .when(Boolean(next), (el) => el.child(line(next)))
-      .when(!next && replacement, (el) => el.child(line(`Replacement: inspect \`trk show ${issueId} --json\` and \`trk log ${issueId} --json\`, then use \`trk run ${issueId} --json\` to start a tracked replacement. Inspect and repair the evidence before explicitly choosing a new wait; the old condition is not automatically run.`)));
+      .when(!next && replacement, (el) => el.child(line(`Replacement: inspect \`trk show ${issueId} --json\` and \`trk log ${issueId} --json\`, then use \`trk run ${issueId} --json\` to start a tracked replacement. Inspect and repair the evidence before explicitly choosing a new wait; the old gate is not automatically run.`)));
   }
 
   waitingInfo(t, issue, place, compact = false) {
@@ -977,7 +973,7 @@ export default class Trk extends View {
     }
     if (issue.state === "waiting") {
       const w = issue.waiting;
-      const text = conditionSchedule(w, this.data?.queue_runner, now);
+      const text = gateSchedule(w, this.data?.queue_runner, now);
       return div().flex_none().text_size(10.5).text_color(w?.phase === "stalled" ? t.blocked : w?.phase === "running" ? t.working : t.dim).child(text);
     }
     if (issue.group === "blocked") {
@@ -1127,9 +1123,8 @@ export default class Trk extends View {
       .when(Boolean(w), (el) => el
         .child(this.waitingInfo(t, issue, "detail"))
         .when(hasCheck(w), (el) => el
-          .when(Boolean(w.condition), (el) => el.child(line("condition", w.condition, t.dim)))
-          .child(line("schedule", conditionSchedule(w, this.data?.queue_runner, now), w.phase === "stalled" ? t.blocked : t.muted))
-          .when(!w.result, (el) => el.child(line("last check", w.last_run_at ? `${w.last_run_at}${w.last_exit != null ? ` · exit ${w.last_exit}` : ""}` : "never run"))))
+          .child(line("schedule", gateSchedule(w, this.data?.queue_runner, now), w.phase === "stalled" ? t.blocked : t.muted))
+          .when(!w.result, (el) => el.child(line("last check", "not checked"))))
         .when(!hasCheck(w), (el) => el.child(line("resolve", `Human: trk resume ${issue.id} --message "<your decision>" --json; or trk close ${issue.id} / trk reopen ${issue.id}.`))))
       .when(!w && Boolean(issue.gate_result ?? d?.gate_result) && (issue.gate_result ?? d?.gate_result)?.result_id !== session?.result?.result_id, (el) => el
         .child(div().text_size(11).text_color(t.dim).child("Latest accepted gate evidence"))
@@ -1183,7 +1178,7 @@ export default class Trk extends View {
     if (!this.data?.queue || !this.context?.dir) return null;
     return h_flex().id("queue-controls").flex_none().gap(3).items_center().flex_wrap()
       .child(this.button(t, "queue-start", "Start checks", (cx) => this.act(cx, "queue start", ["queue", "start"]),
-        { tip: "Enable the queue and start its runner; conditions can land queued merges" }))
+        { tip: "Enable the queue and start its runner for named gates" }))
       .child(this.button(t, "queue-stop", "Stop checks", (cx) => {
         if (this.confirmed("queue-stop", cx)) this.act(cx, "queue stop", ["queue", "stop"]);
       }, { danger: true, tip: "Disable the queue and stop its runner for this project" }))
@@ -1364,7 +1359,7 @@ export default class Trk extends View {
         .child(this.issueId(t, issue.id, "upcoming"))
       .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(issue.title))
       .child(div().text_size(10.5).text_color(phase === "stalled" ? t.blocked : phase === "running" ? t.working : t.dim)
-        .child(conditionSchedule(issue.waiting, this.data.queue_runner, now))))
+        .child(gateSchedule(issue.waiting, this.data.queue_runner, now))))
       .child(this.waitingInfo(t, issue, "upcoming", true).px(8).pb(6));
   }
 
@@ -1403,10 +1398,10 @@ export default class Trk extends View {
           this.failedOnly = !this.failedOnly; cx.notify();
         }, { primary: this.failedOnly })))
       .child(div().id("checks-upcoming").px(8).pt(8).pb(4).font_semibold().text_color(t.foreground).child("Upcoming"))
-      .when(!upcoming.length, (el) => el.child(div().px(8).py(6).text_color(t.dim).child("No upcoming conditions.")))
+      .when(!upcoming.length, (el) => el.child(div().px(8).py(6).text_color(t.dim).child("No upcoming gates.")))
       .children(upcoming.flatMap((issue) => [this.upcomingRow(t, issue, now), ...(!this.wide && details && issue.id === this.selected ? [details] : [])]))
       .child(div().id("checks-history").px(8).pt(8).pb(4).font_semibold().text_color(t.foreground).child("Completed"))
-      .when(!shown.length, (el) => el.child(div().p(10).text_color(t.dim).child(this.failedOnly ? "No failed condition runs." : "No recorded condition runs yet.")))
+      .when(!shown.length, (el) => el.child(div().p(10).text_color(t.dim).child(this.failedOnly ? "No failed gate checks." : "No recorded gate checks yet.")))
       .children(shown.flatMap((r) => [this.checkRow(t, r), ...(!this.wide && details && r.seq === detailSeq ? [details] : [])]))
       .when(!this.wide && Boolean(details) && !detailUpcoming && detailSeq == null, (el) => el.child(details));
     if (!this.wide || !details) return list;

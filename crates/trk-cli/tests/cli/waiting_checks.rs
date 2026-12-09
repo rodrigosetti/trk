@@ -1,19 +1,115 @@
 use super::*;
 
+fn claim_shared_landing(ui: &WaitingUi, id: &str) {
+    let session = uuid::Uuid::new_v4().to_string();
+    let directory = ui.e.trk_dir().join("sessions").join(&session);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("herdr-session.json"),
+        serde_json::to_vec(&json!({
+            "terminal": "exact-origin",
+            "space": "origin",
+            "shared": true,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut store = trk_core::Store::open(
+        &ui.e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .write(&format!("agent:omp:{session}"), false, |c| {
+            c.claim(
+                id,
+                trk_core::ops::ClaimOpts {
+                    worktree: Some(
+                        ui.e.trk_dir()
+                            .join("worktrees")
+                            .join(id)
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    host: Some(local_host()),
+                    terminal: Some("exact-origin".into()),
+                    launcher: Some("herdr".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    ui.e.wait_named(id, "local-merged", &[]);
+}
+
+fn shared_landing(ui: &WaitingUi) -> String {
+    let id = ui.e.create(&["Issue title"]);
+    let worktree = ui.e.trk_dir().join("worktrees").join(&id);
+    assert!(
+        StdCommand::new("git")
+            .current_dir(ui.e.repo())
+            .args(["worktree", "add", "-q", "-b", &id])
+            .arg(&worktree)
+            .status()
+            .unwrap()
+            .success()
+    );
+    claim_shared_landing(ui, &id);
+    id
+}
+
+fn assert_unroutable_gate(ui: &WaitingUi, id: &str, reason: &str) {
+    let before = ui.e.ok(&["show", id, "--with", "claims"]);
+    let gate = ui.e.gate(id, "touch \"$TRK_REPO/unroutable-handler-ran\"");
+    let output =
+        ui.e.cmd()
+            .env("TRK_ACTOR", before["claim"]["actor"].as_str().unwrap())
+            .args([
+                "--json",
+                "wait",
+                id,
+                "--gate",
+                &gate,
+                "--reason",
+                "needs a route",
+            ])
+            .output()
+            .unwrap();
+    let rejected: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!output.status.success(), "{rejected}");
+    assert_eq!(rejected["error"]["code"], "invalid_field");
+    assert_eq!(
+        rejected["error"]["message"],
+        format!("on_pass wake is unroutable: {reason}")
+    );
+    let after = ui.e.ok(&["show", id, "--with", "claims"]);
+    assert_eq!(after["state"], "claimed");
+    assert_eq!(after["claim"], before["claim"]);
+    assert_eq!(after["claims"], before["claims"]);
+    assert_eq!(after["waiting"], Value::Null);
+    let queue = ui.e.ok(&["queue", "run"]);
+    assert_eq!(queue["busy"], false, "{queue}");
+    assert_eq!(queue["results"], json!([]), "{queue}");
+    assert!(!ui.e.repo().join("unroutable-handler-ran").exists());
+    assert_eq!(ui.text("messages"), "");
+}
+
 fn pass_wait(ui: &WaitingUi, check: &str, alive: bool) -> String {
     let id = ui.e.create(&["Post-pass work"]);
     ui.claim(&id, "exact-origin", alive);
-    ui.e.ok(&[
-        "wait",
+    ui.e.wait_gate(
         &id,
-        "--force",
-        "--condition",
         check,
-        "--on-pass",
-        "wake",
-        "--reason",
-        "verify the installed binary after landing",
-    ]);
+        &[
+            "--on-pass",
+            "wake",
+            "--reason",
+            "verify the installed binary after landing",
+        ],
+    );
     id
 }
 
@@ -33,7 +129,7 @@ fn passing_check_wakes_with_no_failure_budget_and_original_actor_can_close() {
     assert_eq!(issue["close_reason"], Value::Null);
     let messages = ui.text("messages");
     assert!(messages.starts_with("exact-origin\n"), "{messages}");
-    assert!(messages.contains("condition-pass-wake"), "{messages}");
+    assert!(messages.contains("gate-pass-wake"), "{messages}");
     assert!(
         messages.contains("verify the installed binary after landing"),
         "{messages}"
@@ -57,13 +153,11 @@ fn pass_woken_session_can_wait_for_another_check_without_a_wake_loop() {
     let messages = ui.text("messages");
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", actor);
-    resume::success(command, &["wait", &id, "--condition", "exit 0"]);
-    assert_eq!(ui.e.ok(&["show", &id])["waiting"]["on_pass"], "close");
-    assert_eq!(ui.check(&id, "")["result"], "passed");
+    resume::success(command, &["close", &id, "-m", "Post-pass work finished"]);
     assert_eq!(ui.e.ok(&["show", &id])["state"], "closed");
     let after = ui.text("messages");
     assert!(after.starts_with(&messages));
-    assert_eq!(after.matches("condition-pass-wake").count(), 1, "{after}");
+    assert_eq!(after.matches("gate-pass-wake").count(), 1, "{after}");
     assert_eq!(ui.text("tab-name"), "[closed] Reviewed title");
     assert_eq!(ui.text("space-name"), "Project");
 }
@@ -80,18 +174,9 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
         let ui = WaitingUi::new();
         let id = pass_wait(&ui, "exit 0", false);
         match mode {
-            "no-send" => ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "",
-            ),
-            "send-error" => ui.e.set_config(
-                "send       = [\"hc\",",
-                "send       = [\"missing-send-program\",",
-            ),
-            "send-rejected" => ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#,
-            ),
+            "no-send" => ui.e.configure(|config| { let replacement: toml::Table = toml::from_str("").unwrap(); let profile = config["launcher"]["profiles"]["herdr"].as_table_mut().unwrap(); profile.remove("send"); profile.extend(replacement); }),
+            "send-error" => ui.e.configure(|config| { config["launcher"]["profiles"]["herdr"]["send"][0] = "missing-send-program".into(); }),
+            "send-rejected" => ui.e.configure(|config| { let replacement: toml::Table = toml::from_str(r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#).unwrap(); let profile = config["launcher"]["profiles"]["herdr"].as_table_mut().unwrap(); profile.remove("send"); profile.extend(replacement); }),
             _ => {}
         }
         let result = ui.check(&id, mode);
@@ -127,7 +212,7 @@ fn passing_check_reopens_with_pending_work_when_wake_is_unavailable_or_fails() {
 #[test]
 fn waiting_check_marks_only_the_origin_tab_once_and_preserves_notifications() {
     let ui = WaitingUi::new();
-    let id = ui.waiting("exit 0", true);
+    let id = shared_landing(&ui);
     let replacement = ui.e.create(&["Replacement session"]);
     ui.claim(&replacement, "new-session", true);
 
@@ -143,29 +228,8 @@ fn waiting_check_marks_only_the_origin_tab_once_and_preserves_notifications() {
 
     ui.e.ok(&["reopen", &id]);
     // A new tracked actor may use the same terminal; the retired actor cannot
-    // reclaim after reopen. Keep exercising idempotent marking of that tab.
-    let mut store = trk_core::Store::open(
-        &ui.e.trk_dir().join("trk.db"),
-        trk_core::StoreOpts {
-            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    store
-        .write(&format!("agent:omp:{id}-replacement"), false, |c| {
-            c.claim(
-                &id,
-                trk_core::ops::ClaimOpts {
-                    host: Some(local_host()),
-                    terminal: Some("exact-origin".into()),
-                    launcher: Some("herdr".into()),
-                    ..Default::default()
-                },
-            )
-        })
-        .unwrap();
-    ui.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
+    // reclaim after reopen. Preserve recorded shared-space ownership.
+    claim_shared_landing(&ui, &id);
     assert_eq!(ui.check(&id, "")["state"], "closed");
     assert_eq!(ui.text("tab-name"), "[closed] Reviewed title");
     assert_eq!(ui.text("space-name"), "Project");
@@ -196,7 +260,7 @@ fn waiting_check_normalizes_edge_markers_and_preserves_embedded_literal_text() {
     ] {
         let ui = WaitingUi::new();
         std::fs::write(ui.e.dir.path().join("tab-name"), title).unwrap();
-        let id = ui.waiting("exit 0", false);
+        let id = shared_landing(&ui);
         assert_eq!(ui.check(&id, "")["state"], "closed");
         assert_eq!(ui.text("tab-name"), expected);
         assert_eq!(ui.text("space-name"), "Project");
@@ -225,17 +289,14 @@ fn failed_and_retrying_waiting_checks_do_not_mark_tabs_closed() {
             assert!(messages.starts_with("exact-origin\n"), "{messages}");
             assert!(messages.contains("wake 1 of 5"), "{messages}");
             assert!(messages.contains("failure evidence"), "{messages}");
-            assert!(messages.contains("Address the failure"), "{messages}");
-            assert!(messages.contains("calling wait"), "{messages}");
+            assert!(messages.contains("needs attention"), "{messages}");
             let issue = ui.e.ok(&["show", &id, "--with", "events,claims,notes"]);
             assert_eq!(issue["claim"]["terminal"], "exact-origin");
             let claims = issue["claims"].as_array().unwrap();
             assert_eq!(claims[0]["actor"], claims[1]["actor"]);
-            let events = issue["events"].as_array().unwrap();
-            assert!(
-                events
-                    .iter()
-                    .any(|e| e["op"] == "condition" && e["payload"]["result"] == "failed")
+            assert_eq!(
+                issue["gate_result"]["evidence"]["observation"]["outcome"],
+                "needs_attention"
             );
         } else {
             assert_eq!(messages, "");
@@ -262,7 +323,7 @@ fn wake_budget_is_shown_in_both_active_states_and_caps_delivered_wakes() {
         );
         for state in ["claimed", "waiting"] {
             if state == "waiting" {
-                ui.e.ok(&["wait", &id, "--force", "-c", check]);
+                ui.e.wait_gate(&id, check, &[]);
             }
             let issue = ui.e.ok(&["show", &id]);
             assert_eq!(issue["state"], state);
@@ -290,11 +351,13 @@ fn wake_budget_is_shown_in_both_active_states_and_caps_delivered_wakes() {
     assert_eq!(ui.text("messages"), messages);
     let issue = ui.e.ok(&["show", &id, "--with", "notes"]);
     assert!(issue.get("wake_count").is_none());
+    let observation = &issue["gate_result"]["evidence"]["observation"];
+    assert_eq!(observation["outcome"], "needs_attention");
     assert!(
-        issue["notes"].as_array().unwrap().iter().any(|note| {
-            let body = note["body"].as_str().unwrap();
-            body.contains("wake cap of 2 reached") && body.contains("capped failure evidence")
-        }),
+        observation["summary"]
+            .as_str()
+            .unwrap()
+            .contains("capped failure evidence"),
         "{issue}"
     );
 }
@@ -324,22 +387,13 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
         "send-rejected",
     ] {
         let ui = WaitingUi::new();
+        let id = ui.waiting("echo failure evidence; exit 2", false);
         match mode {
-            "no-send" => ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "",
-            ),
-            "send-error" => ui.e.set_config(
-                "send       = [\"hc\",",
-                "send       = [\"missing-send-program\",",
-            ),
-            "send-rejected" => ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#,
-            ),
+            "no-send" => ui.e.configure(|config| { let replacement: toml::Table = toml::from_str("").unwrap(); let profile = config["launcher"]["profiles"]["herdr"].as_table_mut().unwrap(); profile.remove("send"); profile.extend(replacement); }),
+            "send-error" => ui.e.configure(|config| { config["launcher"]["profiles"]["herdr"]["send"][0] = "missing-send-program".into(); }),
+            "send-rejected" => ui.e.configure(|config| { let replacement: toml::Table = toml::from_str(r#"send       = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 1"]"#).unwrap(); let profile = config["launcher"]["profiles"]["herdr"].as_table_mut().unwrap(); profile.remove("send"); profile.extend(replacement); }),
             _ => {}
         }
-        let id = ui.waiting("echo failure evidence; exit 2", false);
         let result = ui.check(&id, mode);
         assert_eq!(result["result"], "failed", "{mode}: {result}");
         assert_eq!(result["state"], "open", "{mode}: {result}");
@@ -420,15 +474,16 @@ fn failed_waiting_checks_reopen_when_session_is_gone_or_wake_cannot_be_sent() {
 #[test]
 fn timed_out_waiting_check_wakes_its_live_session() {
     let ui = WaitingUi::new();
-    ui.e.set_config("timeout  = \"10m\"", "timeout  = \"1s\"");
+    ui.e.configure(|config| {
+        config["queue"]["timeout"] = "1s".into();
+    });
     let id = ui.waiting("echo timeout evidence; sleep 30", true);
     let result = ui.check(&id, "");
     assert_eq!(result["result"], "woken");
     assert_eq!(result["state"], "claimed");
     assert_eq!(result["timed_out"], true);
     let message = ui.text("messages");
-    assert!(message.contains("timed out"), "{message}");
-    assert!(message.contains("timeout evidence"), "{message}");
+    assert!(message.contains("timeout"), "{message}");
 }
 
 #[test]
@@ -444,18 +499,27 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
     ] {
         let ui = WaitingUi::new();
         match mode {
-            "no-send" => ui.e.set_config(
-                "send       = [\"hc\", \"send\", \"{name}\", \"{text}\"]",
-                "",
-            ),
-            "send" => ui.e.set_config(
-                "send       = [\"hc\",",
-                "send       = [\"missing-send-program\",",
-            ),
-            "headless" => ui.e.set_config("driver = \"herdr\"", ""),
+            "no-send" => ui.e.configure(|config| {
+                let replacement: toml::Table = toml::from_str("").unwrap();
+                let profile = config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap();
+                profile.remove("send");
+                profile.extend(replacement);
+            }),
+            "send" => ui.e.configure(|config| {
+                config["launcher"]["profiles"]["herdr"]["send"][0] = "missing-send-program".into();
+            }),
+            "headless" => ui.e.configure(|config| {
+                let profile = config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap();
+                profile.remove("driver");
+                profile.insert("start".into(), toml::Value::try_from(["true"]).unwrap());
+            }),
             _ => {}
         }
-        let id = ui.waiting("exit 0", mode != "dormant");
+        let id = shared_landing(&ui);
         assert_eq!(ui.check(&id, mode)["state"], "closed", "{mode}");
         assert_eq!(ui.e.ok(&["show", &id])["state"], "closed", "{mode}");
         let renamed = matches!(mode, "dormant" | "no-send" | "send");
@@ -475,90 +539,37 @@ fn waiting_check_ui_and_message_failures_are_independent_and_nonfatal() {
 }
 
 #[test]
-fn headless_close_waits_close_or_reopen_without_waking_an_older_session() {
-    for (check, result, state) in [
-        ("exit 0", "passed", "closed"),
-        ("echo headless failure; exit 1", "failed", "open"),
-    ] {
-        let ui = WaitingUi::new();
-        let id = ui.e.create(&["Headless wait"]);
-        ui.claim(&id, "exact-origin", true);
-        let mut store = trk_core::Store::open(
-            &ui.e.trk_dir().join("trk.db"),
-            trk_core::StoreOpts {
-                now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
-                ..Default::default()
-            },
-        )
+fn headless_gate_is_rejected_without_waking_an_older_session() {
+    let ui = WaitingUi::new();
+    let id = ui.e.create(&["Headless wait"]);
+    ui.claim(&id, "exact-origin", true);
+    let mut store = trk_core::Store::open(
+        &ui.e.trk_dir().join("trk.db"),
+        trk_core::StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.release_claim(&id, true, None)
+        })
         .unwrap();
+    let detached = store
+        .write("agent:omp:headless-replacement", false, |c| {
+            c.claim(&id, Default::default())
+        })
+        .unwrap();
+    assert_unroutable_gate(&ui, &id, "the selected session has no terminal");
+    assert_eq!(
         store
-            .write("human:alice@example.com", false, |c| {
-                c.release_claim(&id, true, None)
-            })
-            .unwrap();
-        let detached = store
-            .write("agent:omp:headless-replacement", false, |c| {
-                c.claim(&id, Default::default())
-            })
-            .unwrap();
-        let out = ui
-            .cmd()
-            .args([
-                "--json",
-                "wait",
-                &id,
-                "--force",
-                "--condition",
-                check,
-                "--on-pass",
-                "wake",
-            ])
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let error: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(
-            error["error"]["hint"].as_str().unwrap().contains("close"),
-            "{error}"
-        );
-        assert_eq!(
-            store
-                .read(None, |c| c.active_claim(&id))
-                .unwrap()
-                .unwrap()
-                .id,
-            detached.id
-        );
-        assert_eq!(ui.e.ok(&["show", &id])["state"], "claimed");
-
-        ui.e.ok(&["wait", &id, "--force", "--condition", check]);
-        let checked = ui.check(&id, "");
-        assert_eq!(checked["result"], result);
-        assert_eq!(checked["state"], state);
-        assert_eq!(
-            checked["wake"]["status"],
-            if state == "open" {
-                "missing_terminal"
-            } else {
-                "not_requested"
-            }
-        );
-        assert_eq!(ui.text("messages"), "");
-        if state == "open" {
-            assert!(
-                checked["output"]
-                    .as_str()
-                    .unwrap()
-                    .contains("headless failure")
-            );
-            assert!(
-                checked["wake"]["next_action"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("trk run {id}"))
-            );
-        }
-    }
+            .read(None, |c| c.active_claim(&id))
+            .unwrap()
+            .unwrap()
+            .id,
+        detached.id
+    );
 }
 
 fn due_watcher(e: &Env) -> CheckRunner {
@@ -573,7 +584,7 @@ fn due_watcher(e: &Env) -> CheckRunner {
         .env_remove("TRK_DIR")
         .args(["queue", "run", "--watch", "1h", "--no-gc"])
         .stdout(std::fs::File::create(e.repo().join("watch-output")).unwrap())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(e.repo().join("watch-error")).unwrap())
         .process_group(0)
         .spawn()
         .unwrap();
@@ -588,21 +599,42 @@ fn assert_prompt_check(path: &Path, due: jiff::Timestamp) {
     while !path.exists() {
         assert!(
             jiff::Timestamp::now() < deadline,
-            "{} did not start within about a second of {due}",
-            path.display()
+            "{} did not start within about a second of {due}\nstdout: {}\nstderr: {}",
+            path.display(),
+            std::fs::read_to_string(path.parent().unwrap().join("watch-output"))
+                .unwrap_or_default(),
+            std::fs::read_to_string(path.parent().unwrap().join("watch-error")).unwrap_or_default()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
 #[test]
-fn failed_checks_explain_host_and_launcher_routes_without_restoring_a_claim() {
-    for (route, expected) in [
-        ("unknown-host", "unknown_host"),
-        ("nonlocal-host", "nonlocal_host"),
-        ("missing-launcher", "launcher_unavailable"),
+fn gates_reject_unknown_hosts_and_missing_launcher_routes_without_releasing_claims() {
+    for (route, reason) in [
+        ("unknown-host", "the selected session has no known host"),
+        (
+            "nonlocal-host",
+            "the selected session host is unknown or nonlocal",
+        ),
+        (
+            "missing-launcher",
+            "the selected launcher has no configured send route",
+        ),
+        (
+            "no-send",
+            "the selected launcher has no configured send route",
+        ),
     ] {
         let ui = WaitingUi::new();
+        if route == "no-send" {
+            ui.e.configure(|config| {
+                config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap()
+                    .remove("send");
+            });
+        }
         let id = ui.e.create(&["Route diagnostics"]);
         let mut store = trk_core::Store::open(
             &ui.e.trk_dir().join("trk.db"),
@@ -636,18 +668,7 @@ fn failed_checks_explain_host_and_launcher_routes_without_restoring_a_claim() {
                 )
             })
             .unwrap();
-        ui.e.ok(&[
-            "wait",
-            &id,
-            "--force",
-            "--condition",
-            "echo route evidence; exit 1",
-        ]);
-        let checked = ui.check(&id, "");
-        assert_eq!(checked["wake"]["status"], expected, "{route}: {checked}");
-        assert_eq!(checked["state"], "open");
-        assert_eq!(store.read(None, |c| c.active_claim(&id)).unwrap(), None);
-        assert_eq!(ui.text("messages"), "");
+        assert_unroutable_gate(&ui, &id, reason);
     }
 }
 
@@ -655,23 +676,27 @@ fn failed_checks_explain_host_and_launcher_routes_without_restoring_a_claim() {
 fn watcher_picks_up_new_and_changed_waits_without_waiting_for_pause() {
     let e = Env::new();
     let changed = e.create(&["Wait scheduled far in the future"]);
-    e.at("2099-01-01T00:00:00Z", &["claim", &changed]);
-    e.at("2099-01-01T00:00:00Z", &["wait", &changed, "-c", "exit 75"]);
+    e.claim_gate_at(&changed, "2099-01-01T00:00:00Z");
+    e.at(
+        "2099-01-01T00:00:00Z",
+        &[
+            "wait",
+            &changed,
+            "--gate",
+            &e.gate(&changed, "exit 75"),
+            "--reason",
+            "later",
+        ],
+    );
     let mut watcher = due_watcher(&e);
     check_watch::snapshot(&e, watcher.child.id(), false);
 
     e.waiting("New wait", "touch \"$TRK_REPO/new-started\"");
     assert_prompt_check(&e.repo().join("new-started"), jiff::Timestamp::now());
-    e.ok(&[
-        "wait",
-        &changed,
-        "--force",
-        "-c",
-        "touch \"$TRK_REPO/changed-started\"",
-    ]);
+    e.wait_gate(&changed, "touch \"$TRK_REPO/changed-started\"", &[]);
     assert_prompt_check(&e.repo().join("changed-started"), jiff::Timestamp::now());
     check_wait_until("both due checks to finish", || {
-        e.ok(&["show", &changed])["state"] == "closed"
+        e.ok(&["show", &changed])["state"] == "open"
     });
     watcher.signal("-TERM");
     watcher.wait();
@@ -683,14 +708,24 @@ fn watcher_picks_up_new_and_changed_waits_without_waiting_for_pause() {
 fn watcher_runs_retry_at_earliest_deadline_without_replaying_it_early() {
     let e = Env::new();
     let later = e.create(&["Later deadline"]);
-    e.at("2099-01-01T00:00:00Z", &["claim", &later]);
-    e.at("2099-01-01T00:00:00Z", &["wait", &later, "-c", "exit 75"]);
+    e.claim_gate_at(&later, "2099-01-01T00:00:00Z");
+    e.at(
+        "2099-01-01T00:00:00Z",
+        &[
+            "wait",
+            &later,
+            "--gate",
+            &e.gate(&later, "exit 75"),
+            "--reason",
+            "later",
+        ],
+    );
     let check = "if [ -f \"$TRK_REPO/first-run\" ]; then \
                      touch \"$TRK_REPO/retried\"; exit 0; \
                  fi; touch \"$TRK_REPO/first-run\"; exit 75";
     let id = e.create(&["Retry soon"]);
-    e.ok(&["claim", &id]);
-    e.ok(&["wait", &id, "--every", "2s", "-c", check]);
+    e.claim_gate(&id);
+    e.wait_gate(&id, check, &["--every", "2s"]);
     let mut watcher = due_watcher(&e);
     let mut next = Value::Null;
     check_wait_until("the retry deadline to be recorded", || {
@@ -840,7 +875,10 @@ fn schedule_without_runner_is_read_only_and_excludes_human_waits() {
     assert_eq!(schedule["scheduled"].as_array().unwrap().len(), 1);
     assert_eq!(schedule["scheduled"][0]["issue"], future);
     assert_eq!(schedule["scheduled"][0]["phase"], "scheduled");
-    assert_eq!(schedule["scheduled"][0]["last_exit"], 75);
+    assert_eq!(
+        schedule["scheduled"][0]["result"]["evidence"]["observation"]["outcome"],
+        "pending"
+    );
     assert_eq!(schedule["scheduled"][0]["due"], false);
     assert_eq!(
         schedule["scheduled"][0]["next_run_at"],
@@ -874,13 +912,8 @@ fn schedule_idle_watcher_uses_shared_positions_and_deterministic_etas() {
     let low = e.create(&["Low priority", "--priority", "p3"]);
     let high = e.create(&["High priority", "--priority", "p0"]);
     for id in [&low, &high] {
-        e.ok(&["claim", id]);
-        e.ok(&[
-            "wait",
-            id,
-            "-c",
-            "touch \"$TRK_REPO/idle-schedule-must-not-run\"",
-        ]);
+        e.claim_gate(id);
+        e.wait_gate(id, "touch \"$TRK_REPO/idle-schedule-must-not-run\"", &[]);
     }
     let mut store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
@@ -939,7 +972,12 @@ fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
         "echo $$ > \"$TRK_REPO/check-shell\"; \
          while [ ! -f \"$TRK_REPO/release\" ]; do sleep 0.02; done",
     );
-    let mut runner = CheckRunner::spawn(&e);
+    let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
+    command
+        .args(["--json", "queue", "run", "--all"])
+        .stdout(std::fs::File::create(e.repo().join("runner-output")).unwrap())
+        .stderr(std::fs::File::create(e.repo().join("runner-error")).unwrap());
+    let mut runner = CheckRunner::spawn_command(&e, command);
     runner.ready();
     check_watch::snapshot(&e, runner.child.id(), true);
     let queued = e.waiting(
@@ -977,7 +1015,13 @@ fn schedule_busy_one_shot_reports_elapsed_and_leaves_queued_checks_alone() {
     assert!(pretty.to_lowercase().contains("busy"), "{pretty}");
     assert!(!e.repo().join("queued-schedule-must-not-run").exists());
     std::fs::write(e.repo().join("release"), "").unwrap();
-    assert!(runner.wait().success());
+    let status = runner.wait();
+    assert!(
+        status.success(),
+        "runner exited {status}\nstdout: {}\nstderr: {}",
+        std::fs::read_to_string(e.repo().join("runner-output")).unwrap(),
+        std::fs::read_to_string(e.repo().join("runner-error")).unwrap()
+    );
 }
 
 #[test]
@@ -1016,7 +1060,7 @@ fn waiting_check_preserves_historical_dedicated_space_marking() {
             )
         })
         .unwrap();
-    ui.e.ok(&["wait", &id, "--force", "-c", "exit 0"]);
+    ui.e.wait_named(&id, "local-merged", &[]);
     assert_eq!(ui.check(&id, "")["state"], "closed");
     assert_eq!(ui.text("space-name"), "[closed] Project");
     assert_eq!(ui.text("tab-name"), "Reviewed title");

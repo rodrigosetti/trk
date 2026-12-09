@@ -1,4 +1,7 @@
+mod common;
+
 use serde_json::{Value, json};
+use trk_core::model::OnPass;
 use trk_core::ops::{Edit, NewIssue};
 use trk_core::view::With;
 use trk_core::{Store, StoreOpts};
@@ -416,7 +419,7 @@ fn multiple_watchers_prefer_queue_owner_then_oldest_with_stable_ties() {
 
 const SCHEDULE_NOW: &str = "2026-11-20T10:00:00Z";
 
-fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>, check: bool) {
+fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>, gated: bool) {
     store
         .write(HUMAN, false, |c| {
             c.create(NewIssue {
@@ -426,23 +429,20 @@ fn waiting_issue(store: &mut Store, id: &str, priority: &str, due: Option<&str>,
                 ..Default::default()
             })?;
             c.claim(id, Default::default())?;
-            c.wait(
-                id,
-                trk_core::ops::WaitOpts {
-                    check: check.then(|| "true".into()),
-                    reason: Some("waiting".into()),
-                    ..Default::default()
-                },
-            )
+            if gated {
+                let mut gate = common::gate("review-ready", OnPass::Close);
+                gate.schedule.next_check_at = due.unwrap_or(SCHEDULE_NOW).into();
+                c.wait_gated(id, "waiting", gate)
+            } else {
+                c.wait(
+                    id,
+                    trk_core::ops::WaitOpts {
+                        reason: Some("waiting".into()),
+                        ..Default::default()
+                    },
+                )
+            }
         })
-        .unwrap();
-    store
-        .conn()
-        .execute(
-            "UPDATE issue SET state = 'waiting', waiting_reason = 'waiting',
-         waiting_check = ?2, next_check_at = ?3 WHERE id = ?1",
-            rusqlite::params![id, check.then_some("true"), due],
-        )
         .unwrap();
 }
 
@@ -531,7 +531,7 @@ fn overdue_checks_without_runner_raise_attention_after_sixty_seconds() {
         ("trk-boundary", Some("2026-11-20T09:59:00Z"), true),
         ("trk-recent", Some("2026-11-20T09:59:01Z"), true),
         ("trk-future", Some("2026-11-20T10:00:01Z"), true),
-        ("trk-unscheduled", None, true),
+        ("trk-ready", None, true),
         ("trk-human", None, false),
     ] {
         waiting_issue(&mut store, id, "P1", due, check);
@@ -545,32 +545,13 @@ fn overdue_checks_without_runner_raise_attention_after_sixty_seconds() {
     );
     assert_eq!(overdue["waiting"]["phase"], "stalled");
     assert_eq!(dashboard["counts"]["attention"], 2); // Overdue + human decision.
-    for id in [
-        "trk-boundary",
-        "trk-recent",
-        "trk-future",
-        "trk-unscheduled",
-    ] {
+    for id in ["trk-boundary", "trk-recent", "trk-future", "trk-ready"] {
         assert_eq!(row(&dashboard, id)["group"], "waiting");
         assert_eq!(row(&dashboard, id)["attention"], json!([]));
     }
     assert_eq!(
         row(&dashboard, "trk-human")["attention"],
         json!(["waiting for your decision"])
-    );
-
-    // Legacy immediately eligible conditions without a due timestamp still age.
-    store
-        .conn()
-        .execute(
-            "UPDATE issue SET updated_at = '2026-11-20T09:58:59Z'
-             WHERE id = 'trk-unscheduled'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(
-        row(&snapshot(&store), "trk-unscheduled")["attention"],
-        json!(["condition overdue: due for 61s; no live runner"])
     );
 }
 
@@ -799,7 +780,7 @@ fn idle_runner_next_pass_and_pause_delay_stably_ordered_due_queue() {
     for (id, priority, due) in [
         ("trk-c", "P1", Some("2026-11-20T09:58:00Z")),
         ("trk-b", "P1", Some("2026-11-20T09:58:00Z")),
-        ("trk-a", "P1", None),
+        ("trk-a", "P1", Some("2026-11-20T09:57:00Z")),
         ("trk-z", "P0", Some("2026-11-20T09:59:00Z")),
         ("trk-future", "P0", Some("2026-11-20T10:00:10Z")),
     ] {

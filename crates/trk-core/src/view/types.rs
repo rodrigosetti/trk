@@ -60,7 +60,6 @@ pub struct ClaimHistory {
 #[serde(untagged)]
 pub enum RestorationResult {
     Gate(crate::waits::GateResultRecord),
-    Legacy(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -70,12 +69,10 @@ pub struct WaitingView {
     pub accepted: Option<crate::waits::AcceptedWait>,
     pub result: Option<crate::waits::GateResultRecord>,
     pub reason: Option<String>,
-    pub check: Option<String>,
     pub on_pass: OnPass,
     pub interval: Option<i64>,
     pub next_check_at: Option<String>,
     pub last_check_at: Option<String>,
-    pub last_check_exit: Option<i64>,
     pub cwd: Option<String>,
     pub due: bool,
     pub phase: Option<crate::dashboard::CheckPhase>,
@@ -100,8 +97,6 @@ impl Serialize for WaitingView {
             next_check_at: &'a Option<String>,
             #[serde(rename = "last_run_at")]
             last_check_at: &'a Option<String>,
-            #[serde(rename = "last_exit")]
-            last_check_exit: Option<i64>,
             due: bool,
             phase: Option<crate::dashboard::CheckPhase>,
             queue_position: Option<usize>,
@@ -128,7 +123,6 @@ impl Serialize for WaitingView {
                     reason: &self.reason,
                     next_check_at: &self.next_check_at,
                     last_check_at: &self.last_check_at,
-                    last_check_exit: self.last_check_exit,
                     due: self.due,
                     phase: self.phase,
                     queue_position: self.queue_position,
@@ -165,12 +159,10 @@ impl<'de> Deserialize<'de> for WaitingView {
         }
         Ok(Self {
             reason: Some(accepted.pending_work.clone()),
-            check: take::<_, D::Error>(fields, "condition")?,
             on_pass: take::<_, D::Error>(fields, "on_pass")?,
             interval: take::<_, D::Error>(fields, "interval")?,
             next_check_at: take::<_, D::Error>(fields, "next_run_at")?,
             last_check_at: take::<_, D::Error>(fields, "last_run_at")?,
-            last_check_exit: take::<_, D::Error>(fields, "last_exit")?,
             cwd: take::<_, D::Error>(fields, "cwd")?,
             due: take::<_, D::Error>(fields, "due")?,
             phase: take::<_, D::Error>(fields, "phase")?,

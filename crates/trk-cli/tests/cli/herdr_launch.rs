@@ -926,6 +926,7 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     );
     let first = ui.issue("First live review");
     let second = ui.issue("Second live review");
+    let gate = ui.e.gate(&second, "echo exact wake evidence; exit 1");
     ui.launch(&first);
     ui.launch(&second);
     ui.ok(&["send", &first, "only first"]);
@@ -935,13 +936,7 @@ fn herdr_shared_focus_send_attach_and_wake_keep_each_exact_returned_address() {
     command.env("HC_TERMINAL_ID", "dashboard-terminal");
     resume::success(command, &["attach", &second]);
 
-    ui.e.ok(&[
-        "wait",
-        &second,
-        "--force",
-        "-c",
-        "echo exact wake evidence; exit 1",
-    ]);
+    ui.e.wait_named(&second, &gate, &[]);
     let checked = ui.ok(&["queue", "run", &second]);
     assert_eq!(checked["results"][0]["result"], "woken");
     let hc = ui.calls("hc");

@@ -79,11 +79,16 @@ fn errors_and_exit_codes() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--reason"));
     e.err(&["release", &id], 4, "invalid_state");
     e.err(&["reopen", &id], 4, "invalid_state");
-    e.err(
-        &["wait", &id, "-c", "true", "--every", "soon"],
-        2,
-        "bad_args",
-    );
+    for flag in ["--condition", "-c"] {
+        let output = e
+            .cmd()
+            .args(["--json", "wait", &id, flag, "true", "--reason", "removed"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
     e.ok(&["claim", &id, "--as", "agent:omp:s1"]);
     let err = e.err(&["claim", &id], 5, "claimed_by_other");
     assert_eq!(err["claimant"], "agent:omp:s1");

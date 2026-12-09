@@ -8,8 +8,8 @@ Settings merge per key in order: **built-in defaults < user < project**; tables
 merge recursively, while arrays and scalars replace lower-layer values.
 `trk whoami --json` shows the resolved user directory. Normal installs write full
 project settings; remove project keys to inherit their user-level values.
-Legacy agents, types and prompts resolve by whole filename, project then user.
-Schema 2 uses explicit imports and `use`; imported names alone activate nothing.
+Only explicit schema-2 configuration is supported. Resources resolve through the
+compiled catalog; imports alone activate nothing. Unsupported versions refuse without writes.
 See the [configuration reference](https://rodrigosetti.github.io/trk/configuration.html).
 
 ## Query language
@@ -65,7 +65,7 @@ The `epic` filter accepts curated names, including archived epics, and ordinary 
 | `blocker_mode` | incoming blocker policy: `"all"` (default) or `"any"` |
 | `state`, `close_reason` | where it is |
 | `claim` | the active claim: `actor`, `claimed_at`, `lease_until`, `worktree`, `agent`, `terminal` |
-| `waiting` | while waiting: `reason`, `condition`, `on_pass` (`"close"` by default or `"wake"`, which requires a condition), `interval` (seconds), `next_run_at`, `last_run_at`, `last_exit`, `cwd` |
+| `waiting` | Accepted snapshot with `kind` (`manual` or `gated`), wait identity, revision, pending work and original claim. Only gated waits contain gate inputs, schedule, continuation policy and optional exact result. |
 | `wake_count` | top-level automatic failed-condition wake count; included only when nonzero and the issue is claimed or waiting; human resume and successful pass wake preserve it |
 | `deps` | `blocked_by` and `blocks`, each a list of `{id, title, state, close_reason, priority, epic}`; close reason is done, abandoned or null; epic is the other issue's name or null |
 | `derived` | `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, `progress` (`{total, closed}`; closed counts only done blockers), `unblocks_higher_priority` |
@@ -84,8 +84,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 | --- | --- |
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
 | `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
-| `trk create [TITLE] [-d TEXT or --field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create; schema 2 requires repeated named `--field` answers, legacy uses `-d`; type defaults to `[issues] default_type`, blocker mode to `all`; epic must already be active |
-| `trk edit <ID> [-t TITLE] [-d TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; omitted blocker mode is preserved; a set type must be discovered in project or user `types/` |
+| `trk create [TITLE] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create with the catalog type's required named answers; discover them with `trk fields`. |
+| `trk edit <ID> [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; type changes require an active catalog type and its complete answer set; historical descriptions remain readable. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
 | `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
@@ -94,7 +94,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk release <ID> [-m NOTE] [--force]` | claimed → open |
 | `trk renew <ID> [--lease 30m]` | Extend a lease |
 | `trk close <ID> [--abandoned] [-m NOTE] [--force] [--dry-run]` | Close from open, claimed or waiting |
-| `trk wait <ID> [--condition CONDITION] [--on-pass close or wake] [--every 5m] [-r REASON] [--force] [--dry-run]` | claimed → waiting; on a waiting issue, replace its settings; `wake` requires a condition |
+| `trk wait <ID> --reason REASON [--gate NAME --param NAME=JSON --on-pass close or wake --every 5m] [--dry-run]` | Accept a manual or named-gate wait; gate-only options are forbidden on manual waits, and validated against the gate contract otherwise. Manual waits alone permit `--force`. |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
 | `trk resume <ID> --chat-reply --message MESSAGE` | Agent reports a genuine same-session human reply for an enabled conditionless wait |
 | `trk resume <ID> --message MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
@@ -119,7 +119,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
-| `trk install [--bundle local or github] [--from FILE.toml or DIR or --minimal] [--force] [--prefix P]`, `trk install --list-bundles` | Install project state and skill; new normal projects select the local standard composition. `--preset`/`--list-presets` remain aliases; source options are mutually exclusive |
+| `trk install [--bundle local or github] [--from FILE.toml or --minimal] [--force] [--prefix P]`, `trk install --list-bundles` | Install project state and skill; normal projects select the local composition. Directory imports are unsupported; source options are mutually exclusive. |
 | `trk whoami`, `trk backup <PATH>` | Environment and backup |
 
 `-d` and `-c` take text, `@file`, or `@-` for stdin.
@@ -151,19 +151,19 @@ are unchanged; never reclaim a launched identity through `claim` or `--force`.
 `--dry-run` establishes no evidence; `--print` prepares a run, with evidence recorded
 when its supervised session starts.
 
-Per-wait `--on-pass wake` restores the same eligible live
-session's claim with a fresh lease on condition success, without consuming the failure
-wake budget. Finish the pending wait reason and explicitly close. A subsequent
-passing condition closes normally; a second pass-wake request may be refused.
-Unavailable restoration, failed delivery, or restored-lease expiry opens with a
-passed-condition/pending-work note; this blocker does not count until closed as done. The default
-`close` still sends a best-effort closure notification.
+A satisfied prerequisite or supported `--on-pass wake` gate restores the eligible
+original claim for pending work. This is one-shot per original session across
+gates, independent of the failure-wake cap. Only explicit human
+`resume --allow-pass-wake` grants one additional follow-up; ordinary resume does
+not replenish it. Unavailable restoration, failed delivery or restored-lease
+expiry reopens pending work. Compensation can end only the exact restored claim,
+never a replacement claim. Delivery is not acknowledgement or completion.
 
-Condition JSON distinguishes `passed` (closed), `pass_woken` (successful pass wake),
-`pass_reopened` (passed but wake unavailable), `woken` (failure wake),
-`failed` (failure reopened), `retry` and `skipped`. Waiting JSON includes `on_pass`.
+Queue JSON distinguishes `passed` (closed), `pass_woken` (successful follow-up),
+`pass_reopened` (satisfied but continuation unavailable), `woken` (repair wake),
+`failed` (repair reopened), `retry` and `skipped`. Only gated waits include `on_pass`.
 
-In legacy mode, creation/type edits require a `types/<name>.toml` definition from project or user, with whole-filename project precedence. User-only types work under `--minimal`. Schema 2 selects active catalog types and requires their named nonblank text answers via repeated `--field NAME=TEXT`. Discover required names without creating an issue using `trk create "Title" --type TYPE --dry-run --json`; inspect the validation error's `allowed`/`missing` fields. Historical reads and unrelated edits remain possible after a type disappears.
+Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
 
 ```sh
 trk create "Add claim leases" --type change --json \
@@ -207,19 +207,17 @@ Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging. GitHub requires authenticated `gh` and waits for
 PR merge without granting authority to merge.
 
-Use `--bundle local|github` and `--list-bundles`; old `--preset` and
-`--list-presets` remain aliases. `--from FILE.toml` imports its canonical absolute
-path as `custom` and selects `custom.compositions.local`. Custom dependencies
-must be explicit. Legacy `--from DIR` retains recursive copying; migrate directory
-seeds to an explicit bundle manifest file. Neither custom-only nor `--minimal`
-implicitly activates standard. Minimal retains identity/base settings and
-shared-user inheritance without local resource copies.
+Use `--bundle local|github` and `--list-bundles`; removed preset flags have no
+aliases. `--from FILE.toml` imports the manifest's canonical absolute path as
+`custom` and selects `custom.compositions.local`. Custom dependencies
+must be explicit. Directory imports are unsupported. Neither custom-only nor
+`--minimal` implicitly activates standard. Minimal retains identity/base settings
+and shared-user inheritance without local resource copies.
 
-Finish sessions and back up `.trk/` before upgrades. Ordinary upgrades preserve
-legacy configuration, custom data and resources; they do not migrate grammar or
-drop old types/agents/prompts. `--force` is destructive explicit reseeding, not
-migration. New provenance uses bundle name `builtin:standard@1` and composition
-`local`/`github`; old preset provenance remains readable.
+Finish sessions and back up `.trk/` before upgrades. Unsupported or unversioned
+configuration refuses without writes. `--force` is not a migration path. Preserve
+historical content and pinned session routing; compile and preview explicitly
+selected schema-2 resources before new launches.
 
 The blocker-mode migration gives existing issues `all`. Only blockers closed as
 done now count, so previously satisfied abandoned blockers may make open issues
@@ -232,36 +230,37 @@ completion.
 `trk install` detects the branch named by `origin/HEAD`, then the current branch of the
 primary checkout, then falls back to `main`. Older configs without `base` use the same
 detection at runtime; an explicit value wins. New issue branches start at that base;
-existing issue branches are reused. Waiting conditions receive `TRK_BASE` and prompt
-templates can use `{{ base }}`. Quote `"$TRK_BASE"` in shell conditions.
+existing issue branches are reused. Landing gates bind the trusted base and issue
+revision at acceptance; prompt templates can use `{{ base }}`.
 
 Built-in installs detect launchers (Herdr, `hc`, tmux) and harness commands
 (`omp`, `claude`, `codex`, `opencode`, `pi`) in order. Schema 2 persists
 `[launcher] use` and profiles, plus an explicit `[compute] default` for the first
 detected harness: `std.compute.normal`, `normal_claude`, `normal_codex`, or
 `normal_pi`; OpenCode uses a local profile without reasoning. No detection leaves
-the composition default and warns to edit `[compute] default`. Legacy configs use
-`[harness] prefer`; minimal inherits shared settings. Existing configs are preserved.
+the composition default and warns to edit `[compute] default`. Minimal inherits
+shared settings; no legacy harness preference fallback is used.
 If no launcher works, install one, edit `[launcher] use`, or run foreground.
 
-`trk run` selects the first available launcher in configured `[launcher] use` order;
-`--foreground` uses the current terminal. The type-only `worktree` setting defaults
-to `true` and is unaffected by `--agent`. Inside Git, `true` creates or reuses the
-issue branch and worktree, launching at the project's relative path within it.
-Outside Git, `true` launches in `.trk/sessions/<uuid>` with no branch or Git worktree.
-With `false`, launch cwd is the primary project root. Claims record only actual
-Git worktree roots, not the nested launch directory or non-Git session directory.
+`trk run` selects the first available launcher in configured `[launcher] use`
+order; `--foreground` uses the current terminal. The compiled workflow selects
+workspace policy. An actual issue Git worktree is distinct from a session
+directory or primary-checkout cwd. Preview the compiled plan with
+`trk run ID --dry-run --json`; missing resources refuse rather than falling back
+to a directory-discovered type, agent or harness.
 
-Conditions run with `sh -c` in the recorded worktree root; without one, they fall
-back to the primary checkout root, or the project root outside Git. A worktreeless
-session launched at `repo/services/api` therefore has conditions run at `repo`.
-`TRK_WORKTREE` is the condition cwd, even without a Git worktree; `TRK_REPO` is the
-primary checkout root and is unset outside Git. Conditions also receive `TRK_ISSUE`,
-`TRK_BRANCH`, `TRK_BASE` and `TRK_VERIFY`.
+Discover standard or custom project gates with `trk gates --issue ID --json`.
+Their typed parameters cannot override trusted context or execution metadata.
+Custom executable handlers use the same pinned `gate-v1` protocol; imported
+resources must be activated by the selected workflow to become eligible.
+Manual waits never execute. `--every` is allowed only by repeating gates.
 
-`[run] verify` is an opaque shell string, default `""` even when omitted. Conditions receive it as `TRK_VERIFY`; prompt templates receive `{{ verify }}`. It is the sole local verification command; no review or approval is required. The local recipe merges the base into the issue worktree (aborting conflicts), runs nonempty verification there, then guards the primary checkout's branch and fast-forwards it with `git merge --ff-only "$TRK_BRANCH"`. Verification failures are normalized to exit 1, including exit 75, so they cannot retry or fall through to landing. Empty verification skips only verification, not merging, with no fallback test command. This local landing recipe applies only when the issue type uses an issue worktree and branch; a type opting out has no issue branch to merge or test.
-
-Include dependency setup in the command when needed, for example `verify = "npm ci && npm test"`. Verification shares the whole condition's `[queue] timeout` (default 10m) and holds the serialized queue. Use a fast subset or increase the timeout for slow suites.
+`local-merged` binds the actual worktree and accepted revision, verifies the
+combined tree using trusted `[run] verify`, then guards publication and records
+a receipt. Empty verification skips only verification. `pr-merged` observes the
+bound PR without granting merge authority. Do not substitute shell recipes.
+Observations, wait/result identity, completion receipts and claim-bound delivery
+are distinct. Read-only views never rerun providers to reconstruct evidence.
 
 `trk queue start` executes conditions by launching a detached supervisor with a
 `queue run --watch` child, not merely setting a flag. It normally returns after
@@ -325,11 +324,10 @@ or ETAs, but future conditions remain scheduled.
 `data: {at, runner, running, queued, scheduled, stalled}`: `at` is an RFC 3339
 snapshot timestamp, `runner` is the dashboard runner object or null, `running`
 is one condition object or null, and the remaining groups are arrays.
-Condition objects contain `issue`, `title`, flattened waiting fields
-(`condition`, `next_run_at`, `last_run_at`, `last_exit`, `reason`, `on_pass`,
-`interval`, `cwd`, `due`, `phase`, `queue_position`, `eta_at`, `started_at`,
-`estimated_duration_ms`), and `elapsed_ms` (integer only when running, otherwise
-null). ETAs share the dashboards' median retained duration estimate, defaulting
+Gate objects contain `issue`, `title`, flattened accepted waiting fields,
+gate identity and stored result, plus live schedule fields and `elapsed_ms`
+(integer only when running, otherwise null). Manual waits are excluded.
+ETAs share the dashboards' median retained duration estimate, defaulting
 to 30 seconds without history, and account for current execution, pass timing
 and eligible work ahead; they are approximate, not reservations or timeout
 predictions. Plain `trk queue run --dry-run` instead previews only due conditions
@@ -347,7 +345,7 @@ and eligible cleanup, not the full future schedule.
 | `failed` | Condition failed; issue reopened (no eligible live session, wake cap reached or failed delivery). |
 | `skipped` | Issue changed during the condition or wake delivery. |
 
-`woken` and `failed` include output, also saved in a note. Wake eligibility requires a nonblank recorded terminal confirmed live on its known local claim host and the claim's named launcher profile with `send` configured. Herdr discovers the exact terminal; other profiles need an `exists` operation to confirm liveness. Gone, remote or unknown sessions cannot be automatically woken. trk only interprets exit codes; timeout is failure, exit 75 is retry.
+`woken` and `failed` include diagnostic output. Restoration requires the original session confirmed live on its known local host with its pinned launcher send operation. Unknown or remote liveness cannot authorize restoration. A nonzero handler exit, including 75, is a runner error; only a valid `pending` observation schedules a retry.
 
 `[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
 

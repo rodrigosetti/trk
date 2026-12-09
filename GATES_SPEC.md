@@ -293,9 +293,9 @@ For `gated`, additionally validate eligibility, exactly one gate, exact typed in
 permitted continuation, pass-wake guard, static wake route for `wake`, execution
 policy and required bound identities. Read scripts into immutable storage before
 accepting; snapshot inputs/context, schedule and any computed deadline atomically.
-`--gate` and legacy `--condition` are mutually exclusive. Two gates and unknown
-parameters are errors. Legacy shell admission remains the separate compatibility
-path in section 10, never a reason-only/manual request.
+Raw shell wait admission is unsupported. Two gates and unknown parameters are
+errors. Every executable wait selects an eligible named gate; reason-only requests
+are manual and cannot acquire execution defaults.
 
 For `manual`, reject all gate-only inputs, including `--param`, `--script-file`,
 `--every`, `--on-pass` (even `close`), deadline/interval/timeout, continuation,
@@ -1008,7 +1008,7 @@ counts under existing all/any rules. Guarded human resume, explicit manual waits
 and chat-resume boundaries above are retained; sends, notes and handler output
 authorize no continuation. Automatic failure recovery cannot reset either guard/budget.
 
-## 10. Catalog rationale and legacy migration
+## 10. Catalog rationale and upgrade boundary
 
 The standard bundle exports **exactly four initial gates**: `pr-merged`,
 `local-merged`, `timer`, `production-check`. Human input uses the explicit `manual`
@@ -1019,42 +1019,24 @@ when a real workflow needs it; it is not an initial standard export. All gates,
 including the four standard resources, use the same executable contract without
 extending trk. Packaged artifacts are delivery convenience, not compiled dispatch.
 
-Legacy conditionless waits migrate to `kind = manual`, preserving reason, original
-claim/session, history and attribution. Retain an existing stable wait identity or
-allocate one with an explicit legacy-record link and lifecycle revision; do not
-invent a handler, gate result or human reply. Drop obsolete execution defaults from
-the new manual payload without scheduling, waking or closing it. Existing chat-resume
-policy stays effective; manual availability is not a new configurable permission.
+Only explicit `manual` and `gated` accepted payloads are supported. There is no
+legacy-shell admission, execution path or legacy-record link in accepted waits.
+Old shell-wait evidence MUST be refused at the database upgrade boundary, never
+converted to manual (even if stopped, held or empty-looking), parsed into inferred
+gates or executed by migration. The refusal must preserve database contents.
 
-Existing shell waits MUST NEVER map to manual, even if empty-looking, disabled,
-stopped or held for decision. They MUST NOT be parsed into inferred gates,
-interpolated as new config, automatically re-executed by migration, or treated as
-authorization for production scripts. A future rollout MUST inventory active shell
-waits and expose full command, declaring claim/worktree, schedule, on-pass policy, counters and known
-execution state for **manual inspection**. Preserve original IDs/history/evidence.
+Back up project state before upgrades and use the supported baseline. Do not
+clear database rows or rewrite history to bypass a refusal. Unknown live execution
+ownership remains conservative; a new process must not take over an uncertain
+runner or process group.
 
-Choose explicitly per wait:
-
-1. **Drain:** retain the existing legacy command and semantics under its already
-   recorded execution policy, visibly labelled legacy shell execution. Merely
-   upgrading or dry-running must not execute it. Do not auto-enable a stopped queue.
-2. **Replace:** an authorized owner inspects intent and authority, waits for any
-   in-flight attempt to stop/reconcile, and submits validated named-gate inputs under
-   a legitimate claim or guarded human continuation. Create a new wait linked to the
-   old ID; preserve counters/guard. Do not extract executable code from prose.
-3. **Hold for decision:** disable further execution for that legacy wait through an
-   explicit audited migration action, retain pending work and evidence, and use the
-   normal human/replacement lifecycle. Keep it labelled held legacy shell execution,
-   not manual or satisfied. A later authorized reason-only submission is a new manual
-   wait linked to the legacy wait, never a reclassification of the shell snapshot.
-
-Unknown live legacy executions retain runner ownership until conservative recovery
-or existing human stale-lock procedure proves them stopped. Inspect possible local
-merge-before-ack manually; old shell history is not a new gate receipt. Legacy
-privileged production commands require separate operator inspection/authorization,
-not a grandfathered isolated executor grant. Migration supplies a compatibility
-window and explicit drain report before removing legacy admission/execution; no
-silent change to already accepted behavior or automatic command authorization.
+New waits use the normal authorized lifecycle. Discover an eligible named gate
+and submit typed inputs under a legitimate claim or guarded human continuation.
+When no gate safely represents the work, accept a new manual decision wait.
+Manual availability does not depend on any handler or provider. Custom project
+gates remain first-class through the same catalog, eligibility, executable
+protocol and evidence contracts as the standard resources. No command-text
+matching, hardcoded gate-name dispatch or automatic authority conversion is allowed.
 
 ## 11. Testable acceptance scenarios for implementation
 
@@ -1089,7 +1071,7 @@ Document review validates examples and consistency only.
 | Manual human actions | Authorized human close/reopen and guarded CLI resume work; eligible same-agent unmarked chat reply restores only when enabled; disabled chat reports, different agents, marked deliveries, notes/send/tool/handler text and every gated chat resume are refused without restoration |
 | Manual restoration and landing | Claim references exact human-resume/chat-reply event with verbatim message and distinct attribution, never `result_id`; restoration failure grants no claim; expired restoration names pending human work; required branch landing remains owed |
 | Manual replacement | Authorized manual→gated and gated→manual replacements get new IDs/revisions and preserve prior snapshots/counters/guard; in-flight mutating attempt blocks replacement until reconciled |
-| Legacy migration | Conditionless waits become explicit manual snapshots with original identity/history and no execution defaults; shell waits (including stopped/held/empty-looking) never do; inspect/drain/replace/hold preserves legacy execution label and requires explicit authority |
+| Upgrade boundary | Old shell-wait evidence is refused without database writes, conversion or execution; manual/gated payloads are explicit and no compatibility runtime remains |
 | Unchanged-binary extension qualification | Record binary digest; install/activate a previously unknown project gate with new typed inputs and display schema; discover inputs in briefing and JSON, accept wait, run through the queue, persist result, restart/prune transient history, then render its primary/fact links and typed facts in CLI/JSON/dashboard/recovery without handler execution or provider lookup on reads; digest unchanged, no name registration or special validator |
 | Bundle-only replacement | With that same binary, replace provider (GitHub→GitLab), query/handler artifact, blocking policy and displayed fields/labels/host allowlist through trusted bundle alone; explicitly accept a new wait, discover/run/persist/render changed behavior; old wait stays pinned or refuses changed artifacts, never silently upgrades |
 | Generic display and safety | Both standard and custom results render declared ordered facts, clickable safe primary/fact links and runner last checked; null remains unknown while 0/false remain real values; reject wrong/undeclared/missing facts, malformed/oversized JSON, duplicate keys and unsupported versions as protocol errors; redact secrets/controls and truncate bounded diagnostics; malicious URL schemes/userinfo/encoded controls and injected markup/OSC never execute or become links |

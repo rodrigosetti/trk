@@ -427,12 +427,21 @@ pub fn discover(
 }
 
 fn fingerprint(gate: &EffectiveGate) -> String {
+    // Source spans and diagnostic provenance are not execution authority:
+    // unrelated config edits must not revoke an accepted gate.
     let value = serde_json::json!({
-        "description": gate.description, "parameters": gate.parameters,
-        "constraints": gate.constraints, "handler": gate.handler,
-        "purpose": gate.purpose, "permissions": gate.permissions,
-        "display": gate.display, "receipt": gate.receipt, "schedule": gate.schedule,
-        "interval": gate.interval, "timeout": gate.timeout, "lineage": gate.lineage,
+        "description": gate.description.as_ref().map(|field| &field.value),
+        "parameters": gate.parameters.as_ref().map(|field| &field.value),
+        "constraints": gate.constraints.as_ref().map(|field| &field.value),
+        "handler": gate.handler.as_ref().map(|field| &field.value),
+        "purpose": gate.purpose.as_ref().map(|field| &field.value),
+        "permissions": gate.permissions.as_ref().map(|field| &field.value),
+        "display": gate.display.as_ref().map(|field| &field.value),
+        "receipt": gate.receipt.as_ref().map(|field| &field.value),
+        "schedule": gate.schedule.as_ref().map(|field| &field.value),
+        "interval": gate.interval.as_ref().map(|field| &field.value),
+        "timeout": gate.timeout.as_ref().map(|field| &field.value),
+        "lineage": gate.lineage.iter().map(|reference| &reference.identity).collect::<Vec<_>>(),
     });
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(serde_json::to_vec(&value).expect("serializable gate"));

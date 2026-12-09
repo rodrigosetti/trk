@@ -4,8 +4,7 @@ use crate::Cmd;
 use crate::env::Env;
 use crate::render::Out;
 
-use super::{SHOWN, read_value, show_one, with_open};
-use trk_core::model::OnPass;
+use super::{SHOWN, show_one, with_open};
 use trk_core::ops::WaitOpts;
 
 pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
@@ -33,7 +32,6 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Wait {
             id,
-            condition,
             gate,
             params,
             script_file,
@@ -44,7 +42,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             dry_run,
         } => {
             let actor = env.actor()?.to_string();
-            if condition.is_none() && gate.is_none() && (on_pass.is_some() || every.is_some()) {
+            if gate.is_none() && (on_pass.is_some() || every.is_some()) {
                 return Err(trk_core::error::bad_args(
                     "manual waits reject --on-pass and --every; use only --reason",
                 ));
@@ -72,19 +70,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     .map(Out::Issue)
                 });
             }
-            let opts = WaitOpts {
-                check: condition.as_deref().map(read_value).transpose()?,
-                on_pass: match on_pass.as_deref().unwrap_or("close") {
-                    "wake" => OnPass::Wake,
-                    "close" => OnPass::Close,
-                    _ => unreachable!("clap validates --on-pass"),
-                },
-                interval: every
-                    .map(|e| trk_core::config::parse_duration(&e))
-                    .transpose()?,
-                reason,
-                force,
-            };
+            let opts = WaitOpts { reason, force };
             with_open(env, |s| {
                 s.write(&actor, dry_run, |c| {
                     c.wait(&id, opts)?;

@@ -216,10 +216,10 @@ fn queue_list_includes_conditions_and_human_waits_without_running_them() {
     assert_eq!(queue["lock"], Value::Null);
     let issues = queue["issues"].as_array().unwrap();
     let waiting = &issues.iter().find(|i| i["id"] == id).unwrap()["waiting"];
-    assert_eq!(waiting["condition"], "exit 75");
+    assert_eq!(waiting["kind"], "gated");
     assert_eq!(waiting["reason"], "testing");
     assert_eq!(waiting["next_run_at"], "2026-11-20T10:00:00Z");
-    assert_eq!(waiting["last_exit"], Value::Null);
+    assert_eq!(waiting["result"], Value::Null);
     assert!(waiting.get("check").is_none());
     let waiting = &issues.iter().find(|i| i["id"] == human).unwrap()["waiting"];
     assert_eq!(waiting["kind"], "manual");
@@ -236,7 +236,10 @@ fn queue_list_includes_conditions_and_human_waits_without_running_them() {
         .iter()
         .find(|i| i["id"] == id)
         .unwrap();
-    assert_eq!(issue["waiting"]["last_exit"], 75);
+    assert_eq!(
+        issue["waiting"]["result"]["evidence"]["observation"]["outcome"],
+        "pending"
+    );
     assert_eq!(issue["waiting"]["last_run_at"], "2026-11-20T10:00:00Z");
     assert_eq!(e.ok(&["queue", "unlock"])["unlocked"], false);
     assert!(e.ok(&["whoami"]).get("check_running").is_none());
@@ -250,7 +253,7 @@ fn removed_cli_spellings_are_rejected_without_changing_waiting_state() {
         let out = e.cmd().args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
-    assert_eq!(e.ok(&["show", &id])["waiting"]["condition"], "exit 75");
+    assert_eq!(e.ok(&["show", &id])["waiting"]["kind"], "gated");
 }
 
 #[test]
@@ -453,7 +456,7 @@ fn dashboard_revival_preserves_intent_and_requires_explicit_opt_in() {
     assert_eq!(revived["set_by"], down["set_by"]);
     assert_eq!(revived["set_at"], down["set_at"]);
     check_wait_until("the revived runner to execute a waiting condition", || {
-        e.ok(&["show", &id])["state"] == "closed"
+        e.ok(&["show", &id])["state"] == "open"
     });
     assert!(e.repo().join("revived").is_file());
 
@@ -1059,10 +1062,9 @@ fn lifecycle_flag_off_finishes_current_condition_then_exits_at_boundary() {
         if let Some(watcher) = watcher.as_mut() {
             assert!(watcher.wait().success());
         }
-        assert_eq!(e.ok(&["show", &id])["waiting"]["last_exit"], 75);
         assert_eq!(
-            e.ok(&["show", &queued])["waiting"]["last_exit"],
-            Value::Null
+            e.ok(&["show", &id])["waiting"]["result"]["evidence"]["observation"]["outcome"],
+            "pending"
         );
         assert!(!e.repo().join("must-not-run").exists());
     }
@@ -1859,22 +1861,37 @@ fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
         .unwrap();
     writeln!(config, "\n[workers.a]\nquery = 'type=bug'\nslots = 1\n[workers.b]\nquery = 'type=change'\nslots = 1").unwrap();
     drop(config);
+    e.gate_route();
     let id = e.create(&["Owned waiting landing", "--type", "bug"]);
+    let gate = e.gate(&id, "exit 75");
+    let mut plan = e.ok(&["run", &id, "--dry-run"]);
     let actor = "agent:omp:automation-pty";
     let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
     store
         .write(actor, false, |c| {
-            let attempt = c.reserve_worker("a", 1, &id, Default::default())?.unwrap();
+            let attempt = c
+                .reserve_worker(
+                    "a",
+                    1,
+                    &id,
+                    trk_core::ops::ClaimOpts {
+                        terminal: Some("automation-pty".into()),
+                        host: Some(local_host()),
+                        launcher: Some("gate-fixture".into()),
+                        ..Default::default()
+                    },
+                )?
+                .unwrap();
+            let claim = c.active_claim(&id)?.unwrap();
+            plan["run_id"] = json!(claim.run_id);
+            plan["identity"]["run_id"] = json!(claim.run_id);
+            c.event(
+                Some(&id),
+                "set",
+                json!({"claim": claim.id, "launch_plan": plan}),
+            )?;
             c.worker_phase(&attempt.id, "launching")?;
             c.worker_phase(&attempt.id, "started")?;
-            c.wait(
-                &id,
-                trk_core::ops::WaitOpts {
-                    check: Some("exit 75".into()),
-                    reason: Some("land the change".into()),
-                    ..Default::default()
-                },
-            )?;
             Ok(())
         })
         .unwrap();
@@ -1886,6 +1903,11 @@ fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
         })
         .unwrap();
     drop(store);
+    let gate_wait = e.wait_named(&id, &gate, &["--reason", "land the change"]);
+    let gate = gate_wait["waiting"]["gate"].as_str().unwrap();
+    let manual = e.create(&["Manual approval", "--type", "bug", "--priority", "P0"]);
+    e.ok(&["claim", &manual]);
+    e.ok(&["wait", &manual, "--reason", "Choose a rollout date"]);
     let snapshot = e.ok(&["dashboard"]);
     assert_eq!(snapshot["workers"][0]["occupied"], 1);
     assert_eq!(snapshot["workers"][0]["selection"]["decision"], "full");
@@ -1902,6 +1924,12 @@ fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
     let message = error["error"]["message"].as_str().unwrap();
     let mut terminal = DashboardTerminal::with_actor(&e, 100, 34, actor);
     terminal.expect_frame("Owned waiting landing");
+    terminal.expect_frame("Manual approval");
+    terminal.send(b"\r");
+    terminal.expect_frame("Choose a rollout date");
+    terminal.send(b"\x1bj\r");
+    terminal.expect_frame(gate);
+    terminal.send(b"\x1b");
     terminal.send(b"w");
     terminal.expect_frame("Workers");
     terminal.expect_frame("Waiting checks");

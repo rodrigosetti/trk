@@ -131,16 +131,11 @@ pub struct ClaimOpts {
 
 #[derive(Debug, Clone, Default)]
 pub struct WaitOpts {
-    /// Shell condition run by `trk queue`. `None` waits on a human.
-    pub check: Option<String>,
-    pub interval: Option<jiff::SignedDuration>,
-    /// Successful conditions close by default, or wake the original session.
-    pub on_pass: OnPass,
     pub reason: Option<String>,
     pub force: bool,
 }
 
-/// What one run of a waiting condition produced.
+/// Execution diagnostics retained by the waiting queue.
 #[derive(Debug, Clone, Default)]
 pub struct CheckRun {
     /// `None` when the command was killed or could not start.
@@ -153,22 +148,22 @@ pub struct CheckRun {
 /// The waiting queue runner's pid, host, start time and active subprocess group.
 pub type CheckLock = (i64, Option<String>, String, Option<i64>);
 
-/// What recording a condition run did to the issue.
+/// What applying an exact named-gate result did to the issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckResult {
-    /// Exit 0: closed as done.
+    /// The completion gate was satisfied: closed as done.
     Passed,
-    /// Exit 75: retry.
+    /// The gate is pending: scheduled another observation.
     Retry,
-    /// Anything else: back to open with the output as a note.
+    /// The gate needs attention: reopened with its durable evidence.
     Failed,
-    /// A failed condition woke its waiting session, restoring its claim.
+    /// A gate needing attention restored the waiting session for repair.
     Woken { claim: i64 },
-    /// A successful condition woke its waiting session, restoring its claim.
+    /// A satisfied gate restored the waiting session for follow-up work.
     PassWoken { claim: i64 },
-    /// A successful wake condition reopened because its session was unavailable.
+    /// A satisfied wake gate reopened because its session was unavailable.
     PassReopened,
-    /// The issue changed while the condition ran; nothing was recorded.
+    /// The accepted wait or latest result changed; nothing was restored.
     Skipped,
 }
 
@@ -301,10 +296,10 @@ impl Ctx<'_> {
     fn save_issue(&self, i: &Issue) -> Result<()> {
         self.conn.execute(
             "UPDATE issue SET state = ?2, title = ?3, description = ?4, priority = ?5, type = ?6,
-                    close_reason = ?7, waiting_reason = ?8, waiting_check = ?9, check_interval = ?10,
-                    next_check_at = ?11, last_check_at = ?12, last_check_exit = ?13, wait_cwd = ?14,
-                    closed_at = ?15, updated_at = ?16, wake_count = ?17, epic = ?18,
-                    waiting_on_pass = ?19, blocker_mode = ?20, difficulty = ?21
+                    close_reason = ?7, waiting_reason = ?8, check_interval = ?9,
+                    next_check_at = ?10, last_check_at = ?11, wait_cwd = ?12,
+                    closed_at = ?13, updated_at = ?14, wake_count = ?15, epic = ?16,
+                    waiting_on_pass = ?17, blocker_mode = ?18, difficulty = ?19
              WHERE id = ?1",
             params![
                 i.id,
@@ -315,11 +310,9 @@ impl Ctx<'_> {
                 i.issue_type,
                 i.close_reason,
                 i.waiting_reason,
-                i.waiting_check,
                 i.check_interval,
                 i.next_check_at,
                 i.last_check_at,
-                i.last_check_exit,
                 i.wait_cwd,
                 i.closed_at,
                 self.ts(),
@@ -335,12 +328,10 @@ impl Ctx<'_> {
 
     fn clear_waiting(issue: &mut Issue) {
         issue.waiting_reason = None;
-        issue.waiting_check = None;
         issue.waiting_on_pass = OnPass::Close;
         issue.check_interval = None;
         issue.next_check_at = None;
         issue.last_check_at = None;
-        issue.last_check_exit = None;
         issue.wait_cwd = None;
     }
 
@@ -1078,9 +1069,8 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// End a claim without closing: the issue waits for a condition to pass,
-    /// or for a human when there is no condition. On an issue that is already
-    /// waiting this replaces the condition, interval and reason.
+    /// End a claim with a manual wait for a human decision.
+    /// On a waiting issue this replaces its accepted wait.
     pub fn wait(&self, id: &str, opts: WaitOpts) -> Result<()> {
         self.accept_wait(id, opts, None)
     }
@@ -1092,7 +1082,6 @@ impl Ctx<'_> {
             id,
             WaitOpts {
                 reason: Some(reason.into()),
-                on_pass: gate.on_pass,
                 ..Default::default()
             },
             Some(gate),
@@ -1110,54 +1099,21 @@ impl Ctx<'_> {
         let claim = self.active_claim(&id)?;
         self.agent_gate(&id, &claim)?;
         let original_claim = claim.clone().or(self.latest_claim(&id)?);
-        if opts
-            .check
-            .as_ref()
-            .is_some_and(|check| check.trim().is_empty())
-        {
-            return Err(Error::new(
-                Code::InvalidField,
-                "legacy shell condition must not be blank",
-            ));
-        }
-        if gate.is_some() && opts.check.is_some() {
-            return Err(Error::new(
-                Code::InvalidField,
-                "gate and legacy condition are mutually exclusive",
-            ));
-        }
-        if opts.check.is_none() && gate.is_none() && opts.interval.is_some() {
-            return Err(Error::new(
-                Code::InvalidField,
-                "manual waits reject a check interval",
-            ));
-        }
-        let check = opts
-            .check
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty());
         let reason = opts
             .reason
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
-        if reason.is_none() && (check.is_none() || gate.is_some()) {
-            return Err(Error::new(
-                Code::InvalidField,
-                "waiting needs a condition command, a reason, or both",
-            )
-            .with_issue(&id)
-            .with_hint(format!(
-                "trk wait {id} --condition 'CMD' [--every 5m] [--reason TEXT]"
-            )));
+        if reason.is_none() {
+            return Err(
+                Error::new(Code::InvalidField, "waiting needs a pending-work reason")
+                    .with_issue(&id)
+                    .with_hint(format!("trk wait {id} --reason TEXT")),
+            );
         }
-        if opts.on_pass == OnPass::Wake {
-            if check.is_none() && gate.is_none() {
-                return Err(Error::new(
-                    Code::InvalidField,
-                    "on_pass wake requires a condition command",
-                )
-                .with_issue(&id));
-            }
+        if gate
+            .as_ref()
+            .is_some_and(|gate| gate.on_pass == OnPass::Wake)
+        {
             let waiting_claim = if claim.is_none() && issue.state == State::Waiting {
                 self.latest_claim(&id)?.filter(|c| {
                     c.release_reason.as_deref() == Some("waiting") && c.released_at.is_some()
@@ -1224,7 +1180,7 @@ impl Ctx<'_> {
                 return Err(Error::new(Code::InvalidField, format!("on_pass wake is unroutable: {reason}"))
                     .with_issue(&id)
                     .with_hint(format!(
-                        "your claim is retained; use --on-pass close for a headless condition, or release the claim before asking the human to start a tracked replacement with `trk run {id}`"
+                        "your claim is retained; use a manual decision wait, or release the claim before asking the human to start a tracked replacement with `trk run {id}`"
                     )));
             }
             if let Some(session) = session
@@ -1236,19 +1192,6 @@ impl Ctx<'_> {
                 ).with_issue(&id));
             }
         }
-        if let Some(d) = opts.interval
-            && d.as_secs() <= 0
-        {
-            return Err(Error::new(
-                Code::InvalidField,
-                "the condition interval must be positive",
-            ));
-        }
-        let interval = match (&check, opts.interval) {
-            (Some(_), Some(d)) => Some(d.as_secs()),
-            (Some(_), None) => Some(self.opts.check_interval.as_secs()),
-            (None, _) => None,
-        };
         let from = issue.state;
         let forced = match from {
             State::Claimed => self.claimant_check(&issue, &claim, opts.force, "set waiting")?,
@@ -1264,19 +1207,13 @@ impl Ctx<'_> {
         }
         issue.state = State::Waiting;
         issue.waiting_reason = reason;
-        issue.waiting_check = check;
-        issue.waiting_on_pass = opts.on_pass;
-        issue.check_interval = gate
-            .as_ref()
-            .map(|g| g.schedule.interval_seconds)
-            .or(interval);
+        issue.waiting_on_pass = gate.as_ref().map_or(OnPass::Close, |gate| gate.on_pass);
+        issue.check_interval = gate.as_ref().map(|gate| gate.schedule.interval_seconds);
         // Manual waits have no execution defaults or due time.
         issue.next_check_at = gate
             .as_ref()
-            .map(|g| g.schedule.next_check_at.clone())
-            .or_else(|| issue.waiting_check.as_ref().map(|_| self.ts()));
+            .map(|gate| gate.schedule.next_check_at.clone());
         issue.last_check_at = None;
-        issue.last_check_exit = None;
         self.save_issue(&issue)?;
         let wait_id = format!("wait-{}", uuid::Uuid::new_v4());
         self.event(
@@ -1284,9 +1221,9 @@ impl Ctx<'_> {
             "wait",
             json!({
                 "wait_id": wait_id,
-                "kind": if gate.is_some() { "gated" } else if issue.waiting_check.is_some() { "legacy_shell" } else { "manual" },
+                "kind": if gate.is_some() { "gated" } else { "manual" },
                 "gate": gate.as_ref().map(|gate| gate.gate.as_str()),
-                "from": from, "reason": issue.waiting_reason, "condition": issue.waiting_check,
+                "from": from, "reason": issue.waiting_reason,
                 "interval": issue.check_interval, "cwd": issue.wait_cwd, "forced": forced,
                 "on_pass": issue.waiting_on_pass,
             }),
@@ -1296,13 +1233,6 @@ impl Ctx<'_> {
         }
         let payload = if let Some(gate) = gate {
             crate::waits::WaitPayload::Gated { gate }
-        } else if let Some(condition) = &issue.waiting_check {
-            crate::waits::WaitPayload::LegacyShell {
-                condition: condition.clone(),
-                interval: issue.check_interval.unwrap(),
-                on_pass: issue.waiting_on_pass,
-                cwd: issue.wait_cwd.clone(),
-            }
         } else {
             crate::waits::WaitPayload::Manual
         };
@@ -1414,7 +1344,6 @@ impl Ctx<'_> {
             None,
         )?;
         let pending_reason = issue.waiting_reason.clone();
-        let pending_condition = issue.waiting_check.clone();
         let wait_id = self.accepted_wait(id)?.map(|wait| wait.wait_id);
         let pass_wake_authorization = if allow_pass_wake {
             Some(self.event(
@@ -1438,10 +1367,10 @@ impl Ctx<'_> {
         let cause = json!({
             "kind": "human_resume", "event": authorization, "event_id": authorization,
             "wait_id": wait_id, "wait_revision": revision, "actor": self.actor_str(),
-            "message": message, "reason": pending_reason, "condition": pending_condition,
+            "message": message, "reason": pending_reason,
             "pass_wake_authorization": pass_wake_authorization,
         });
-        self.restore_waiting_claim(id, &previous, false, &cause)?;
+        self.restore_waiting_claim(id, &previous, &cause)?;
         self.active_claim(id)?
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
@@ -1523,12 +1452,12 @@ impl Ctx<'_> {
             "kind": "chat_reply", "event": authorization, "event_id": authorization,
             "wait_id": self.accepted_wait(&id)?.map(|wait| wait.wait_id),
             "wait_revision": self.issue_revision(&id)?, "actor": self.actor_str(),
-            "message": message, "reason": issue.waiting_reason, "condition": issue.waiting_check,
+            "message": message, "reason": issue.waiting_reason,
         });
         issue.state = State::Claimed;
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
-        let claim = self.restore_waiting_claim(&id, &previous, false, &cause)?;
+        let claim = self.restore_waiting_claim(&id, &previous, &cause)?;
         self.event(
             Some(&id),
             "resume_chat",
@@ -1600,14 +1529,8 @@ impl Ctx<'_> {
         )?)
     }
 
-    /// Shared claim restoration for automatic condition wakes and human resume.
-    fn restore_waiting_claim(
-        &self,
-        id: &str,
-        previous: &Claim,
-        by_check: bool,
-        cause: &Value,
-    ) -> Result<i64> {
+    /// Shared claim restoration for automatic gate wakes and human resume.
+    fn restore_waiting_claim(&self, id: &str, previous: &Claim, cause: &Value) -> Result<i64> {
         // The guard and consumption share the restoration transaction. Pending
         // observations and failure wakes never spend a successful-pass allowance.
         let pass_wake_authorization = if cause["result"] == "pass_woken" {
@@ -1654,7 +1577,7 @@ impl Ctx<'_> {
         let mut payload = json!({
             "claim": claim, "claimant": previous.actor, "lease_until": lease_until,
             "worktree": previous.worktree, "host": previous.host, "agent": previous.agent,
-            "terminal": previous.terminal, "from": "waiting", "by_condition": by_check,
+            "terminal": previous.terminal, "from": "waiting", "by_gate": cause["kind"] == "gate_result",
             "resumed_from": previous.id,
             "run_id": previous.run_id, "authority_generation": generation,
             "restoration_cause": cause,
@@ -1704,12 +1627,6 @@ impl Ctx<'_> {
         if payload["restoration_cause"].is_object() {
             return Ok(Some(payload["restoration_cause"].clone()));
         }
-        // Older direct pass wakes still have exact-claim evidence.
-        if payload["pass_woken"].is_object() {
-            let mut cause = payload["pass_woken"].clone();
-            cause["result"] = json!("pass_woken");
-            return Ok(Some(cause));
-        }
         Ok(None)
     }
 
@@ -1729,28 +1646,12 @@ impl Ctx<'_> {
             if let Some(reason) = cause["reason"].as_str() {
                 body.push_str(&format!("\nPending wait reason: {reason}\n"));
             }
-            if let Some(condition) = cause["condition"].as_str() {
-                body.push_str(&format!(
-                    "\nCondition (not rerun):\n\n```sh\n{condition}\n```\n"
-                ));
-            }
             if cause["kind"] == "gate_result" {
                 body.push_str(&format!(
                     "\nGate observation: {}\n\n{}\n",
                     cause["outcome"],
                     cause["summary"].as_str().unwrap_or("runner error")
                 ));
-            } else if cause["result"] == "failed" {
-                body.push_str(&format!(
-                    "\nFailure evidence: exit={}, timed_out={}\n",
-                    cause["exit"], cause["timed_out"]
-                ));
-                let output = cause["output"].as_str().unwrap_or("");
-                if output.is_empty() {
-                    body.push_str("\nIt printed nothing.\n");
-                } else {
-                    body.push_str(&format!("\nOutput:\n\n```\n{output}\n```\n"));
-                }
             }
             if let Some(message) = cause["message"].as_str() {
                 body.push_str(&format!("\nResume instructions:\n\n{message}\n"));
@@ -1808,12 +1709,6 @@ impl Ctx<'_> {
         if let Some(reason) = pending["reason"].as_str() {
             body.push_str(&format!("\nPending wait reason: {reason}\n"));
         }
-        if let Some(check) = pending["condition"]
-            .as_str()
-            .or_else(|| pending["check"].as_str())
-        {
-            body.push_str(&format!("\nPassed condition:\n\n```sh\n{check}\n```\n"));
-        }
         body
     }
 
@@ -1826,10 +1721,10 @@ impl Ctx<'_> {
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i
-             WHERE i.state = 'waiting' AND (i.waiting_check IS NOT NULL OR EXISTS (
+             WHERE i.state = 'waiting' AND EXISTS (
                SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-               AND json_extract(w.snapshot, '$.kind') = 'gated'))
+               AND json_extract(w.snapshot, '$.kind') = 'gated')
                AND (?1 OR i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?2)
              ORDER BY i.priority, i.next_check_at COLLATE trk_timestamp, i.id"
         ))?;
@@ -1839,17 +1734,17 @@ impl Ctx<'_> {
         Ok(v)
     }
 
-    /// Time until the earliest waiting condition, without loading the issue queue.
-    /// A missing due time is immediately due; no waits with conditions means no deadline.
+    /// Time until the earliest named gate, without loading the issue queue.
+    /// Manual waits have no deadline; a missing gate due time is immediately due.
     pub fn check_delay(&self) -> Result<Option<std::time::Duration>> {
         let next: Option<Option<String>> = self
             .conn
             .prepare_cached(
                 "SELECT i.next_check_at FROM issue i
-                 WHERE i.state = 'waiting' AND (i.waiting_check IS NOT NULL OR EXISTS (
+                 WHERE i.state = 'waiting' AND EXISTS (
                    SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id
                    AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id)
-                   AND json_extract(w.snapshot, '$.kind') = 'gated'))
+                   AND json_extract(w.snapshot, '$.kind') = 'gated')
                  ORDER BY i.next_check_at COLLATE trk_timestamp LIMIT 1",
             )?
             .query_row([], |row| row.get(0))
@@ -1859,7 +1754,7 @@ impl Ctx<'_> {
             Some(None) => Ok(Some(std::time::Duration::ZERO)),
             Some(Some(next)) => {
                 let next: jiff::Timestamp = next.parse().map_err(|e| {
-                    Error::new(Code::Internal, format!("invalid condition deadline: {e}"))
+                    Error::new(Code::Internal, format!("invalid gate deadline: {e}"))
                 })?;
                 Ok(Some(
                     std::time::Duration::try_from(next.duration_since(self.now))
@@ -2102,7 +1997,7 @@ impl Ctx<'_> {
             "SELECT EXISTS (
                SELECT 1 FROM issue i JOIN check_lock l ON l.id = 1
                WHERE i.id = ?1 AND l.pid = ?2 AND i.state = 'closed'
-                 AND i.waiting_check IS NULL AND i.waiting_reason IS NULL
+                 AND i.waiting_reason IS NULL
                  AND NOT EXISTS (SELECT 1 FROM claim c
                                  WHERE c.issue_id = i.id AND c.released_at IS NULL)
              )",
@@ -2151,260 +2046,25 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    /// Record one run of an issue's condition. The command and lifecycle revision
-    /// must still match the snapshot taken before execution, even if a new
-    /// waiting turn reused the same command. A condition may restore only the
-    /// latest waiting claim after the caller establishes session liveness.
-    pub fn check_record(
-        &self,
-        id: &str,
-        check: &str,
-        revision: i64,
-        run: &CheckRun,
-        resume_claim: Option<i64>,
-    ) -> Result<CheckResult> {
-        let accepted = self.accepted_wait(id)?;
-        let result_id = format!("legacy-result-{}", uuid::Uuid::new_v4());
-        let result = self.check_record_inner(
-            id,
-            check,
-            revision,
-            run,
-            resume_claim,
-            accepted.as_ref().map(|wait| wait.wait_id.as_str()),
-            &result_id,
-        )?;
-        if result != CheckResult::Skipped {
-            self.persist_legacy_result(&result_id, accepted.as_ref(), run, result.as_str())?;
-        }
-        Ok(result)
-    }
-
-    fn check_record_inner(
-        &self,
-        id: &str,
-        check: &str,
-        revision: i64,
-        run: &CheckRun,
-        resume_claim: Option<i64>,
-        wait_id: Option<&str>,
-        result_id: &str,
-    ) -> Result<CheckResult> {
-        let mut issue = self.issue(id)?;
-        if issue.state != State::Waiting
-            || issue.waiting_check.as_deref() != Some(check)
-            || self.issue_revision(id)? != revision
-            || self.active_claim(id)?.is_some()
-        {
-            return Ok(CheckResult::Skipped);
-        }
-        if run.exit == Some(CHECK_RETRY_EXIT) && !run.timed_out {
-            let every = issue
-                .check_interval
-                .unwrap_or_else(|| self.opts.check_interval.as_secs());
-            issue.last_check_at = Some(self.ts());
-            issue.last_check_exit = Some(i64::from(CHECK_RETRY_EXIT));
-            issue.next_check_at = Some(fmt_ts(self.now + jiff::SignedDuration::from_secs(every)));
-            // Not an event: a long wait would otherwise flood the history.
-            // `updated_at` is left alone for the same reason.
-            self.conn.execute(
-                "UPDATE issue SET last_check_at = ?2, last_check_exit = ?3, next_check_at = ?4
-                 WHERE id = ?1",
-                params![
-                    id,
-                    issue.last_check_at,
-                    issue.last_check_exit,
-                    issue.next_check_at
-                ],
-            )?;
-            return Ok(CheckResult::Retry);
-        }
-        let reason = issue.waiting_reason.clone();
-        if run.exit == Some(0) && !run.timed_out {
-            if issue.waiting_on_pass == OnPass::Wake {
-                let previous = match resume_claim {
-                    Some(claim) => self.session_claim(id)?.filter(|c| {
-                        c.id == claim
-                            && c.released_at.is_some()
-                            && c.release_reason.as_deref() == Some("waiting")
-                    }),
-                    None => None,
-                };
-                let previous = match previous {
-                    Some(claim) if self.run_claim_current(&claim)? => Some(claim),
-                    _ => None,
-                };
-                let mut pending = json!({
-                    "kind": "condition", "wait_revision": revision, "result": "pass_woken",
-                    "wait_id": wait_id, "result_id": result_id,
-                    "reason": reason, "condition": check, "exit": 0, "timed_out": false,
-                    "output": tail(run.output.trim_end(), CHECK_OUTPUT_TAIL), "cwd": issue.wait_cwd,
-                });
-                issue.state = if previous.is_some() {
-                    State::Claimed
-                } else {
-                    State::Open
-                };
-                Self::clear_waiting(&mut issue);
-                self.save_issue(&issue)?;
-                let result_event = self.event(
-                    Some(id),
-                    "check",
-                    json!({
-                        "result": if previous.is_some() { "pass_woken" } else { "pass_reopened" },
-                        "exit": 0, "condition": check, "reason": reason, "on_pass": "wake",
-                    }),
-                )?;
-                pending["event"] = json!(result_event);
-                if let Some(previous) = previous {
-                    let claim = self.restore_waiting_claim(id, &previous, true, &pending)?;
-                    self.note(
-                        id,
-                        "The waiting condition passed; the original session has been resumed for follow-up work.",
-                        None,
-                    )?;
-                    return Ok(CheckResult::PassWoken { claim });
-                }
-                self.note(
-                    id,
-                    &Self::pass_pending_note(
-                        &pending,
-                        "the original waiting session could not be resumed",
-                    ),
-                    None,
-                )?;
-                self.event(
-                    Some(id),
-                    "reopen",
-                    json!({"from": "waiting", "by_condition": true, "passed": true}),
-                )?;
-                return Ok(CheckResult::PassReopened);
-            }
-            issue.state = State::Closed;
-            issue.close_reason = Some("done".into());
-            issue.closed_at = Some(self.ts());
-            Self::clear_waiting(&mut issue);
-            self.save_issue(&issue)?;
-            self.event(
-                Some(id),
-                "check",
-                json!({"result": "passed", "exit": 0, "condition": check, "reason": reason}),
-            )?;
-            self.event(
-                Some(id),
-                "close",
-                json!({"from": "waiting", "reason": "done", "by_condition": true}),
-            )?;
-            return Ok(CheckResult::Passed);
-        }
-        let capped = issue.wake_count >= self.opts.max_wakes;
-        let resume = if let Some(claim) = resume_claim.filter(|_| !capped) {
-            self.session_claim(id)?.filter(|c| {
-                c.id == claim
-                    && c.released_at.is_some()
-                    && c.release_reason.as_deref() == Some("waiting")
-            })
-        } else {
-            None
-        };
-        let resume = match resume {
-            Some(claim) if self.run_claim_current(&claim)? => Some(claim),
-            _ => None,
-        };
-        let what = if run.timed_out {
-            "timed out".to_string()
-        } else {
-            match run.exit {
-                Some(c) => format!("exited with {c}"),
-                None => "did not run to completion".to_string(),
-            }
-        };
-        let out = tail(run.output.trim_end(), CHECK_OUTPUT_TAIL);
-        let outcome = if resume.is_some() {
-            "the waiting session has been resumed"
-        } else {
-            "the issue is open again"
-        };
-        let mut body = format!("The waiting condition {what}; {outcome}.\n");
-        if capped {
-            body.push_str(&format!(
-                "\nSession wake cap of {} reached; no further wake was sent.\n",
-                self.opts.max_wakes,
-            ));
-        }
-        if let Some(r) = &reason {
-            body.push_str(&format!("\nIt was waiting for: {r}\n"));
-        }
-        if let Some(cwd) = &issue.wait_cwd {
-            body.push_str(&format!("\nDirectory: `{cwd}`\n"));
-        }
-        body.push_str(&format!("\nCondition:\n\n```sh\n{check}\n```\n"));
-        if out.is_empty() {
-            body.push_str("\nIt printed nothing.\n");
-        } else {
-            body.push_str(&format!("\nOutput:\n\n```\n{out}\n```\n"));
-        }
-        self.note(id, &body, None)?;
-        issue.state = if resume.is_some() {
-            State::Claimed
-        } else {
-            State::Open
-        };
-        if resume.is_some() {
-            issue.wake_count += 1;
-        }
-        let mut cause = json!({
-            "kind": "condition", "wait_revision": revision, "result": "failed",
-            "wait_id": wait_id, "result_id": result_id,
-            "reason": reason, "condition": check, "exit": run.exit, "timed_out": run.timed_out,
-            "output": out, "cwd": issue.wait_cwd,
-        });
-        Self::clear_waiting(&mut issue);
-        self.save_issue(&issue)?;
-        let result_event = self.event(
-            Some(id),
-            "check",
-            json!({
-                "result": "failed", "exit": run.exit, "timed_out": run.timed_out,
-                "condition": check, "reason": reason,
-            }),
-        )?;
-        cause["event"] = json!(result_event);
-        if let Some(previous) = resume {
-            let claim = self.restore_waiting_claim(id, &previous, true, &cause)?;
-            return Ok(CheckResult::Woken { claim });
-        }
-        self.event(
-            Some(id),
-            "reopen",
-            json!({"from": "waiting", "by_condition": true}),
-        )?;
-        Ok(CheckResult::Failed)
-    }
-
     /// Reopen after delivery to a restored session failed, but only while that
     /// exact claim is still active. A session that moved on must not be changed.
     pub fn check_wake_failed(&self, id: &str, claim_id: i64) -> Result<bool> {
-        let cause = self.restoration_cause(id, claim_id)?;
-        if cause.is_some() {
-            self.record_wait_delivery(
-                id,
-                claim_id,
-                "failed",
-                "delivery to the resumed session failed",
-            )?;
-        }
-        let note = cause.as_ref().map(|cause| {
-            Self::restoration_note(id, cause, "delivery to the resumed session failed")
-        });
+        let Some(cause) = self.restoration_cause(id, claim_id)? else {
+            return Ok(false);
+        };
+        self.record_wait_delivery(
+            id,
+            claim_id,
+            "failed",
+            "delivery to the resumed session failed",
+        )?;
+        let note = Self::restoration_note(id, &cause, "delivery to the resumed session failed");
         self.restoration_failed(
             id,
             claim_id,
-            Some(note.as_deref().unwrap_or(
-                "The failed waiting condition could not be delivered to the resumed session; the issue is open again.",
-            )),
-            json!({"condition_wake_failed": true,
-                "passed": cause.as_ref().is_some_and(|c| c["result"] == "pass_woken"),
+            Some(&note),
+            json!({"gate_wake_failed": true,
+                "passed": cause["result"] == "pass_woken",
                 "restoration_cause": cause}),
         )
     }
@@ -2647,22 +2307,6 @@ fn check_link_label(label: Option<&str>) -> Result<Option<String>> {
     Ok(Some(label.to_string()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pending_pass_notes_accept_legacy_and_canonical_condition_metadata() {
-        for key in ["condition", "check"] {
-            let pending = json!({"reason": "review pending", (key): "exit 0"});
-            let note = Ctx::pass_pending_note(&pending, "the session ended");
-            assert!(note.contains("waiting condition passed"));
-            assert!(note.contains("review pending"));
-            assert!(note.contains("```sh\nexit 0\n```"));
-        }
-    }
-}
-
 impl Ctx<'_> {
     /// Apply an exact gate result. Completion additionally requires the durable
     /// independent capability evidence captured by the trusted runner.
@@ -2787,15 +2431,6 @@ impl Ctx<'_> {
             Some(claim) if self.run_claim_current(&claim)? => Some(claim),
             _ => None,
         };
-        if passed
-            && let Some(previous) = &previous
-            && self.pass_wake_allowance(id, previous.id)?.0
-        {
-            return Err(Error::new(
-                Code::InvalidState,
-                "this session already consumed its pass wake",
-            ));
-        }
         let cause = json!({
             "kind": "gate_result", "wait_id": record.wait_id, "result_id": result_id,
             "wait_revision": accepted.revision, "result": if passed { "pass_woken" } else { "failed" },
@@ -2812,7 +2447,7 @@ impl Ctx<'_> {
         Self::clear_waiting(&mut issue);
         self.save_issue(&issue)?;
         let result = if let Some(previous) = previous {
-            let claim = self.restore_waiting_claim(id, &previous, true, &cause)?;
+            let claim = self.restore_waiting_claim(id, &previous, &cause)?;
             if passed {
                 CheckResult::PassWoken { claim }
             } else {

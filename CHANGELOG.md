@@ -14,7 +14,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
 - Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
-- Waiting views now identify manual, named-gate and legacy shell waits and show durable gate evidence, last-check times, pending work and separate wake/delivery recovery details without refreshing providers. Existing conditionless waits map to manual; shell waits remain explicit compatibility entries, with an inventory/drain/replace/hold migration procedure and no automatic conversion or execution.
+- Waiting views identify manual and named-gate waits and show durable gate evidence, last-check times, pending work and separate wake/delivery recovery details without refreshing providers. Manual waits never execute; old shell-wait evidence is refused at the upgrade boundary rather than converted or executed.
 - Standard-bundle conformance covers generic imported gates, replaceable provider/policy/display contracts, exact-result restart recovery and standard branch delivery through the public CLI, alongside the packaged-consumer trial.
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
@@ -38,7 +38,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Human-only `trk dashboard --revive-queue` opt-in recovery of enabled queues after reboot or supervisor loss, sharing start/stop serialization without enabling stopped queues or duplicating live local/remote runners and supervisors.
 - Published queue-runner cadence, pass timing and current execution, with condition phases, ordered queue positions and median-duration ETAs in JSON, CLI and dashboards; Herdr Waiting Queue now shows Upcoming above history.
 - Overdue waiting conditions now raise shared dashboard attention with elapsed due time when no live runner exists for over 60 seconds or an idle watcher ignores them for over twice its pause; serialized busy work remains exempt.
-- Per-wait `--on-pass wake` continues the same live session after a passing condition for pending work, without consuming failure wakes; default conditions still close, and unavailable continuation reopens with a pending-work note.
+- Named-gate successful follow-up is one-shot per original session, independent of the failure-wake cap; only explicit human `resume --allow-pass-wake` grants another. Unavailable continuation reopens pending work, and failed delivery compensates only the exact restored claim, never a replacement.
 - Reject statically unroutable wake-on-pass waits before releasing ownership; preserve structured wake diagnostics and recovery actions in condition history, notes and dashboard issue details, distinct from human-decision waits.
 - Embedded installation seeds, configurable agents, harnesses, launchers, and prompts.
 - Opt-in `trk install --guided` terminal setup for tracking or agents, with detected tools, shared-resource choices, landing and verification settings, and a no-write preview/cancellation flow. Existing configuration and scripted/JSON installs are unchanged.
@@ -133,7 +133,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Beta compatibility and upgrades
 
-- **Breaking:** removed `trk check`, `trk wait --check`, MCP `wait.check`, and Herdr `view: "checks"` without aliases. Use `trk queue run` (or `trk queue unlock`), `--condition`, MCP `condition`, and `view: "queue"` respectively. `--reason`, `-c`, and `--on-pass` are unchanged.
+- **Breaking:** removed raw shell waiting commands and their execution path, including `trk wait --condition` / `-c`. Use reason-only manual waits or discover eligible standard/custom project gates with `trk gates --issue ID`; branch delivery selects `local-merged` or `pr-merged`. `--every` and `--on-pass` apply only where the selected gate permits them. Use `trk queue run` and human-only `trk queue unlock` for queue execution and recovery.
 - **Breaking:** legacy `[check]` configuration now fails with `config_invalid` and a migration hint. Move execution settings to `[queue]` and verification to `[run] verify`, then remove `[check]`; there is no fallback.
 
 - The versioned JSON envelope (`schema_version` and error codes) and MCP tool names are intended to be stable.

@@ -471,6 +471,7 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
     let first = e.create(&["Repair failure", "--type", "bug", "-p", "P0"]);
     let second = e.create(&["Pending", "--type", "bug", "-p", "P1"]);
+    let gate = e.gate(&first, "exit 1");
     let launched = e.ok(&["worker", "tick", "bugs"]);
     let run_id = launched["results"][0]["data"]["run_id"].clone();
     let original_claim = e.ok(&["show", &first])["claim"].clone();
@@ -482,8 +483,8 @@ fn worker_wait_and_condition_wake_keep_one_slot_for_the_same_session() {
         &[
             "wait",
             &first,
-            "--condition",
-            "exit 1",
+            "--gate",
+            &gate,
             "--reason",
             "Repair when condition fails",
         ],
@@ -691,6 +692,13 @@ fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_iss
     .unwrap();
     git(&e.repo(), &["config", "user.name", "Worker landing test"]);
     git(&e.repo(), &["config", "user.email", "worker@example.test"]);
+    // The fake launcher log is machine state, not an uncommitted deliverable.
+    let mut exclude = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(e.repo().join(".git/info/exclude"))
+        .unwrap();
+    writeln!(exclude, "\n/launches").unwrap();
     let base = git(&e.repo(), &["rev-parse", "HEAD"]);
     let first = e.create(&["A", "--type", "bug", "-p", "P0"]);
     let second = e.create(&["B", "--type", "bug", "-p", "P1"]);
@@ -708,12 +716,8 @@ fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_iss
         &[
             "wait",
             &first,
-            "--condition",
-            r#"cd "$TRK_WORKTREE" &&
-git merge --no-edit "$TRK_BASE" &&
-cd "$TRK_REPO" &&
-[ "$(git branch --show-current)" = "$TRK_BASE" ] &&
-git merge --ff-only "$TRK_BRANCH""#,
+            "--gate",
+            "local-merged",
             "--reason",
             "Land A",
         ],
@@ -1271,6 +1275,7 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
         configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 2\n");
         let active = e.create(&["Active bug", "--type", "bug"]);
         let waiting = e.create(&["Waiting bug", "--type", "bug"]);
+        let gate = e.gate(&waiting, "exit 75");
         e.ok(&["worker", "tick", "bugs"]);
         as_actor(
             &e,
@@ -1280,8 +1285,8 @@ fn worker_stop_all_preserves_sessions_and_queue_and_includes_removed_definitions
                 &waiting,
                 "--reason",
                 "Keep waiting",
-                "--condition",
-                "exit 75",
+                "--gate",
+                &gate,
             ],
         );
         let mut store =
@@ -1520,6 +1525,7 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
     e.ok(&["queue", "start", "--pause", "1s", "--no-gc"]);
     check_wait_until("slow queue condition entering", || entered.exists());
     let first = e.create(&["Dispatch during check", "--type", "bug"]);
+    let gate = e.gate(&first, "exit 1");
     e.ok(&["worker", "start", "bugs"]);
     await_launches(&e, 1);
     assert_eq!(e.ok(&["show", &first])["state"], "claimed");
@@ -1533,14 +1539,14 @@ fn mixed_supervision_dispatches_during_slow_checks_and_checks_when_slots_are_ful
             &first,
             "--reason",
             "repair after check",
-            "--condition",
-            "exit 1",
+            "--gate",
+            &gate,
         ],
     );
     assert_eq!(worker_status(&e, "bugs")["occupied"], 1);
     std::fs::write(&release, "").unwrap();
     check_wait_until("queue progress with full worker slots", || {
-        e.ok(&["show", &waiting])["state"] == "closed"
+        e.ok(&["show", &waiting])["state"] == "open"
     });
     check_wait_until("eligible wake with full worker slots", || {
         let issue = e.ok(&["show", &first]);
@@ -1873,7 +1879,7 @@ fn worker_first_queue_start_preserves_queue_options_and_shared_supervisor() {
         &format!("touch '{}'", marker.display()),
     );
     check_wait_until("worker-first queue condition", || {
-        e.ok(&["show", &waiting])["state"] == "closed"
+        e.ok(&["show", &waiting])["state"] == "open"
     });
     assert!(marker.exists());
     assert_eq!(worker_status(&e, "bugs")["enabled"], true);

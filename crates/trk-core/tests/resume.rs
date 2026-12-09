@@ -1,6 +1,11 @@
 //! Human resume and claim lifecycle races, isolated from live sessions.
 
-use trk_core::ops::{CheckResult, CheckRun, ClaimOpts, NewIssue, WaitOpts};
+mod common;
+
+use trk_core::gate::{GateObservation, GateOutcome};
+use trk_core::model::OnPass;
+use trk_core::ops::{ClaimOpts, NewIssue, WaitOpts};
+use trk_core::waits::GateEvidence;
 use trk_core::{Code, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
@@ -8,10 +13,10 @@ const AGENT: &str = "agent:omp:original";
 const OTHER: &str = "agent:omp:replacement";
 
 fn waiting() -> (tempfile::TempDir, Store, String, i64, i64) {
-    waiting_on(Some("exit 0"))
+    waiting_on(Some("review-ready"))
 }
 
-fn waiting_on(check: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i64) {
+fn waiting_on(gate: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i64) {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::install(
         &dir.path().join("trk.db"),
@@ -42,15 +47,19 @@ fn waiting_on(check: Option<&str>) -> (tempfile::TempDir, Store, String, i64, i6
         })
         .unwrap();
     store
-        .write(AGENT, false, |c| {
-            c.wait(
+        .write(AGENT, false, |c| match gate {
+            Some(name) => c.wait_gated(
+                &id,
+                "Choose how to resume",
+                common::gate(name, OnPass::Close),
+            ),
+            None => c.wait(
                 &id,
                 WaitOpts {
-                    check: check.map(str::to_owned),
                     reason: Some("Choose how to resume".into()),
                     ..Default::default()
                 },
-            )
+            ),
         })
         .unwrap();
     let revision = store.read(None, |c| c.issue_revision(&id)).unwrap();
@@ -74,15 +83,13 @@ fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps
             .code(),
         Code::BadArgs
     );
-    // The same waiting command and second-precision clock must not hide a change.
+    // The same gate and second-precision clock must not hide a new wait.
     store
         .write(HUMAN, false, |c| {
-            c.wait(
+            c.wait_gated(
                 &id,
-                WaitOpts {
-                    check: Some("exit 0".into()),
-                    ..Default::default()
-                },
+                "Choose how to resume",
+                common::gate("review-ready", OnPass::Close),
             )
         })
         .unwrap();
@@ -102,9 +109,10 @@ fn resume_denies_agents_and_rejects_changed_waits_even_with_identical_timestamps
 }
 
 #[test]
-fn stale_check_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
-    for exit in [0, 75, 1] {
+fn stale_gate_result_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
+    for outcome in ["satisfied", "pending", "needs_attention"] {
         let (_dir, mut store, id, claim, revision) = waiting();
+        let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
         let restored = store
             .write(HUMAN, false, |c| {
                 c.resume(&id, claim, revision, "continue", false)
@@ -113,30 +121,36 @@ fn stale_check_cannot_close_retry_or_wake_a_resumed_and_waiting_session() {
         assert_eq!(restored.launcher.as_deref(), Some("original-profile"));
         store
             .write(AGENT, false, |c| {
-                c.wait(
+                c.wait_gated(
                     &id,
-                    WaitOpts {
-                        check: Some("exit 0".into()),
-                        ..Default::default()
-                    },
+                    "Choose how to resume",
+                    common::gate("review-ready", OnPass::Close),
                 )
             })
             .unwrap();
         let before = store.read(None, |c| c.issue(&id)).unwrap();
-        assert_eq!(
+        let observation = GateObservation::from_bytes(
+            &common::gate("review-ready", OnPass::Close).display,
+            &serde_json::to_vec(&serde_json::json!({
+                "protocol": "gate-v1",
+                "outcome": outcome,
+                "summary": "Late review result",
+                "facts": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
             store
-                .write(HUMAN, false, |c| c.check_record(
+                .write(HUMAN, false, |c| c.record_gate_result(
                     &id,
-                    "exit 0",
-                    revision,
-                    &CheckRun {
-                        exit: Some(exit),
-                        ..Default::default()
-                    },
-                    Some(restored.id)
+                    &accepted.wait_id,
+                    "stale-review",
+                    "2026-11-20T10:00:00Z",
+                    GateEvidence::Observation { observation },
                 ))
-                .unwrap(),
-            CheckResult::Skipped
+                .unwrap()
+                .is_none()
         );
         assert_eq!(store.read(None, |c| c.issue(&id)).unwrap(), before);
         assert_eq!(store.read(None, |c| c.claims(&id)).unwrap().len(), 2);
@@ -221,20 +235,11 @@ fn stale_authorization_and_failed_delivery_never_release_replacement_work() {
 
 #[test]
 fn chat_reply_restores_original_claim_and_records_agent_report_verbatim() {
-    let (_dir, mut store, id, original, revision) = waiting();
-    // A prior automatic wake must survive a subsequent no-check chat resume.
+    let (_dir, mut store, id, original, _) = waiting();
+    // A prior automatic wake must survive a subsequent manual chat resume.
     store
         .write(HUMAN, false, |c| {
-            c.check_record(
-                &id,
-                "exit 0",
-                revision,
-                &CheckRun {
-                    exit: Some(1),
-                    ..Default::default()
-                },
-                Some(original),
-            )
+            common::record(c, &id, GateOutcome::NeedsAttention, Some(original))
         })
         .unwrap();
     let previous = store.read(None, |c| c.active_claim(&id)).unwrap().unwrap();
@@ -288,9 +293,10 @@ fn chat_reply_restores_original_claim_and_records_agent_report_verbatim() {
 }
 
 #[test]
-fn chat_resume_refuses_checked_disabled_foreign_and_empty_replies_without_mutation() {
-    for scenario in ["check", "disabled", "foreign", "human", "empty", "delivery"] {
-        let (_dir, mut store, id, _, _) = waiting_on((scenario == "check").then_some("exit 0"));
+fn chat_resume_refuses_gated_disabled_foreign_and_empty_replies_without_mutation() {
+    for scenario in ["gate", "disabled", "foreign", "human", "empty", "delivery"] {
+        let (_dir, mut store, id, _, _) =
+            waiting_on((scenario == "gate").then_some("review-ready"));
         if scenario == "disabled" {
             store.opts.chat_resume = false;
         }
@@ -366,7 +372,7 @@ fn chat_resume_never_resurrects_nonwaiting_or_replaced_sessions() {
 
 #[test]
 fn launched_session_cannot_reopen_or_reclaim_its_wait_to_bypass_resume() {
-    let (_dir, mut store, id, _, _) = waiting_on(Some("exit 75"));
+    let (_dir, mut store, id, _, _) = waiting_on(Some("review-ready"));
     let before = store.read(None, |c| c.issue(&id)).unwrap();
     let error = store
         .write(AGENT, false, |c| c.reopen(&id, None))

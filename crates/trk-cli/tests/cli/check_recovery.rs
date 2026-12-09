@@ -117,7 +117,7 @@ fn recovery_watcher(e: &Env) -> CheckRunner {
     let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin("trk"));
     command
         .args(["queue", "run", "--all", "--no-gc", "--watch", "1s"])
-        .stdout(Stdio::null())
+        .stdout(std::fs::File::create(e.repo().join("watch-output")).unwrap())
         .stderr(std::fs::File::create(e.repo().join("watch-errors")).unwrap());
     CheckRunner::spawn_command(e, command)
 }
@@ -155,12 +155,19 @@ fn stop_recovery_watcher(e: &Env, watcher: &CheckRunner) {
     store.conn().execute_batch("ROLLBACK").unwrap();
 }
 
-fn recovery_wait_until(description: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+fn recovery_wait_until(
+    e: &Env,
+    description: &str,
+    timeout_secs: u64,
+    mut ready: impl FnMut() -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     while !ready() {
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for {description}"
+            "timed out waiting for {description}\nwatch stdout:\n{}\nwatch stderr:\n{}",
+            std::fs::read_to_string(e.repo().join("watch-output")).unwrap(),
+            std::fs::read_to_string(e.repo().join("watch-errors")).unwrap(),
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -173,7 +180,24 @@ fn watcher_recovers_its_own_abandoned_lock_after_the_group_is_gone() {
         let mut watcher = recovery_watcher(&e);
         super::check_watch::snapshot(&e, watcher.child.id(), false);
         stop_recovery_watcher(&e, &watcher);
-        let id = e.waiting("self recovery", "touch \"$TRK_REPO/recovered\"");
+        let id = e.waiting(
+            "self recovery",
+            "printf 'executed\\n' >> \"$TRK_REPO/executions\"; touch \"$TRK_REPO/recovered\"",
+        );
+        let wait_id = e.ok(&["show", &id])["waiting"]["wait_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let store =
+            trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default())
+                .unwrap();
+        assert!(
+            store
+                .read(None, |c| c.events(&id))
+                .unwrap()
+                .iter()
+                .all(|event| event.payload.get("gate_attempt").is_none())
+        );
         seed_check_holder(
             &e,
             i64::from(watcher.child.id()),
@@ -182,10 +206,28 @@ fn watcher_recovers_its_own_abandoned_lock_after_the_group_is_gone() {
             pgid,
         );
         watcher.signal("-CONT");
-        check_wait_until("the recovered check to close", || {
-            e.ok(&["show", &id])["state"] == "closed"
-        });
+        recovery_wait_until(
+            &e,
+            "the never-executed gate to run after lock recovery",
+            10,
+            || e.ok(&["show", &id])["state"] == "open",
+        );
         assert!(e.repo().join("recovered").exists());
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join("executions")).unwrap(),
+            "executed\n"
+        );
+        let shown = e.ok(&["show", &id]);
+        assert_eq!(shown["gate_result"]["wait_id"], wait_id);
+        assert_eq!(shown["gate_result"]["evidence"]["kind"], "observation");
+        assert_eq!(
+            shown["gate_result"]["evidence"]["observation"]["outcome"],
+            "satisfied"
+        );
+        assert_eq!(
+            shown["gate_result"]["disposition"]["disposition"],
+            "pass_reopened"
+        );
         watcher.signal("-TERM");
         assert!(!watcher.wait().success());
         assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
@@ -218,56 +260,101 @@ fn watcher_release_contention(permanent: bool) {
     let e = Env::new();
     let id = e.waiting(
         "release contention",
-        "echo $$ > \"$TRK_REPO/check-shell\"; \
-         if [ -f \"$TRK_REPO/attempted\" ]; then touch \"$TRK_REPO/recovered\"; exit 0; fi; \
-         touch \"$TRK_REPO/attempted\"; \
+        "printf 'executed\\n' >> \"$TRK_REPO/executions\"; \
+         echo $$ > \"$TRK_REPO/check-shell\"; \
          while [ ! -f \"$TRK_REPO/release-check\" ]; do sleep 0.02; done; exit 75",
     );
+    let wait_id = e.ok(&["show", &id])["waiting"]["wait_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut watcher = recovery_watcher(&e);
     watcher.ready();
     let store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    let attempt = store
+        .read(None, |c| c.events(&id))
+        .unwrap()
+        .into_iter()
+        .find(|event| event.payload["gate_attempt"]["wait_id"] == wait_id)
+        .unwrap()
+        .payload["gate_attempt"]["attempt_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
     std::fs::write(e.repo().join("release-check"), "").unwrap();
     // Keep the writer until both normal finish and a cleanup attempt have hit
     // the real SQLite busy timeout, rather than relying on a timed sleep.
-    recovery_wait_until("a failed queue cleanup attempt", || {
+    recovery_wait_until(&e, "a failed queue cleanup attempt", 40, || {
         std::fs::read_to_string(e.repo().join("watch-errors"))
             .unwrap()
             .contains("retrying queue cleanup")
     });
+    let persisted: bool = store
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM gate_result WHERE attempt_id = ?1)",
+            [&attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        !persisted,
+        "the writer lock must prevent result persistence"
+    );
     if permanent {
         let mut status = None;
-        recovery_wait_until("the watcher to exit after bounded cleanup retries", || {
-            status = watcher.child.try_wait().unwrap();
-            status.is_some()
-        });
+        recovery_wait_until(
+            &e,
+            "the watcher to exit after bounded cleanup retries",
+            40,
+            || {
+                status = watcher.child.try_wait().unwrap();
+                status.is_some()
+            },
+        );
         assert!(!status.unwrap().success());
         store.conn().execute_batch("ROLLBACK").unwrap();
         assert_eq!(
             e.ok(&["whoami"])["queue_running"]["pid"],
             watcher.child.id()
         );
-        // A replacement runner recovers the dead owner's row without --unlock.
+        // Recover the dead owner, but never replay an attempt with uncertain side effects.
         assert_eq!(
             e.ok(&["queue", "run", &id])["results"][0]["result"],
-            "passed"
+            "failed"
         );
     } else {
         store.conn().execute_batch("ROLLBACK").unwrap();
-        check_wait_until("a later watcher pass to run its check", || {
-            e.ok(&["show", &id])["state"] == "closed"
-        });
+        recovery_wait_until(
+            &e,
+            "the watcher to record the interrupted attempt",
+            10,
+            || e.ok(&["show", &id])["state"] == "open",
+        );
         assert!(watcher.child.try_wait().unwrap().is_none());
         watcher.signal("-TERM");
         assert!(!watcher.wait().success());
     }
-    assert!(e.repo().join("recovered").exists());
+    let shown = e.ok(&["show", &id]);
+    assert_eq!(shown["state"], "open");
+    let result = &shown["gate_result"];
+    assert_eq!(result["wait_id"], wait_id);
+    assert_eq!(result["attempt_id"], attempt);
+    assert_eq!(result["evidence"]["kind"], "runner_error");
+    assert_eq!(result["evidence"]["error"]["kind"], "execution");
+    assert_eq!(result["evidence"]["error"]["code"], "interrupted_attempt");
+    assert_eq!(result["disposition"]["disposition"], "failed");
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("executions")).unwrap(),
+        "executed\n"
+    );
     assert_eq!(e.ok(&["whoami"])["queue_running"], Value::Null);
 }
 
 #[test]
-fn watcher_runs_a_later_pass_after_database_contention_during_release() {
+fn watcher_recovers_an_interrupted_gate_after_database_contention_during_release() {
     watcher_release_contention(false);
 }
 

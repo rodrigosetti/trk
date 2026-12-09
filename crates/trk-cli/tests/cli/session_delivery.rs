@@ -55,12 +55,13 @@ fn briefing_resume_and_check_delivery_use_configured_attempts() {
             let result = resume::success(ui.cmd(), &["run", &id, "--harness", "omp"]);
             assert_eq!(result["briefing_sent"], false);
         } else {
-            let check = if delivery == "notification" {
-                "exit 0"
+            let id = if delivery == "notification" {
+                let id = ui.landing();
+                ui.e.wait_named(&id, "local-merged", &["--reason", "land reviewed work"]);
+                id
             } else {
-                "exit 1"
+                ui.waiting("exit 1", false)
             };
-            let id = ui.waiting(check, false);
             if delivery == "resume" {
                 let out = ui
                     .cmd()

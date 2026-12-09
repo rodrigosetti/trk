@@ -389,12 +389,10 @@ impl From<&Issue> for Waiting {
             accepted: None,
             result: None,
             reason: issue.waiting_reason.clone(),
-            check: issue.waiting_check.clone(),
             on_pass: issue.waiting_on_pass,
             interval: issue.check_interval,
             next_check_at: issue.next_check_at.clone(),
             last_check_at: issue.last_check_at.clone(),
-            last_check_exit: issue.last_check_exit,
             cwd: issue.wait_cwd.clone(),
             due: false,
             phase: None,
@@ -618,19 +616,15 @@ impl Ctx<'_> {
                 }
                 if matches!(&accepted.payload, crate::waits::WaitPayload::Manual) {
                     // Manual waits never inherit executable scheduling state.
-                    wait.check = None;
                     wait.interval = None;
                     wait.next_check_at = None;
                     wait.last_check_at = None;
-                    wait.last_check_exit = None;
                     wait.cwd = None;
                 }
             }
-            if wait.check.is_some()
-                || wait.accepted.as_ref().is_some_and(|accepted| {
-                    matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
-                })
-            {
+            if wait.accepted.as_ref().is_some_and(|accepted| {
+                matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
+            }) {
                 let estimate = durations.get_mut(&issue.id).map_or(30_000, |samples| {
                     samples.sort_unstable();
                     let middle = samples.len() / 2;
@@ -792,7 +786,7 @@ impl Ctx<'_> {
             "SELECT e.issue_id, e.op, e.payload FROM event e
              JOIN issue i ON i.id = e.issue_id AND i.state = 'open'
              WHERE e.seq = (SELECT max(l.seq) FROM event l WHERE l.issue_id = e.issue_id
-                            AND l.op IN ('create', 'claim', 'release', 'reopen', 'condition', 'check', 'wait'))",
+                            AND l.op IN ('create', 'claim', 'release', 'reopen', 'wait'))",
         )?;
         let returned: HashMap<String, String> = st
             .query_map([], |r| {
@@ -807,28 +801,24 @@ impl Ctx<'_> {
                 let p: Value = serde_json::from_str(&payload).ok()?;
                 let why = match (op.as_str(), p["reason"].as_str()) {
                     ("reopen", _)
-                        if (p["by_condition"] == true || p["by_check"] == true)
-                            && p["passed"] == true =>
+                        if p["cause"]["kind"] == "gate_result"
+                            && p["cause"]["result"] == "pass_woken" =>
                     {
-                        "condition passed; follow-up pending"
+                        "gate satisfied; follow-up pending"
                     }
                     ("release", _)
-                        if (p["condition_wake_failed"] == true
-                            || p["check_wake_failed"] == true)
-                            && p["passed"] == true =>
+                        if p["gate_wake_failed"] == true
+                            && p["restoration_cause"]["result"] == "pass_woken" =>
                     {
-                        "condition passed; follow-up pending"
+                        "gate satisfied; follow-up pending"
                     }
-                    ("reopen", _) if (p["by_condition"] == true || p["by_check"] == true) => {
-                        "condition failed; open again"
+                    ("reopen", _) if p["cause"]["kind"] == "gate_result" => {
+                        "gate needs attention; open again"
                     }
                     ("release", Some("expired")) => "lease expired; claim released",
                     ("release", _) if p["reaped"] == true => "session ended; claim reaped",
-                    ("release", _)
-                        if (p["condition_wake_failed"] == true
-                            || p["check_wake_failed"] == true) =>
-                    {
-                        "condition failed; open again"
+                    ("release", _) if p["gate_wake_failed"] == true => {
+                        "gate needs attention; open again"
                     }
                     _ => return None,
                 };
@@ -929,8 +919,9 @@ impl Ctx<'_> {
                     {
                         attention.push("waiting for your decision".into());
                     } else if self.opts.max_wakes > 0 && i.wake_count >= self.opts.max_wakes {
-                        attention
-                            .push("wake cap reached; a failed condition will not wake it".into());
+                        attention.push(
+                            "wake cap reached; a gate needing attention will not wake it".into(),
+                        );
                     }
                     if let Some(reason) = waiting.as_ref().and_then(|waiting| {
                         overdue_check(&i, waiting, schedule.runner.as_ref(), self.now)
