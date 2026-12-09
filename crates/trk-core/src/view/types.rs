@@ -191,6 +191,7 @@ pub struct Unblocks {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Progress {
     pub total: usize,
+    /// Incoming blockers closed as done, excluding abandoned; retains the JSON key `closed`.
     pub closed: usize,
 }
 
@@ -199,6 +200,7 @@ pub struct Derived {
     pub ready: bool,
     pub blocked_by: Vec<String>,
     pub due: bool,
+    /// Outgoing edges to non-closed higher-priority issues, not guaranteed readiness changes.
     pub unblocks_higher_priority: Vec<Unblocks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,

@@ -148,10 +148,10 @@ enum Cmd {
     },
     /// Full issue with derived state
     Show {
-        /// Local IDs or unique suffixes, or path:issue-id in another local project
+        /// Full local IDs or unique prefixes of full IDs or suffixes; path:ID selects another project
         #[arg(required = true)]
         ids: Vec<String>,
-        /// Extra sections: notes,events,deps,claims (or all)
+        /// Extra sections: notes,events,deps,claims,runs (or all); claims/runs include both histories
         #[arg(long, default_value = "deps,notes")]
         with: String,
         /// Include retained launch plans and detailed routing/content provenance
@@ -166,7 +166,7 @@ enum Cmd {
     },
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {
-        /// Issue ID or unique suffix
+        /// Full issue ID or unique prefix of its full ID or suffix
         #[arg(long, value_name = "ID")]
         issue: String,
     },
@@ -220,7 +220,7 @@ enum Cmd {
     },
     /// Change authored fields; $EDITOR with no options
     Edit {
-        /// Issue ID or unique ID prefix to edit
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Replacement title
         #[arg(short = 't', long)]
@@ -267,7 +267,7 @@ enum Cmd {
     },
     /// Claim a ready issue: open → claimed
     Claim {
-        /// Issue ID or unique ID prefix to claim
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Lease, e.g. 30m (agent claims default to the configured lease)
         #[arg(long)]
@@ -281,7 +281,7 @@ enum Cmd {
     },
     /// Release the claim: claimed → open
     Release {
-        /// Issue ID or unique ID prefix whose claim to release
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Override another claimant (human actors only)
         #[arg(long)]
@@ -292,7 +292,7 @@ enum Cmd {
     },
     /// Extend the lease
     Renew {
-        /// Issue ID or unique ID prefix whose lease to extend
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// New lease duration, e.g. 30m (default: configured agent lease for leased claims)
         #[arg(long)]
@@ -300,7 +300,7 @@ enum Cmd {
     },
     /// Close an open, claimed or waiting issue
     Close {
-        /// Issue ID or unique ID prefix to close
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Close as abandoned instead of done
         #[arg(long)]
@@ -327,7 +327,7 @@ enum Cmd {
         On an issue that is already waiting, this replaces its accepted wait."
     )]
     Wait {
-        /// Issue ID or unique ID prefix to put into waiting
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Eligible named gate (inspect with trk gates --issue ID)
         #[arg(long)]
@@ -356,7 +356,7 @@ enum Cmd {
     },
     /// Return a waiting or closed issue to open
     Reopen {
-        /// Issue ID or unique ID prefix to reopen
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Note recorded with the reopen
         #[arg(short = 'm', long)]
@@ -399,7 +399,7 @@ enum Cmd {
     },
     /// Append a note (text, or - / nothing for stdin)
     Note {
-        /// Issue ID or unique ID prefix to annotate
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Note body; omit or pass - to read stdin
         text: Option<String>,
@@ -419,7 +419,7 @@ enum Cmd {
     },
     /// Attach a web address to an issue (a pull request, a preview); the dashboard opens it
     Link {
-        /// Issue ID or unique ID prefix to link
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Web address to attach
         url: String,
@@ -429,19 +429,19 @@ enum Cmd {
     },
     /// Remove a link from an issue
     Unlink {
-        /// Issue ID or unique ID prefix whose link to remove
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Web address to remove
         url: String,
     },
     /// Timeline of one issue, or all events including epic changes
     Log {
-        /// Issue ID or unique ID prefix (omit for all events)
+        /// Full issue ID or unique prefix of its full ID or suffix (omit for all events)
         id: Option<String>,
     },
     /// Start an agent session; defaults to the first ready issue
     Run {
-        /// Issue ID or unique ID prefix (default: first ready issue)
+        /// Full issue ID or unique prefix of its full ID or suffix (default: first ready issue)
         id: Option<String>,
         /// One-time note appended to this issue's initial prompt
         #[arg(requires = "id")]
@@ -480,7 +480,7 @@ enum Cmd {
     Sessions,
     /// Durable managed run history, including ended and offline attempts
     Runs {
-        /// Issue ID or unique ID prefix
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
     },
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
@@ -504,7 +504,7 @@ enum Cmd {
     },
     /// Attach to the session's terminal
     Attach {
-        /// Issue ID or unique ID prefix whose terminal to attach to
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Inspect a specific immutable managed run, including historical attempts
         #[arg(long, value_name = "RUN_ID")]
@@ -512,7 +512,7 @@ enum Cmd {
     },
     /// Deliver instructions without restoring a claim through the recorded terminal
     Send {
-        /// Issue ID or unique ID prefix whose run receives the text
+        /// Full issue ID or unique prefix of its full ID or suffix
         id: String,
         /// Text to deliver to the session
         text: String,
@@ -670,7 +670,7 @@ enum DepCmd {
 #[group(skip)]
 #[command(group(clap::ArgGroup::new("direction").required(true).args(["blocks", "blocked_by"])))]
 struct DepArgs {
-    /// Issue ID or unique ID prefix at this end of the blocker relationship
+    /// Full issue ID or unique prefix of its full ID or suffix at this end of the relationship
     id: String,
     /// Issue blocked by this issue
     #[arg(long, value_name = "ID")]

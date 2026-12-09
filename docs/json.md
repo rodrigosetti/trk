@@ -267,19 +267,19 @@ The normal issue representation contains:
 | `waiting` | Null unless waiting. Otherwise a durable accepted snapshot with required `kind` (`"manual"` or `"gated"`), `wait_id`, lifecycle `revision`, `accepted_at`, `pending_work`, `original_claim` and bound `obligations`. See [accepted waits](#accepted-waits). |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher` and immediate restoration `cause`. A waiting session's ended claim is not an active claim. |
 | `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, close_reason, priority, epic}`; `close_reason` is `done`, `abandoned` or null, and `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
-| `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; `closed` counts only those closed as done, not abandoned. |
+| `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (outgoing edges to non-closed higher-priority issues, with `id` and `priority`; not a promise of downstream readiness). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; the historical key `closed` is a done count, excluding abandoned blockers. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
 
 Additional fields depend on context:
 
 - `links` appears only when nonempty; each entry has `url` and an optional `label`.
 - `wake_count` appears when positive and the issue is waiting or claimed.
-- `show --with notes,events,claims` adds the requested arrays (`--with all` adds
-  all three). Notes have `seq`, `actor`, `at`, `body`, `amends`.
+- `show --with notes,events,deps,claims,runs` selects extra sections (`--with all`
+  selects all). Notes have `seq`, `actor`, `at`, `body`, `amends`.
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
-  These options also include `runs`, the durable execution history; `--with runs`
-  selects both run and claim history. Managed claims add `run_id` and
+  Selecting `claims`, `runs` or `all` includes both claim history and `runs`, the
+  durable execution history. Managed claims add `run_id` and
   `authority_generation`; manual claims omit them. Run records survive claim
   release and terminal loss, and expose optional worker ownership, launch intent,
   workspace and terminal outcome without probing a runtime. Wait/wake retains the
@@ -619,7 +619,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
     "message": "orch-9xa is blocked by orch-4kq",
     "issue": "orch-9xa",
     "blocked_by": ["orch-4kq"],
-    "hint": "close its blockers first, or remove the edge with `trk dep remove orch-4kq --blocks orch-9xa`"
+    "hint": "complete the required blockers as done, or remove the edge with `trk dep remove`"
   }
 }
 ```

@@ -77,7 +77,7 @@ agent-attributed, including work requested by a human.
 - Keep agent attribution for agent-issued commands; never substitute a human actor. Human-authorized resume must be run by the human, separately from the eligible same-session chat-report path.
 - CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, difficulty, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
-- Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
+- Issue IDs accept a full ID or a unique prefix of either the full ID or its suffix.
 
 ## Orient
 
