@@ -613,7 +613,13 @@ impl App<'_> {
                     KeyCode::Char('r') => match self.ui.issue().filter(|i| !ui::runnable(i)) {
                         None => self.ui.mode = Mode::Confirm(Confirm::Run),
                         Some(i) if i.state == State::Open => {
-                            self.fail(format!("{id} is blocked: close its blockers first"))
+                            let required = match i.blocker_mode {
+                                trk_core::model::BlockerMode::All => "every blocker",
+                                trk_core::model::BlockerMode::Any => "one blocker",
+                            };
+                            self.fail(format!(
+                                "{id} is blocked: {required} must finish as done; abandoned does not count"
+                            ))
                         }
                         Some(_) => self.fail(format!("{id} is {state}: only open issues can run")),
                     },
@@ -2092,7 +2098,7 @@ mod tests {
             .find(|line| line.contains("Lay the foundation"))
             .unwrap();
         assert!(row.contains("[Architecture]"), "{row}");
-        let narrow = screen(&mut ui, 54, 40);
+        let narrow = screen(&mut ui, 52, 40);
         let tagged = narrow
             .lines()
             .find(|line| line.contains("Lay the foundation"))
@@ -2104,13 +2110,13 @@ mod tests {
             .find(|i| i.title == "Lay the foundation")
             .unwrap()
             .epic = None;
-        let untagged = screen(&mut ui, 54, 40);
+        let untagged = screen(&mut ui, 52, 40);
         let plain = untagged
             .lines()
             .find(|line| line.contains("Lay the foundation"))
             .unwrap();
         assert_eq!(tagged, plain);
-        assert!(tagged.contains("unblocks 1"), "{tagged}");
+        assert!(tagged.contains("blocks 1"), "{tagged}");
     }
 
     #[test]
@@ -2357,7 +2363,7 @@ mod tests {
             "implementer · lease 30m",
             "implementer (omp) in t7",
             "gated project.gates.landed · due · no runner · for the merge into main",
-            "unblocks 1",
+            "blocks 1",
             "blocked by t-",
             "Lay the foundation (open)",
             "queue: stopped · no runner, 1 due",

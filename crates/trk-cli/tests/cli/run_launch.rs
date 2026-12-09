@@ -242,6 +242,16 @@ fn agent_preview_and_run_dry_run() {
     e.ok(&["note", &id, "The waiting check exited with 1"]);
     let bytes = tracker_bytes(&e.trk_dir());
     let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
+    let preview = e.ok(&["agent", "preview", "std.agents.implementer", "--issue", &id]);
+    assert_eq!(
+        preview["agent"]["reference"]["identity"],
+        spec["agent"]["reference"]["identity"]
+    );
+    assert_eq!(preview["workspace"]["kind"], "issue_worktree");
+    assert_eq!(
+        preview["workspace"]["worktree"],
+        spec["workspace"]["worktree"]
+    );
     assert_eq!(tracker_bytes(&e.trk_dir()), bytes);
     assert!(spec.get("run_id").is_none());
     assert!(

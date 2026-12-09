@@ -35,6 +35,27 @@ fn successful_setup_records_each_source_without_changing_config_contracts() {
         let status = json!({"status": "available", "source": expected});
         assert_eq!(installed["install_source"], status);
         assert_eq!(e.ok(&["whoami"])["install_source"], status);
+        let display = match expected["kind"].as_str().unwrap() {
+            "bundle" => format!(
+                "bundle builtin:standard@1 (composition {})",
+                expected["composition"].as_str().unwrap()
+            ),
+            "manifest" => format!(
+                "manifest {} (composition local)",
+                source.canonicalize().unwrap().display()
+            ),
+            _ => "shared (--minimal)".to_owned(),
+        };
+        for command in ["install", "upgrade"] {
+            let output = e
+                .cmd()
+                .args(["--format", "pretty", command])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains(&display), "{command}: {text}");
+        }
         let metadata: Value =
             serde_json::from_slice(&std::fs::read(e.trk_dir().join(METADATA)).unwrap()).unwrap();
         assert_eq!(metadata, json!({"version": 1, "source": expected}));
@@ -176,9 +197,15 @@ fn invalid_metadata_is_unavailable_and_never_repaired_by_guessing() {
         json!({"version": 99, "source": {"kind": "shared"}}).to_string(),
         json!({"version": 1, "source": {"kind": "bundle", "name": "removed", "composition": "local"}}).to_string(),
         json!({"version": 1, "source": {"kind": "manifest", "path": "relative", "composition": "local"}}).to_string(),
+        json!({"version": 1, "source": {"kind": "preset", "name": "local"}}).to_string(),
+        json!({"version": 1, "source": {"kind": "custom", "path": "/old/seed"}}).to_string(),
     ] {
         std::fs::write(e.trk_dir().join(METADATA), &metadata).unwrap();
         assert_eq!(e.ok(&["whoami"])["install_source"]["status"], "unavailable");
+        let report = e.ok(&["upgrade"]);
+        assert_eq!(report["install_source"]["status"], "unavailable");
+        assert!(report["selected_source"].is_null());
+        assert_eq!(report["resources"]["status"], "unavailable");
         assert_eq!(e.ok(&["install"])["install_source"]["status"], "unavailable");
         assert_eq!(std::fs::read_to_string(e.trk_dir().join(METADATA)).unwrap(), metadata);
     }

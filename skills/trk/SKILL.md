@@ -5,7 +5,7 @@ description: Use when the user tracks work with trk, the local issue tracker and
 
 # trk
 
-trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
+trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, named filing answers (or a historical description), notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
 
 ```
 open → claimed → closed
@@ -73,11 +73,11 @@ agent-attributed, including work requested by a human.
 - Pass `--json` on CLI commands, but check exit status and keep stdout and stderr separate before parsing. Ordinary command results use `{"ok": true, "data": …}` or `{"ok": false, "error": {"code", "message", "hint"}}` (`hint` is optional). For a domain error, follow its hint when present; do not guess around it.
 - Do not expect an envelope from `queue log` (raw log text, even without `--follow`; a missing or empty log without `--follow` succeeds with empty stdout), `queue run --watch` (human-readable progress), or help/version output. Use one `queue run --json` pass or `dashboard --json` for structured queue results.
 - Invalid CLI syntax fails before JSON rendering: unknown options (such as removed `resume -m`), missing required arguments, or invalid option values produce stderr usage text and exit 2, with empty stdout even with `--json`. Read stderr and fix the invocation; do not parse the empty response or confuse it with a domain-error envelope.
-- Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
+- Never rely on the interactive editor: discover required answers with `trk fields --type TYPE --json`, then supply the title and repeated `--field NAME=TEXT` options. For long answers, read stdin into a shell variable and pass it as a quoted field value; `-d @-` is only for historical description edits, not named answers.
 - Keep agent attribution for agent-issued commands; never substitute a human actor. Human-authorized resume must be run by the human, separately from the eligible same-session chat-report path.
-- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, difficulty, type, epic membership and blocker mode.
+- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, named answers or historical description, priority, difficulty, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
-- Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
+- Issue IDs accept a full ID or a unique prefix of either the full ID or its suffix.
 
 ## Orient
 
@@ -85,7 +85,7 @@ agent-attributed, including work requested by a human.
 trk whoami --json                         # actor, project directory, database, id prefix
 trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
-trk show <ID> --json                      # description, notes, blockers, claim, waiting, derived
+trk show <ID> --json                      # content, notes, blockers, claim, waiting, derived
 trk show ../api:api-4kq --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```
@@ -128,9 +128,10 @@ path promises unattended attach/wake/resume. Tracking workflows need no launcher
 See the optional [first managed run](https://rodrigosetti.github.io/trk/first-managed-run.html)
 for authentication, headless PATH/endpoint, qualified versions and local landing.
 
-New `trk install` uses `--bundle local` implicitly; `--bundle github` selects PR
-delivery and requires authenticated `gh`. `--list-bundles` lists choices without
-writes. Removed preset flags have no aliases; use the bundle flags.
+New `trk install` selects the `local` composition of `builtin:standard@1`
+implicitly; `--bundle github` selects its GitHub PR composition and requires
+authenticated `gh`. `--list-bundles` lists compositions without writes.
+Removed `--preset` and `--list-presets` have no aliases; use the bundle flags.
 Normal installs write full project/machine settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`
 `std = "builtin:standard@1"`, without copying agents, types or prompts.
@@ -159,6 +160,22 @@ landing or bundle version silently. Saved issues, answers/order, legacy text,
 history and custom resources remain intact; do not invent answers or rewrite
 historical content to repair configuration. Vendor a reviewed complete bundle
 when exact contents are needed.
+
+The generated `.agents/skills/trk/SKILL.md` can lag the embedded
+`skills/trk/SKILL.md` in a checkout. `whoami`'s `skill: current` compares against
+the invoked binary, not checkout source. Check `command -v trk` and `trk --version`;
+use the intended version-matched binary to refresh with ordinary `trk install`
+after backup and upgrade review. Never hand-edit generated guidance, use `--force`
+just to refresh it, or mutate an active primary installation to repair a checkout
+copy. Installation can migrate SQLite and refresh installed Herdr mods too.
+Managed launches refresh their launch-directory skill; configured symlinks are
+left alone and disabled skill paths stay disabled.
+Correct stale custom instructions separately: replace `wait --condition` / `-c`
+with eligible named gates discovered by `trk gates --issue ID --json`, or a manual
+wait for a human decision; replace preset flags with bundle flags and directory
+imports with explicit reviewed TOML manifests. Do not rewrite retained wait
+evidence or change workflow authority to accommodate obsolete instructions.
+See the [refresh procedure](https://rodrigosetti.github.io/trk/install-upgrade.html#refreshing-stale-generated-guidance).
 
 ## Configuration
 
@@ -281,13 +298,21 @@ trk wait <ID> --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --
 trk wait <ID> --reason "Which store: SQLite or Dolt?" --json
 ```
 
-Only `manual` and `gated` waits exist. Manual waits have no executor, schedule or
-result and never run, even with `queue run --all`. They reject gate-only options.
+Only `manual` and `gated` waits exist. Manual waits have no executing handler,
+schedule or result. `queue run --all` excludes them; an explicit ID cannot run them.
+They reject gate-only options.
 Discover the selected workflow's eligible gates before submitting typed
 `--param NAME=JSON` values. Project-defined gates use the same catalog and
 `gate-v1` executable contract as standard gates; do not author raw shell waits.
 An imported definition alone is not activation. Unknown inputs, wrong types,
 revoked handlers and unavailable required capabilities refuse rather than fall back.
+
+Trusted gate handlers receive accepted repository, worktree, branch and base in
+JSON `context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers
+inherit the runner environment except managed actor/run/authority variables;
+this is not isolation. Isolated script transports and result handlers instead
+receive only a fixed system PATH, with operator-bound context kept separate from
+the credential-free guest.
 
 Keep observation, accepted identity, completion evidence and delivery separate.
 A result is pinned to one wait/revision/attempt. `pending` stays waiting;
@@ -311,8 +336,11 @@ The standard prerequisite `timer` gate resumes pending work at one durable deadl
 `trk wait <ID> --gate timer --param 'after="20m"' --reason "inspect after cooldown" --json`.
 Alternatively supply `--param 'at="2026-12-06T14:00:00Z"'`; exactly one is required.
 It rejects invalid/ambiguous time, `--every` and `--on-pass close`. Relative time
-binds once; early forced checks stay pending and overdue checks resume after
-downtime. It does not complete work or replace the selected landing gate.
+binds once; explicit-ID or `--all` early checks stay pending at the same deadline,
+and overdue checks resume after downtime. It does not complete work or replace
+the selected landing gate. This does not authorize early production-script retries:
+isolated pending observations require their next scheduled attempt, even with
+an explicit ID or `--all`; interrupted attempts recover receipts without replay.
 
 `local-merged` binds the actual issue branch/worktree and accepted revision,
 verifies the combined result, then guards fast-forward publication to the primary
@@ -346,7 +374,7 @@ While waiting, the session can still add notes and receive requests from the hum
 
 While claimed or waiting with a nonzero count, issue JSON includes top-level `wake_count` and pretty `trk show` displays a `wakes` line. Otherwise the count is omitted.
 
-Without a condition, the issue waits until a human closes it if nothing remains, reopens it for a new session, authorizes CLI resume, or replies in the same waiting session's chat and that agent successfully reports the reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default). The conditionless `trk wait` result includes the exact `trk resume <ID> --message "<your decision>"` command with the real issue id. When `[wait] chat_resume = false`, say plainly that a chat reply alone will not continue the work, and end your chat question with that exact command. If the human replies only in chat while chat resume is disabled, repeat the command rather than only recording a note. Running `trk wait` on an issue that is already waiting replaces its condition, interval and reason.
+For a manual wait, the issue waits until a human closes it if nothing remains, reopens it for a new session, authorizes CLI resume, or replies in the same waiting session's chat and that agent successfully reports the reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default). The manual `trk wait` result includes the exact `trk resume <ID> --message "<your decision>"` command with the real issue id. When `[wait] chat_resume = false`, say plainly that a chat reply alone will not continue the work, and end your chat question with that exact command. If the human replies only in chat while chat resume is disabled, repeat the command rather than only recording a note. An authorized human replacement of an accepted wait allocates a new wait identity; waiting agents cannot replace their own wait.
 
 ### Human-authorized resume
 
@@ -386,11 +414,11 @@ the boundary. Condition waits always refuse CLI chat resume: request human
 ## Run the waiting queue
 
 ```bash
-trk queue run --json              # run the conditions that are due, one at a time
-trk queue run <ID> --json         # run one issue's condition now
-trk queue run --all --json        # run every condition, due or not
-trk queue run --dry-run --json    # preview conditions and eligible cleanup without changing anything
-trk queue run --no-gc --json      # run conditions without automatic cleanup
+trk queue run --json              # run due named gates, one at a time
+trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
+trk queue run --all --json        # include not-yet-due gates, except isolated script retries
+trk queue run --dry-run --json    # preview gates and eligible cleanup without changing anything
+trk queue run --no-gc --json      # run gates without automatic cleanup
 ```
 
 Each normal result distinguishes condition success from issue completion:
@@ -491,12 +519,20 @@ trk worker list --json                    # fleet capacity, selection and indepe
 trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
-trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
+trk agent preview std.agents.implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
 trk send <ID> "Wrap up and finish" --json # native Rex/legacy terminal delivery
 trk inbox <ID> --json                    # inspect retained historical inbox records
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
+
+The preview example assumes `[imports] std = "builtin:standard@1"`.
+`trk agent list` compiles one prospective plan per active issue type, not all
+exported agents; `trk agent check` also validates declared exports.
+Compute profiles select model/reasoning defaults and harness adapters; agents
+select role instructions, tools and integrations. In plan previews,
+`workspace.kind` is policy, `workspace.cwd` the prospective launch directory and
+`workspace.worktree` a prospective Git worktree path or null, not a boolean.
 
 Only ready issues can be run. A session ends its claim by closing, waiting or releasing; a failed condition wakes its original live session, otherwise reopens the issue with notes telling the next session why. Do not run `trk attach`: it takes over the terminal interactively, so suggest it to the user instead.
 
@@ -616,8 +652,8 @@ selects workspace policy. Only actual Git worktrees are recorded as worktrees;
 a session directory is not proof of an issue branch or landing authority.
 Current Rex, Herdr, hc and tmux backends remain supported. Retained attempts keep
 their pinned routing; today's configuration cannot silently reroute them.
-Agent preview without `--json` summarizes tool names, required arguments and descriptions,
-not their full input schemas.
+Agent preview without `--json` prints the same redacted plan inspection as JSON,
+including rendered instructions and briefing; it does not expose a tracker tool catalog.
 
 `trk run --agent NAME` requests an explicit agent override for that run, validated
 by the schema-2 compiler. Resources resolve through the explicit catalog and

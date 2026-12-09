@@ -104,8 +104,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// `ready`, `blocked_by`, `due`, blocker progress, and the open issues of
-    /// higher priority this one holds up.
+    /// Readiness, unsatisfied incoming blockers, due state, done-only progress,
+    /// and outgoing edges to non-closed higher-priority issues (not a readiness forecast).
     pub fn derived(&self, issue: &Issue, blockers: &[Edge], blocks: &[Edge]) -> Derived {
         let blocked_by = if issue.blocker_mode.is_satisfied(blockers) {
             Vec::new()
@@ -124,7 +124,7 @@ impl Ctx<'_> {
                 .as_deref()
                 .is_none_or(|t| t.parse::<jiff::Timestamp>().is_ok_and(|t| t <= self.now));
         let mine = rank(&issue.priority);
-        let unblocks = blocks
+        let higher_priority_edges = blocks
             .iter()
             .filter(|b| b.state != State::Closed && rank(&b.priority) < mine)
             .map(|b| Unblocks {
@@ -136,7 +136,7 @@ impl Ctx<'_> {
             ready,
             blocked_by,
             due,
-            unblocks_higher_priority: unblocks,
+            unblocks_higher_priority: higher_priority_edges,
             progress: (!blockers.is_empty()).then(|| Progress {
                 total: blockers.len(),
                 closed: blockers.iter().filter(|b| b.is_done()).count(),

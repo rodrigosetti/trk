@@ -105,6 +105,7 @@ fn install_writes_the_project_directory_and_the_skill() {
     let skill = repo.join(".agents/skills/trk");
     let installed = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
     assert!(installed.starts_with("---\nname: trk\n"), "{installed}");
+    assert_eq!(installed, include_str!("../../../../skills/trk/SKILL.md"));
     assert!(skill.join("references/reference.md").is_file());
     assert!(!repo.join(".claude").exists(), "no Claude Code here");
     let status = StdCommand::new("git")
@@ -123,14 +124,39 @@ fn install_writes_the_project_directory_and_the_skill() {
     // Again: config is kept, edits are reported, the skill is refreshed.
     std::fs::create_dir_all(dir.join("prompts")).unwrap();
     std::fs::write(dir.join("prompts/briefing.md.j2"), "mine").unwrap();
-    std::fs::write(skill.join("SKILL.md"), "stale").unwrap();
+    let provenance = std::fs::read(dir.join("install-source.json")).unwrap();
+    let issue = e.ok(&["show", &id]);
+    let history = e.ok(&["log", &id]);
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "obsolete: wait --condition; install --preset; install --from DIR",
+    )
+    .unwrap();
+    std::fs::write(skill.join("references/reference.md"), "obsolete reference").unwrap();
     assert_eq!(e.ok(&["whoami"])["skill"], "outdated");
     let v = e.ok(&["install"]);
     assert_eq!(v["db_created"], false);
     assert_eq!(v["written"], json!([]));
     assert_eq!(v["differ"], json!([]));
     assert_eq!(v["skill"]["state"], "current");
-    assert_eq!(e.ok(&["show", &id])["id"], json!(id));
+    assert_eq!(e.ok(&["show", &id]), issue);
+    assert_eq!(e.ok(&["log", &id]), history);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(
+        std::fs::read(dir.join("install-source.json")).unwrap(),
+        provenance
+    );
+    assert_eq!(
+        std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        include_str!("../../../../skills/trk/SKILL.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(skill.join("references/reference.md")).unwrap(),
+        include_str!("../../../../skills/trk/references/reference.md")
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
         "mine"

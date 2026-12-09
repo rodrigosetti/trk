@@ -514,7 +514,7 @@ impl Ctx<'_> {
         let title = new.title.trim().to_string();
         if title.is_empty() {
             return Err(Error::new(Code::InvalidField, "an issue needs a title")
-                .with_hint("trk create -t TITLE [-d DESCRIPTION]"));
+                .with_hint("pass a title with trk create TITLE; discover required answers with trk fields --type TYPE --json"));
         }
         let priority = check_priority(new.priority.as_deref().unwrap_or(DEFAULT_PRIORITY))?;
         if let Some(difficulty) = &new.difficulty {
@@ -1636,11 +1636,11 @@ impl Ctx<'_> {
         } else {
             let mut body = if cause["result"] == "failed" {
                 format!(
-                    "The failed waiting condition could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
+                    "The automatic wake for the failed waiting gate could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
                 )
             } else {
                 format!(
-                    "The resumed session could not complete: {why}; the issue is open again. Follow-up work is still pending.\n"
+                    "The human-authorized resumed session could not complete: {why}; the issue is open again. Follow-up work is still pending.\n"
                 )
             };
             if let Some(reason) = cause["reason"].as_str() {
@@ -1704,7 +1704,7 @@ impl Ctx<'_> {
 
     pub(crate) fn pass_pending_note(pending: &Value, why: &str) -> String {
         let mut body = format!(
-            "The waiting condition passed, but {why}; the issue is open again. Follow-up work is still pending.\n",
+            "The waiting gate passed, but its automatic continuation could not complete: {why}; the issue is open again. Follow-up work is still pending.\n",
         );
         if let Some(reason) = pending["reason"].as_str() {
             body.push_str(&format!("\nPending wait reason: {reason}\n"));
@@ -1716,8 +1716,8 @@ impl Ctx<'_> {
     // The waiting queue
     // ------------------------------------------------------------------
 
-    /// Waiting issues with a condition, in the order `trk queue` runs them:
-    /// priority, then due time. `all` ignores the due time.
+    /// Waiting issues with a named gate, in queue order: priority, then due time.
+    /// `all` ignores the due time for selection, not the handler's replay policy.
     pub fn check_queue(&self, all: bool) -> Result<Vec<Issue>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i
@@ -2052,13 +2052,8 @@ impl Ctx<'_> {
         let Some(cause) = self.restoration_cause(id, claim_id)? else {
             return Ok(false);
         };
-        self.record_wait_delivery(
-            id,
-            claim_id,
-            "failed",
-            "delivery to the resumed session failed",
-        )?;
-        let note = Self::restoration_note(id, &cause, "delivery to the resumed session failed");
+        self.record_wait_delivery(id, claim_id, "failed", "automatic wake delivery failed")?;
+        let note = Self::restoration_note(id, &cause, "automatic wake delivery failed");
         self.restoration_failed(
             id,
             claim_id,

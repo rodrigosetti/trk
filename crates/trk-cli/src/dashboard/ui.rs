@@ -781,7 +781,7 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
                 .collect();
             format!("← {}", open.join(", "))
         }
-        Group::Ready if !i.blocks.is_empty() => format!("unblocks {}", i.blocks.len()),
+        Group::Ready if !i.blocks.is_empty() => format!("blocks {}", i.blocks.len()),
         _ => String::new(),
     }
 }
