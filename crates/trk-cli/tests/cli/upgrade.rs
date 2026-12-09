@@ -55,7 +55,7 @@ fn unchanged(e: &Env, args: &[&str]) -> Value {
 
 #[test]
 fn normal_list_refuses_unsupported_storage_without_changing_source() {
-    for version in [25, 28] {
+    for version in [25, trk_core::store::schema_version() + 1] {
         for in_wal in [false, true] {
             for (keep_shm, symlinked) in
                 [(false, false), (false, true), (true, false), (true, true)]
@@ -1426,7 +1426,10 @@ fn install_upgrades_supported_database_without_losing_legacy_issue_content() {
     let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
     let preview = unchanged(&e, &["upgrade", "--bundle", "local"]);
     assert_eq!(preview["database"]["current_version"], 26);
-    assert_eq!(preview["database"]["pending_migrations"], 1);
+    assert_eq!(
+        preview["database"]["pending_migrations"],
+        trk_core::store::schema_version() - 26
+    );
     e.ok(&["install", "--bundle", "local"]);
     assert_eq!(
         std::fs::read(e.trk_dir().join("config.toml")).unwrap(),

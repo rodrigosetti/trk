@@ -287,7 +287,7 @@ fn validate_version(path: &Path, version: i64) -> Result<()> {
 fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
     let version = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     validate_version(path, version)?;
-    if version < i64::from(schema_version()) {
+    if version < 27 {
         let (unsupported, live): (bool, bool) =
             conn.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -452,17 +452,17 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    27
+    28
 }
 
-fn migrations() -> [M<'static>; 27] {
+fn migrations() -> [M<'static>; 28] {
     // Reserved version slots preserve rusqlite_migration's absolute numbering.
     // Admission rejects every pre-floor database; fresh installs use schema.sql.
     // These slots are not an alternate initializer or historical importer.
     std::array::from_fn(|index| {
         if index < MIN_SCHEMA_VERSION as usize {
             M::up("")
-        } else {
+        } else if index == 26 {
             M::up_with_hook("", |tx: &rusqlite::Transaction<'_>| {
                 // Recheck under the write lock: preflight and backup must not
                 // grant permission to discard a concurrent old process's work.
@@ -488,6 +488,8 @@ fn migrations() -> [M<'static>; 27] {
                 }
                 Ok(())
             })
+        } else {
+            M::up(include_str!("migration_v28.sql"))
         }
     })
 }

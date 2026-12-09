@@ -99,6 +99,8 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Fixed
 
+- Claim, release, wait, resume and close no longer rewrite unchanged issue text in the search index. Existing databases receive the same optimization on upgrade; text edits and note search remain indexed.
+
 - Keep MCP claim renewal alive during quiet active turns in omp, including a pending question after a tracker tool call, by advertising only handshake-era protocols. Real MCP disconnect still stops renewal and allows normal lease expiry.
 - PR landing conditions now retry transient GitHub connection and timeout failures up to three times per run, then report the actual lookup error; authentication and permission failures still surface immediately.
 - Herdr's **Unclaim** action now uses `trk release`, refreshing the issue after success and retaining CLI ownership checks and error hints.
