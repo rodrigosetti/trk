@@ -68,10 +68,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
         })
     };
     let v = if new.title.trim().is_empty() && editor::is_tty() && !dry_run {
-        let type_fields = env
-            .schema2
-            .as_ref()
-            .map(crate::schema2::Schema2::type_fields);
+        let type_fields = env.schema2.type_fields();
         let mut doc = editor::Doc {
             title: String::new(),
             priority: new
@@ -86,25 +83,12 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
             difficulty: new.difficulty.clone().unwrap_or_default(),
             tags: new.tags.clone(),
             answers: new.answers.clone(),
-            description: if type_fields.is_some() {
-                new.description.clone()
-            } else if new.description.is_empty() {
-                "<!-- What is needed and why, with enough context to start cold. -->\n".into()
-            } else {
-                new.description.clone()
-            },
+            description: new.description.clone(),
         };
-        if let Some(fields) = type_fields
-            .as_ref()
-            .and_then(|types| types.get(&doc.issue_type))
-        {
+        if let Some(fields) = type_fields.get(&doc.issue_type) {
             doc.set_fields(&fields.fields);
         }
-        editor::edit_loop(&doc, type_fields.as_ref(), &env.user.tags, |d| {
-            let description = d.description.trim();
-            let placeholder = type_fields.is_none()
-                && description.starts_with("<!--")
-                && description.ends_with("-->");
+        editor::edit_loop(&doc, Some(&type_fields), &env.user.tags, |d| {
             attempt(NewIssue {
                 title: d.title,
                 priority: Some(d.priority).filter(|p| !p.trim().is_empty()),
@@ -112,11 +96,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 issue_type: Some(d.issue_type),
                 epic: (!d.epic.trim().is_empty()).then(|| d.epic.trim().to_string()),
                 tags: d.tags,
-                description: if placeholder {
-                    String::new()
-                } else {
-                    d.description
-                },
+                description: d.description,
                 answers: d.answers,
                 ..new.clone()
             })

@@ -1,23 +1,23 @@
 use super::*;
 
 fn harness(e: &Env, command: &str, args: &[&str]) {
-    let path = e.trk_dir().join("config.toml");
-    let mut config = std::fs::read_to_string(&path).unwrap();
-    config.push_str(
-        &toml::to_string(&json!({
-            "harness": { "foreground": {
-                "command": command,
-                "args": args,
-                "builtin_tools": { "read-only": [] },
-                "env": {
-                    "TRK_DIR": "{{ trk_env.TRK_DIR }}",
-                    "TRK_USER_DIR": "{{ trk_env.TRK_USER_DIR }}"
-                }
-            }}
-        }))
-        .unwrap(),
-    );
-    std::fs::write(path, config).unwrap();
+    e.configure(|config| {
+        config["harnesses"].as_table_mut().unwrap().insert(
+            "foreground".into(),
+            toml::Value::try_from(json!({
+                "command": command, "args": args,
+                "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
+            }))
+            .unwrap(),
+        );
+        config.insert(
+            "compute".into(),
+            toml::Value::try_from(json!({
+                "default": "compute.test", "profiles": {"test": {"harness": "harnesses.foreground"}}
+            }))
+            .unwrap(),
+        );
+    });
 }
 
 fn shell(e: &Env, script: &str) {
@@ -40,12 +40,17 @@ fn foreground_exit_releases_unfinished_claim_with_status() {
     for (command, args, code) in [
         ("sh", vec!["-c", "exit 0"], 0),
         ("sh", vec!["-c", "exit 23"], 23),
-        ("missing-foreground-harness", vec![], 127),
     ] {
         let e = Env::new();
         harness(&e, command, &args);
         let id = e.create(&["Unfinished foreground session"]);
-        let result = e.ok(&["run", &id, "--harness", "foreground", "--foreground"]);
+        let result = e.ok(&[
+            "run",
+            &id,
+            "--harness",
+            "harnesses.foreground",
+            "--foreground",
+        ]);
         assert_eq!(result["exit_code"], code);
         let issue = e.ok(&["show", &id]);
         assert_eq!(issue["state"], "open");
@@ -78,7 +83,13 @@ fn foreground_exit_preserves_ended_and_replacement_sessions() {
             &format!("\"$1\" --json {action} >/dev/null; \"$1\" --json show \"$2\" > \"$3\""),
         );
         let id = e.create(&["Agent ends its foreground work"]);
-        let result = e.ok(&["run", &id, "--harness", "foreground", "--foreground"]);
+        let result = e.ok(&[
+            "run",
+            &id,
+            "--harness",
+            "harnesses.foreground",
+            "--foreground",
+        ]);
         assert_eq!(result["exit_code"], 0, "{action}");
         let before: Value =
             serde_json::from_slice(&std::fs::read(e.repo().join("before-exit.json")).unwrap())
@@ -93,7 +104,7 @@ fn foreground_exit_preserves_ended_and_replacement_sessions() {
 }
 
 #[test]
-fn foreground_spawn_failure_releases_claim() {
+fn missing_foreground_harness_is_rejected_before_claiming() {
     let e = Env::new();
     harness(&e, "sh", &[]);
     let id = e.create(&["Cannot start the foreground shell", "--type", "research"]);
@@ -105,7 +116,7 @@ fn foreground_spawn_failure_releases_claim() {
             "run",
             &id,
             "--harness",
-            "foreground",
+            "harnesses.foreground",
             "--foreground",
         ])
         .output()
@@ -115,12 +126,7 @@ fn foreground_spawn_failure_releases_claim() {
     assert_eq!(issue["state"], "open");
     assert_eq!(issue["derived"]["ready"], true);
     assert!(issue["claim"].is_null());
-    assert!(
-        issue["notes"][0]["body"]
-            .as_str()
-            .unwrap()
-            .starts_with("launch failed:")
-    );
+    assert!(issue["notes"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -136,7 +142,7 @@ fn foreground_interrupt_releases_claim_after_harness_stops() {
                 "run",
                 &id,
                 "--harness",
-                "foreground",
+                "harnesses.foreground",
                 "--foreground",
             ])
             .stdout(Stdio::null())
@@ -180,7 +186,7 @@ fn foreground_child_receives_new_run_identity_without_parent_generation() {
             "run",
             &id,
             "--harness",
-            "foreground",
+            "harnesses.foreground",
             "--foreground",
         ])
         .output()

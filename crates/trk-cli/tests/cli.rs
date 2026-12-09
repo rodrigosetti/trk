@@ -66,9 +66,6 @@ mod upgrade;
 #[path = "cli/monorepo.rs"]
 mod monorepo;
 
-#[path = "cli/type_guidance.rs"]
-mod type_guidance;
-
 #[path = "cli/check_colors.rs"]
 mod check_colors;
 
@@ -154,70 +151,89 @@ struct Env {
 impl Env {
     fn new() -> Env {
         let e = Self::named();
-        let path = e.trk_dir().join("config.toml");
-        let config = std::fs::read_to_string(&path).unwrap();
-        let start = config.find("[launcher]").unwrap();
-        let end = config[start..].find("[harness]").unwrap() + start;
-        // Keep terminal-boundary fixtures independent of the install seed.
-        let profiles = r#"[launcher]
-use = ["herdr"]
-send_delay = 5
-send_retries = 10
-send_retry_delay = 3
-
-[launcher.herdr]
-driver = "herdr"
-start      = ["hc", "run", "--bg", "--no-parent", "--name", "{name}", "--cwd", "{cwd}", "--", "sh", "-c", "{shell_command}"]
-attach     = ["hc", "attach", "{name}"]
-send       = ["hc", "send", "{name}", "{text}"]
-
-"#;
-        std::fs::write(
-            path,
-            format!("{}{profiles}{}", &config[..start], &config[end..]),
-        )
-        .unwrap();
+        e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(vec!["herdr"]).unwrap();
+        });
         e
     }
 
-    fn legacy_source(&self) -> PathBuf {
-        self.dir.path().join("legacy-seed")
-    }
-
-    /// Seed profiles with deterministic preferences, independent of host tools.
+    /// Deterministic schema-2 resources, independent of host tool detection.
     fn named() -> Env {
         let e = Self::with_install(true);
-        std::fs::remove_dir_all(e.trk_dir()).unwrap();
-        let source = e.legacy_source();
-        for (relative, bytes) in trk_core::seed::preset("local").unwrap() {
-            let path = source.join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        }
-        e.ok(&[
-            "install",
-            "--from",
-            source.to_str().unwrap(),
-            "--prefix",
-            "orch",
-        ]);
-        std::fs::write(
-            e.trk_dir().join("install-source.json"),
-            r#"{"version":1,"source":{"kind":"preset","name":"local"}}"#,
-        )
-        .unwrap();
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap())
-                .unwrap();
-        for (section, key, value) in [
-            ("launcher", "use", "[\"herdr\", \"hc\"]"),
-            ("harness", "prefer", "[\"omp\", \"claude-code\"]"),
-        ] {
-            e.set_config(
-                &format!("{key} = {}", config[section][key]),
-                &format!("{key} = {value}"),
+        let config = trk_core::seed::BUNDLE_CONFIG
+            .replace("{{COMPOSITION}}", "local")
+            .replace("{{EMAIL_LINE}}", "email = 'alice@example.com'")
+            .replace("{{PREFIX}}", "orch")
+            .replace("{{BASE}}", "'main'");
+        let mut table: toml::Table = toml::from_str(&config).unwrap();
+        table["issues"]
+            .as_table_mut()
+            .unwrap()
+            .insert("default_type".into(), "change".into());
+        let types = [
+            "change",
+            "feature",
+            "bug",
+            "refactor",
+            "optimization",
+            "performance",
+            "cleanup",
+            "research",
+            "plan",
+            "ops",
+            "trk_config",
+            "review",
+        ];
+        let mut definitions = toml::Table::new();
+        let mut routes = toml::Table::new();
+        for name in types {
+            definitions.insert(
+                name.into(),
+                toml::Value::Table(toml::Table::from_iter([(
+                    "fields".into(),
+                    toml::Value::Array(vec![]),
+                )])),
+            );
+            routes.insert(
+                name.into(),
+                toml::Value::Table(toml::Table::from_iter([
+                    ("type".into(), format!("types.{name}").into()),
+                    ("agent".into(), "std.agents.implementer".into()),
+                    ("workflow".into(), "workflows.fixture".into()),
+                ])),
             );
         }
+        table.insert("types".into(), definitions.into());
+        table.insert("routes".into(), routes.into());
+        table.insert(
+            "workflows".into(),
+            toml::from_str::<toml::Value>(
+                "[fixture]\nextends = 'std.workflows.repository_change'\n",
+            )
+            .unwrap(),
+        );
+        table.insert(
+            "bindings".into(),
+            toml::from_str::<toml::Value>(
+                "[landing]\n'workflows.fixture' = 'std.landings.local_merge'\n",
+            )
+            .unwrap(),
+        );
+        table.insert("compute".into(), toml::from_str::<toml::Value>(
+            "default = 'compute.test'\n[profiles.test]\nextends = 'std.compute.normal'\nharness = 'harnesses.omp'\n").unwrap());
+        table.insert(
+            "harnesses".into(),
+            toml::from_str::<toml::Value>("[omp]\nextends = 'std.harnesses.omp'\n").unwrap(),
+        );
+        table.insert("agents".into(), toml::from_str::<toml::Value>(
+            "[researcher]\nextends = 'std.agents.researcher'\n[worker]\nextends = 'std.agents.implementer'\n").unwrap());
+        table.insert("prompts".into(), toml::Table::new().into());
+        table["launcher"]["use"] = toml::Value::try_from(vec!["herdr", "hc"]).unwrap();
+        std::fs::write(
+            e.trk_dir().join("config.toml"),
+            toml::to_string_pretty(&table).unwrap(),
+        )
+        .unwrap();
         e
     }
 
@@ -489,6 +505,14 @@ send       = ["hc", "send", "{name}", "{text}"]
         id
     }
 
+    fn configure(&self, update: impl FnOnce(&mut toml::Table)) {
+        let path = self.trk_dir().join("config.toml");
+        let mut table: toml::Table =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        update(&mut table);
+        std::fs::write(path, toml::to_string_pretty(&table).unwrap()).unwrap();
+    }
+
     fn set_config(&self, from: &str, to: &str) {
         let p = self.trk_dir().join("config.toml");
         let text = std::fs::read_to_string(&p).unwrap();
@@ -528,7 +552,7 @@ send       = ["hc", "send", "{name}", "{text}"]
 #[test]
 fn issue_lifecycle_and_json_format() {
     let e = Env::new();
-    let a = e.create(&["Add claim leases", "-d", "Claims need leases.", "-p", "p1"]);
+    let a = e.create(&["Add claim leases", "-p", "p1"]);
     let b = e.create(&["-t", "Use leases", "--blocked-by", &a, "--type", "bug"]);
     let v = e.ok(&["show", &a]);
     assert_eq!(v["state"], "open");

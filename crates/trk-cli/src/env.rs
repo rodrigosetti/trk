@@ -32,7 +32,7 @@ pub struct Env {
     pub db: PathBuf,
     pub config: ConfigDir,
     pub user: UserConfig,
-    pub schema2: Option<Schema2>,
+    pub schema2: Schema2,
     pub actor: Option<String>,
     /// The git checkout of the working directory, if any.
     pub git: Option<GitInfo>,
@@ -311,10 +311,7 @@ impl Env {
         lookup: fn(&Path) -> Option<GitInfo>,
     ) -> Result<Env> {
         let schema2 = Schema2::load(&config)?;
-        let user = match &schema2 {
-            Some(schema2) => schema2.user_config()?,
-            None => config.user_config()?,
-        };
+        let user = schema2.user_config()?;
         let actor = match &g.actor {
             Some(a) => Some(a.clone()),
             None => user.user.email.as_ref().map(|e| format!("human:{e}")),
@@ -369,8 +366,8 @@ impl Env {
             check_interval: parse_duration(&self.user.check.interval)?,
             max_wakes: self.user.check.max_wakes,
             chat_resume: self.user.wait.chat_resume,
-            routable_launchers: Some(match &self.schema2 {
-                Some(schema2) => schema2
+            routable_launchers: Some(
+                self.schema2
                     .catalog
                     .settings
                     .launcher
@@ -384,38 +381,12 @@ impl Env {
                     })
                     .map(|(name, _)| name.as_str().to_owned())
                     .collect(),
-                None => self
-                    .user
-                    .launcher
-                    .as_ref()
-                    .and_then(toml::Value::as_table)
-                    .into_iter()
-                    .flat_map(|profiles| profiles.iter())
-                    .filter(|(_, value)| value.is_table())
-                    .filter(|(name, _)| {
-                        crate::launcher::for_claim(self, Some(name.as_str()))
-                            .ok()
-                            .flatten()
-                            .and_then(|profile| profile.send)
-                            .is_some_and(|send| !send.is_empty() && !send[0].trim().is_empty())
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect(),
-            }),
+            ),
             prefix: self.user.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
             tags: self.user.tags.clone(),
-            known_types: match &self.schema2 {
-                Some(schema2) => schema2.catalog.types.keys().cloned().collect(),
-                None => self
-                    .config
-                    .files_in("types", "toml")
-                    .iter()
-                    .filter(|path| path.is_file())
-                    .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
-                    .collect(),
-            },
-            type_fields: self.schema2.as_ref().map(Schema2::type_fields),
+            known_types: self.schema2.catalog.types.keys().cloned().collect(),
+            type_fields: Some(self.schema2.type_fields()),
         })
     }
 
@@ -536,7 +507,6 @@ impl Env {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trk_agent::routing::RoutingConfig;
     use trk_core::content::IssueContent;
     use trk_core::ops::{Edit, NewIssue};
 
@@ -789,62 +759,21 @@ kit = "bundle.toml"
             env.store_opts().unwrap().routable_launchers.unwrap(),
             ["terminal"]
         );
-        assert!(env.user.harness.is_empty());
     }
 
     #[test]
-    fn unversioned_project_keeps_settings_layers_and_whole_file_shadowing() {
+    fn unversioned_project_is_refused_without_writes() {
         let f = Fixture::new();
-        f.user(
-            "[user]\nemail = 'legacy@example.test'\n\
-             [run]\nverify = 'user-check'\n[issues]\ndefault_type = 'task'\n",
-        );
-        f.project("[issues]\nprefix = 'local'\n");
-        for root in [&f.user, &f.project] {
-            std::fs::create_dir(root.join("types")).unwrap();
-            std::fs::create_dir(root.join("agents")).unwrap();
-            std::fs::write(root.join("agents/reader.toml"), "").unwrap();
-        }
-        std::fs::write(
-            f.user.join("types/task.toml"),
-            "description = 'User type'\nagent = 'reader'\nworktree = false\nguidance = 'User-only guidance'\n",
-        )
-        .unwrap();
-        std::fs::write(
-            f.project.join("types/task.toml"),
-            "description = 'Project type'\nagent = 'reader'\n",
-        )
-        .unwrap();
-        let env = f.env().unwrap();
-        assert!(env.schema2.is_none());
-        assert_eq!(env.user.user.email.as_deref(), Some("legacy@example.test"));
-        assert_eq!(env.user.run.verify, "user-check");
-        assert_eq!(env.user.issues.prefix, "local");
-        assert_eq!(env.user.issues.default_type, "task");
-        assert!(env.store_opts().unwrap().type_fields.is_none());
-        let route = RoutingConfig::new(&env.config)
-            .resolve("task", None)
-            .unwrap();
-        assert_eq!(route.description, "Project type");
-        assert!(route.worktree);
-        assert!(route.guidance.is_none());
-        assert_eq!(route.type_layer, "project");
-        let mut store = f.store(&env);
-        let id = store
-            .write(HUMAN, false, |c| {
-                c.create(NewIssue {
-                    title: "Legacy issue".into(),
-                    description: "Legacy description".into(),
-                    ..Default::default()
-                })
-            })
-            .unwrap();
+        let text = "[issues]\nprefix = 'local'\n";
+        f.project(text);
+        let error = f.env().err().unwrap();
+        assert_eq!(error.code(), Code::ConfigInvalid);
+        assert!(error.message().contains("unsupported unversioned"));
         assert_eq!(
-            store.read(None, |c| c.issue(&id)).unwrap().content,
-            IssueContent::LegacyDescription {
-                text: "Legacy description".into(),
-            }
+            std::fs::read_to_string(f.project.join("config.toml")).unwrap(),
+            text
         );
+        assert!(!f.project.join(DB_NAME).exists());
     }
 
     #[test]
@@ -874,14 +803,7 @@ kit = "bundle.toml"
 
         f.project("[issues]\ndefault_type = 'legacy'\n");
         f.user("schema = 2\n[user]\nemail = 'explicit@example.test'\n");
-        let env = f.env().unwrap();
-        assert!(env.schema2.is_none());
-        assert_eq!(
-            env.user.user.email.as_deref(),
-            Some("explicit@example.test")
-        );
-        assert_eq!(env.user.issues.default_type, "legacy");
-        assert!(env.store_opts().unwrap().type_fields.is_none());
+        assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
     }
 
     #[test]

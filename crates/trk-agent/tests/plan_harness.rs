@@ -106,7 +106,7 @@ fn standard_adapters_lower_real_templates_without_expanding_integration_values()
         assert!(
             !lowered.argv.iter().any(|arg| matches!(
                 arg.as_str(),
-                "{model_args}" | "{reasoning_args}" | "{builtin_tools_args}" | "{agent_args}"
+                "{model_args}" | "{reasoning_args}" | "{tool_policy_args}"
             )),
             "{name}"
         );
@@ -323,7 +323,7 @@ fn marker_groups_and_fallbacks_have_stable_positions() {
             ],
         ),
         (
-            vec!["{builtin_tools_args}", "{{ briefing | string }}"],
+            vec!["{tool_policy_args}", "{{ briefing | string }}"],
             vec![
                 "agent",
                 "--allow",

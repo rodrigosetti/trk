@@ -82,7 +82,7 @@ releases within `@1`; review the
 [current exports and filing fields](docs/config-schema-2.md#current-public-exports-and-required-filing-fields)
 and explicitly migrate unusable references rather than relying on workflow fallback.
 Use `trk install --bundle github` for PR landing (authenticated `gh` required),
-or `--list-bundles` to list choices. `--preset` and `--list-presets` remain aliases.
+or `--list-bundles` to list choices.
 Both compositions activate eleven types: `change` (default), `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
 and `trk_config`. Only repository-change workflows receive landing recipes.
@@ -90,11 +90,12 @@ Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging.
 
 `--from /path/to/bundle.toml` imports that canonical manifest as `custom` and
-selects `custom.compositions.local`. Legacy `--from DIR` still copies recursively;
-migrate directory seeds to an explicit bundle manifest file. Neither custom-only
-nor `--minimal` installs implicitly activate standard. Minimal installs retain
-identity/base settings and shared-user inheritance. Existing configurations,
-issues and resources survive ordinary upgrades; see the
+selects `custom.compositions.local`. Directory seeds are refused: supply an explicit
+bundle manifest file. Neither custom-only nor `--minimal` installs implicitly
+activate standard. Minimal installs write schema 2 with identity/base settings
+and shared-user inheritance. Every project config must explicitly declare
+`schema = 2`; unsupported or unversioned configs are refused without writes.
+Historical issues and pinned routing remain intact. See the
 [upgrade procedure](docs/install-upgrade.md#upgrading-existing-projects).
 For a conditionless wait on a decision, the same session can continue after reporting an
 actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-chat-resume)

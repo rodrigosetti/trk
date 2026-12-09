@@ -2,10 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use trk_agent::agent::AgentDef;
 use trk_agent::plan_prompt::PlanRenderer;
-use trk_agent::prompt::{self, PromptInput, issue_context, issue_text, rendering_context};
-use trk_core::config::{ConfigDir, UserConfig};
+use trk_agent::prompt::{issue_context, issue_text, rendering_context};
 use trk_core::config_v2::graph::{ImportGraph, ResolvedReference, ResourceKind};
 use trk_core::config_v2::resources::{AssetIdentity, EmbeddedBundle};
 
@@ -320,32 +318,25 @@ fn embedded_templates_keep_binary_asset_identity_without_host_fallback() {
     }
 }
 
-fn briefing(issue: &Value, template: Option<&str>) -> String {
+fn briefing(issue: &Value, template: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
-    let config = UserConfig::default();
-    let agent: AgentDef = serde_json::from_value(
-        json!({"name": "writer", "briefing": template.map(|_| "briefing.j2")}),
-    )
-    .unwrap();
-    if let Some(template) = template {
-        put(dir.path(), "briefing.j2", template);
-    }
-    let input = PromptInput {
-        issue,
-        epics: &[],
-        project_root: dir.path(),
-        config: &config,
-        issue_type: "historical",
-        type_description: "catalog metadata is not an answer",
-        type_guidance: None,
-        agent: &agent,
-        worktree: None,
-        base: "main",
-        verify: "",
-        actor: "agent:test",
-        harness: None,
-    };
-    prompt::briefing(&ConfigDir::with_user_dir(dir.path(), None), &input, None).unwrap()
+    let manifest = put(
+        dir.path(),
+        "bundle.toml",
+        &format!(
+            "schema = 2\n[prompts.briefing]\nsource = 'inline'\ntext = {}\n",
+            toml::Value::String(template.into()),
+        ),
+    );
+    let graph = ImportGraph::load(&manifest, &()).unwrap();
+    PlanRenderer::new(None, &graph)
+        .render(
+            &selected(&graph, "prompts.briefing"),
+            &rendering_context(issue, json!({})),
+        )
+        .unwrap()[0]
+        .text
+        .clone()
 }
 
 #[test]
@@ -369,14 +360,8 @@ fn named_answers_preserve_originals_order_and_literal_template_text_without_desc
         "## z_first\n\n{literal}\n\n## a_second\n\nsecond\n\n## retired\n\nhistorical answer\n\n## unlisted\n\nretain this too"
     );
     assert_eq!(issue_text(&issue), text);
-    assert!(briefing(&issue, None).starts_with(&format!(
-        "Work on trk-123 \"Historical issue\".\n\n{text}\n"
-    )));
     let template = "{{ issue.content.answers.z_first }}|{{ issue.content.answers.retired }}|{% if issue.description is defined %}unexpected description{% else %}absent{% endif %}";
-    assert!(
-        briefing(&issue, Some(template))
-            .starts_with(&format!("{literal}|historical answer|absent"))
-    );
+    assert!(briefing(&issue, template).starts_with(&format!("{literal}|historical answer|absent")));
 }
 
 #[test]
@@ -390,14 +375,8 @@ fn legacy_text_stays_verbatim_in_tagged_and_description_only_contexts() {
         assert_eq!(context["description"], text);
         assert_eq!(context["content"]["text"], text);
         assert!(
-            briefing(
-                issue,
-                Some("{{ issue.description }}|{{ issue.content.text }}")
-            )
-            .starts_with(&format!("{text}|{text}"))
-        );
-        assert!(
-            briefing(issue, None).starts_with(&format!("Work on trk-123 \"Legacy\".\n\n{text}\n"))
+            briefing(issue, "{{ issue.description }}|{{ issue.content.text }}")
+                .starts_with(&format!("{text}|{text}"))
         );
     }
     let empty = json!({"description": "not a fallback", "content": {"kind": "fields", "fields": [], "answers": {}, "origin": null}});

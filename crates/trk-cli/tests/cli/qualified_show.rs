@@ -26,6 +26,17 @@ fn ok(e: &Env, cwd: &Path, args: &[&str]) -> Value {
     value["data"].clone()
 }
 
+fn copy_config(e: &Env, root: &Path, prefix: &str) {
+    let mut config: toml::Table =
+        toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
+    config["issues"]["prefix"] = prefix.into();
+    std::fs::write(
+        root.join(".trk/config.toml"),
+        toml::to_string_pretty(&config).unwrap(),
+    )
+    .unwrap();
+}
+
 fn api(e: &Env) -> PathBuf {
     let root = e.dir.path().join("api");
     std::fs::create_dir(&root).unwrap();
@@ -44,18 +55,8 @@ fn api(e: &Env) -> PathBuf {
             "init",
         ],
     );
-    let source = e.legacy_source();
-    ok(
-        e,
-        &root,
-        &[
-            "install",
-            "--from",
-            source.to_str().unwrap(),
-            "--prefix",
-            "api",
-        ],
-    );
+    ok(e, &root, &["install", "--minimal", "--prefix", "api"]);
+    copy_config(e, &root, "api");
     ok(e, &root, &["create", "API issue", "--id", "api-4kq"]);
     ok(e, &root, &["note", "api-4kq", "Target project note"]);
     std::fs::canonicalize(root).unwrap()
@@ -134,9 +135,10 @@ fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
                 assert_eq!(item["id"], "api-4kq");
                 assert_eq!(item["title"], "API issue");
                 assert_eq!(item["notes"][0]["body"], "Target project note");
+                assert_eq!(item["routing"]["type"], "change");
                 assert_eq!(
-                    Path::new(item["routing"]["type_source"].as_str().unwrap()),
-                    target.join(".trk/types/change.toml")
+                    item["routing"]["route"]["workflow"]["identity"]["name"],
+                    "fixture"
                 );
             }
             for item in &items[2..] {
@@ -252,16 +254,8 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
     std::fs::create_dir_all(&project).unwrap();
     let trk_dir = project.join(".trk");
     let trk_dir = trk_dir.to_str().unwrap();
-    let source = e.legacy_source();
-    e.ok(&[
-        "--dir",
-        trk_dir,
-        "install",
-        "--from",
-        source.to_str().unwrap(),
-        "--prefix",
-        "web",
-    ]);
+    e.ok(&["--dir", trk_dir, "install", "--minimal", "--prefix", "web"]);
+    copy_config(&e, &project, "web");
     e.ok(&["--dir", trk_dir, "create", "Web issue", "--id", "web-4kq"]);
     let nested = project.join("nested");
     std::fs::create_dir(&nested).unwrap();
@@ -296,18 +290,20 @@ fn qualified_show_outside_git_uses_project_root() {
     let nested = root.join("nested");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::create_dir(&nested).unwrap();
-    let source = e.legacy_source();
+    let project_dir = root.join(".trk");
     ok(
         &e,
         &root,
         &[
+            "--dir",
+            project_dir.to_str().unwrap(),
             "install",
-            "--from",
-            source.to_str().unwrap(),
+            "--minimal",
             "--prefix",
             "plain",
         ],
     );
+    copy_config(&e, &root, "plain");
     ok(&e, &root, &["create", "Plain issue", "--id", "plain-4kq"]);
     let dir = target.join(".trk");
     ok(
@@ -317,12 +313,12 @@ fn qualified_show_outside_git_uses_project_root() {
             "--dir",
             dir.to_str().unwrap(),
             "install",
-            "--from",
-            source.to_str().unwrap(),
+            "--minimal",
             "--prefix",
             "other",
         ],
     );
+    copy_config(&e, &target, "other");
     ok(&e, &target, &["create", "Other issue", "--id", "other-4kq"]);
     let issues = ok(&e, &nested, &["show", "other:4kq", ".:4kq"]);
     assert_eq!(issues[0]["id"], "other-4kq");

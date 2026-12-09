@@ -68,30 +68,6 @@ fn default_prefix(root: &std::path::Path) -> String {
 
 pub(super) type InstallFiles = BTreeMap<PathBuf, Cow<'static, [u8]>>;
 
-fn read_install_files(root: &Path, dir: &Path, files: &mut InstallFiles) -> Result<()> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| bad_args(format!("cannot read install source {}: {e}", dir.display())))?;
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            read_install_files(root, &path, files)?;
-        } else if kind.is_file() {
-            files.insert(
-                path.strip_prefix(root).unwrap().to_path_buf(),
-                Cow::Owned(std::fs::read(&path)?),
-            );
-        } else {
-            return Err(bad_args(format!(
-                "install source entries must be regular files or directories: {}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
 #[derive(serde::Serialize)]
 struct DetectedProfiles {
     launchers: Vec<String>,
@@ -100,73 +76,13 @@ struct DetectedProfiles {
     rex_server: Option<String>,
 }
 
-/// Filter the built-in seed without reserializing its comments and templates.
-fn detect_seed_profiles(config: &mut String, prefer_rex: bool) -> DetectedProfiles {
-    let source: toml::Table = toml::from_str(config).expect("rendered seed is valid TOML");
-    let mut detected = DetectedProfiles {
-        launchers: Vec::new(),
-        harnesses: Vec::new(),
-        rex_server: None,
-    };
-    for (section, key, found) in [
-        ("launcher", "use", &mut detected.launchers),
-        ("harness", "prefer", &mut detected.harnesses),
-    ] {
-        let candidates = &source[section][key];
-        for name in candidates.as_array().expect("seed preference is an array") {
-            let name = name.as_str().expect("seed profile name is a string");
-            let profile = &source[section][name];
-            let available = if section == "launcher" {
-                let profile: launcher::Launcher =
-                    profile.clone().try_into().expect("valid seeded launcher");
-                profile.is_available()
-            } else {
-                trk_agent::harness::installed(
-                    profile["command"].as_str().expect("seed harness command"),
-                )
-            };
-            if available {
-                found.push(name.to_owned());
-            }
-        }
-        let value = toml::Value::Array(found.iter().cloned().map(toml::Value::String).collect());
-        *config = config.replace(
-            &format!("{key} = {candidates}"),
-            &format!("{key} = {value}"),
-        );
-    }
-    if prefer_rex
-        && detected
-            .harnesses
-            .first()
-            .is_some_and(|name| native_rex_harness(name))
-        && let Some(server) = crate::rex::discover_local()
-    {
-        detected.launchers.insert(0, "rex".into());
-        set_rex_profile(config, &server, false);
-        guided::set(
-            config,
-            "launcher",
-            "use",
-            &toml::Value::try_from(&detected.launchers).expect("launcher names"),
-        );
-        detected.rex_server = Some(server);
-    }
-    detected
-}
-
 fn native_rex_harness(name: &str) -> bool {
     matches!(name, "omp" | "claude-code" | "codex" | "pi")
 }
 
-fn set_rex_profile(config: &mut String, server: &str, schema2: bool) {
-    let section = if schema2 {
-        "launcher.profiles.rex"
-    } else {
-        "launcher.rex"
-    };
-    guided::set(config, section, "driver", &"rex".into());
-    guided::set(config, section, "server", &server.into());
+fn set_rex_profile(config: &mut String, server: &str) {
+    guided::set(config, "launcher.profiles.rex", "driver", &"rex".into());
+    guided::set(config, "launcher.profiles.rex", "server", &server.into());
 }
 
 fn shared_launcher() -> Result<Option<toml::Table>> {
@@ -188,7 +104,6 @@ fn shared_launcher() -> Result<Option<toml::Table>> {
 
 fn has_launcher_choice(launcher: &toml::Table) -> bool {
     launcher.contains_key("use")
-        || launcher.contains_key("rex")
         || launcher
             .get("profiles")
             .and_then(toml::Value::as_table)
@@ -197,16 +112,9 @@ fn has_launcher_choice(launcher: &toml::Table) -> bool {
 
 /// Do not shadow authored shared settings or whole launcher records with seeds.
 /// This edits only the generated built-in config; user files are never rewritten.
-fn inherit_launcher(config: &mut String, launcher: &toml::Table, schema2: bool) {
-    let profiles = launcher
-        .get("profiles")
-        .and_then(toml::Value::as_table)
-        .unwrap_or(launcher);
-    let prefix = if schema2 {
-        "launcher.profiles."
-    } else {
-        "launcher."
-    };
+fn inherit_launcher(config: &mut String, launcher: &toml::Table) {
+    let profiles = launcher.get("profiles").and_then(toml::Value::as_table);
+    let prefix = "launcher.profiles.";
     let source = std::mem::take(config);
     config.reserve(source.len());
     let mut section = "";
@@ -220,7 +128,7 @@ fn inherit_launcher(config: &mut String, launcher: &toml::Table, schema2: bool) 
         }
         if section
             .strip_prefix(prefix)
-            .is_some_and(|name| profiles.contains_key(name))
+            .is_some_and(|name| profiles.is_some_and(|profiles| profiles.contains_key(name)))
             || (section == "launcher"
                 && line
                     .split_once('=')
@@ -260,11 +168,43 @@ fn select_compute(config: &mut String, harness: &str) {
 }
 
 fn detect_bundle_profiles(config: &mut String, prefer_rex: bool) -> DetectedProfiles {
-    let mut legacy = seed::CONFIG_TOML
-        .replace("{{EMAIL_LINE}}", "# email not set")
-        .replace("{{BASE}}", "\"main\"")
-        .replace("{{LANDING}}", "\"merge\"");
-    let detected = detect_seed_profiles(&mut legacy, prefer_rex);
+    let source: toml::Table = toml::from_str(config).expect("rendered bundle config");
+    let profiles = &source["launcher"]["profiles"];
+    let mut detected = DetectedProfiles {
+        launchers: source["launcher"]["use"]
+            .as_array()
+            .expect("launcher preferences")
+            .iter()
+            .filter_map(|name| {
+                let name = name.as_str().expect("launcher name");
+                let profile: launcher::Launcher =
+                    profiles[name].clone().try_into().expect("builtin launcher");
+                profile.is_available().then(|| name.to_owned())
+            })
+            .collect(),
+        harnesses: [
+            ("omp", "omp"),
+            ("claude-code", "claude"),
+            ("codex", "codex"),
+            ("opencode", "opencode"),
+            ("pi", "pi"),
+        ]
+        .into_iter()
+        .filter(|(_, command)| trk_agent::harness::installed(command))
+        .map(|(name, _)| name.to_owned())
+        .collect(),
+        rex_server: None,
+    };
+    if prefer_rex
+        && detected
+            .harnesses
+            .first()
+            .is_some_and(|name| native_rex_harness(name))
+        && let Some(server) = crate::rex::discover_local()
+    {
+        detected.launchers.insert(0, "rex".into());
+        detected.rex_server = Some(server);
+    }
     guided::set(
         config,
         "launcher",
@@ -279,7 +219,7 @@ fn detect_bundle_profiles(config: &mut String, prefer_rex: bool) -> DetectedProf
         ),
     );
     if let Some(server) = &detected.rex_server {
-        set_rex_profile(config, server, true);
+        set_rex_profile(config, server);
     }
     if let Some(harness) = detected.harnesses.first() {
         select_compute(config, harness);
@@ -287,57 +227,77 @@ fn detect_bundle_profiles(config: &mut String, prefer_rex: bool) -> DetectedProf
     detected
 }
 
-fn landing_mode(env: &Env) -> &str {
-    if let Some(schema2) = &env.schema2 {
-        use trk_core::config_v2::LandingKind;
-        for landing in schema2.catalog.resources.landings.values() {
-            if let Some(kind) = &landing.kind {
-                return match kind.value {
-                    LandingKind::LocalMerge => "merge",
-                    LandingKind::GithubPr => "pr",
-                };
+fn landing_mode(schema: &crate::schema2::Schema2) -> &str {
+    use trk_core::config_v2::LandingKind;
+    for landing in schema.catalog.resources.landings.values() {
+        if let Some(kind) = &landing.kind {
+            return match kind.value {
+                LandingKind::LocalMerge => "merge",
+                LandingKind::GithubPr => "pr",
+            };
+        }
+    }
+    ""
+}
+/// Compare authored settings, excluding identity and detected machine choices.
+pub(super) fn config_bytes(bytes: &[u8], builtin: bool) -> Option<toml::Table> {
+    let template = std::str::from_utf8(bytes)
+        .ok()?
+        .replace("{{EMAIL_LINE}}", "")
+        .replace("{{PREFIX}}", "trk")
+        .replace("{{BASE}}", "\"main\"");
+    let mut table: toml::Table = toml::from_str(&template).ok()?;
+    for (section, keys) in [
+        ("user", &["email"][..]),
+        ("issues", &["prefix"][..]),
+        ("run", &["base"][..]),
+    ] {
+        if let Some(value) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
+            for key in keys {
+                value.remove(*key);
+            }
+            if value.is_empty() {
+                table.remove(section);
             }
         }
-        ""
-    } else {
-        &env.user.run.landing
     }
+    if builtin {
+        for (section, key) in [("launcher", "use"), ("compute", "default")] {
+            if let Some(value) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
+                value.remove(key);
+                if value.is_empty() {
+                    table.remove(section);
+                }
+            }
+        }
+    }
+    Some(table)
 }
+
 /// Select seed files without writing, rendering identity or detecting tools.
 pub(super) fn source_files(
     preset: &str,
     from: Option<&Path>,
     minimal: bool,
-    legacy: bool,
-) -> Result<(InstallFiles, bool)> {
-    let manifest = from.filter(|path| path.is_file());
-    let shared_v2 = if minimal {
-        trk_core::config::user_dir()
-            .map(|path| path.join("config.toml"))
-            .filter(|path| path.is_file())
-            .map(|path| {
-                let text = std::fs::read_to_string(&path)?;
-                trk_core::config_v2::detect_grammar(&path, &text)
-                    .map(|grammar| grammar == trk_core::config_v2::Grammar::V2)
-                    .map_err(|e| bad_args(e.to_string()))
-            })
-            .transpose()?
-            .unwrap_or(false)
-    } else {
-        false
-    };
+) -> Result<InstallFiles> {
+    if let Some(path) = from {
+        if !path.is_file() {
+            return Err(bad_args(
+                "--from requires an explicit TOML bundle manifest, not a directory",
+            ));
+        }
+        let text = std::fs::read_to_string(path)?;
+        crate::schema2::Schema2::validate_version(path, &text)?;
+    }
     let files: InstallFiles = if minimal {
         BTreeMap::from([
             (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
             (
                 PathBuf::from("config.toml"),
-                Cow::Owned(format!(
-                    "{}[user]\n{{{{EMAIL_LINE}}}}\n\n[issues]\nprefix = \"{{{{PREFIX}}}}\"\n\n[run]\nbase = {{{{BASE}}}}\n",
-                    if shared_v2 { "schema = 2\n\n" } else { "" }
-                ).into_bytes()),
+                Cow::Borrowed(b"schema = 2\n\n[user]\n{{EMAIL_LINE}}\n\n[issues]\nprefix = \"{{PREFIX}}\"\n\n[run]\nbase = {{BASE}}\n"),
             ),
         ])
-    } else if let Some(path) = manifest {
+    } else if let Some(path) = from {
         let path = path.canonicalize()?;
         let config = format!(
             "schema = 2\nuse = \"custom.compositions.local\"\n\n[imports]\ncustom = {}\n\n[user]\n{{{{EMAIL_LINE}}}}\n\n[issues]\nprefix = \"{{{{PREFIX}}}}\"\n\n[run]\nbase = {{{{BASE}}}}\n",
@@ -350,19 +310,6 @@ pub(super) fn source_files(
                 Cow::Owned(config.into_bytes()),
             ),
         ])
-    } else if let Some(root) = from {
-        let mut files = BTreeMap::new();
-        read_install_files(root, root, &mut files)?;
-        files
-    } else if legacy {
-        seed::preset(preset)
-            .ok_or_else(|| {
-                bad_args(format!("unknown install bundle {preset:?}"))
-                    .with_hint("run `trk install --list-bundles` to see available compositions")
-            })?
-            .into_iter()
-            .map(|(path, content)| (PathBuf::from(path), Cow::Borrowed(content)))
-            .collect()
     } else {
         if !seed::PRESETS.contains(&preset) {
             return Err(bad_args(format!("unknown install bundle {preset:?}"))
@@ -380,17 +327,7 @@ pub(super) fn source_files(
             ),
         ])
     };
-    if files
-        .keys()
-        .any(|path| path.starts_with(install_source::FILE))
-    {
-        return Err(bad_args(format!(
-            "{} is reserved for machine-owned install provenance",
-            install_source::FILE
-        ))
-        .with_hint("remove install metadata from the source directory, not from the project"));
-    }
-    Ok((files, shared_v2))
+    Ok(files)
 }
 
 /// Install the selected source and database, and refresh the agent skill and
@@ -408,39 +345,25 @@ fn install(
     let dir = loc.dir.clone();
     let root = loc.root.clone();
     let config_path = dir.join("config.toml");
-    let legacy = std::fs::read_to_string(&config_path)
-        .ok()
-        .map(|text| trk_core::config_v2::detect_grammar(&config_path, &text))
-        .transpose()
-        .map_err(|e| bad_args(e.to_string()))?
-        == Some(trk_core::config_v2::Grammar::Legacy);
-    let manifest = from.filter(|path| path.is_file());
-    let (mut files, shared_v2) = source_files(preset, from, minimal, legacy)?;
+    if config_path.exists() {
+        crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?;
+    }
+    if loc.db().exists() {
+        super::show_snapshot::check_upgrade(&loc.db())?;
+    }
+    let mut files = source_files(preset, from, minimal)?;
     let source = if minimal {
         Source::Shared
-    } else if let Some(path) = manifest {
+    } else if let Some(path) = from {
         Source::Manifest {
             path: path.canonicalize()?,
             composition: "local".into(),
-        }
-    } else if let Some(path) = from {
-        Source::Custom {
-            path: path.canonicalize()?,
-        }
-    } else if legacy {
-        Source::Preset {
-            name: preset.to_owned(),
         }
     } else {
         Source::Bundle {
             name: "builtin:standard@1".into(),
             composition: preset.to_owned(),
         }
-    };
-    let landing = if minimal || from.is_some() {
-        "merge"
-    } else {
-        seed::landing(preset).expect("built-in preset has a landing recipe")
     };
     if let Some(p) = &prefix {
         trk_core::store::check_prefix(p)?;
@@ -468,7 +391,7 @@ fn install(
         .or_else(|| env::git(&root, &["config", "user.email"]).filter(|e| !e.is_empty()));
     let prefix = prefix.unwrap_or_else(|| default_prefix(&root));
     let mut detected = None;
-    let mut preview_user = None;
+    let mut preview_schema = None;
     if let Some(content) = files.get_mut(Path::new("config.toml")) {
         let template = std::str::from_utf8(content)
             .map_err(|e| bad_args(format!("install source config.toml is not UTF-8: {e}")))?;
@@ -481,14 +404,9 @@ fn install(
                 },
             )
             .replace("{{PREFIX}}", &prefix)
-            .replace("{{DEFAULT_TYPE}}", seed::DEFAULT_TYPE)
             .replace(
                 "{{BASE}}",
                 &toml::Value::String(env::detect_base(&root)).to_string(),
-            )
-            .replace(
-                "{{LANDING}}",
-                &toml::Value::String(landing.to_owned()).to_string(),
             );
         let inherited_launcher = if !minimal && from.is_none() && (!config_path.exists() || force) {
             shared_launcher()?
@@ -499,34 +417,20 @@ fn install(
             .as_ref()
             .is_none_or(|launcher| !has_launcher_choice(launcher));
         if !minimal && from.is_none() && (!config_path.exists() || force) && guided.is_none() {
-            detected = Some(if legacy {
-                detect_seed_profiles(&mut rendered, prefer_rex)
-            } else {
-                detect_bundle_profiles(&mut rendered, prefer_rex)
-            });
+            detected = Some(detect_bundle_profiles(&mut rendered, prefer_rex));
         }
         if let Some(launcher) = &inherited_launcher {
-            inherit_launcher(&mut rendered, launcher, !legacy);
+            inherit_launcher(&mut rendered, launcher);
         }
         if let Some(setup) = guided
             && !config_path.exists()
         {
             setup.apply(&mut rendered);
         }
-        if (!config_path.exists() || force)
-            && ((!minimal && !legacy && from.is_none()) || manifest.is_some() || shared_v2)
-        {
-            // Generated imports are absolute or embedded, never temp-relative.
-            let temp = tempfile::tempdir()?;
-            std::fs::write(temp.path().join("config.toml"), &rendered)?;
-            let config = trk_core::config::ConfigDir::new(temp.path());
-            let schema2 = crate::schema2::Schema2::load(&config)?
-                .expect("generated bundle config is schema 2");
-            let mut user = schema2.user_config()?;
-            if !minimal && from.is_none() {
-                user.run.landing = landing.to_owned();
-            }
-            preview_user = Some(user);
+        if !config_path.exists() || force {
+            let config = trk_core::config::ConfigDir::new(&dir);
+            let schema2 = crate::schema2::Schema2::from_text(&config, &rendered)?;
+            preview_schema = Some(schema2);
         }
         *content = Cow::Owned(rendered.into_bytes());
     }
@@ -539,19 +443,12 @@ fn install(
         });
     }
     if let Some(setup) = guided {
-        let config = trk_core::config::ConfigDir::new(&dir);
-        let user = if config_path.exists() {
-            let env = Env::at(env::Location::find(g), g)?;
-            let mut user = env.user.clone();
-            user.run.landing = landing_mode(&env).to_owned();
-            user
-        } else if let Some(user) = preview_user {
-            user
+        let schema = if config_path.exists() {
+            crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?
         } else {
-            let bytes = &files[Path::new("config.toml")];
-            config
-                .parse_user_config(std::str::from_utf8(bytes).expect("rendered config is UTF-8"))?
+            preview_schema.expect("new configuration validated before confirmation")
         };
+        let user = schema.user_config()?;
         trk_core::store::check_prefix(&user.issues.prefix)?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
         trk_core::config::parse_duration(&user.check.interval)?;
@@ -564,7 +461,7 @@ fn install(
                 "preserve existing provenance"
             }
         );
-        if !setup.confirm(&dir, &files, &user, &root)? {
+        if !setup.confirm(&dir, &files, &user, &schema, &root)? {
             return Ok(guided::cancelled());
         }
     }
@@ -577,37 +474,14 @@ fn install(
         let p = dir.join(&rel);
         let name = rel.to_string_lossy().into_owned();
         if p.exists() && !force {
-            if let Ok(installed) = std::fs::read_to_string(&p)
-                && let Some(upgraded) = seed::upgraded_resource(&name, &installed)
-            {
-                std::fs::write(&p, upgraded)?;
-                written.push(name);
-                continue;
-            }
             kept.push(name.clone());
             if std::fs::read(&p).is_ok_and(|installed| {
                 if rel == Path::new("config.toml") {
-                    // Compare profiles, not project identity or formatting.
-                    let parse = |bytes: &[u8]| {
-                        std::str::from_utf8(bytes)
-                            .ok()
-                            .and_then(|s| toml::from_str::<toml::Table>(s).ok())
-                    };
-                    match (parse(&installed), parse(&content)) {
-                        (Some(mut installed), Some(mut source)) => {
-                            if from.is_none() {
-                                // Install-time preferences are machine-specific, not profile drift.
-                                for config in [&mut installed, &mut source] {
-                                    if let Some(harness) = config
-                                        .get_mut("harness")
-                                        .and_then(toml::Value::as_table_mut)
-                                    {
-                                        harness.remove("prefer");
-                                    }
-                                }
-                            }
-                            installed.get("harness") != source.get("harness")
-                        }
+                    match (
+                        config_bytes(&installed, from.is_none()),
+                        config_bytes(&content, from.is_none()),
+                    ) {
+                        (Some(installed), Some(source)) => installed != source,
                         _ => true,
                     }
                 } else {
@@ -676,7 +550,7 @@ fn install(
     }
     let mut warnings = skill.warnings.clone();
     if !minimal && from.is_none() && guided.is_none_or(|setup| setup.agents) {
-        match landing_mode(&env) {
+        match landing_mode(&env.schema2) {
             "merge" if env.user.run.verify.trim().is_empty() => warnings.push(
                 "local landing needs no review or approval and [run] verify is empty: merges will skip verification; configure it before running agents".to_owned(),
             ),
@@ -703,7 +577,7 @@ fn install(
         }
         if detected.harnesses.is_empty() {
             warnings.push(
-                "no harness detected: install omp, claude, codex, opencode, or pi and select [compute] default in schema-2 config ([harness] prefer in legacy config)".to_owned(),
+                "no harness detected: install omp, claude, codex, opencode, or pi and select [compute] default in config.toml".to_owned(),
             );
         }
     }
@@ -716,7 +590,8 @@ fn install(
     for w in &warnings {
         text.push_str(&format!("\nwarning: {w}"));
     }
-    if let Some(schema2) = &env.schema2 {
+    {
+        let schema2 = &env.schema2;
         text.push_str("\n\nNext: trk create \"First task\"");
         if let Ok((_, issue_type)) = schema2.catalog.select_type(None) {
             if let Some(fields) = &issue_type.fields {
@@ -732,12 +607,6 @@ fn install(
             text.push_str(" --type TYPE --field NAME=\"Text\"");
         }
         text.push_str("\n  trk run --dry-run --json");
-    } else if guided.is_some() {
-        text.push_str("\n\nNext: trk create \"First task\" -d \"Describe the work\"");
-    } else {
-        text.push_str(
-            "\n\nNext:\n  trk create \"…\" -d \"…\"\n  trk run                          (start an agent on the first ready issue)\n  trk queue run --watch            (in a spare terminal: runs waiting conditions)",
-        );
     }
     Ok(Out::Text(
         text,

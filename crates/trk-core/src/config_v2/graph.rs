@@ -157,6 +157,14 @@ pub struct ResolvedReference {
     pub import_chain: Vec<ImportHop>,
 }
 
+/// An inspected public export, including inactive resources and inherited origins.
+#[derive(Debug)]
+pub struct DeclaredExport<'a> {
+    pub name: &'a str,
+    pub reference: ResolvedReference,
+    pub lineage: Vec<ResolvedReference>,
+}
+
 struct Bundle {
     manifest: Manifest,
     text: String,
@@ -224,18 +232,32 @@ impl<'a> ImportGraph<'a> {
             let parent = path
                 .parent()
                 .ok_or_else(|| fail("root manifest has no parent".into()))?;
-            parent
-                .canonicalize()
-                .map_err(|e| {
-                    fail(format!(
-                        "cannot resolve manifest parent {}: {e}",
-                        parent.display()
-                    ))
-                })?
-                .join(
-                    path.file_name()
-                        .ok_or_else(|| fail("root manifest has no filename".into()))?,
-                )
+            let mut ancestor = parent;
+            let real_parent = loop {
+                match ancestor.canonicalize() {
+                    Ok(real) => {
+                        break real.join(parent.strip_prefix(ancestor).expect("parent ancestor"));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        ancestor = ancestor.parent().ok_or_else(|| {
+                            fail(format!(
+                                "cannot resolve manifest parent {}: {error}",
+                                parent.display()
+                            ))
+                        })?;
+                    }
+                    Err(error) => {
+                        return Err(fail(format!(
+                            "cannot resolve manifest parent {}: {error}",
+                            parent.display()
+                        )));
+                    }
+                }
+            };
+            real_parent.join(
+                path.file_name()
+                    .ok_or_else(|| fail("root manifest has no filename".into()))?,
+            )
         };
         Self::load_root(BundleId::File(canonical), Some(text), provider)
     }
@@ -277,6 +299,52 @@ impl<'a> ImportGraph<'a> {
 
     pub fn bundles(&self) -> impl Iterator<Item = (&BundleId, &Manifest)> {
         self.nodes.iter().map(|(id, node)| (id, &node.manifest))
+    }
+
+    /// Resolve every declared export and its inheritance without activating it.
+    /// Failures remain independent so inspection reports all invalid exports.
+    pub fn inspect_exports(&self) -> Vec<Result<DeclaredExport<'_>, GraphError>> {
+        let resolver = super::effective::Resolver::new(self);
+        let mut exports = Vec::new();
+        for (bundle, manifest) in self.bundles() {
+            for kind in KINDS {
+                with_exports!(manifest, kind, map, {
+                    for (name, target) in map {
+                        exports.push(
+                            self.resolve(
+                                bundle,
+                                kind,
+                                target.as_str(),
+                                &["exports", kind.namespace(), name.as_str()],
+                            )
+                            .and_then(|reference| {
+                                let lineage = match kind {
+                                    ResourceKind::Composition => {
+                                        resolver.composition(&reference)?.lineage
+                                    }
+                                    ResourceKind::Type => resolver.issue_type(&reference)?.lineage,
+                                    ResourceKind::Agent => resolver.agent(&reference)?.lineage,
+                                    ResourceKind::Compute => resolver.compute(&reference)?.lineage,
+                                    ResourceKind::Harness => resolver.harness(&reference)?.lineage,
+                                    ResourceKind::Workflow => {
+                                        resolver.workflow(&reference)?.lineage
+                                    }
+                                    ResourceKind::Landing => resolver.landing(&reference)?.lineage,
+                                    ResourceKind::Prompt => resolver.prompt(&reference)?.lineage,
+                                    ResourceKind::Gate => resolver.gate(&reference)?.lineage,
+                                };
+                                Ok(DeclaredExport {
+                                    name: name.as_str(),
+                                    reference,
+                                    lineage,
+                                })
+                            }),
+                        );
+                    }
+                });
+            }
+        }
+        exports
     }
 
     pub fn source(&self, id: &BundleId) -> &str {

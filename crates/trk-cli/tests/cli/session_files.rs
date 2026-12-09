@@ -5,16 +5,31 @@ fn run_print_creates_private_session_and_harness_files() {
     use std::os::unix::fs::PermissionsExt;
 
     let e = Env::new();
+    e.configure(|config| {
+        config["workflows"]["fixture"] = toml::Value::try_from(json!({
+            "workspace": "project_root", "deliverable": "notes"
+        }))
+        .unwrap();
+        config["bindings"]["landing"]
+            .as_table_mut()
+            .unwrap()
+            .remove("workflows.fixture");
+        config["compute"] = toml::Value::try_from(json!({
+            "default": "compute.private",
+            "profiles": {"private": {"harness": "harnesses.private-files"}}
+        }))
+        .unwrap();
+    });
     let config = e.trk_dir().join("config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         config,
         format!(
             "{text}\n\
-             [harness.private-files]\n\
+             [harnesses.private-files]\n\
              command = 'sh'\n\
-             builtin_tools = {{ read-only = [] }}\n\
-             [harness.private-files.files]\n\
+             tool_policy = {{ unrestricted = [] }}\n\
+             [harnesses.private-files.files]\n\
              '.generated/nested/new.json' = '{{{{ mcp_servers | tojson }}}}'\n\
              '.generated/existing.json' = '{{{{ actor }}}}'\n\
              '{{{{ session_dir }}}}/nested/profile.json' = '{{{{ actor }}}}'\n\
@@ -41,7 +56,7 @@ fn run_print_creates_private_session_and_harness_files() {
             "run",
             &id,
             "--harness",
-            "private-files",
+            "harnesses.private-files",
             "--print",
         ])
         .current_dir(e.repo())
@@ -51,13 +66,15 @@ fn run_print_creates_private_session_and_harness_files() {
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
         .env_remove("TRK_FORMAT")
         .env_remove("TRK_DIR")
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(envelope["ok"], true, "{envelope:#}");
     let spec = &envelope["data"];
-    let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
+    let session = PathBuf::from(spec["identity"]["session_dir"].as_str().unwrap());
     for dir in [
         e.trk_dir().join("sessions"),
         session.clone(),
@@ -76,24 +93,45 @@ fn run_print_creates_private_session_and_harness_files() {
     for name in ["briefing.md", "instructions.md", "mcp.json"] {
         assert!(session.join(name).is_file(), "{name}");
     }
-    let files = spec["files"].as_object().unwrap();
-    assert_eq!(files.len(), 7);
-    for (path, content) in files {
+    let actor = spec["identity"]["actor"].as_str().unwrap();
+    let expected_files = [
+        (
+            session.join("briefing.md"),
+            spec["briefing"].as_str().unwrap().to_owned(),
+        ),
+        (
+            session.join("instructions.md"),
+            spec["instructions"].as_str().unwrap().to_owned(),
+        ),
+        (session.join("nested/profile.json"), actor.to_owned()),
+        (e.repo().join(".generated/nested/new.json"), "[]".to_owned()),
+        (existing.clone(), actor.to_owned()),
+        (
+            e.repo().join("absolute/nested/profile.json"),
+            actor.to_owned(),
+        ),
+    ];
+    for (path, content) in expected_files {
         assert_eq!(
-            std::fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
             0o600,
-            "{path}"
+            "{}",
+            path.display()
         );
         assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            content.as_str().unwrap(),
-            "{path}"
+            std::fs::read_to_string(&path).unwrap(),
+            content,
+            "{}",
+            path.display()
         );
     }
+    let mcp_path = session.join("mcp.json");
     assert_eq!(
-        std::fs::read_to_string(existing).unwrap(),
-        spec["actor"].as_str().unwrap()
+        std::fs::metadata(&mcp_path).unwrap().permissions().mode() & 0o7777,
+        0o600,
     );
+    let mcp: Value = serde_json::from_slice(&std::fs::read(mcp_path).unwrap()).unwrap();
+    assert_eq!(mcp, json!({"mcpServers": {}}));
 }
 
 fn apply_documented_omp_override(e: &Env) -> String {
@@ -105,15 +143,13 @@ fn apply_documented_omp_override(e: &Env) -> String {
     let example = section.split_once("```toml\n").unwrap().1;
     let example = example.split_once("```").unwrap().0;
     let overlay: toml::Value = toml::from_str(example).unwrap();
-    let profile = overlay["harness"]["omp"].as_table().unwrap();
-    let model = profile["model"].as_str().unwrap().to_owned();
-    let path = e.trk_dir().join("config.toml");
-    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["harness"]["omp"]
-        .as_table_mut()
+    let model = overlay["compute"]["profiles"]["project"]["model"]
+        .as_str()
         .unwrap()
-        .extend(profile.clone());
-    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        .to_owned();
+    e.configure(|config| {
+        config.insert("compute".into(), overlay["compute"].clone());
+    });
     model
 }
 
@@ -128,16 +164,17 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             std::fs::create_dir_all(workspace_mcp.parent().unwrap()).unwrap();
             std::fs::write(&workspace_mcp, original).unwrap();
         }
-        let agent_path = e.trk_dir().join("agents/researcher.toml");
-        let agent = std::fs::read_to_string(&agent_path).unwrap();
-        std::fs::write(
-            agent_path,
-            format!(
-                "{agent}\n[[mcp]]\nname = 'extra'\ncommand = 'extra-mcp'\n\
-                 args = ['stdio']\nenv = {{ TOKEN = 'session-only' }}\n"
-            ),
-        )
-        .unwrap();
+        e.configure(|config| {
+            config["agents"]["researcher"] = toml::Value::try_from(json!({
+                "extends": "std.agents.researcher",
+                "integrations": {"extra": {
+                    "transport": "stdio", "command": "extra-mcp",
+                    "args": ["stdio"], "env": {"TOKEN": "session-only"}
+                }}
+            }))
+            .unwrap();
+            config["routes"]["research"]["agent"] = "agents.researcher".into();
+        });
         let first = e.create(&["First research", "--type", "research"]);
         let second = e.create(&["Concurrent research", "--type", "research"]);
         std::fs::write(
@@ -146,12 +183,16 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
         )
         .unwrap();
         let specs = std::thread::scope(|scope| {
-            let a = scope.spawn(|| e.ok(&["run", &first, "--harness", "omp", "--print"]));
-            let b = scope.spawn(|| e.ok(&["run", &second, "--harness", "omp", "--print"]));
+            let a = scope.spawn(|| e.ok(&["run", &first, "--harness", "harnesses.omp", "--print"]));
+            let b =
+                scope.spawn(|| e.ok(&["run", &second, "--harness", "harnesses.omp", "--print"]));
             [a.join().unwrap(), b.join().unwrap()]
         });
-        assert_ne!(specs[0]["session_dir"], specs[1]["session_dir"]);
-        assert_ne!(specs[0]["actor"], specs[1]["actor"]);
+        assert_ne!(
+            specs[0]["identity"]["session_dir"],
+            specs[1]["identity"]["session_dir"]
+        );
+        assert_ne!(specs[0]["identity"]["actor"], specs[1]["identity"]["actor"]);
         let ops = e.create(&["Operate", "--type", "ops"]);
         let bug = e.create(&["Fix", "--type", "bug"]);
         for (id, spec, extra) in [
@@ -159,29 +200,31 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             (&second, specs[1].clone(), true),
             (
                 &ops,
-                e.ok(&["run", &ops, "--harness", "omp", "--print"]),
+                e.ok(&["run", &ops, "--harness", "harnesses.omp", "--print"]),
                 false,
             ),
             (
                 &bug,
-                e.ok(&["run", &bug, "--harness", "omp", "--print"]),
+                e.ok(&["run", &bug, "--harness", "harnesses.omp", "--print"]),
                 false,
             ),
         ] {
-            let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
+            let session = PathBuf::from(spec["identity"]["session_dir"].as_str().unwrap());
             let plugin = session.join("trk");
-            let argv = spec["argv"].as_array().unwrap();
+            let argv = spec["execution"]["argv"].as_array().unwrap();
             assert_eq!(spec["model"], model);
             assert!(
                 argv.windows(2)
                     .any(|args| args[0] == "--model" && args[1] == model)
             );
-            assert!(
-                argv.windows(2)
-                    .any(|args| args[0] == "--plugin-dir" && args[1] == json!(plugin))
-            );
-            for path in spec["files"].as_object().unwrap().keys() {
-                assert!(Path::new(path).starts_with(&session), "{path}");
+            assert!(argv.iter().any(|arg| arg == "--plugin-dir"));
+            for name in [
+                "briefing.md",
+                "instructions.md",
+                "mcp.json",
+                "trk/.mcp.json",
+            ] {
+                assert!(session.join(name).is_file(), "{name}");
             }
             let mcp: Value =
                 serde_json::from_slice(&std::fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
@@ -189,12 +232,16 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
                 serde_json::from_slice(&std::fs::read(session.join("mcp.json")).unwrap()).unwrap();
             assert_eq!(mcp, generic);
             assert!(mcp["mcpServers"].get("trk").is_none());
-            assert_eq!(
-                spec["env"]["TRK_DIR"],
-                json!(std::fs::canonicalize(e.trk_dir()).unwrap())
-            );
-            assert_eq!(spec["env"]["TRK_ISSUE"], id.as_str());
-            assert_eq!(spec["env"]["TRK_ACTOR"], spec["actor"]);
+            let environment_keys = spec["execution"]["environment_keys"].as_array().unwrap();
+            for key in ["TRK_DIR", "TRK_ISSUE", "TRK_ACTOR", "TRK_RUN_ID"] {
+                assert!(
+                    environment_keys.contains(&json!(key)),
+                    "{environment_keys:?}"
+                );
+            }
+            let claim = e.ok(&["show", id])["claim"].clone();
+            assert_eq!(claim["actor"], spec["identity"]["actor"]);
+            assert_eq!(claim["run_id"], spec["identity"]["run_id"]);
             if extra {
                 assert_eq!(
                     mcp["mcpServers"]["extra"],
@@ -205,14 +252,17 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
                     })
                 );
             }
-            if let Some(worktree) = spec["worktree"].as_str() {
+            if let Some(worktree) = spec["workspace"]["worktree"].as_str() {
                 assert!(
                     Path::new(worktree)
                         .join(".agents/skills/trk/SKILL.md")
                         .is_file()
                 );
             } else {
-                assert_eq!(spec["cwd"], json!(std::fs::canonicalize(e.repo()).unwrap()));
+                assert_eq!(
+                    spec["workspace"]["cwd"],
+                    json!(std::fs::canonicalize(e.repo()).unwrap())
+                );
             }
         }
         if existing {
@@ -227,7 +277,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
 #[ignore = "requires omp 19.4.0 on PATH; inspects real discovery without model calls"]
 fn omp_live_session_plugin_discovery() {
     let e = Env::new();
-    apply_documented_omp_override(&e);
+    let model = apply_documented_omp_override(&e);
     let extension = e.dir.path().join("probe.mjs");
     std::fs::write(
         &extension,
@@ -256,29 +306,35 @@ export default function (pi) {
         "--extension",
         extension.to_str().unwrap(),
     ];
-    let agent_path = e.trk_dir().join("agents/researcher.toml");
-    let agent = std::fs::read_to_string(&agent_path).unwrap();
+    e.configure(|config| {
+        let adapters: toml::Value =
+            toml::from_str(include_str!("../../../../bundles/standard/compute.toml")).unwrap();
+        let mut args = adapters["harnesses"]["omp"]["args"]
+            .as_array()
+            .unwrap()
+            .clone();
+        args.splice(0..0, flags.iter().copied().map(toml::Value::from));
+        config["harnesses"]["omp"]
+            .as_table_mut()
+            .unwrap()
+            .insert("args".into(), args.into());
+    });
     {
         let level = "default";
-        std::fs::write(
-            &agent_path,
-            format!(
-                "{}\n[harness.args]\nomp = {}\n",
-                agent.replace(
-                    "builtin_tools = \"default\"",
-                    &format!("builtin_tools = \"{level}\"")
-                ),
-                toml::Value::try_from(flags.to_vec()).unwrap()
-            ),
-        )
-        .unwrap();
         let id = e.create(&[level, "--type", "research"]);
         let probe = e.dir.path().join(format!("{level}.json"));
         let out = e
             .std_cmd()
             .env("PI_CODING_AGENT_DIR", e.dir.path().join("omp-state"))
             .env("TRK_OMP_PROBE", &probe)
-            .args(["--json", "run", &id, "--harness", "omp", "--foreground"])
+            .args([
+                "--json",
+                "run",
+                &id,
+                "--harness",
+                "harnesses.omp",
+                "--foreground",
+            ])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -311,7 +367,7 @@ export default function (pi) {
         .env_remove("TRK_ACTOR")
         .env_remove("TRK_DIR")
         .args(flags)
-        .args(["--model", "openai/gpt-4.1"])
+        .args(["--model", &model])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");

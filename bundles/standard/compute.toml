@@ -93,11 +93,10 @@ harness = "harnesses.pi"
 extends = "compute.deep"
 harness = "harnesses.pi"
 
-# No model defaults or role/tool grants in adapters. Only unrestricted is declared:
-# the old seeds cannot enforce arbitrary allow/deny/none policies either.
+# No model defaults or role/tool grants in adapters. Only unrestricted is declared.
 [harnesses.omp]
 command = "omp"
-args = ["--plugin-dir", "{{ session_dir }}/trk", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+args = ["--plugin-dir", "{{ session_dir }}/trk", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 files = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
 reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
@@ -110,7 +109,7 @@ briefing = "arg"
 command = "claude"
 # Explicit approvals, independently of user permission mode; MCP not pre-approved.
 # dontAsk also skips workspace trust in the verified version: trusted repos only.
-args = ["--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+args = ["--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["--effort", "low"], medium = ["--effort", "medium"], high = ["--effort", "high"] }
 models = { "claude-sonnet-4-6" = ["low", "medium", "high"], "claude-opus-4-6" = ["low", "medium", "high"] }
@@ -129,7 +128,7 @@ args_json = '''[
 {% endfor %}
 {% endfor %}
 ]'''
-args = ["--add-dir", "{{ trk_env.TRK_DIR }}", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+args = ["--add-dir", "{{ trk_env.TRK_DIR }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["-c", 'model_reasoning_effort="low"'], medium = ["-c", 'model_reasoning_effort="medium"'], high = ["-c", 'model_reasoning_effort="high"'], xhigh = ["-c", 'model_reasoning_effort="xhigh"'] }
 models = { "gpt-6-luna" = ["low", "medium", "high", "xhigh"], "gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
@@ -139,7 +138,7 @@ briefing = "arg"
 
 [harnesses.opencode]
 command = "opencode"
-args = ["{builtin_tools_args}", "{model_args}", "{agent_args}"]
+args = ["{tool_policy_args}", "{model_args}"]
 model_args = ["--model", "{{ model }}"]
 env = { OPENCODE_CONFIG_CONTENT = '''{"$schema":"https://opencode.ai/config.json","mcp":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"type":"local","command":{{ ([server.command] + server.args) | tojson }},"environment":{{ server.env | tojson }},"enabled":true}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
 # The interactive TUI has no verified reasoning argv. Do not borrow run --variant.
@@ -152,7 +151,7 @@ briefing = "send"
 
 [harnesses.pi]
 command = "pi"
-args = ["--extension", "{{ session_dir }}/trk-mcp.js", "{builtin_tools_args}", "{model_args}", "{reasoning_args}", "{agent_args}", "--", "{{ briefing }}"]
+args = ["--extension", "{{ session_dir }}/trk-mcp.js", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
 models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }

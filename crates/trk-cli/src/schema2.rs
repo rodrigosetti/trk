@@ -1,4 +1,4 @@
-//! Explicit schema-2 roots and their resolved catalog, separate from legacy lookup.
+//! Explicit schema-2 roots and their resolved project catalog.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -46,46 +46,83 @@ fn effective<T: Clone>(value: &Option<T>) -> T {
 }
 
 impl Schema2 {
-    /// The project root alone selects the grammar. An unversioned project keeps
-    /// its existing legacy settings and whole-file resource lookup unchanged.
-    pub fn load(config: &ConfigDir) -> Result<Option<Self>> {
+    /// Load the only supported project grammar before opening mutable storage.
+    pub fn load(config: &ConfigDir) -> Result<Self> {
         let path = config.path.join("config.toml");
-        let Some(text) = read(&path)? else {
-            // Leave the legacy not-installed diagnostic to ConfigDir.
-            return Ok(None);
-        };
-        if detect_grammar(&path, &text).map_err(invalid)? == Grammar::Legacy {
-            return Ok(None);
-        }
+        let text = read(&path)?.ok_or_else(|| {
+            Error::new(
+                Code::NotInstalled,
+                format!("no trk config at {}", path.display()),
+            )
+        })?;
+        Self::from_text(config, &text)
+    }
+
+    pub fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
+        let path = config.path.join("config.toml");
+        Self::validate_version(&path, &text)?;
         let user = if let Some(root) = &config.user_path {
             let path = root.join("config.toml");
             match read(&path)? {
                 None => None,
-                Some(text) => match detect_grammar(&path, &text).map_err(invalid)? {
-                    Grammar::V2 => Some(graph(&path)?),
-                    Grammar::Legacy => {
-                        let table: toml::Table = toml::from_str(&text).map_err(invalid)?;
-                        if !table.is_empty() {
-                            return Err(invalid(format!(
-                                "{}: unversioned user configuration cannot be combined with a schema-2 project",
-                                path.display()
-                            ))
-                            .with_hint("explicitly migrate the user config.toml to schema = 2; legacy resources and launcher profiles are not automatically converted"));
-                        }
-                        None
-                    }
-                },
+                Some(text) if Self::user_version(&path, &text)? => Some(graph(&path)?),
+                Some(_) => None,
             }
         } else {
             None
         };
-        let project = graph(&path)?;
+        let project = ImportGraph::from_text(&std::path::absolute(&path)?, text, &PROVIDER)
+            .map_err(invalid)?;
         let catalog = Catalog::resolve(user.as_ref(), &project).map_err(invalid)?;
-        Ok(Some(Self {
+        Ok(Self {
             user,
             project,
             catalog,
-        }))
+        })
+    }
+
+    /// A version boundary, not an implicit conversion or a defaults fallback.
+    pub fn validate_version(path: &Path, text: &str) -> Result<()> {
+        match detect_grammar(path, text).map_err(invalid)? {
+            Grammar::V2 => Ok(()),
+            Grammar::Legacy => Err(invalid(format!(
+                "{}: unsupported unversioned project configuration; schema = 2 is required",
+                path.display()
+            ))
+            .with_hint("author and review an explicit schema-2 manifest; legacy configuration is not automatically converted")),
+        }
+    }
+
+    fn user_version(path: &Path, text: &str) -> Result<bool> {
+        if matches!(
+            detect_grammar(path, text).map_err(invalid)?,
+            Grammar::Legacy
+        ) {
+            let table: toml::Table = toml::from_str(text).map_err(invalid)?;
+            if table.is_empty() {
+                return Ok(false);
+            }
+            return Err(invalid(format!(
+                "{}: unsupported unversioned user configuration; schema = 2 is required",
+                path.display()
+            ))
+            .with_hint("explicitly migrate the user config.toml to schema = 2; legacy resources and launcher profiles are not automatically converted"));
+        }
+        Ok(true)
+    }
+
+    /// Refuse unsupported grammar before inspection opens storage, while leaving
+    /// supported-but-invalid resource graphs available to upgrade diagnostics.
+    pub fn validate_versions(config: &ConfigDir) -> Result<()> {
+        let path = config.path.join("config.toml");
+        Self::validate_version(&path, &std::fs::read_to_string(&path)?)?;
+        if let Some(root) = &config.user_path {
+            let path = root.join("config.toml");
+            if let Some(text) = read(&path)? {
+                Self::user_version(&path, &text)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn compiler(&self) -> Compiler<'_, 'static> {
@@ -93,7 +130,7 @@ impl Schema2 {
     }
 
     /// Project only the already-resolved ordinary settings. Resource privileges
-    /// remain typed in the catalog and are never passed through the legacy merge.
+    /// remain typed in the catalog.
     pub fn user_config(&self) -> Result<UserConfig> {
         let settings = &self.catalog.settings;
         let mut user = UserConfig {
@@ -128,15 +165,11 @@ impl Schema2 {
                 worktrees: effective(&settings.run.worktrees),
                 base: settings.run.base.clone(),
                 verify: effective(&settings.run.verify),
-                // Schema-2 landing is a catalog binding, not a scalar setting.
-                landing: String::new(),
             },
             skill: config::SkillSection {
                 path: effective(&settings.skill.path),
                 links: effective(&settings.skill.links),
             },
-            launcher: None,
-            harness: BTreeMap::new(),
             views: BTreeMap::new(),
             tags: settings.tags.clone(),
             workers: settings
@@ -169,39 +202,6 @@ impl Schema2 {
             })
             .collect();
 
-        // Lifecycle operations use the recorded named launcher. Flatten only
-        // the typed, whole-record-resolved profiles into their legacy shape.
-        let launcher = &settings.launcher;
-        let mut profiles = toml::Table::new();
-        if let Some(names) = &launcher.use_profiles {
-            profiles.insert(
-                "use".into(),
-                toml::Value::Array(
-                    names
-                        .iter()
-                        .map(|name| toml::Value::String(name.as_str().to_owned()))
-                        .collect(),
-                ),
-            );
-        }
-        for (name, profile) in &launcher.profiles {
-            profiles.insert(
-                name.as_str().to_owned(),
-                toml::Value::try_from(profile).map_err(invalid)?,
-            );
-        }
-        macro_rules! timing {
-            ($($field:ident),+) => {
-                $(if let Some(value) = launcher.$field {
-                    profiles.insert(
-                        stringify!($field).into(),
-                        toml::Value::try_from(value).map_err(invalid)?,
-                    );
-                })+
-            };
-        }
-        timing!(send_delay, send_retries, send_retry_delay);
-        user.launcher = Some(toml::Value::Table(profiles));
         Ok(user)
     }
 

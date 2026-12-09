@@ -162,13 +162,31 @@ esac
     }
 
     fn type_worktree(&self, enabled: bool) {
-        std::fs::write(
-            self.e.trk_dir().join("types/change.toml"),
-            format!(
-                "name = \"change\"\ndescription = \"code change\"\nagent = \"implementer\"\nworktree = {enabled}\n"
-            ),
-        )
-        .unwrap();
+        self.e.configure(|config| {
+            let workflow = config["workflows"]["fixture"].as_table_mut().unwrap();
+            workflow.insert(
+                "workspace".into(),
+                if enabled {
+                    "issue_worktree"
+                } else {
+                    "project_root"
+                }
+                .into(),
+            );
+            workflow.insert(
+                "deliverable".into(),
+                if enabled { "branch" } else { "notes" }.into(),
+            );
+            let bindings = config["bindings"]["landing"].as_table_mut().unwrap();
+            if enabled {
+                bindings.insert(
+                    "workflows.fixture".into(),
+                    "std.landings.local_merge".into(),
+                );
+            } else {
+                bindings.remove("workflows.fixture");
+            }
+        });
     }
 
     fn claim(&self, id: &str, path: Option<&Path>, terminal: &str, host: &str) {

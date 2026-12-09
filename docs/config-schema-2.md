@@ -1,8 +1,8 @@
 # Configuration schema 2
 
-Explicit `schema = 2` project configuration activates the catalog and shared
-run-plan compiler. New normal installs select this mode. Unversioned projects
-retain legacy behavior through ordinary upgrades; installation is not migration.
+Explicit `schema = 2` is required for every project configuration. The catalog and
+shared run-plan compiler are the only runtime path. Unversioned and unsupported
+project configurations are refused without writes; installation is not migration.
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
@@ -12,9 +12,8 @@ Every schema-2 manifest requires the integer `schema = 2`. This is the configura
 grammar version, independent of CLI JSON output and SQLite/database versions.
 `builtin:standard@1` identifies the packaged standard bundle API, not configuration
 schema 1 or immutable contents. The bundle follows the installed binary and may
-change incompatibly between releases without a new `@` major. An explicit
-unsupported `schema` is an error, not a request to fall back to legacy parsing;
-absence selects legacy grammar detection.
+change incompatibly between releases without a new `@` major. Missing or
+unsupported `schema` is an error, never a request to infer legacy grammar.
 
 Unknown fields, wrong value types, invalid enum values, malformed names and
 wrong-kind references are errors. All records are strict, including nested and
@@ -44,18 +43,17 @@ std = "builtin:standard@1"
 New `trk install` writes this activation alongside full ordinary project and
 machine settings; it does not copy standard agents, types or prompts.
 `--bundle github` selects `std.compositions.github`; `--bundle local` is the
-default. `--list-bundles` lists choices without installing. `--preset` and
-`--list-presets` remain compatibility aliases.
+default. `--list-bundles` lists choices without installing.
 
 `trk install --from /path/to/bundle.toml` records the canonical absolute manifest
 path in `[imports] custom` and selects `custom.compositions.local`. The manifest
 must export that composition. Custom-only installs never implicitly import
 standard; declare any standard dependency explicitly in the custom bundle.
-Legacy `--from DIR` retains recursive copying for compatibility: migrate such
-seeds to an explicit manifest file, not an implicitly discovered directory bundle.
-`--minimal` retains identity/base settings and shared-user inheritance without
-implicitly activating standard. Ordinary upgrades preserve legacy configuration
-and resources; `--force` is destructive explicit reseeding, not schema migration.
+`--from DIR` is refused: supply an explicit manifest file, not an implicitly
+discovered directory bundle. `--minimal` writes schema 2 with identity/base
+settings and shared-user inheritance without implicitly activating standard.
+Ordinary upgrades preserve supported configuration and custom resources, not a
+legacy runtime mode; `--force` is destructive reseeding, not schema migration.
 
 `imports` maps aliases to explicit `.toml` paths or `builtin:<name>@<positive API
 version>`. API versions have no leading zero. Paths may be relative or absolute;
@@ -143,9 +141,9 @@ workflow = "std.workflows.notes"
 
 An import-only custom configuration may use the same explicit route and select
 `[compute] default = "std.compute.normal"` without `use`; no other standard routes
-activate. This package does not change legacy installs or copy/select a composition
-for them. Bundle updates can change required fields, exports, prompt inputs,
-authority and completion meaning within `@1`; review them before upgrading.
+activate. Existing unversioned projects must explicitly adopt the supported
+configuration before use. Bundle updates can change required fields, exports,
+prompt inputs, authority and completion meaning within `@1`; review before upgrading.
 
 ### Current public exports and required filing fields
 
@@ -353,8 +351,8 @@ or primary-checkout fallback can substitute.
 
 Live managed sessions retain their recorded selection. Missing or changed
 workflow, landing or gate contracts disable gated discovery instead of silently
-using a new route; manual waiting remains available. Existing legacy shell waits
-remain a separate compatibility path.
+using a new route; manual waiting remains available. Unsupported legacy shell-wait
+evidence is refused at the database baseline, without conversion or execution.
 
 ### Prompt inputs and trust boundaries
 
@@ -532,7 +530,7 @@ The catalog retains defining resource identities, public reference/re-export
 chains, ordered field origins, and type/route/compute/binding replacement origins.
 `resources` contains only definitions reachable from active selections; inactive
 public definitions remain available through the graph, not selectable types.
-Unversioned project configuration continues using legacy discovery and routing.
+Unversioned project configuration is refused without writes; no discovery fallback exists.
 
 ### CLI plans and retained launch choices
 
@@ -545,6 +543,9 @@ Selectable issue types and the default come from the active catalog, not all
 definitions or exports. The store uses those types' effective required-field
 lists and origins for its atomic write gate. Old issues remain readable and
 unrelated edits preserve their original content when a type disappears.
+`trk agent check` also inspects every declared export, including inactive gates.
+An invalid inactive export is a check diagnostic without making unrelated run
+selections depend on it.
 
 Diagnostics expose defining bundle identity, import/re-export and inheritance
 chains, replacement origins, ordered guidance, tools, workflow, landing, compute,

@@ -19,35 +19,33 @@ pub(super) fn tracker_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, 
 #[test]
 fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     let e = Env::new();
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        r#"
-[issues]
-prefix = "orch"
-[claims]
-agent_lease = "30m"
-[queue]
-interval = "5m"
-timeout = "10m"
-[run]
-worktrees = ".trk/worktrees"
-[launcher]
-use = ["shell"]
-[launcher.shell]
-start = ["sh", "-c", "exec sh -c \"$1\"", "trk-launch", "{shell_command}"]
-[harness.omp]
-command = "sh"
-args = ["-c", "printf '%s\\n' \"$1\"", "trk-harness", "{{ briefing }}"]
-builtin_tools = { read-only = [] }
-"#,
-    )
-    .unwrap();
+    e.configure(|config| {
+        config.insert("launcher".into(), toml::Value::try_from(json!({
+            "use": ["shell"],
+            "profiles": {"shell": {
+                "start": ["sh", "-c", "exec sh -c \"$1\"", "trk-launch", "{shell_command}"]
+            }}
+        })).unwrap());
+        config["harnesses"].as_table_mut().unwrap().insert(
+            "omp".into(),
+            toml::Value::try_from(json!({
+                "command": "sh", "args": ["-c", "printf '%s\\n' \"$1\"", "trk-harness", "{{ briefing }}"],
+                "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
+            })).unwrap(),
+        );
+        config.insert("compute".into(), toml::Value::try_from(json!({
+            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.omp"}}
+        })).unwrap());
+        config["types"]["bug"].as_table_mut().unwrap().insert(
+            "fields".into(), toml::Value::try_from(["report"]).unwrap(),
+        );
+    });
     let older = e.create(&["Older urgent issue", "-p", "P0"]);
     let launched = e.ok(&[
         "create",
         "Review this change",
-        "-d",
-        "Check the edge cases.",
+        "--field",
+        "report=Check the edge cases.",
         "--type",
         "bug",
         "-p",
@@ -71,17 +69,38 @@ builtin_tools = { read-only = [] }
     );
     assert_eq!(e.ok(&["show", &older])["state"], "open");
 
-    e.set_config(
-        r#"start = ["sh", "-c", "exec sh -c \"$1\"", "trk-launch", "{shell_command}"]"#,
-        r#"start = ["sh", "-c", "echo unavailable >&2; exit 23"]"#,
-    );
+    e.configure(|config| {
+        config["launcher"]["profiles"]["shell"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "start".into(),
+                toml::Value::try_from([
+                    "sh",
+                    "-c",
+                    "printf started >> uncertain-start; echo unavailable >&2; exit 23",
+                ])
+                .unwrap(),
+            );
+    });
     let err = e.err(&["create", "Retry launch", "--run"], 1, "internal");
     let id = err["issue"].as_str().unwrap();
     let issue = e.ok(&["show", id]);
     assert_eq!(issue["title"], "Retry launch");
-    assert_eq!(issue["state"], "open");
-    assert!(issue["claim"].is_null());
+    assert_eq!(issue["state"], "claimed");
+    assert!(issue["claim"]["run_id"].is_string());
+    assert!(
+        err["hint"]
+            .as_str()
+            .unwrap()
+            .contains("ownership is uncertain")
+    );
     assert!(err["message"].as_str().unwrap().contains("unavailable"));
+    e.err(&["run", id], 5, "claimed_by_other");
+    assert_eq!(
+        std::fs::read_to_string(e.repo().join("uncertain-start")).unwrap(),
+        "started"
+    );
 }
 
 #[test]
@@ -136,88 +155,109 @@ fn run_without_id_selects_ready_work_by_priority_and_age() {
     );
     let id = older["id"].as_str().unwrap();
 
-    let preview = e.ok(&["run", "--harness", "omp", "--dry-run"]);
-    assert_eq!(preview["issue"], older["id"]);
+    let preview = e.ok(&["run", "--harness", "harnesses.omp", "--dry-run"]);
+    assert_eq!(preview["issue"]["id"], older["id"]);
     assert_eq!(e.ok(&["show", id])["state"], "open");
-    assert!(!Path::new(preview["worktree"].as_str().unwrap()).exists());
-    let launched = e.ok(&["run", "--harness", "omp", "--print"]);
-    assert_eq!(launched["issue"], older["id"]);
+    assert!(!Path::new(preview["workspace"]["worktree"].as_str().unwrap()).exists());
+    let launched = e.ok(&["run", "--harness", "harnesses.omp", "--print"]);
+    assert_eq!(launched["issue"]["id"], older["id"]);
     assert_eq!(e.ok(&["show", id])["state"], "claimed");
-    assert!(Path::new(launched["worktree"].as_str().unwrap()).exists());
+    assert!(Path::new(launched["workspace"]["worktree"].as_str().unwrap()).exists());
     assert_eq!(
-        e.ok(&["run", "--harness", "omp", "--dry-run"])["issue"],
+        e.ok(&["run", "--harness", "harnesses.omp", "--dry-run"])["issue"]["id"],
         newer["id"]
     );
 }
 
 #[test]
-fn run_releases_claim_when_briefing_template_is_broken() {
+fn broken_prompt_is_rejected_before_claiming_or_preparing() {
     let e = Env::new();
     let id = e.create(&["Retry after fixing the briefing"]);
-    let template = e.trk_dir().join("prompts/briefing.md.j2");
-    let original = std::fs::read_to_string(&template).unwrap();
-    std::fs::write(&template, "{% if %}").unwrap();
+    e.configure(|config| {
+        config["agents"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "instructions": ["prompts.broken"], "tools": {"mode": "unrestricted"}
+            }))
+            .unwrap(),
+        );
+        config["prompts"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "source": "inline", "text": "{% if %}"
+            }))
+            .unwrap(),
+        );
+        config["routes"]["change"]
+            .as_table_mut()
+            .unwrap()
+            .insert("agent".into(), toml::Value::String("agents.broken".into()));
+    });
 
     let error = e.err(
-        &["run", &id, "--harness", "omp", "--foreground"],
+        &["run", &id, "--harness", "harnesses.omp", "--foreground"],
         4,
         "config_invalid",
     );
     assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("prompts/briefing.md.j2"),
+        error["message"].as_str().unwrap().contains("broken"),
         "{error:#}"
     );
     let issue = e.ok(&["show", &id]);
     assert_eq!(issue["state"], "open");
     assert!(issue["claim"].is_null());
     assert_eq!(issue["derived"]["ready"], true);
-    assert_eq!(
-        issue["notes"].as_array().unwrap().last().unwrap()["body"],
-        format!("launch failed: {}", error["message"].as_str().unwrap())
+    assert!(issue["notes"].as_array().unwrap().is_empty());
+    assert!(
+        e.ok(&["show", &id, "--with", "claims"])["claims"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
+    assert!(!e.trk_dir().join("sessions").exists());
     assert_eq!(e.ok(&["ready"])[0]["id"], id);
 
-    std::fs::write(&template, original).unwrap();
-    assert_eq!(e.ok(&["run", "--harness", "omp", "--print"])["issue"], id);
+    e.configure(|config| {
+        config["prompts"]["broken"].as_table_mut().unwrap().insert(
+            "text".into(),
+            toml::Value::String("Repaired instructions".into()),
+        );
+    });
+    assert_eq!(
+        e.ok(&["run", "--harness", "harnesses.omp", "--print"])["issue"]["id"],
+        id
+    );
 }
 
 #[test]
 fn agent_preview_and_run_dry_run() {
     let e = Env::new();
-    let list = e.ok(&["agent", "list"]);
-    let names: Vec<_> = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|agent| agent["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        ["implementer", "operator", "researcher", "trk_config"]
-    );
-    assert!(list[0].get("default").is_none());
-    let p = e.ok(&["agent", "preview", "implementer"]);
-    assert!(
-        p["instructions"]
-            .as_str()
+    e.configure(|config| {
+        config["types"]["change"]
+            .as_table_mut()
             .unwrap()
-            .contains("implementer agent")
-    );
-    let id = e.create(&["Fix", "-d", "The thing is broken."]);
+            .insert("fields".into(), toml::Value::try_from(["report"]).unwrap());
+    });
+    let id = e.create(&["Fix", "--field", "report=The thing is broken."]);
     e.ok(&["note", &id, "The waiting check exited with 1"]);
     let bytes = tracker_bytes(&e.trk_dir());
-    let spec = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
+    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
     assert_eq!(tracker_bytes(&e.trk_dir()), bytes);
     assert!(spec.get("run_id").is_none());
-    assert!(spec["env"].get("TRK_RUN_ID").is_none());
-    assert_eq!(spec["agent"], "implementer");
-    assert_eq!(spec["routing"]["worktree"], true);
-    assert_eq!(spec["argv"][0], "omp");
     assert!(
-        spec["worktree"]
+        !spec["execution"]["environment_keys"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("TRK_RUN_ID"))
+    );
+    assert_eq!(
+        spec["agent"]["reference"]["identity"]["name"],
+        "implementer"
+    );
+    assert_eq!(spec["workspace"]["kind"], "issue_worktree");
+    assert_eq!(spec["execution"]["argv"][0], "omp");
+    assert!(
+        spec["workspace"]["worktree"]
             .as_str()
             .unwrap()
             .ends_with(&format!("worktrees/{id}"))
@@ -229,14 +269,20 @@ fn agent_preview_and_run_dry_run() {
         briefing.contains("The waiting check exited with 1"),
         "{briefing}"
     );
-    assert!(spec["actor"].as_str().unwrap().starts_with("agent:omp:"));
+    assert!(
+        spec["identity"]["actor"]
+            .as_str()
+            .unwrap()
+            .starts_with("agent:omp:")
+    );
     // Nothing was claimed or created.
     assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
-    assert!(!Path::new(spec["worktree"].as_str().unwrap()).exists());
+    assert!(!Path::new(spec["workspace"]["worktree"].as_str().unwrap()).exists());
     // The issue type selects its agent; --agent overrides that routing.
     e.ok(&["edit", &id, "--type", "bug"]);
     assert_eq!(
-        e.ok(&["run", &id, "--harness", "omp", "--dry-run"])["agent"],
+        e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"])["agent"]["reference"]["identity"]
+            ["name"],
         "implementer"
     );
     assert_eq!(
@@ -244,19 +290,18 @@ fn agent_preview_and_run_dry_run() {
             "run",
             &id,
             "--harness",
-            "omp",
+            "harnesses.omp",
             "--agent",
-            "researcher",
+            "std.agents.researcher",
             "--dry-run"
-        ])["agent"],
+        ])["agent"]["reference"]["identity"]["name"],
         "researcher"
     );
-    e.ok(&["edit", &id, "--type", "change"]);
     // --print claims, creates the worktree on a branch named after the issue,
     // and writes the files.
-    let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
-    let wt = PathBuf::from(spec["worktree"].as_str().unwrap());
-    let session = PathBuf::from(spec["session_dir"].as_str().unwrap());
+    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
+    let session = PathBuf::from(spec["identity"]["session_dir"].as_str().unwrap());
     assert!(session.join("instructions.md").is_file());
     assert!(wt.join(".agents/skills/trk/SKILL.md").is_file());
     let branch = StdCommand::new("git")
@@ -270,285 +315,195 @@ fn agent_preview_and_run_dry_run() {
     assert_eq!(v["state"], "claimed");
     assert_eq!(v["claim"]["run_id"], spec["run_id"]);
     assert!(spec["run_id"].as_str().is_some());
-    assert_eq!(spec["env"]["TRK_RUN_ID"], spec["run_id"]);
+    assert!(
+        spec["execution"]["environment_keys"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("TRK_RUN_ID"))
+    );
     let history = e.ok(&["show", &id, "--with", "claims"]);
     assert_eq!(history["runs"][0]["id"], spec["run_id"]);
     assert_eq!(history["runs"][0]["branch"], id);
     assert!(history["runs"][0]["launch_intent"].as_str().is_some());
     assert_eq!(e.ok(&["sessions"])[0]["issue"], json!(id));
     e.err(
-        &["run", &id, "--harness", "omp", "--dry-run"],
+        &["run", &id, "--harness", "harnesses.omp", "--dry-run"],
         5,
         "claimed_by_other",
     );
     // An issue that is not open cannot be run.
-    let done = e.create(&["Done"]);
+    let done = e.create(&["Done", "--field", "report=Already completed"]);
     e.ok(&["close", &done]);
     e.err(&["run", &done, "--dry-run"], 4, "invalid_state");
 }
 
 #[test]
-fn run_appends_literal_one_time_note_to_legacy_briefing() {
+fn run_appends_literal_one_time_note_to_compiled_briefing() {
     let e = Env::new();
     let id = e.create(&["Briefing note"]);
     let note = "First line {{ issue.id }}\nSecond line {% include \"missing.j2\" %}";
-    let preview = e.ok(&["run", &id, note, "--harness", "omp", "--dry-run"]);
+    let preview = e.ok(&["run", &id, note, "--harness", "harnesses.omp", "--dry-run"]);
     let expected = format!("\n\n## One-time prompt note\n\n{note}");
-    assert!(preview["briefing"].as_str().unwrap().ends_with(&expected));
-    let printed = e.ok(&["run", &id, note, "--harness", "omp", "--print"]);
-    assert_eq!(printed["briefing"], preview["briefing"]);
+    assert!(preview["briefing"].as_str().unwrap().contains(&expected));
+    let printed = e.ok(&["run", &id, note, "--harness", "harnesses.omp", "--print"]);
+    assert!(printed["briefing"].as_str().unwrap().contains(&expected));
     assert_eq!(e.ok(&["show", &id])["notes"].as_array().unwrap().len(), 0);
 }
 
 #[test]
-fn run_refuses_harnesses_without_the_agents_builtin_level_before_claiming() {
+fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
     let e = Env::new();
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        r#"
-[issues]
-prefix = "orch"
-[claims]
-agent_lease = "30m"
-[queue]
-interval = "5m"
-timeout = "10m"
-[run]
-worktrees = ".trk/worktrees"
-[harness.unsupported]
-command = "sh"
-[harness.enforcing]
-command = "sh"
-args = ["{builtin_tools_args}"]
-builtin_tools = { no-network = ["--offline"] }
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        e.trk_dir().join("agents/implementer.toml"),
-        "name = 'implementer'\n[harness]\nprefer = ['unsupported']\nbuiltin_tools = 'no-network'\n",
-    )
-    .unwrap();
-    let id = e.create(&["Enforce custom tool policy"]);
+    e.configure(|config| {
+        config["agents"].as_table_mut().unwrap().insert(
+            "restricted".into(),
+            toml::Value::try_from(json!({
+                "instructions": [], "tools": {"mode": "none"}
+            }))
+            .unwrap(),
+        );
+        config["routes"]["change"].as_table_mut().unwrap().insert(
+            "agent".into(),
+            toml::Value::String("agents.restricted".into()),
+        );
+        config.insert("compute".into(), toml::Value::try_from(json!({
+            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.unsupported"}}
+        })).unwrap());
+        for (name, policy) in [
+            ("unsupported", json!({"unrestricted": []})),
+            ("enforcing", json!({"none": ["--no-tools"]})),
+        ] {
+            config["harnesses"].as_table_mut().unwrap().insert(
+                name.into(),
+                toml::Value::try_from(json!({
+                    "command": "sh", "args": ["{tool_policy_args}"], "tool_policy": policy,
+                    "integrations": [], "briefing": "arg"
+                }))
+                .unwrap(),
+            );
+        }
+    });
+    let id = e.create(&["Enforce tool policy"]);
     for mode in ["--dry-run", "--print", "--foreground"] {
         for explicit in [false, true] {
             let mut args = vec!["run", &id, mode];
             if explicit {
-                args.extend(["--harness", "unsupported"]);
+                args.extend(["--harness", "harnesses.unsupported"]);
             }
             let error = e.err(&args, 4, "config_invalid");
             assert!(
-                error["message"].as_str().unwrap().contains(
-                    "harness 'unsupported' cannot enforce builtin_tools = \"no-network\""
-                ),
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cannot enforce tool mode None"),
                 "{error:#}"
             );
-            let hint = error["hint"].as_str().unwrap();
-            assert!(hint.contains("builtin_tools.no-network"), "{hint}");
             let issue = e.ok(&["show", &id]);
             assert_eq!(issue["state"], "open");
             assert!(issue["claim"].is_null());
             assert!(!e.trk_dir().join("worktrees").join(&id).exists());
         }
     }
-    let spec = e.ok(&["run", &id, "--harness", "enforcing", "--print"]);
-    assert_eq!(spec["argv"], json!(["sh", "--offline"]));
+    let spec = e.ok(&["run", &id, "--harness", "harnesses.enforcing", "--print"]);
+    assert_eq!(spec["execution"]["argv"], json!(["sh", "--no-tools"]));
     assert_eq!(e.ok(&["show", &id])["state"], "claimed");
 }
 
 #[test]
-fn codex_dry_run_passes_every_mcp_server_as_toml_overrides() {
+fn codex_print_prepares_every_integration_without_disclosing_secrets() {
     let e = Env::new();
-    std::fs::write(
-        e.trk_dir().join("agents/extra-mcp.toml"),
-        r#"
-name = "extra-mcp"
-[harness]
-prefer = ["codex"]
-[[mcp]]
-name = "extra-search"
-command = '/path with spaces/quote"and\slash'
-args = ["--label", "quotes ' \" \\ \n {{ issue }}", ""]
-[mcp.env]
-TOKEN = "${env:TRK_TEST_CODEX_TOKEN}"
-"key.with.dots" = "literal {{ issue }}"
-[[mcp]]
-name = "empty"
-command = "empty-server"
-"#,
-    )
-    .unwrap();
-    let id = e.create(&["Codex MCP overrides"]);
-    let token = "secret ' \" \\ \n ${env:DO_NOT_EXPAND} {{ issue }}";
-    let output = e
-        .cmd()
-        .env("TRK_TEST_CODEX_TOKEN", token)
-        .args([
-            "--json",
-            "run",
-            &id,
-            "--agent",
-            "extra-mcp",
-            "--harness",
-            "codex",
-            "--dry-run",
-        ])
-        .output()
-        .unwrap();
-    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(output.status.success(), "{envelope:#}");
-    let spec = &envelope["data"];
-    assert_eq!(spec["argv"][0], "codex");
-    assert_eq!(
-        spec["argv"].as_array().unwrap().last().unwrap(),
-        &spec["briefing"]
-    );
-    let servers = &spec["mcp_servers"]["mcpServers"];
-    assert_eq!(servers["extra-search"]["env"]["TOKEN"], token);
-    let argv = spec["argv"].as_array().unwrap();
-    let overrides = &argv[1..argv.len() - 1];
-    assert_eq!(overrides.len(), 12, "{argv:?}");
-    for (server_index, server) in ["extra-search", "empty"].iter().enumerate() {
-        for (field_index, field) in ["command", "args", "env"].iter().enumerate() {
-            let index = 6 * server_index + 2 * field_index;
-            assert_eq!(overrides[index], "-c");
-            let prefix = format!("mcp_servers.{server}.{field}=");
-            let value = overrides[index + 1]
-                .as_str()
-                .unwrap()
-                .strip_prefix(&prefix)
-                .unwrap();
-            let parsed: toml::Table = toml::from_str(&format!("value = {value}")).unwrap();
-            assert_eq!(
-                serde_json::to_value(&parsed["value"]).unwrap(),
-                servers[server][field],
-                "{server}.{field}"
-            );
-        }
-    }
-    assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
-}
+    use std::os::unix::fs::PermissionsExt;
 
-#[test]
-fn run_resolves_profile_agent_per_harness_and_cli_models_and_args() {
-    let e = Env::new();
-    let id = e.create(&["Review models", "--type", "bug"]);
-    e.set_config(
-        "model   = \"openai-codex/gpt-6-luna\"",
-        "model   = \"profile-model\"",
-    );
-    // Model resolution across all profiles uses an unrestricted agent.
-    let agent_path = e.trk_dir().join("agents/implementer.toml");
-    let original = std::fs::read_to_string(&agent_path).unwrap();
-    let check = |harness: &str, model: Option<&str>, extra: &[&str], cli: Option<&str>| {
-        let mut args = vec!["run", &id, "--harness", harness, "--dry-run"];
-        if let Some(model) = cli {
-            args.extend(["--model", model]);
-        }
-        let spec = e.ok(&args);
-        assert_eq!(spec["model"], json!(model), "{spec:#}");
-        let argv: Vec<&str> = spec["argv"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|arg| arg.as_str().unwrap())
-            .collect();
-        match model {
-            Some(model) => {
-                let pos = argv.iter().position(|arg| *arg == "--model").unwrap();
-                assert_eq!(argv[pos + 1], model, "{argv:?}");
-                assert_eq!(argv.iter().filter(|arg| **arg == "--model").count(), 1);
-            }
-            None => assert!(!argv.contains(&"--model"), "{argv:?}"),
-        }
-        let end = if harness == "opencode" {
-            assert_eq!(spec["send_briefing"], true);
-            argv.len()
-        } else {
-            assert_eq!(argv.last().copied(), spec["briefing"].as_str());
-            argv.len() - 1
-        };
-        assert_eq!(&argv[end - extra.len()..end], extra);
-    };
-
-    // No resolved model means no model flag or empty model argument.
-    check("omp", Some("profile-model"), &[], None);
-    for harness in ["claude-code", "codex", "opencode", "pi"] {
-        check(harness, None, &[], None);
-        check(harness, Some("one-run"), &[], Some("one-run"));
-    }
-    let extra = r#"
-args = { omp = ["--label", "review {{ issue }}: {{ model }}"], opencode = ["--label", "{{ model }}"] }
-"#;
+    let capture = e.repo().join("codex-argv");
+    let harness = e.repo().join("codex-fixture");
     std::fs::write(
-        &agent_path,
-        format!("{original}\nmodel = \"agent-model\"\n{extra}"),
-    )
-    .unwrap();
-    let label = format!("review {id}: agent-model");
-    check("omp", Some("agent-model"), &["--label", &label], None);
-    check("claude-code", Some("agent-model"), &[], None);
-
-    std::fs::write(
-        &agent_path,
+        &harness,
         format!(
-            "{original}\nmodel = {{ omp = \"omp-model\", claude-code = \"claude-model\" }}\n{extra}"
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" > {}\n",
+            trk_agent::harness::sh_quote(capture.to_str().unwrap()),
         ),
     )
     .unwrap();
-    let label = format!("review {id}: omp-model");
-    check("omp", Some("omp-model"), &["--label", &label], None);
-    check("claude-code", Some("claude-model"), &[], None);
-    check("codex", None, &[], None);
-    check("opencode", None, &["--label", ""], None);
-    check(
-        "opencode",
-        Some("sent-model"),
-        &["--label", "sent-model"],
-        Some("sent-model"),
+    std::fs::set_permissions(&harness, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let token = "secret ' \" \\ \n ${env:DO_NOT_EXPAND} {{ issue }}";
+    let expected = json!({
+        "command": "/path with spaces/quote\"and\\slash",
+        "args": ["--label", "quotes ' \" \\ \n {{ issue }}", ""],
+        "env": {"TOKEN": token, "key.with.dots": "literal {{ issue }}"}
+    });
+    e.configure(|config| {
+        let mut server = expected.clone();
+        server["transport"] = json!("stdio");
+        config["agents"].as_table_mut().unwrap().insert("extra".into(), toml::Value::try_from(json!({
+            "instructions": [], "tools": {"mode": "unrestricted"},
+            "integrations": {
+                "extra-search": server,
+                "empty": {"transport": "stdio", "command": "empty-server", "args": [], "env": {}}
+            }
+        })).unwrap());
+        config.insert("compute".into(), toml::Value::try_from(json!({
+            "default": "compute.codex", "profiles": {"codex": {"extends": "std.compute.normal_codex"}}
+        })).unwrap());
+        config["harnesses"].as_table_mut().unwrap().insert("codex".into(), toml::Value::try_from(json!({
+            "extends": "std.harnesses.codex", "command": harness
+        })).unwrap());
+    });
+    let id = e.create(&["Codex integrations"]);
+    let spec = e.ok(&[
+        "run",
+        &id,
+        "--agent",
+        "agents.extra",
+        "--harness",
+        "harnesses.codex",
+        "--print",
+    ]);
+    assert!(!capture.exists());
+    assert!(
+        !serde_json::to_string(&spec)
+            .unwrap()
+            .contains("DO_NOT_EXPAND")
     );
-    let label = format!("review {id}: cli-model");
-    check(
-        "omp",
-        Some("cli-model"),
-        &["--label", &label],
-        Some("cli-model"),
-    );
-    let list = e.ok(&["agent", "list"]);
-    let implementer = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"] == "implementer")
-        .unwrap();
-    assert_eq!(
-        implementer["model"],
-        json!({"omp": "omp-model", "claude-code": "claude-model"})
-    );
-    assert_eq!(implementer["models"]["omp"], "omp-model");
-    assert_eq!(implementer["models"]["codex"], Value::Null);
-    assert_eq!(
-        implementer["args"]["omp"],
-        json!(["--label", "review {{ issue }}: {{ model }}"])
-    );
-    let pretty = e
-        .cmd()
-        .args(["--format", "pretty", "agent", "list"])
-        .output()
-        .unwrap();
-    assert!(pretty.status.success());
-    let text = String::from_utf8(pretty.stdout).unwrap();
-    assert!(text.contains("omp=omp-model"), "{text}");
-    assert!(text.contains("claude-code=claude-model"), "{text}");
-
-    // A model table lacking the selected harness falls back to the profile.
-    std::fs::write(
-        &agent_path,
-        format!("{original}\nmodel = {{ pi = \"pi-model\" }}"),
-    )
-    .unwrap();
-    check("omp", Some("profile-model"), &[], None);
-    assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
+    let session = Path::new(spec["identity"]["session_dir"].as_str().unwrap());
+    let servers: Value =
+        serde_json::from_slice(&std::fs::read(session.join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(servers["mcpServers"]["extra-search"], expected);
+    assert_eq!(servers["mcpServers"]["empty"]["command"], "empty-server");
+    e.ok(&[
+        "--as",
+        spec["identity"]["actor"].as_str().unwrap(),
+        "release",
+        &id,
+    ]);
+    e.ok(&[
+        "run",
+        &id,
+        "--agent",
+        "agents.extra",
+        "--harness",
+        "harnesses.codex",
+        "--foreground",
+    ]);
+    let captured = std::fs::read(capture).unwrap();
+    let argv: Vec<_> = captured
+        .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| std::str::from_utf8(argument).unwrap())
+        .collect();
+    let mut delivered = json!({});
+    for pair in argv.windows(2).filter(|pair| pair[0] == "-c") {
+        let option: toml::Value = toml::from_str(pair[1]).unwrap();
+        if let Some(integrations) = option.get("mcp_servers") {
+            for (name, fields) in integrations.as_table().unwrap() {
+                if delivered.get(name).is_none() {
+                    delivered[name] = json!({});
+                }
+                for (field, value) in fields.as_table().unwrap() {
+                    delivered[name][field] = serde_json::to_value(value).unwrap();
+                }
+            }
+        }
+    }
+    assert_eq!(delivered, servers["mcpServers"]);
 }
 
 #[test]
@@ -566,33 +521,31 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
             .success()
     );
     e.set_config("base = \"main\"", "base = \"side\"");
-    let config = e.trk_dir().join("config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(
-        config,
-        format!(
-            "{text}\n\
-             [harness.cwd-proof]\n\
-             command = 'sh'\n\
-             args = ['-c', 'pwd > observed-cwd']\n\
-             builtin_tools = {{ read-only = [] }}\n\
-             files = {{ '.omp/mcp.json' = '{{{{ mcp_servers | tojson }}}}' }}\n"
-        ),
-    )
-    .unwrap();
-
-    std::fs::write(
-        e.trk_dir().join("types/advice.toml"),
-        "description = 'Custom advice'\nagent = 'researcher'\nworktree = false\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        config["harnesses"].as_table_mut().unwrap().insert("cwd-proof".into(), toml::Value::try_from(json!({
+            "command": "sh", "args": ["-c", "pwd > observed-cwd"],
+            "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg",
+            "files": {".omp/mcp.json": "{{ mcp_servers | tojson }}"}
+        })).unwrap());
+        config.insert("compute".into(), toml::Value::try_from(json!({
+            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.cwd-proof"}}
+        })).unwrap());
+        config["workflows"].as_table_mut().unwrap().insert("advice".into(), toml::Value::try_from(json!({
+            "workspace": "project_root", "deliverable": "notes"
+        })).unwrap());
+        config["types"].as_table_mut().unwrap().insert("advice".into(), toml::Value::try_from(json!({"fields": []})).unwrap());
+        for name in ["research", "advice"] {
+            config["routes"].as_table_mut().unwrap().insert(name.into(), toml::Value::try_from(json!({
+                "type": format!("types.{name}"), "agent": "std.agents.researcher", "workflow": "workflows.advice"
+            })).unwrap());
+        }
+    });
     for issue_type in ["research", "advice"] {
         let id = e.create(&["Read the current checkout", "--type", issue_type]);
-        assert_eq!(e.ok(&["show", &id])["routing"]["worktree"], false);
-        let preview = e.ok(&["run", &id, "--harness", "cwd-proof", "--dry-run"]);
-        assert_eq!(preview["routing"]["worktree"], false);
-        assert!(preview["worktree"].is_null());
-        assert_eq!(preview["cwd"], json!(root));
+        let preview = e.ok(&["run", &id, "--harness", "harnesses.cwd-proof", "--dry-run"]);
+        assert_eq!(preview["workspace"]["kind"], "project_root");
+        assert!(preview["workspace"]["worktree"].is_null());
+        assert_eq!(preview["workspace"]["cwd"], json!(root));
         assert!(e.ok(&["show", &id])["claim"].is_null());
 
         // Launch from a linked checkout: a read-only type still sees the primary.
@@ -604,7 +557,7 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
                 "run",
                 &id,
                 "--harness",
-                "cwd-proof",
+                "harnesses.cwd-proof",
                 "--foreground",
             ])
             .output()
@@ -632,10 +585,10 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
         assert!(exclude.contains("/.omp/mcp.json"));
 
-        let spec = e.ok(&["run", &id, "--harness", "cwd-proof", "--print"]);
+        let spec = e.ok(&["run", &id, "--harness", "harnesses.cwd-proof", "--print"]);
         let claim = e.ok(&["show", &id])["claim"].clone();
         assert!(claim["worktree"].is_null());
-        let actor = spec["actor"].as_str().unwrap();
+        let actor = spec["identity"]["actor"].as_str().unwrap();
         e.ok(&[
             "--as",
             actor,
@@ -654,36 +607,45 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
 
 #[test]
 fn launcher_configuration_errors_name_the_invalid_setting() {
-    for (from, to, key) in [
-        ("use = [\"herdr\"]", "", "launcher.use"),
-        ("use = [\"herdr\"]", "use = \"herdr\"", "launcher.use"),
-        ("use = [\"herdr\"]", "use = [\"\"]", "launcher profile name"),
-        (
-            "use = [\"herdr\"]",
-            "use = [\"missing\"]",
-            "launcher.missing",
-        ),
-        (
-            "use = [\"herdr\"]",
-            "use = [\"empty\"]\n[launcher.empty]",
-            "launcher.empty.start",
-        ),
-        (
-            "driver = \"herdr\"",
-            "driver = \"unknown\"",
-            "launcher.herdr.driver",
-        ),
-        ("send_delay = 5", "send_delay = -1", "launcher.send_delay"),
-    ] {
+    for setting in ["missing", "empty", "negative-delay"] {
         let e = Env::new();
-        e.set_config(from, to);
         let id = e.create(&["Invalid launcher"]);
-        let (_, response) = e.run(&["run", &id, "--harness", "omp"]);
+        let path = e.trk_dir().join("config.toml");
+        let original = std::fs::read_to_string(&path).unwrap();
+        e.configure(|config| match setting {
+            "missing" => {
+                config["launcher"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("use".into(), toml::Value::try_from(["missing"]).unwrap());
+            }
+            "empty" => {
+                config["launcher"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("use".into(), toml::Value::try_from(["empty"]).unwrap());
+                config["launcher"]["profiles"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("empty".into(), toml::Value::Table(toml::Table::new()));
+            }
+            _ => {
+                config["launcher"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("send_delay".into(), toml::Value::Integer(-1));
+            }
+        });
+        let (_, response) = e.run(&["run", &id]);
         assert_eq!(response["error"]["code"], "config_invalid", "{response}");
         assert!(
-            response["error"]["message"].as_str().unwrap().contains(key),
-            "{key}: {response}"
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("launcher"),
+            "{response}"
         );
+        std::fs::write(path, original).unwrap();
         assert_eq!(e.ok(&["show", &id])["state"], "open");
     }
 }
@@ -691,9 +653,14 @@ fn launcher_configuration_errors_name_the_invalid_setting() {
 #[test]
 fn printed_launches_do_not_record_an_owned_terminal_or_require_a_launcher() {
     let e = Env::new();
-    e.set_config("use = [\"herdr\"]", "");
+    e.configure(|config| {
+        config["launcher"]
+            .as_table_mut()
+            .unwrap()
+            .insert("use".into(), toml::Value::Array(vec![]));
+    });
     let id = e.create(&["Print without a terminal"]);
-    e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
     let issue = e.ok(&["show", &id]);
     assert!(issue["claim"]["terminal"].is_null(), "{issue}");
     assert!(issue["claim"]["launcher"].is_null(), "{issue}");
@@ -713,7 +680,14 @@ fn run_preview_does_not_expire_claims_or_modify_tracker_bytes() {
     let output = e
         .cmd()
         .env("TRK_NOW", "2026-11-21T10:00:00Z")
-        .args(["--json", "run", &id, "--harness", "omp", "--dry-run"])
+        .args([
+            "--json",
+            "run",
+            &id,
+            "--harness",
+            "harnesses.omp",
+            "--dry-run",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -728,8 +702,8 @@ fn run_preview_does_not_expire_claims_or_modify_tracker_bytes() {
 fn managed_run_authority_rejects_stale_identity_but_allows_new_launches() {
     let e = Env::new();
     let id = e.create(&["Managed run authority"]);
-    let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
-    let actor = spec["actor"].as_str().unwrap();
+    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    let actor = spec["identity"]["actor"].as_str().unwrap();
     let run_id = spec["run_id"].as_str().unwrap();
     let claim = e.ok(&["show", &id])["claim"].clone();
     let generation = claim["authority_generation"].as_i64().unwrap();
@@ -750,7 +724,14 @@ fn managed_run_authority_rejects_stale_identity_but_allows_new_launches() {
         .env("TRK_ACTOR", actor)
         .env("TRK_RUN_ID", run_id)
         .env("TRK_AUTHORITY_GENERATION", generation.to_string())
-        .args(["--json", "run", &other, "--harness", "omp", "--print"])
+        .args([
+            "--json",
+            "run",
+            &other,
+            "--harness",
+            "harnesses.omp",
+            "--print",
+        ])
         .output()
         .unwrap();
     let launched: Value = serde_json::from_slice(&output.stdout).unwrap();

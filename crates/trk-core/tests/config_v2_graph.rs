@@ -903,6 +903,33 @@ fn prospective_roots_resolve_imports_and_assets_without_publishing_files() {
 }
 
 #[test]
+fn prospective_root_does_not_create_missing_installation_directories() {
+    let fixture = Fixture::new();
+    let dependency = fixture.write(
+        "library.toml",
+        "schema = 2\n[exports.types]\ntask = 'types.task'\n[types.task]\nfields = []\n",
+    );
+    let missing = fixture.dir.path().canonicalize().unwrap().join("new/.trk");
+    let path = missing.join("config.toml");
+    let text = format!("schema = 2\n[imports]\nlib = '{}'\n", dependency.display());
+    let graph = ImportGraph::from_text(&path, &text, &()).unwrap();
+    assert_eq!(graph.root, BundleId::File(path.clone()));
+    let selected = graph
+        .resolve(&graph.root, ResourceKind::Type, "lib.types.task", &[])
+        .unwrap();
+    assert_eq!(selected.identity.bundle, file_id(&dependency));
+    assert!(!missing.parent().unwrap().exists());
+    let error = ImportGraph::from_text(
+        &path,
+        "schema = 2\n[exports.types]\nmissing = 'types.missing'\n",
+        &(),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("unknown local reference"), "{error}");
+    assert!(!missing.parent().unwrap().exists());
+}
+
+#[test]
 fn prospective_roots_validate_exports_paths_and_existing_root_cycles() {
     let fixture = Fixture::new();
     let path = fixture.write("root.toml", "legacy root bytes");

@@ -68,10 +68,10 @@ trk install --bundle local
 ```
 
 Already tracking here? Review the existing configuration instead of reseeding it.
-Ordinary installation preserves old configuration and user-selected profile order;
-`--force` is not a migration tool. Legacy/minimal projects need an explicit
-[schema-2 migration](install-upgrade.md#upgrading-existing-projects), not pasted
-schema-2 tables mixed into their old grammar.
+Ordinary installation preserves supported configuration and user-selected profile order;
+`--force` is not a migration tool. Unversioned projects are refused without writes:
+explicitly adopt [schema 2](config-schema-2.md), rather than mixing new tables
+into old grammar. Minimal schema-2 projects need explicit launch resources.
 
 For schema 2, these are the relevant shapes in `.trk/config.toml`. **Edit the
 existing keys/tables**, retain the rest of your configuration and other launcher
@@ -229,8 +229,8 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
 - **Explicit tmux or hc remains valid for new runs:** retain the corresponding
   `[launcher.profiles.tmux]` / `[launcher.profiles.hc]` definitions and deliberately
   set `[launcher] use = ["tmux"]` or `["hc"]`. This is not recovery by rerouting an
-  old Rex run. Legacy grammar uses `[launcher.NAME]`; do not rename those tables
-  without migrating. See [launcher profiles](launchers.md).
+  old Rex run. Preserve original named profiles and endpoint bindings for retained
+  attempts. See [launcher profiles](launchers.md).
 - **Foreground is interactive:** `trk run orch-4kq --foreground` uses your current
   terminal, not a durable Rex destination. It is useful for attended work, not a
   guarantee of later attach/send/wake/resume support after exit.

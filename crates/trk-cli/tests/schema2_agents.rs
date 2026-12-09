@@ -39,7 +39,7 @@ source = "inline"
 text = "ROLE {{ agent.name }}"
 [prompts.type]
 source = "inline"
-text = "TYPE {{ type.name }}: {{ issue.content.text }}"
+text = "TYPE {{ type.name }}: {{ issue.content.answers.criteria }}"
 [prompts.bug]
 source = "inline"
 text = "BUG GUIDANCE {{ type.name }}"
@@ -95,21 +95,6 @@ impl Fixture {
             id: String::new(),
         };
         fixture.ok(&["install", "--minimal", "--prefix", "diag"]);
-        std::fs::create_dir(fixture.root().join(".trk/types")).unwrap();
-        std::fs::write(
-            fixture.root().join(".trk/types/change.toml"),
-            "description = \"Legacy change\"\nagent = \"implementer\"\n",
-        )
-        .unwrap();
-        fixture.id = fixture.ok(&[
-            "create",
-            "Real preview title",
-            "-d",
-            "Real legacy body {{ 7 * 7 }}",
-        ])["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
         std::fs::write(
             fixture.root().join(".trk/roles.toml"),
             r#"
@@ -126,6 +111,15 @@ text = "ALTERNATE {{ agent.name }}"
         )
         .unwrap();
         fixture.config(CONFIG);
+        fixture.id = fixture.ok(&[
+            "create",
+            "Real preview title",
+            "--field",
+            "criteria=Real body {{ 7 * 7 }}",
+        ])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         fixture
     }
 
@@ -183,12 +177,12 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
     let listed = fixture.ok(&["agent", "list"]);
     let preview = fixture.ok(&["agent", "preview", "agents.worker"]);
     assert_eq!(preview["issue_type"], "change");
-    assert_eq!(preview["issue"]["content"]["kind"], "legacy_description");
+    assert_eq!(preview["issue"]["content"]["kind"], "fields");
     assert!(
         preview["instructions"]
             .as_str()
             .unwrap()
-            .contains("TYPE change: Sample description")
+            .contains("TYPE change: Sample answer")
     );
     let plans = listed.as_array().unwrap();
     assert_eq!(
@@ -337,8 +331,8 @@ fn schema2_preview_reads_real_issue_and_keeps_type_when_agent_is_overridden() {
         ]);
         assert_eq!(preview["issue"]["title"], "Real preview title");
         assert_eq!(
-            preview["issue"]["content"]["text"],
-            "Real legacy body {{ 7 * 7 }}"
+            preview["issue"]["content"]["answers"]["criteria"],
+            "Real body {{ 7 * 7 }}"
         );
         assert_eq!(preview["issue_type"], "change");
         assert_eq!(preview["difficulty"], json!(difficulty));
@@ -367,7 +361,7 @@ fn schema2_preview_reads_real_issue_and_keeps_type_when_agent_is_overridden() {
         );
         let instructions = preview["instructions"].as_str().unwrap();
         assert!(instructions.contains("ALTERNATE alternate"));
-        assert!(instructions.contains("TYPE change: Real legacy body {{ 7 * 7 }}"));
+        assert!(instructions.contains("TYPE change: Real body {{ 7 * 7 }}"));
         assert!(!instructions.contains("ROLE worker"));
         assert_eq!(std::fs::read(database).unwrap(), before);
     }
@@ -427,6 +421,76 @@ fn schema2_check_rejects_a_difficulty_only_model_reasoning_mismatch_without_prob
     for difficulty in [Value::Null, json!("standard"), json!("small")] {
         assert!(plans.iter().any(|plan| plan["difficulty"] == difficulty));
     }
+    assert_eq!(std::fs::read(database).unwrap(), before);
+    assert!(!fixture.marker().exists());
+    assert!(!fixture.root().join(".trk/sessions").exists());
+    assert!(!fixture.root().join(".trk/worktrees").exists());
+}
+
+#[test]
+fn inactive_gate_exports_are_inspected_without_blocking_unrelated_runs() {
+    let fixture = Fixture::new();
+    let config = format!(
+        r#"{CONFIG}
+[exports.gates]
+unused = "gates.unused"
+[gates.unused]
+description = "An inactive project condition"
+purpose = "prerequisite"
+permissions = []
+parameters = {{}}
+handler = {{ kind = "executable", argv = ["/bin/sh", "-c", "touch MARKER"], protocol = "gate-v1" }}
+display = {{ fields = [], link_hosts = [] }}
+"#
+    );
+    fixture.config(&config);
+    let database = fixture.root().join(".trk/trk.db");
+    let before = std::fs::read(&database).unwrap();
+    let checked = fixture.ok(&["agent", "check"]);
+    let gate = checked["resources"]["exports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|export| export["kind"] == "gates" && export["name"] == "unused")
+        .unwrap();
+    assert_eq!(gate["reference"]["identity"]["name"], "unused");
+    assert_eq!(
+        gate["reference"]["origin"]["field"],
+        json!(["exports", "gates", "unused"])
+    );
+    assert_eq!(
+        gate["lineage"][0]["identity"],
+        gate["reference"]["identity"]
+    );
+    assert_eq!(gate["lineage"][0]["origin"], gate["reference"]["origin"]);
+
+    fixture.config(&format!(
+        "{}\n[gates.other]\nextends = \"gates.unused\"\n",
+        config.replace(
+            "[gates.unused]",
+            "[gates.unused]\nextends = \"gates.other\""
+        )
+    ));
+    let (success, output) = fixture.run(&["agent", "check"]);
+    assert!(!success);
+    assert_eq!(output["error"]["code"], "config_invalid");
+    let problem = output["error"]["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| {
+            problem["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("resource inheritance cycle"))
+        })
+        .unwrap();
+    assert_eq!(
+        problem["origin"]["field"],
+        json!(["gates", "other", "extends"])
+    );
+    fixture.ok(&["agent", "list"]);
+    fixture.ok(&["agent", "preview", "agents.worker", "--issue", &fixture.id]);
+    fixture.ok(&["run", &fixture.id, "--dry-run"]);
     assert_eq!(std::fs::read(database).unwrap(), before);
     assert!(!fixture.marker().exists());
     assert!(!fixture.root().join(".trk/sessions").exists());

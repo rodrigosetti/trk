@@ -61,29 +61,46 @@ impl Project {
     }
 
     fn shared_seed(&self) {
-        // Produce a real, internally consistent shared setup with only our fake
-        // tools detected, instead of depending on a user's home or host PATH.
-        let source = self.env.dir.path().join("shared-legacy-seed");
-        for (relative, bytes) in trk_core::seed::preset("local").unwrap() {
-            let path = source.join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        }
-        self.data(&[
-            "install",
-            "--from",
-            source.to_str().unwrap(),
-            "--prefix",
-            "shared",
-        ]);
+        self.data(&["install", "--prefix", "shared"]);
         std::fs::create_dir_all(self.env.user_dir()).unwrap();
-        for relative in ["config.toml", "agents", "types", "prompts"] {
-            std::fs::rename(
-                self.env.trk_dir().join(relative),
-                self.env.user_dir().join(relative),
+        let mut config = self.config();
+        config["compute"]["default"] = "compute.shared".into();
+        config["compute"].as_table_mut().unwrap().insert(
+            "profiles".into(),
+            toml::from_str(
+                "[shared]\nextends = 'std.compute.normal'\nharness = 'harnesses.shared'\n",
             )
-            .unwrap();
-        }
+            .unwrap(),
+        );
+        config.as_table_mut().unwrap().insert(
+            "harnesses".into(),
+            toml::from_str("[shared]\nextends = 'std.harnesses.omp'\ncommand = 'omp'\n").unwrap(),
+        );
+        config.as_table_mut().unwrap().insert(
+            "agents".into(),
+            toml::from_str(
+                "[shared]\nextends = 'std.agents.implementer'\ninstructions = ['prompts.shared']\n",
+            )
+            .unwrap(),
+        );
+        config.as_table_mut().unwrap().insert(
+            "prompts".into(),
+            toml::from_str("[shared]\nsource = 'file'\npath = 'prompts/shared.j2'\n").unwrap(),
+        );
+        config.as_table_mut().unwrap().insert("routes".into(), toml::from_str(
+            "[change]\ntype = 'std.types.change'\nagent = 'agents.shared'\nworkflow = 'std.workflows.repository_change'\n"
+        ).unwrap());
+        std::fs::write(
+            self.env.user_dir().join("config.toml"),
+            toml::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(self.env.user_dir().join("prompts")).unwrap();
+        std::fs::write(
+            self.env.user_dir().join("prompts/shared.j2"),
+            "Shared customized instructions {{ issue.id }}",
+        )
+        .unwrap();
         std::fs::remove_dir_all(self.env.trk_dir()).unwrap();
         std::fs::remove_dir_all(self.env.repo().join(".agents")).unwrap();
     }
@@ -571,15 +588,10 @@ fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
 }
 
 #[test]
-fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files() {
+fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_files() {
     for source in ["\n", "2\n"] {
         let project = Project::fresh();
         project.shared_seed();
-        std::fs::write(
-            project.env.user_dir().join("prompts/briefing.md.j2"),
-            "Shared customized briefing {{ issue.id }}\n",
-        )
-        .unwrap();
         let before = project.snapshot();
         let shared_before: BTreeMap<_, _> = before
             .iter()
@@ -591,20 +603,11 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
         let offered = session.answer("Resource source", source);
         assert!(offered.contains("Built-in bundle"), "{offered}");
         assert!(offered.contains("Shared inheritance"), "{offered}");
-        selections_to_verification(&mut session, "1\n");
-        session.answer("Verification command (empty skips verification):", "\n");
         if source != "2\n" {
-            let (status, output) = session.finish();
-            assert!(!status.success(), "{output}");
-            assert!(
-                output.contains("unversioned user configuration"),
-                "{output}"
-            );
-            assert_eq!(project.snapshot(), before);
-            continue;
+            selections_to_verification(&mut session, "1\n");
+            session.answer("Verification command (empty skips verification):", "\n");
         }
         let preview = session.until("Apply setup? [y/N]");
-        assert!(preview.to_lowercase().contains("shared"), "{preview}");
         assert!(preview.to_lowercase().contains("unchanged"), "{preview}");
         assert_eq!(project.snapshot(), before, "shared preview wrote files");
         session.confirm("y\n");
@@ -628,31 +631,26 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
             assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
         }
         let config = project.config();
+        assert_eq!(config["schema"].as_integer(), Some(2));
         assert_eq!(config["issues"]["prefix"].as_str(), Some("orch"));
         if source == "2\n" {
-            assert_eq!(config["harness"]["prefer"][0].as_str(), Some("omp"));
-            assert!(config.get("schema").is_none());
             assert!(config.get("use").is_none());
+            assert!(config.get("compute").is_none());
         } else {
             assert_eq!(
                 config["compute"]["default"].as_str(),
                 Some("std.compute.normal")
             );
         }
-        assert_eq!(config["run"]["landing"].as_str(), Some("merge"));
         let created = project.data(&["create", "Use selected resource source"]);
         let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
-        assert_eq!(spec["harness"], "omp");
         if source == "2\n" {
-            assert_eq!(spec["routing"]["agent_layer"], "user", "{spec:#}");
-            assert_eq!(spec["routing"]["type_layer"], "user", "{spec:#}");
-        }
-        if source == "2\n" {
+            assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
             assert!(
-                spec["briefing"]
+                spec["instructions"]
                     .as_str()
                     .unwrap()
-                    .contains("Shared customized briefing"),
+                    .contains("Shared customized instructions"),
                 "{spec:#}"
             );
             let config_path = project.env.trk_dir().join("config.toml");
@@ -664,9 +662,6 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
             assert!(!preview.contains("Verification command"), "{preview}");
             assert_next_create(&rerun.success());
             assert_eq!(std::fs::read(config_path).unwrap(), config_before);
-            for resource in ["agents", "types", "prompts"] {
-                assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
-            }
             let shared_after: BTreeMap<_, _> = project
                 .snapshot()
                 .into_iter()
@@ -674,14 +669,7 @@ fn usable_shared_setup_offers_copy_or_inheritance_without_changing_shared_files(
                 .collect();
             assert_eq!(shared_after, shared_before);
             let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
-            assert_eq!(spec["routing"]["agent_layer"], "user", "{spec:#}");
-            assert!(
-                spec["briefing"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Shared customized briefing"),
-                "{spec:#}"
-            );
+            assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
         }
     }
 }
@@ -692,6 +680,8 @@ fn unusable_shared_config_does_not_offer_inheritance() {
         "uninstalled harness",
         "missing default route",
         "invalid agent resources",
+        "empty shared settings",
+        "comment-only shared settings",
     ] {
         let project = Project::fresh();
         project.shared_seed();
@@ -700,20 +690,24 @@ fn unusable_shared_config_does_not_offer_inheritance() {
                 let config_path = project.env.user_dir().join("config.toml");
                 let mut config: toml::Value =
                     toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-                config["harness"]["omp"]["command"] = "not-installed-guided-harness".into();
+                config["harnesses"]["shared"]["command"] = "not-installed-guided-harness".into();
                 std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
             }
             "missing default route" => {
-                std::fs::remove_file(project.env.user_dir().join("types/change.toml")).unwrap();
+                std::fs::write(project.env.user_dir().join("config.toml"),
+                    "schema = 2\n[imports]\nstd = 'builtin:standard@1'\n[compute]\ndefault = 'std.compute.normal'\n"
+                ).unwrap();
             }
             "invalid agent resources" => {
-                std::fs::remove_file(
-                    project
-                        .env
-                        .user_dir()
-                        .join("prompts/implementer.instructions.md.j2"),
-                )
-                .unwrap();
+                std::fs::remove_file(project.env.user_dir().join("prompts/shared.j2")).unwrap();
+            }
+            "empty shared settings" | "comment-only shared settings" => {
+                let text = if problem == "empty shared settings" {
+                    ""
+                } else {
+                    "# shared settings are optional\n"
+                };
+                std::fs::write(project.env.user_dir().join("config.toml"), text).unwrap();
             }
             _ => unreachable!(),
         }
@@ -721,13 +715,9 @@ fn unusable_shared_config_does_not_offer_inheritance() {
         let mut session = Session::start(&project);
         let prompts = agents_to_verification(&mut session, "1\n");
         assert!(!prompts.contains("Resource source"), "{problem}: {prompts}");
-        session.answer("Verification command (empty skips verification):", "\n");
-        let (status, output) = session.finish();
-        assert!(!status.success(), "{output}");
-        assert!(
-            output.contains("unversioned user configuration"),
-            "{output}"
-        );
+        session.answer("Verification command (empty skips verification):", "q\n");
+        let output = session.success();
+        assert!(output.to_lowercase().contains("cancel"), "{output}");
         assert_eq!(
             project.snapshot(),
             before,
@@ -782,24 +772,6 @@ fn missing_harness_cancels_without_installing_and_missing_launcher_offers_foregr
             .is_empty()
     );
     assert!(project.data(&["create", "No launcher needed"])["id"].is_string());
-}
-
-#[test]
-fn shared_landing_without_its_template_cancels_without_project_or_shared_writes() {
-    let project = Project::fresh();
-    project.shared_seed();
-    std::fs::remove_file(project.env.user_dir().join("prompts/_landing.pr.md.j2")).unwrap();
-    let before = project.snapshot();
-    let mut session = Session::start(&project);
-    session.answer("Setup mode", "2\n");
-    session.answer("Resource source", "2\n");
-    session.answer("Harness", "1\n");
-    session.answer("Launcher", "2\n");
-    session.answer("Landing", "2\n");
-    let output = session.success();
-    assert!(output.to_lowercase().contains("cancel"), "{output}");
-    assert!(output.contains("pr landing template"), "{output}");
-    assert_eq!(project.snapshot(), before);
 }
 
 #[test]

@@ -4,9 +4,9 @@
 is the distributable schema-2 submanifest. It exports resources; importing it does
 not activate a composition. The packaged `builtin:standard@1` API re-exports these
 resources; both local/GitHub compositions share the difficulty bindings below.
-CLI installation cutover is separate. Legacy seeds, harness detection order
-(`omp`, `claude-code`, `codex`, `opencode`, `pi`), launcher preferences,
-integrations and landing recipes are unchanged.
+Project configuration explicitly declares `schema = 2`; the shared compiler
+selects these resources for preview and launch. New built-in installs select
+compute for the first detected harness. Supported launcher backends remain available.
 
 ## Sizing and concrete bindings
 

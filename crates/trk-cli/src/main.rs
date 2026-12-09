@@ -84,19 +84,14 @@ enum Cmd {
         /// Write only project identity and base; use shared user configuration
         #[arg(long, conflicts_with_all = ["preset", "from", "list_presets"])]
         minimal: bool,
-        /// Select a standard bundle composition (default: local); --preset is a legacy alias
-        #[arg(
-            long = "bundle",
-            visible_alias = "preset",
-            value_name = "NAME",
-            conflicts_with = "from"
-        )]
+        /// Select a standard bundle composition (default: local)
+        #[arg(long = "bundle", value_name = "NAME", conflicts_with = "from")]
         preset: Option<String>,
-        /// Reference a TOML bundle's local composition, or copy a legacy source directory
-        #[arg(long, value_name = "MANIFEST_OR_DIR")]
+        /// Reference a TOML bundle's local composition
+        #[arg(long, value_name = "MANIFEST")]
         from: Option<PathBuf>,
         /// List standard bundle compositions without installing anything
-        #[arg(long = "list-bundles", visible_alias = "list-presets", conflicts_with_all = ["force", "prefix", "preset", "from"])]
+        #[arg(long = "list-bundles", conflicts_with_all = ["force", "prefix", "preset", "from"])]
         list_presets: bool,
         /// Interactively preview project setup (TTY and pretty output only)
         #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
@@ -105,10 +100,10 @@ enum Cmd {
     /// Preview database migrations and resource drift without changing project files
     Upgrade {
         /// Compare with this standard composition instead of recorded provenance
-        #[arg(long = "bundle", visible_alias = "preset", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
+        #[arg(long = "bundle", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
         bundle: Option<String>,
-        /// Compare with a bundle manifest or legacy seed directory
-        #[arg(long, value_name = "MANIFEST_OR_DIR", conflicts_with = "minimal")]
+        /// Compare with an explicit bundle manifest
+        #[arg(long, value_name = "MANIFEST", conflicts_with = "minimal")]
         from: Option<PathBuf>,
         /// Preview shared-user/minimal installation
         #[arg(long)]
@@ -122,9 +117,6 @@ enum Cmd {
         /// Accept every semantic and authority change identified by this artifact hash
         #[arg(long, requires = "apply")]
         accept: Option<String>,
-        /// Acknowledge retained legacy resources and their changed resolution
-        #[arg(long, requires = "apply")]
-        accept_retained_resources: bool,
     },
     /// Query issues; `@view` runs a saved view
     List {

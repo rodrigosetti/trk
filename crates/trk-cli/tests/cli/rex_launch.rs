@@ -8,7 +8,7 @@ pub(super) struct Rex {
 }
 
 impl Rex {
-    pub(super) fn new(schema2: bool, nested: bool, worktree: bool) -> Self {
+    pub(super) fn new(nested: bool, worktree: bool) -> Self {
         let e = Env::named();
         let project = if nested {
             let project = e.repo().join("services/api");
@@ -46,9 +46,8 @@ impl Rex {
         std::fs::write(&script, include_str!("rex_server.py")).unwrap();
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config_path = project.join(".trk/config.toml");
-        let mut config: toml::Value = if schema2 {
-            toml::from_str(
-                r#"
+        let mut config: toml::Value = toml::from_str(
+            r#"
 schema = 2
 [issues]
 prefix = "orch"
@@ -77,68 +76,39 @@ args = []
 tool_policy = { unrestricted = [] }
 briefing = "send"
 [launcher]
-use = ["local-rex"]
+use = ["local-rex", "fallback"]
 [launcher.profiles.local-rex]
 driver = "rex"
 server = "unix:///fixture/rex.sock"
 send_delay = 1
+[launcher.profiles.fallback]
+start = ["sh", "-c", "exit 99"]
 "#,
-            )
-            .unwrap()
-        } else {
-            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap()
-        };
-        if schema2 {
-            if worktree {
-                config["workflows"]["work"]["workspace"] = "issue_worktree".into();
-                config["workflows"]["work"]["deliverable"] = "branch".into();
-                config.as_table_mut().unwrap().insert(
-                    "landings".into(),
-                    toml::Value::try_from(json!({"local": {"kind": "local_merge"}})).unwrap(),
-                );
-                config.as_table_mut().unwrap().insert(
-                    "bindings".into(),
-                    toml::Value::try_from(json!({"landing": {"workflows.work": "landings.local"}}))
-                        .unwrap(),
-                );
-            }
-        } else {
-            config["launcher"] = toml::Value::try_from(json!({
-                "use": ["local-rex", "fallback"],
-                "local-rex": {"driver": "rex", "server": "unix:///fixture/rex.sock", "send_delay": 1},
-                "fallback": {"start": ["sh", "-c", "exit 99"]}
-            }))
-            .unwrap();
-            config["harness"]["prefer"] = toml::Value::try_from(vec!["pi-host"]).unwrap();
-            config["harness"].as_table_mut().unwrap().insert(
-                "pi-host".into(),
-                toml::Value::try_from(json!({
-                    "command": "node", "args": [], "model_args": [], "briefing": "send"
-                }))
-                .unwrap(),
+        )
+        .unwrap();
+        if worktree {
+            config["workflows"]["work"]["workspace"] = "issue_worktree".into();
+            config["workflows"]["work"]["deliverable"] = "branch".into();
+            config.as_table_mut().unwrap().insert(
+                "landings".into(),
+                toml::Value::try_from(json!({"local": {"kind": "local_merge"}})).unwrap(),
             );
-            let type_path = project.join(".trk/types/research.toml");
-            let mut typ: toml::Value =
-                toml::from_str(&std::fs::read_to_string(&type_path).unwrap()).unwrap();
-            typ["worktree"] = worktree.into();
-            std::fs::write(type_path, toml::to_string(&typ).unwrap()).unwrap();
+            config.as_table_mut().unwrap().insert(
+                "bindings".into(),
+                toml::Value::try_from(json!({"landing": {"workflows.work": "landings.local"}}))
+                    .unwrap(),
+            );
         }
         std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
         Self { e, project, bin }
     }
 
-    fn native(schema2: bool, nested: bool, worktree: bool, send_briefing: bool) -> Self {
-        Self::native_harness(schema2, nested, worktree, send_briefing, "omp")
+    fn native(nested: bool, worktree: bool, send_briefing: bool) -> Self {
+        Self::native_harness(nested, worktree, send_briefing, "omp")
     }
 
-    fn native_harness(
-        schema2: bool,
-        nested: bool,
-        worktree: bool,
-        send_briefing: bool,
-        harness: &str,
-    ) -> Self {
-        let rex = Self::new(schema2, nested, worktree);
+    fn native_harness(nested: bool, worktree: bool, send_briefing: bool, harness: &str) -> Self {
+        let rex = Self::new(nested, worktree);
         let binary = if harness == "claude-code" {
             "claude"
         } else {
@@ -181,18 +151,9 @@ while True:
         let path = rex.project.join(".trk/config.toml");
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let mut profile = if schema2 {
-            let adapters: toml::Value =
-                toml::from_str(include_str!("../../../../bundles/standard/compute.toml")).unwrap();
-            adapters["harnesses"][harness].clone()
-        } else {
-            config["harness"][harness].clone()
-        };
-        let reasoning = match harness {
-            "claude-code" => vec!["--effort", "high"],
-            "codex" => vec!["-c", "model_reasoning_effort=\"high\""],
-            _ => vec!["--thinking", "high"],
-        };
+        let adapters: toml::Value =
+            toml::from_str(include_str!("../../../../bundles/standard/compute.toml")).unwrap();
+        let mut profile = adapters["harnesses"][harness].clone();
         let args = profile["args"].as_array_mut().unwrap();
         if send_briefing {
             args.retain(|arg| arg.as_str() != Some("{{ briefing }}"));
@@ -201,16 +162,12 @@ while True:
             .iter()
             .position(|arg| matches!(arg.as_str(), Some("--" | "{{ briefing }}")))
             .unwrap_or(args.len());
-        let mut extra = vec![
+        let extra = vec![
             "--fixture-file",
             "{{ session_dir }}/native.txt",
             "--label",
             "literal ' \" $HOME ; 雪 {name}",
         ];
-        if !schema2 {
-            // Legacy adapters express reasoning through ordinary argv.
-            extra.extend(reasoning);
-        }
         args.splice(position..position, extra.into_iter().map(toml::Value::from));
         profile["command"] = script.to_string_lossy().into_owned().into();
         profile.as_table_mut().unwrap().insert(
@@ -236,29 +193,17 @@ while True:
             "briefing".into(),
             if send_briefing { "send" } else { "arg" }.into(),
         );
-        if schema2 {
-            profile["models"] = toml::Value::try_from(json!({"fixture-model": ["high"]})).unwrap();
-            let compute = config["compute"]["profiles"]["normal"]
-                .as_table_mut()
-                .unwrap();
-            compute.insert("harness".into(), format!("harnesses.{harness}").into());
-            compute.insert("model".into(), "fixture-model".into());
-            compute.insert("reasoning".into(), "high".into());
-            config["harnesses"]
-                .as_table_mut()
-                .unwrap()
-                .insert(harness.into(), profile);
-        } else {
-            profile
-                .as_table_mut()
-                .unwrap()
-                .insert("model".into(), "fixture-model".into());
-            config["harness"]["prefer"] = toml::Value::try_from([harness]).unwrap();
-            config["harness"]
-                .as_table_mut()
-                .unwrap()
-                .insert(harness.into(), profile);
-        }
+        profile["models"] = toml::Value::try_from(json!({"fixture-model": ["high"]})).unwrap();
+        let compute = config["compute"]["profiles"]["normal"]
+            .as_table_mut()
+            .unwrap();
+        compute.insert("harness".into(), format!("harnesses.{harness}").into());
+        compute.insert("model".into(), "fixture-model".into());
+        compute.insert("reasoning".into(), "high".into());
+        config["harnesses"]
+            .as_table_mut()
+            .unwrap()
+            .insert(harness.into(), profile);
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
         rex
     }
@@ -494,7 +439,10 @@ while True:
             .as_table_mut()
             .unwrap()
             .entry("queue")
-            .or_insert_with(|| toml::Value::Table(Default::default()))["gc_grace"] = "0".into();
+            .or_insert_with(|| toml::Value::Table(Default::default()))
+            .as_table_mut()
+            .unwrap()
+            .insert("gc_grace".into(), "0".into());
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     }
 
@@ -579,7 +527,7 @@ while True:
 
 #[test]
 fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let id = rex.launch_claim(false, "started");
     let initial = rex.history(&id);
     let run_id = initial["runs"][0]["id"].as_str().unwrap();
@@ -618,7 +566,7 @@ fn rex_historical_attach_follows_the_pinned_block_after_move_and_rename() {
 #[test]
 fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_errors() {
     for waiting in [false, true] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         let id = rex.launch_claim(false, "started");
         if waiting {
             let actor = rex.history(&id)["runs"][0]["actor"]
@@ -661,7 +609,7 @@ fn rex_dashboard_attach_selects_claimed_and_waiting_sessions_and_preserves_error
 
 #[test]
 fn rex_attach_honors_explicit_client_without_leaking_context_into_resolution() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let id = rex.launch_claim(false, "started");
     let output = rex
         .cmd()
@@ -703,7 +651,7 @@ fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
         "ownerless",
         "unavailable-size",
     ] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         let id = rex.launch_claim(false, "started");
         let before = rex.history(&id);
         let caller = "block:88888888-8888-4888-8888-888888888888";
@@ -789,7 +737,7 @@ fn rex_dashboard_attach_targets_only_the_identifiable_invoking_app() {
 
 #[test]
 fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let id = rex.launch_claim(false, "registered");
     let history = rex.history(&id);
     let run = &history["runs"][0];
@@ -840,7 +788,7 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
 #[test]
 fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losing_runs() {
     for mode in ["unavailable", "missing-resolve-rpc"] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         let id = rex.launch_claim(false, "started");
         let before = rex.history(&id);
         let run_id = before["runs"][0]["id"].as_str().unwrap();
@@ -869,7 +817,7 @@ fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losin
 // Durable admission component checks complement native process acceptance.
 #[test]
 fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let ids = [rex.issue(), rex.issue()];
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let threads: Vec<_> = ids
@@ -929,7 +877,7 @@ fn rex_core_concurrent_admissions_share_identity_without_using_titles() {
 
 #[test]
 fn rex_core_duplicate_bootstrap_refuses_same_and_replacement_blocks() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let id = rex.launch_claim(false, "registered");
     let before = rex.history(&id);
     let run = &before["runs"][0];
@@ -951,7 +899,7 @@ fn rex_core_duplicate_bootstrap_refuses_same_and_replacement_blocks() {
 fn rex_uncertain_admissions_preserve_claim_and_worker_capacity_after_expiry() {
     for worker in [false, true] {
         for phase in ["unidentified", "pending", "registered"] {
-            let rex = Rex::new(false, false, false);
+            let rex = Rex::new(false, false);
             if worker {
                 rex.worker();
             }
@@ -984,7 +932,7 @@ fn rex_uncertain_admissions_preserve_claim_and_worker_capacity_after_expiry() {
 fn rex_removed_host_cannot_create_nested_worktrees_or_session_artifacts() {
     for nested in [false, true] {
         for worktree in [false, true] {
-            let rex = Rex::new(false, nested, worktree);
+            let rex = Rex::new(nested, worktree);
             let id = rex.issue();
             let before = rex.history(&id);
             let (success, response) = rex.response(&["run", &id]);
@@ -999,7 +947,7 @@ fn rex_removed_host_cannot_create_nested_worktrees_or_session_artifacts() {
 
 #[test]
 fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let ids = [rex.issue(), rex.issue()];
     let mut runs = Vec::new();
     for id in ids {
@@ -1038,73 +986,56 @@ fn rex_core_pending_project_creation_never_rebinds_to_another_run() {
 
 #[test]
 fn rex_unsupported_harnesses_are_refused_before_launch_or_lease_handoff() {
-    for schema2 in [false, true] {
-        for harness in ["pi-host", "opencode", "omp-wrapper"] {
-            for worker in &[false, true] {
-                let rex = Rex::native(schema2, false, false, false);
-                let path = rex.project.join(".trk/config.toml");
-                let mut config: toml::Value =
-                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                if schema2 {
-                    config["compute"]["profiles"]["normal"]["harness"] =
-                        format!("harnesses.{harness}").into();
-                    let compute = config["compute"]["profiles"]["normal"]
-                        .as_table_mut()
-                        .unwrap();
-                    compute.remove("model");
-                    compute.remove("reasoning");
-                    let profile = config["harnesses"]["pi-host"].clone();
-                    config["harnesses"]
-                        .as_table_mut()
-                        .unwrap()
-                        .insert(harness.into(), profile);
-                    config["harnesses"][harness]["command"] = if harness == "omp-wrapper" {
-                        rex.bin.join("omp").to_string_lossy().into_owned()
-                    } else {
-                        "sh".into()
-                    }
-                    .into();
-                } else {
-                    config["harness"]["prefer"] = toml::Value::try_from(vec![harness]).unwrap();
-                    let profile = config["harness"]["pi-host"].clone();
-                    config["harness"]
-                        .as_table_mut()
-                        .unwrap()
-                        .insert(harness.into(), profile);
-                    config["harness"][harness]["command"] = if harness == "omp-wrapper" {
-                        rex.bin.join("omp").to_string_lossy().into_owned()
-                    } else {
-                        "sh".into()
-                    }
-                    .into();
-                }
-                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-                if *worker {
-                    rex.worker();
-                }
-                let issue = rex.issue();
-                let args = if *worker {
-                    vec!["worker", "tick", "research"]
-                } else {
-                    vec!["run", &issue]
-                };
-                let (success, response) = rex.response(&args);
-                assert!(!success, "{harness}: {response}");
-                assert_eq!(response["error"]["code"], "not_permitted");
-                assert!(rex.executions().is_empty());
-                assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-                assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-                assert!(!rex.project.join(".trk/sessions").exists());
-                let view = rex.history(&issue);
-                assert_eq!(view["state"], "open");
-                assert!(view["claim"].is_null());
-                assert_eq!(view["runs"], json!([]));
-                if *worker {
-                    assert_eq!(
-                        rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-                        0
-                    );
-                }
+    for harness in ["pi-host", "opencode", "omp-wrapper"] {
+        for worker in &[false, true] {
+            let rex = Rex::native(false, false, false);
+            let path = rex.project.join(".trk/config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            config["compute"]["profiles"]["normal"]["harness"] =
+                format!("harnesses.{harness}").into();
+            let compute = config["compute"]["profiles"]["normal"]
+                .as_table_mut()
+                .unwrap();
+            compute.remove("model");
+            compute.remove("reasoning");
+            let profile = config["harnesses"]["pi-host"].clone();
+            config["harnesses"]
+                .as_table_mut()
+                .unwrap()
+                .insert(harness.into(), profile);
+            config["harnesses"][harness]["command"] = if harness == "omp-wrapper" {
+                rex.bin.join("omp").to_string_lossy().into_owned()
+            } else {
+                "sh".into()
+            }
+            .into();
+            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+            if *worker {
+                rex.worker();
+            }
+            let issue = rex.issue();
+            let args = if *worker {
+                vec!["worker", "tick", "research"]
+            } else {
+                vec!["run", &issue]
+            };
+            let (success, response) = rex.response(&args);
+            assert!(!success, "{harness}: {response}");
+            assert_eq!(response["error"]["code"], "not_permitted");
+            assert!(rex.executions().is_empty());
+            assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
+            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+            assert!(!rex.project.join(".trk/sessions").exists());
+            let view = rex.history(&issue);
+            assert_eq!(view["state"], "open");
+            assert!(view["claim"].is_null());
+            assert_eq!(view["runs"], json!([]));
+            if *worker {
+                assert_eq!(
+                    rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+                    0
+                );
             }
         }
     }
@@ -1112,75 +1043,38 @@ fn rex_unsupported_harnesses_are_refused_before_launch_or_lease_handoff() {
 
 #[test]
 fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery() {
-    for schema2 in [false, true] {
-        for replaced in [false, true] {
-            for operation in ["send", "resume", "wake"] {
-                let rex = Rex::native(schema2, false, false, false);
-                let id = rex.launch_claim(false, "started");
-                let initial = rex.history(&id);
-                let run = initial["runs"][0]["id"].as_str().unwrap();
-                let actor = initial["runs"][0]["actor"].as_str().unwrap();
-                rex.historical_message(run, actor);
-                rex.move_with_user_blocks();
-                let path = rex.project.join(".trk/config.toml");
-                let mut config: toml::Value =
-                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                let harnesses = if schema2 { "harnesses" } else { "harness" };
-                if replaced {
-                    config[harnesses]["pi-host"] = config[harnesses]["omp"].clone();
-                    if schema2 {
-                        config["launcher"]["profiles"]["local-rex"]["server"] =
-                            "unix:///different/rex.sock".into();
-                    } else {
-                        config["launcher"]["local-rex"] = config["launcher"]["fallback"].clone();
-                    }
+    for replaced in [false, true] {
+        for operation in ["send", "resume", "wake"] {
+            let rex = Rex::native(false, false, false);
+            let id = rex.launch_claim(false, "started");
             let gate = (operation == "wake").then(|| rex.e.gate_in(&rex.project, &id, "exit 1"));
-                    config[harnesses].as_table_mut().unwrap().remove("pi-host");
-                    config["launcher"]["use"] = toml::Value::Array(vec![]);
-                    let profiles = if schema2 {
-                        config["launcher"]["profiles"].as_table_mut().unwrap()
-                    } else {
-                        config["launcher"].as_table_mut().unwrap()
-                    };
-                    profiles.remove("local-rex");
-                }
-                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-                if operation != "send" {
-                    let args = if operation == "wake" {
-                    } else {
-                        vec!["wait", &id, "-r", "Historical human decision"]
-                    };
-                    rex.actor_ok(actor, &args);
-                }
-                let before = rex.history(&id);
-                let inbox = rex.store().read(None, |c| c.inbox_messages(run)).unwrap();
-                assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
-                if operation == "wake" {
-                    let checked = rex.ok(&["queue", "run", &id]);
-                    assert_eq!(checked["results"][0]["result"], "failed", "{checked:#}");
-                    assert_ne!(rex.history(&id)["state"], "claimed");
-                    let args = if operation == "send" {
-                        vec!["send", &id, "Do not redirect historical input"]
-                    } else {
-                        vec!["resume", &id, "--message", "Do not revive the removed host"]
-                    };
-                    let (success, response) = rex.response(&args);
-                    assert!(!success, "{operation}: {response:#}");
-                    assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
-                    assert_eq!(rex.history(&id), before);
-                }
-                assert_eq!(
-                    rex.store().read(None, |c| c.inbox_messages(run)).unwrap(),
-                    inbox
-                );
-                assert!(rex.terminal_inputs().is_empty());
-                assert!(rex.executions().is_empty());
-                assert!(rex.requests("session.new_window").is_empty());
-                assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
-                assert_eq!(rex.history(&id)["runs"][0]["id"], run);
+            let initial = rex.history(&id);
+            let run = initial["runs"][0]["id"].as_str().unwrap();
+            let actor = initial["runs"][0]["actor"].as_str().unwrap();
+            rex.historical_message(run, actor);
+            rex.move_with_user_blocks();
+            let path = rex.project.join(".trk/config.toml");
+            let mut config: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let harnesses = "harnesses";
+            if replaced {
+                config[harnesses]["pi-host"] = config[harnesses]["omp"].clone();
+                config["launcher"]["profiles"]["local-rex"]["server"] =
+                    "unix:///different/rex.sock".into();
+            } else {
+                config[harnesses].as_table_mut().unwrap().remove("pi-host");
+                config["launcher"]["use"] = toml::Value::Array(vec![]);
+                let profiles = config["launcher"]["profiles"].as_table_mut().unwrap();
+                profiles.remove("local-rex");
+            }
+            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
             if operation == "resume" {
                 rex.actor_ok(actor, &["wait", &id, "-r", "Historical human decision"]);
             }
+            let before = rex.history(&id);
+            let inbox = rex.store().read(None, |c| c.inbox_messages(run)).unwrap();
+            assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
+            if operation == "wake" {
                 // Historical embedded-host runs have no admissible native gate
                 // policy. Rejection must retain their claim, not redirect input.
                 let output = rex
@@ -1202,6 +1096,26 @@ fn rex_historical_pi_host_remains_readable_but_never_receives_terminal_delivery(
                 assert_eq!(response["error"]["code"], "invalid_field", "{response:#}");
                 assert_eq!(rex.history(&id), before);
                 assert_eq!(rex.ok(&["queue", "run", "--no-gc"])["results"], json!([]));
+            } else {
+                let args = if operation == "send" {
+                    vec!["send", &id, "Do not redirect historical input"]
+                } else {
+                    vec!["resume", &id, "--message", "Do not revive the removed host"]
+                };
+                let (success, response) = rex.response(&args);
+                assert!(!success, "{operation}: {response:#}");
+                assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
+                assert_eq!(rex.history(&id), before);
+            }
+            assert_eq!(
+                rex.store().read(None, |c| c.inbox_messages(run)).unwrap(),
+                inbox
+            );
+            assert!(rex.terminal_inputs().is_empty());
+            assert!(rex.executions().is_empty());
+            assert!(rex.requests("session.new_window").is_empty());
+            assert_eq!(rex.ok(&["runs", &id])[0]["id"], run);
+            assert_eq!(rex.history(&id)["runs"][0]["id"], run);
         }
     }
 }
@@ -1223,7 +1137,7 @@ fn rex_manual_and_queued_gc_close_only_the_owned_moved_block_and_preserve_histor
         (true, "pending"),
         (true, "started"),
     ] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         rex.automatic_gc();
         let id = rex.launch_claim(false, phase);
         rex.close_claim(&id);
@@ -1271,7 +1185,7 @@ fn rex_manual_and_queued_gc_close_only_the_owned_moved_block_and_preserve_histor
 #[test]
 fn rex_manual_and_queued_gc_dry_runs_preserve_database_history_and_every_block() {
     for automatic in [false, true] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         rex.automatic_gc();
         let id = rex.launch_claim(false, "started");
         rex.close_claim(&id);
@@ -1302,7 +1216,7 @@ fn rex_manual_and_queued_gc_dry_runs_preserve_database_history_and_every_block()
 #[test]
 fn rex_manual_and_queued_gc_exclude_active_waiting_and_reopened_issues() {
     for automatic in [false, true] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         rex.automatic_gc();
         let active = rex.launch_claim(false, "started");
         let waiting = rex.launch_claim(false, "started");
@@ -1340,7 +1254,7 @@ fn rex_manual_and_queued_gc_exclude_active_waiting_and_reopened_issues() {
 #[test]
 fn rex_gc_protects_the_caller_and_other_active_or_waiting_claims() {
     for protection in ["caller", "active", "waiting"] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         let id = rex.launch_claim(false, "started");
         rex.close_claim(&id);
         let shown = rex.history(&id);
@@ -1404,7 +1318,7 @@ fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
             "wrong-block",
             "missing-session",
         ] {
-            let rex = Rex::new(false, false, false);
+            let rex = Rex::new(false, false);
             rex.automatic_gc();
             let id = rex.launch_claim(false, "started");
             let claim = rex.history(&id)["claim"].clone();
@@ -1454,41 +1368,34 @@ fn rex_unknown_liveness_never_reaps_or_collects_a_block() {
 
 #[test]
 fn rex_gc_uses_recorded_identity_after_launcher_profile_removal_or_change() {
-    for schema2 in [false, true] {
-        for removed in [false, true] {
-            let rex = Rex::new(schema2, false, false);
-            let id = rex.launch_claim(false, "started");
-            rex.close_claim(&id);
-            let block = rex.history(&id)["runs"][0]["rex"]["block_id"].clone();
-            let path = rex.project.join(".trk/config.toml");
-            let mut config: toml::Value =
-                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            config["launcher"]["use"] = toml::Value::Array(vec![]);
-            let profiles = if schema2 {
-                config["launcher"]["profiles"].as_table_mut().unwrap()
-            } else {
-                config["launcher"].as_table_mut().unwrap()
-            };
-            if removed {
-                profiles.remove("local-rex");
-            } else {
-                profiles.get_mut("local-rex").unwrap()["server"] =
-                    "unix:///different/rex.sock".into();
-            }
-            std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-
-            let data = rex.collect(&id, false, false);
-            assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
-            assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
-            assert_eq!(rex.requests("block.close")[0]["block_id"], block);
+    for removed in [false, true] {
+        let rex = Rex::new(false, false);
+        let id = rex.launch_claim(false, "started");
+        rex.close_claim(&id);
+        let block = rex.history(&id)["runs"][0]["rex"]["block_id"].clone();
+        let path = rex.project.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["use"] = toml::Value::Array(vec![]);
+        let profiles = config["launcher"]["profiles"].as_table_mut().unwrap();
+        if removed {
+            profiles.remove("local-rex");
+        } else {
+            profiles.get_mut("local-rex").unwrap()["server"] = "unix:///different/rex.sock".into();
         }
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+
+        let data = rex.collect(&id, false, false);
+        assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
+        assert!(rex.state()["blocks"].as_array().unwrap().is_empty());
+        assert_eq!(rex.requests("block.close")[0]["block_id"], block);
     }
 }
 
 #[test]
 fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservations() {
     for phase in ["pending", "registered", "started"] {
-        let rex = Rex::new(false, false, false);
+        let rex = Rex::new(false, false);
         rex.worker();
         let id = rex.launch_claim(true, phase);
         rex.issue();
@@ -1549,7 +1456,7 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
 
 #[test]
 fn rex_queued_gc_waits_for_closure_grace_before_closing_the_owned_block() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     rex.automatic_gc();
     let path = rex.project.join(".trk/config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1589,7 +1496,7 @@ fn rex_queued_gc_waits_for_closure_grace_before_closing_the_owned_block() {
 
 #[test]
 fn rex_gc_retains_an_unidentified_launch_without_terminal_registration() {
-    let rex = Rex::new(false, false, false);
+    let rex = Rex::new(false, false);
     let id = rex.launch_claim(false, "unidentified");
     rex.close_claim(&id);
     let before = rex.history(&id);
@@ -1620,13 +1527,8 @@ impl Drop for Rex {
 }
 
 fn native_launch_contract(harness: &str) {
-    for (schema2, nested, worktree) in [
-        (false, false, false),
-        (false, true, true),
-        (true, false, true),
-        (true, true, false),
-    ] {
-        let rex = Rex::native_harness(schema2, nested, worktree, false, harness);
+    for (nested, worktree) in [(false, false), (true, true), (false, true), (true, false)] {
+        let rex = Rex::native_harness(nested, worktree, false, harness);
         let id = rex.issue();
         let launched = rex.ok(&["run", &id]);
         let capture = rex.native_capture();
@@ -1648,9 +1550,7 @@ fn native_launch_contract(harness: &str) {
             _ => [json!("--thinking"), json!("high")],
         };
         assert!(argv.windows(2).any(|pair| pair == reasoning));
-        if schema2 || harness == "claude-code" {
-            assert_eq!(argv[argv.len() - 2], "--");
-        }
+        assert_eq!(argv[argv.len() - 2], "--");
         let session = session.to_string_lossy();
         match harness {
             "omp" => {
@@ -1675,11 +1575,11 @@ fn native_launch_contract(harness: &str) {
                         .any(|pair| pair == [json!("--permission-mode"), json!("dontAsk")])
                 );
             }
-            "codex" if schema2 => {
+            "codex" => {
                 assert!(argv.windows(2).any(|pair| pair
                     == [json!("--add-dir"), capture["env"]["TRK_DIR"].clone()]));
             }
-            "pi" if schema2 => {
+            "pi" => {
                 assert!(
                     argv.windows(2).any(|pair| pair
                         == [json!("--extension"), json!(format!("{session}/trk-mcp.js"))])
@@ -1735,8 +1635,8 @@ fn native_launch_contract(harness: &str) {
 }
 
 fn native_delivery_contract(harness: &str) {
-    for (schema2, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
-        let rex = Rex::native_harness(schema2, false, false, false, harness);
+    for replaced in [false, true] {
+        let rex = Rex::native_harness(false, false, false, harness);
         let id = rex.issue();
         let failure_gate = rex
             .e
@@ -1753,11 +1653,7 @@ fn native_delivery_contract(harness: &str) {
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         config["launcher"]["use"] = toml::Value::Array(vec![]);
-        let profiles = if schema2 {
-            config["launcher"]["profiles"].as_table_mut().unwrap()
-        } else {
-            config["launcher"].as_table_mut().unwrap()
-        };
+        let profiles = config["launcher"]["profiles"].as_table_mut().unwrap();
         if replaced {
             profiles.get_mut("local-rex").unwrap()["server"] = "unix:///different/rex.sock".into();
         } else {
@@ -1873,11 +1769,8 @@ fn native_delivery_contract(harness: &str) {
 
 #[test]
 fn rex_native_harness_explicit_send_briefing_uses_terminal_delivery_instead_of_argv() {
-    for (harness, schema2) in ["omp", "claude-code", "codex", "pi"]
-        .into_iter()
-        .flat_map(|harness| [(harness, false), (harness, true)])
-    {
-        let rex = Rex::native_harness(schema2, false, false, true, harness);
+    for harness in ["omp", "claude-code", "codex", "pi"] {
+        let rex = Rex::native_harness(false, false, true, harness);
         let id = rex.issue();
         let launched = rex.ok(&["run", &id]);
         let capture = rex.native_capture();
@@ -1907,26 +1800,24 @@ fn rex_native_harness_explicit_send_briefing_uses_terminal_delivery_instead_of_a
 
 #[test]
 fn rex_native_omp_unavailable_endpoint_refuses_without_claim_or_fallback() {
-    for schema2 in [false, true] {
-        let rex = Rex::native(schema2, true, true, false);
-        let id = rex.issue();
-        rex.mode("unavailable");
-        let (success, response) = rex.response(&["run", &id]);
-        assert!(!success, "{response:#}");
-        let history = rex.history(&id);
-        assert_eq!(history["state"], "open");
-        assert!(history["claim"].is_null());
-        assert!(rex.executions().is_empty());
-        assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
-        assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-    }
+    let rex = Rex::native(true, true, false);
+    let id = rex.issue();
+    rex.mode("unavailable");
+    let (success, response) = rex.response(&["run", &id]);
+    assert!(!success, "{response:#}");
+    let history = rex.history(&id);
+    assert_eq!(history["state"], "open");
+    assert!(history["claim"].is_null());
+    assert!(rex.executions().is_empty());
+    assert!(rex.state()["sessions"].as_array().unwrap().is_empty());
+    assert!(rex.state()["windows"].as_array().unwrap().is_empty());
 }
 
 #[test]
 fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creation() {
-    for (schema2, worker) in [(false, false), (false, true), (true, false)] {
+    for worker in [false, true] {
         for mode in ["lost-session", "lost-before-registration"] {
-            let rex = Rex::native(schema2, false, false, false);
+            let rex = Rex::native(false, false, false);
             if worker {
                 rex.worker();
             }
@@ -1972,7 +1863,7 @@ fn rex_native_omp_uncertain_creation_retains_ownership_and_never_retries_creatio
 #[test]
 fn rex_native_omp_uncertain_input_is_not_replayed_and_failed_resume_reopens() {
     for mode in ["lost-paste", "lost-send-key"] {
-        let rex = Rex::native(false, false, false, false);
+        let rex = Rex::native(false, false, false);
         let id = rex.issue();
         rex.ok(&["run", &id]);
         rex.native_capture();
@@ -2001,7 +1892,7 @@ fn rex_native_omp_uncertain_input_is_not_replayed_and_failed_resume_reopens() {
 #[test]
 fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
     for automatic in [false, true] {
-        let rex = Rex::native(false, false, false, false);
+        let rex = Rex::native(false, false, false);
         rex.automatic_gc();
         let id = rex.issue();
         rex.ok(&["run", &id]);
@@ -2023,95 +1914,91 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
 
 #[test]
 fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume() {
-    for schema2 in [false, true] {
-        let rex = Rex::native(schema2, true, true, false);
-        rex.worker();
-        let ids = [rex.issue(), rex.issue()];
-        let tick = rex.ok(&["worker", "tick", "research"]);
-        assert_eq!(tick["results"][0]["status"], "started", "{tick:#}");
-        let capture = rex.native_capture();
-        let launched = tick["results"][0]["issue"].as_str().unwrap();
-        let other = ids.iter().find(|id| id.as_str() != launched).unwrap();
-        let history = rex.history(launched);
-        let actor = history["claim"]["actor"].as_str().unwrap();
-        let run = history["runs"][0]["id"].as_str().unwrap();
-        let terminal = history["claim"]["terminal"].clone();
-        assert_eq!(history["runs"][0]["branch"], launched);
-        assert_eq!(capture["cwd"], history["runs"][0]["rex"]["cwd"]);
-        assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
-        assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
-        assert!(Path::new(capture["cwd"].as_str().unwrap()).is_dir());
-        rex.actor_ok(
-            actor,
-            &[
-                "wait",
-                launched,
-                "-r",
-                "Await the native session's decision",
-            ],
-        );
-        let waiting_tick = rex.ok(&["worker", "tick", "research"]);
-        assert_eq!(waiting_tick["occupied"], 1);
-        assert_eq!(waiting_tick["results"], json!([]));
-        assert_eq!(rex.history(other)["state"], "open");
-        assert_eq!(rex.executions(), ["omp"]);
-        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
-
-        let resumed = rex.ok(&[
-            "resume",
+    let rex = Rex::native(true, true, false);
+    rex.worker();
+    let ids = [rex.issue(), rex.issue()];
+    let tick = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(tick["results"][0]["status"], "started", "{tick:#}");
+    let capture = rex.native_capture();
+    let launched = tick["results"][0]["issue"].as_str().unwrap();
+    let other = ids.iter().find(|id| id.as_str() != launched).unwrap();
+    let history = rex.history(launched);
+    let actor = history["claim"]["actor"].as_str().unwrap();
+    let run = history["runs"][0]["id"].as_str().unwrap();
+    let terminal = history["claim"]["terminal"].clone();
+    assert_eq!(history["runs"][0]["branch"], launched);
+    assert_eq!(capture["cwd"], history["runs"][0]["rex"]["cwd"]);
+    assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
+    assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
+    assert!(Path::new(capture["cwd"].as_str().unwrap()).is_dir());
+    rex.actor_ok(
+        actor,
+        &[
+            "wait",
             launched,
-            "--message",
-            "Continue the owned worktree",
-        ]);
-        assert_eq!(resumed["delivered"], true);
-        let continued = rex.history(launched);
-        assert_eq!(continued["claim"]["actor"], actor);
-        assert_eq!(continued["claim"]["terminal"], terminal);
-        assert_eq!(continued["runs"][0]["id"], run);
-        assert_eq!(continued["runs"].as_array().unwrap().len(), 1);
-        let resumed_tick = rex.ok(&["worker", "tick", "research"]);
-        assert_eq!(resumed_tick["occupied"], 1);
-        assert_eq!(resumed_tick["results"], json!([]));
-        assert_eq!(rex.executions(), ["omp"]);
-        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+            "-r",
+            "Await the native session's decision",
+        ],
+    );
+    let waiting_tick = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(waiting_tick["occupied"], 1);
+    assert_eq!(waiting_tick["results"], json!([]));
+    assert_eq!(rex.history(other)["state"], "open");
+    assert_eq!(rex.executions(), ["omp"]);
+    assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
 
-        rex.close_claim(launched);
-        std::fs::remove_file(rex.e.dir.path().join("native.json")).unwrap();
-        let replacement = rex.ok(&["worker", "tick", "research"]);
-        assert_eq!(
-            replacement["results"][0]["status"], "started",
-            "{replacement:#}"
-        );
-        assert_eq!(replacement["results"][0]["issue"], other.as_str());
-        let next = rex.native_capture();
-        assert_eq!(rex.history(launched)["state"], "closed");
-        assert_eq!(rex.history(other)["state"], "claimed");
-        assert_eq!(rex.history(other)["runs"][0]["branch"], other.as_str());
-        assert_ne!(next["env"]["TRK_RUN_ID"], capture["env"]["TRK_RUN_ID"]);
-        assert_ne!(next["cwd"], capture["cwd"]);
-        assert_eq!(rex.executions(), ["omp", "omp"]);
-        assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-            1
-        );
-    }
+    let resumed = rex.ok(&[
+        "resume",
+        launched,
+        "--message",
+        "Continue the owned worktree",
+    ]);
+    assert_eq!(resumed["delivered"], true);
+    let continued = rex.history(launched);
+    assert_eq!(continued["claim"]["actor"], actor);
+    assert_eq!(continued["claim"]["terminal"], terminal);
+    assert_eq!(continued["runs"][0]["id"], run);
+    assert_eq!(continued["runs"].as_array().unwrap().len(), 1);
+    let resumed_tick = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(resumed_tick["occupied"], 1);
+    assert_eq!(resumed_tick["results"], json!([]));
+    assert_eq!(rex.executions(), ["omp"]);
+    assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+
+    rex.close_claim(launched);
+    std::fs::remove_file(rex.e.dir.path().join("native.json")).unwrap();
+    let replacement = rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(
+        replacement["results"][0]["status"], "started",
+        "{replacement:#}"
+    );
+    assert_eq!(replacement["results"][0]["issue"], other.as_str());
+    let next = rex.native_capture();
+    assert_eq!(rex.history(launched)["state"], "closed");
+    assert_eq!(rex.history(other)["state"], "claimed");
+    assert_eq!(rex.history(other)["runs"][0]["branch"], other.as_str());
+    assert_ne!(next["env"]["TRK_RUN_ID"], capture["env"]["TRK_RUN_ID"]);
+    assert_ne!(next["cwd"], capture["cwd"]);
+    assert_eq!(rex.executions(), ["omp", "omp"]);
+    assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+        1
+    );
 }
 
 #[test]
 fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying_creation() {
-    for schema2 in [false, true] {
-        let rex = Rex::native(schema2, false, false, false);
-        let id = rex.issue();
-        rex.mode("lost-reply");
-        rex.ok(&["run", &id]);
-        rex.native_capture();
-        assert_eq!(rex.history(&id)["state"], "claimed");
-        assert!(!rex.response(&["run", &id]).0);
-        assert_eq!(rex.requests("session.create").len(), 1);
-        assert_eq!(rex.requests("session.new_window").len(), 1);
-        assert_eq!(rex.executions(), ["omp"]);
-    }
+    let rex = Rex::native(false, false, false);
+    let id = rex.issue();
+    rex.mode("lost-reply");
+    rex.ok(&["run", &id]);
+    rex.native_capture();
+    assert_eq!(rex.history(&id)["state"], "claimed");
+    assert!(!rex.response(&["run", &id]).0);
+    assert_eq!(rex.requests("session.create").len(), 1);
+    assert_eq!(rex.requests("session.new_window").len(), 1);
+    assert_eq!(rex.executions(), ["omp"]);
 }
 
 macro_rules! native_contract_tests {
@@ -2137,7 +2024,7 @@ native_contract_tests!(rex_native_codex_launch, rex_native_codex_delivery, "code
 native_contract_tests!(rex_native_pi_launch, rex_native_pi_delivery, "pi");
 #[test]
 fn schema2_workers_ignore_user_definitions_and_require_complete_project_records() {
-    let rex = Rex::new(true, false, false);
+    let rex = Rex::new(false, false);
     std::fs::create_dir_all(rex.e.user_dir()).unwrap();
     std::fs::write(
         rex.e.user_dir().join("config.toml"),

@@ -1,12 +1,7 @@
-//! trk-agent: agent definitions, prompt rendering, harness profiles and launch specs.
+//! Pure run-plan compilation, prompt rendering and harness lowering.
 
-pub mod agent;
-pub mod check;
 pub mod harness;
 pub mod plan;
 pub mod plan_harness;
 pub mod plan_prompt;
 pub mod prompt;
-pub mod routing;
-
-pub use agent::{AgentDef, load_agent, load_agents};

@@ -74,11 +74,10 @@ pub(super) fn dispatch(
         candidate,
         apply,
         accept,
-        accept_retained_resources,
     } = &cmd
     {
         if let Some(path) = apply {
-            return upgrade::apply(g, path, accept.as_deref(), *accept_retained_resources);
+            return upgrade::apply(g, path, accept.as_deref());
         }
         return upgrade::run(
             g,

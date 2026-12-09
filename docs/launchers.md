@@ -108,7 +108,6 @@ driver = "rex"
 server = "unix:///absolute/path/to/rex/server.sock"
 ```
 
-Legacy configs use `[launcher.local-rex]` instead of `[launcher.profiles.local-rex]`.
 Copy the endpoint from `rex whoami --json`; keep percent-encoding in the URI.
 Rex must already be running and support API revision 31 or later, window
 idempotency keys, background focus, terminal command/cwd/environment options,
@@ -141,7 +140,7 @@ no delayed bootstrap can start. A pending project-session creation likewise
 requires reconciliation rather than creating a second session by title.
 
 Select the matching standard harness (`std.harnesses.omp`, `.claude-code`,
-`.codex` or `.pi`) or its legacy equivalent. The compiled native command
+`.codex` or `.pi`) or an explicitly configured compatible native harness. The compiled command
 preserves configured model, reasoning, environment, instruction files and
 briefing arguments; trk does not substitute an embedded runtime.
 Later `send`, condition wakes and human resume paste marked text through Rex's

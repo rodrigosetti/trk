@@ -22,21 +22,52 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
         let created_path = e.repo().join("created.json");
         let ready = e.repo().join("harness-ready");
         let done = e.repo().join("harness-done");
+        let shell_path = e.repo().join("supervised-command");
         let config_path = e.trk_dir().join("config.toml");
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         let idle = toml::Value::try_from(json!({
             "command": "sh",
+            "tool_policy": {"unrestricted": []},
             "args": ["-ec", "trk create 'New related issue' --json > \"$4\"; trk edit \"$3\" --title 'Updated by session' --json >/dev/null; echo ready > \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done", "idle", ready, done, target, created_path]
         })).unwrap();
-        config["harness"]
+        config["harnesses"]
             .as_table_mut()
             .unwrap()
             .insert("idle".into(), idle);
+        config["compute"] = toml::Value::try_from(json!({
+            "default": "compute.idle",
+            "profiles": {"idle": {"harness": "harnesses.idle"}}
+        }))
+        .unwrap();
+        config["launcher"]["use"] = toml::Value::try_from(["controlled"]).unwrap();
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "controlled".into(),
+                toml::Value::try_from(json!({
+                    "start": ["sh", "-c", "printf '%s' \"$1\" > \"$2\"", "capture",
+                              "{shell_command}", shell_path]
+                }))
+                .unwrap(),
+            );
+        config["workflows"]["fixture"] = toml::Value::try_from(json!({
+            "workspace": "project_root", "deliverable": "notes"
+        }))
+        .unwrap();
+        config["bindings"]["landing"]
+            .as_table_mut()
+            .unwrap()
+            .remove("workflows.fixture");
         std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
         let id = e.create(&["Idle session lease"]);
-        let spec = live_data(&e, &["run", &id, "--harness", "idle", "--print"]);
-        assert_eq!(spec["mcp_servers"]["mcpServers"], json!({}));
+        let spec = live_data(&e, &["run", &id, "--harness", "harnesses.idle"]);
+        let session = Path::new(spec["plan"]["identity"]["session_dir"].as_str().unwrap());
+        let mcp: Value =
+            serde_json::from_slice(&std::fs::read(session.join("mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcp, json!({"mcpServers": {}}));
+        let shell_command = std::fs::read_to_string(shell_path).unwrap();
         let original: jiff::Timestamp = live_data(&e, &["show", &id])["claim"]["lease_until"]
             .as_str()
             .unwrap()
@@ -48,7 +79,7 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
                 "-c",
                 "unset TRK_NOW; exec sh -c \"$1\"",
                 "supervised",
-                spec["shell_command"].as_str().unwrap(),
+                &shell_command,
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -59,7 +90,7 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
             serde_json::from_slice(&std::fs::read(&created_path).unwrap()).unwrap();
         assert_eq!(created["data"]["created_by"], spec["actor"]);
         assert!(
-            Path::new(spec["cwd"].as_str().unwrap())
+            Path::new(spec["plan"]["workspace"]["cwd"].as_str().unwrap())
                 .join(".agents/skills/trk/SKILL.md")
                 .is_file()
         );

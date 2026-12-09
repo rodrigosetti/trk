@@ -4,7 +4,13 @@ use super::*;
 fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
     let e = Env::new();
     let unassigned = e.create(&["Unassigned issue"]);
-    let baseline = e.ok(&["agent", "preview", "implementer", "--issue", &unassigned]);
+    let baseline = e.ok(&[
+        "agent",
+        "preview",
+        "std.agents.implementer",
+        "--issue",
+        &unassigned,
+    ]);
     for (name, description) in [
         ("alpha", "Session safety\nand recovery"),
         ("zebra", "Reliable launches"),
@@ -14,7 +20,13 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
     }
     e.ok(&["epic", "archive", "retired"]);
     let assigned = e.create(&["Assigned issue", "--epic", "alpha"]);
-    let preview = e.ok(&["agent", "preview", "implementer", "--issue", &assigned]);
+    let preview = e.ok(&[
+        "agent",
+        "preview",
+        "std.agents.implementer",
+        "--issue",
+        &assigned,
+    ]);
     let briefing = preview["briefing"].as_str().unwrap();
     assert!(briefing.contains("Epic: `alpha`"), "{briefing}");
     assert!(
@@ -26,14 +38,7 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
         "{briefing}"
     );
     assert!(!briefing.contains("retired"), "{briefing}");
-    let sample = e.ok(&["agent", "preview", "implementer"]);
-    assert!(
-        sample["briefing"]
-            .as_str()
-            .unwrap()
-            .contains("- zebra: Reliable launches")
-    );
-    let spec = e.ok(&["run", &assigned, "--harness", "omp", "--dry-run"]);
+    let spec = e.ok(&["run", &assigned, "--harness", "harnesses.omp", "--dry-run"]);
     let launched = spec["briefing"].as_str().unwrap();
     assert!(launched.contains("Epic: `alpha`"), "{launched}");
     assert!(
@@ -42,12 +47,24 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
     );
     e.ok(&["epic", "archive", "alpha"]);
     e.ok(&["epic", "archive", "zebra"]);
-    let archived = e.ok(&["agent", "preview", "implementer", "--issue", &assigned]);
+    let archived = e.ok(&[
+        "agent",
+        "preview",
+        "std.agents.implementer",
+        "--issue",
+        &assigned,
+    ]);
     let briefing = archived["briefing"].as_str().unwrap();
     assert!(briefing.contains("Epic: `alpha`"), "{briefing}");
     assert!(!briefing.contains("- alpha:"), "{briefing}");
     assert!(!briefing.contains("- zebra:"), "{briefing}");
-    let empty = e.ok(&["agent", "preview", "implementer", "--issue", &unassigned]);
+    let empty = e.ok(&[
+        "agent",
+        "preview",
+        "std.agents.implementer",
+        "--issue",
+        &unassigned,
+    ]);
     assert_eq!(empty["briefing"], baseline["briefing"]);
 }
 

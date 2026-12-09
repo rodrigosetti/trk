@@ -11,11 +11,25 @@ impl Tmux {
         use std::os::unix::fs::PermissionsExt;
 
         let e = Env::named();
-        e.set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
-        e.set_config("command = \"omp\"", "command = \"sh\"");
-        e.set_config("send_delay = 5", "send_delay = 0");
-        e.set_config("send_retries = 10", "send_retries = 1");
-        e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
+        e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+            config["launcher"]["send_delay"] = 0.into();
+            config["launcher"]["send_retries"] = 1.into();
+            config["launcher"]["send_retry_delay"] = 0.into();
+            config["harnesses"]["omp"]
+                .as_table_mut()
+                .unwrap()
+                .insert("command".into(), "sh".into());
+            config["workflows"]["fixture"] = toml::Value::try_from(json!({
+                "workspace": "project_root", "deliverable": "notes"
+            }))
+            .unwrap();
+            config["bindings"]["landing"]
+                .as_table_mut()
+                .unwrap()
+                .remove("workflows.fixture");
+            config["routes"]["research"]["agent"] = "agents.researcher".into();
+        });
         let bin = e.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         std::fs::create_dir(e.dir.path().join("sessions")).unwrap();
@@ -122,7 +136,7 @@ esac
         let id = self
             .e
             .create(&["Named launcher issue", "--type", "research"]);
-        self.ok(&["run", &id, "--harness", "omp"]);
+        self.ok(&["run", &id, "--harness", "harnesses.omp"]);
         id
     }
 
@@ -152,14 +166,17 @@ esac
     }
 
     fn pin_to_other_selection(&self) {
-        self.e.set_config("use = [\"tmux\"]", "use = [\"hc\"]");
+        self.e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(["hc"]).unwrap();
+        });
     }
 }
 
 fn hc_with_output(output: &str) -> Tmux {
     let tmux = Tmux::new();
-    tmux.e
-        .set_config("use = [\"tmux\"]", "use = [\"herdr\", \"hc\"]");
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["herdr", "hc"]).unwrap();
+    });
     std::fs::write(tmux.e.dir.path().join("hc-output"), output).unwrap();
     std::fs::write(
         tmux.bin.join("hc"),
@@ -230,9 +247,10 @@ fn runs_retains_distinct_attempts_across_cli_restarts_and_offline_launchers() {
     tmux.e
         .ok(&["wait", &id, "--force", "-r", "replace this attempt"]);
     tmux.e.ok(&["reopen", &id]);
-    tmux.e
-        .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
-    let current = tmux.ok(&["run", &id, "--harness", "omp"]);
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+    });
+    let current = tmux.ok(&["run", &id, "--harness", "harnesses.omp"]);
     let current_id = current["run_id"].as_str().unwrap();
     let stored = tmux.e.ok(&["show", &id, "--with", "runs"]);
     let records = stored["runs"].as_array().unwrap();
@@ -295,8 +313,9 @@ fn explicit_historical_attach_uses_each_runs_launcher_and_shorthand_keeps_curren
     for historical_launcher in ["tmux", "hc"] {
         let tmux = hc_with_output(r#"{"address":"worker/t147"}"#);
         if historical_launcher == "tmux" {
-            tmux.e
-                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+            tmux.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+            });
         }
         let id = tmux.launch();
         let history = tmux.e.ok(&["show", &id, "--with", "runs"]);
@@ -305,13 +324,15 @@ fn explicit_historical_attach_uses_each_runs_launcher_and_shorthand_keeps_curren
             .ok(&["wait", &id, "--force", "-r", "replace this attempt"]);
         tmux.e.ok(&["reopen", &id]);
         if historical_launcher == "tmux" {
-            tmux.e
-                .set_config("use = [\"tmux\"]", "use = [\"herdr\", \"hc\"]");
+            tmux.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["herdr", "hc"]).unwrap();
+            });
         } else {
-            tmux.e
-                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+            tmux.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+            });
         }
-        let current = tmux.ok(&["run", &id, "--harness", "omp"]);
+        let current = tmux.ok(&["run", &id, "--harness", "harnesses.omp"]);
         let current_id = current["run_id"].as_str().unwrap();
         assert_ne!(current_id, historical_id);
         let before = tmux.e.ok(&["show", &id, "--with", "runs"]);
@@ -404,41 +425,62 @@ fn explicit_attach_refuses_foreign_and_abbreviated_run_ids_without_falling_back(
 fn named_start_and_send_preserve_placeholders_and_shell_sensitive_issue_content() {
     for delivery in ["arg", "send"] {
         let e = Env::named();
-        let mut config: toml::Value = toml::from_str(
+        let mut overlay: toml::Table = toml::from_str(
             r#"
-[issues]
-prefix = "orch"
-[claims]
-agent_lease = "30m"
-[run]
-worktrees = ".trk/worktrees"
+[types.research]
+extends = "std.types.research"
+[compute]
+default = "compute.shell"
+[compute.profiles.shell]
+harness = "harnesses.shell"
+[workflows.fixture]
+workspace = "project_root"
+deliverable = "notes"
 [launcher]
 use = ["shell"]
-[launcher.shell]
+[launcher.profiles.shell]
 start = ["sh", "-c", "sh -c \"$1\" || exit; printf '%s' \"$2\" > \"$TRK_TEST_TITLE\"; printf 'test-terminal\\n'", "trk-launch", "{shell_command}", "{title}"]
 send = ["sh", "-c", "printf '%s' \"$1\" > \"$TRK_TEST_SENT\"", "trk-send", "{text}"]
 send_delay = 0
 send_retries = 1
-[harness.shell]
+[harnesses.shell]
 command = "sh"
 briefing = "arg"
 args = ["-c", "printf '%s' \"$1\" > \"$TRK_TEST_BRIEFING\"", "trk-harness", "{{ briefing }}"]
-builtin_tools = { read-only = [] }
+tool_policy = { unrestricted = [] }
 "#,
         )
         .unwrap();
-        config["harness"]["shell"]["briefing"] = delivery.into();
+        overlay["harnesses"]["shell"]["briefing"] = delivery.into();
         if delivery == "send" {
-            config["harness"]["shell"]["args"] = toml::Value::try_from(["-c", "exit 0"]).unwrap();
+            overlay["harnesses"]["shell"]["args"] =
+                toml::Value::try_from(["-c", "exit 0"]).unwrap();
         }
-        std::fs::write(
-            e.trk_dir().join("config.toml"),
-            toml::to_string(&config).unwrap(),
-        )
-        .unwrap();
+        e.configure(|config| {
+            config["bindings"]["landing"]
+                .as_table_mut()
+                .unwrap()
+                .remove("workflows.fixture");
+            for (name, value) in overlay {
+                config
+                    .get_mut(&name)
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .extend(value.as_table().unwrap().clone());
+            }
+        });
         let title = r#"Don't expand {title} {text} {name} {cwd} {shell_command}'; printf injected > "$TRK_TEST_INJECTED"; #"#;
         let body = "Keep {title} {text} {name} {cwd} {shell_command} verbatim.\n'\"; $(printf injected > \"$TRK_TEST_INJECTED\") `printf literal` 雪";
-        let id = e.create(&[title, "-d", body, "--type", "research"]);
+        let id = e.create(&[
+            title,
+            "--field",
+            &format!("question={body}"),
+            "--field",
+            "scope=Preserve literal text",
+            "--type",
+            "research",
+        ]);
         let captured = |name: &str| e.dir.path().join(name);
         let mut command = e.cmd();
         command
@@ -446,7 +488,7 @@ builtin_tools = { read-only = [] }
             .env("TRK_TEST_BRIEFING", captured("briefing"))
             .env("TRK_TEST_SENT", captured("sent"))
             .env("TRK_TEST_INJECTED", captured("injected"));
-        let launched = resume::success(command, &["run", &id, "--harness", "shell"]);
+        let launched = resume::success(command, &["run", &id, "--harness", "harnesses.shell"]);
         assert_eq!(std::fs::read_to_string(captured("title")).unwrap(), title);
         let briefing = std::fs::read_to_string(
             Path::new(launched["session_dir"].as_str().unwrap()).join("briefing.md"),
@@ -482,7 +524,7 @@ fn named_start_empty_stdout_keeps_generated_name_and_ignores_stderr() {
         .create(&["Stderr is diagnostic", "--type", "research"]);
     let mut cmd = tmux.cmd();
     cmd.env("TRK_TEST_START", "stderr-only");
-    resume::success(cmd, &["run", &id, "--harness", "omp"]);
+    resume::success(cmd, &["run", &id, "--harness", "harnesses.omp"]);
     let issue = tmux.e.ok(&["show", &id]);
     assert_eq!(issue["claim"]["terminal"], tmux.text("generated"));
     assert_ne!(issue["claim"]["terminal"], "diagnostic-not-an-address");
@@ -496,25 +538,31 @@ fn named_start_empty_stdout_keeps_generated_name_and_ignores_stderr() {
 #[test]
 fn named_custom_template_uses_project_and_resolved_routing_and_keeps_claim_address() {
     let tmux = Tmux::new();
-    tmux.e.set_config(
-        "[launcher.tmux]",
-        "[launcher.tmux]\nname = \"{project}.{prefix}.{agent}.{type}.{id}\"\nname_max = 64\nname_chars = \"a-z0-9_.-\"",
-    );
+    tmux.e.configure(|config| {
+        let profile = config["launcher"]["profiles"]["tmux"]
+            .as_table_mut()
+            .unwrap();
+        profile.insert(
+            "name".into(),
+            "{project}.{prefix}.{agent}.{type}.{id}".into(),
+        );
+        profile.insert("name_max".into(), 64.into());
+        profile.insert("name_chars".into(), "a-z0-9_.-".into());
+    });
     let id = tmux
         .e
         .create(&["Custom terminal name", "--type", "research"]);
     let mut cmd = tmux.cmd();
     cmd.env("TRK_TEST_START", "stderr-only");
-    let launched = resume::success(cmd, &["run", &id, "--harness", "omp"]);
+    let launched = resume::success(cmd, &["run", &id, "--harness", "harnesses.omp"]);
     let expected = format!("repo.orch.researcher.research.{id}");
     assert_eq!(tmux.text("generated"), expected);
     assert_eq!(launched["terminal"], expected);
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["terminal"], expected);
 
-    tmux.e.set_config(
-        "name = \"{project}.{prefix}.{agent}.{type}.{id}\"",
-        "name = \"changed-{id}\"",
-    );
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]["tmux"]["name"] = "changed-{id}".into();
+    });
     tmux.ok(&["send", &id, "recorded address"]);
     assert_eq!(
         tmux.text("messages"),
@@ -527,10 +575,14 @@ fn named_custom_template_uses_project_and_resolved_routing_and_keeps_claim_addre
 #[test]
 fn named_custom_length_and_character_set_apply_before_start() {
     let tmux = Tmux::new();
-    tmux.e.set_config(
-        "[launcher.tmux]",
-        "[launcher.tmux]\nname = \"ABC.DEF_0123456789\"\nname_max = 10\nname_chars = \"a-z._\"",
-    );
+    tmux.e.configure(|config| {
+        let profile = config["launcher"]["profiles"]["tmux"]
+            .as_table_mut()
+            .unwrap();
+        profile.insert("name".into(), "ABC.DEF_0123456789".into());
+        profile.insert("name_max".into(), 10.into());
+        profile.insert("name_chars".into(), "a-z._".into());
+    });
     tmux.launch();
     assert_eq!(tmux.text("generated"), "abc.def_--");
 }
@@ -604,10 +656,23 @@ fn named_tmux_resume_wake_notify_rename_and_gc_keep_the_pinned_profile() {
 #[test]
 fn named_selection_skips_unavailable_profiles_and_missing_probe_is_usable() {
     let tmux = Tmux::new();
-    tmux.e
-        .set_config("use = [\"tmux\"]", "use = [\"offline\", \"tmux\"]");
-    tmux.e.set_config("[launcher.tmux]", "[launcher.offline]\navailable = [\"sh\", \"-c\", \"exit 7\"]\nstart = [\"must-not-start\"]\n\n[launcher.tmux]");
-    tmux.e.set_config("available = [\"tmux\", \"-V\"]", "");
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["offline", "tmux"]).unwrap();
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "offline".into(),
+                toml::Value::try_from(json!({
+                    "available": ["sh", "-c", "exit 7"], "start": ["must-not-start"]
+                }))
+                .unwrap(),
+            );
+        config["launcher"]["profiles"]["tmux"]
+            .as_table_mut()
+            .unwrap()
+            .remove("available");
+    });
     let id = tmux.launch();
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "tmux");
     assert!(!tmux.text("trace").lines().any(|line| line == "-V"));
@@ -617,45 +682,57 @@ fn named_selection_skips_unavailable_profiles_and_missing_probe_is_usable() {
 fn named_selection_failure_leaves_issue_open_without_a_session() {
     let tmux = Tmux::new();
     std::fs::write(tmux.e.dir.path().join("unavailable-tmux"), "").unwrap();
-    tmux.e.set_config(
-        "[launcher.tmux]",
-        "[launcher.offline]\navailable = [\"sh\", \"-c\", \"exit 7\"]\n\n[launcher.tmux]",
-    );
-    for (selection, tried) in [
-        ("[\"offline\", \"tmux\"]", "profiles tried: offline, tmux"),
-        ("[]", "profiles tried: (none; [launcher] use is empty)"),
-    ] {
-        tmux.e
-            .set_config("use = [\"tmux\"]", &format!("use = {selection}"));
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "offline".into(),
+                toml::Value::try_from(json!({
+                    "available": ["sh", "-c", "exit 7"]
+                }))
+                .unwrap(),
+            );
+    });
+    for selection in ["[\"offline\", \"tmux\"]", "[]"] {
+        tmux.e.configure(|config| {
+            let value: toml::Table = toml::from_str(&format!("use = {selection}")).unwrap();
+            config["launcher"]["use"] = value["use"].clone();
+        });
         let id = tmux
             .e
             .create(&["No available launcher", "--type", "research"]);
         let out = tmux
             .cmd()
-            .args(["--json", "run", &id, "--harness", "omp"])
+            .args(["--json", "run", &id, "--harness", "harnesses.omp"])
             .output()
             .unwrap();
         assert!(!out.status.success());
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(result["error"]["code"], "config_invalid");
-        let hint = result["error"]["hint"].as_str().unwrap();
-        for remedy in [tried, "install", "[launcher] use", "trk run --foreground"] {
-            assert!(hint.contains(remedy), "{hint}");
-        }
         let issue = tmux.e.ok(&["show", &id]);
         assert_eq!(issue["state"], "open");
         assert!(issue["claim"].is_null());
         assert_eq!(tmux.text("generated"), "");
-        tmux.e
-            .set_config(&format!("use = {selection}"), "use = [\"tmux\"]");
     }
 }
 
 #[test]
 fn named_missing_operations_are_skipped_and_do_not_borrow_other_profiles() {
     let tmux = Tmux::new();
-    tmux.e.set_config("use = [\"tmux\"]", "use = [\"bare\"]");
-    tmux.e.set_config("[launcher.tmux]", "[launcher.bare]\nstart = [\"tmux\", \"new-session\", \"-s\", \"{name}\", \"-c\", \"{cwd}\", \"{shell_command}\"]\n\n[launcher.tmux]");
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["bare"]).unwrap();
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "bare".into(),
+                toml::Value::try_from(json!({
+                    "start": ["tmux", "new-session", "-s", "{name}", "-c", "{cwd}", "{shell_command}"]
+                }))
+                .unwrap(),
+            );
+    });
     let (id, gate) = tmux.launch_with_gate("exit 1");
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "bare");
     tmux.ok(&["attach", &id]);
@@ -723,8 +800,9 @@ fn named_seed_selects_hc_when_herdr_is_unavailable() {
         assert_eq!(tmux.text("hc-generated"), format!("trk-{id}"));
         assert_eq!(tmux.text("generated"), "");
 
-        tmux.e
-            .set_config("use = [\"herdr\", \"hc\"]", "use = [\"tmux\"]");
+        tmux.e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+        });
         tmux.ok(&["attach", &id]);
         tmux.ok(&["send", &id, "continue"]);
         assert_eq!(tmux.text("hc-attachments"), format!("{address}\n"));
@@ -754,18 +832,12 @@ fn named_hc_invalid_json_address_retains_claim_without_relaunching() {
             .create(&["Unconfirmed hc launch", "--type", "research"]);
         let out = tmux
             .cmd()
-            .args(["--json", "run", &id, "--harness", "omp"])
+            .args(["--json", "run", &id, "--harness", "harnesses.omp"])
             .output()
             .unwrap();
         assert!(!out.status.success());
         let response: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(response["error"]["code"], "internal");
-        assert!(
-            response["error"]["hint"]
-                .as_str()
-                .unwrap()
-                .contains("claim retained")
-        );
         let issue = tmux.e.ok(&["show", &id]);
         assert_eq!(issue["state"], "claimed");
         assert_eq!(issue["claim"]["terminal"], format!("trk-{id}"));
@@ -773,7 +845,7 @@ fn named_hc_invalid_json_address_retains_claim_without_relaunching() {
         assert!(
             !tmux
                 .cmd()
-                .args(["run", &id, "--harness", "omp"])
+                .args(["run", &id, "--harness", "harnesses.omp"])
                 .output()
                 .unwrap()
                 .status
@@ -786,10 +858,12 @@ fn named_hc_invalid_json_address_retains_claim_without_relaunching() {
 #[test]
 fn named_attach_falls_back_to_attach_when_focus_is_missing() {
     let tmux = Tmux::new();
-    tmux.e.set_config(
-        "focus = [\"tmux\", \"switch-client\", \"-t\", \"{name}\"]",
-        "",
-    );
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]["tmux"]
+            .as_table_mut()
+            .unwrap()
+            .remove("focus");
+    });
     let id = tmux.launch();
     tmux.ok(&["attach", &id]);
     assert_eq!(tmux.text("attachments"), "attach-session\n$41\n");
@@ -891,7 +965,13 @@ fn unnamed_claims_remain_visible_without_controlling_or_reaping_the_terminal() {
 fn removed_recorded_profile_keeps_run_diagnostics_visible_without_control() {
     let tmux = Tmux::new();
     let id = tmux.launch();
-    tmux.e.set_config("[launcher.tmux]", "[launcher.removed]");
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .remove("tmux");
+        config["launcher"]["use"] = toml::Value::try_from(["hc"]).unwrap();
+    });
     let sessions = tmux.ok(&["sessions"]);
     assert!(sessions[0]["terminal_presence"].is_null());
     assert_eq!(sessions[0]["diagnostics"]["launcher"], "tmux");
@@ -925,9 +1005,9 @@ fn legacy_profile(profile: &str, rex_installed: bool) -> Tmux {
         "tmux" => Tmux::new(),
         "hc" => {
             let fixture = hc_with_output(r#"{"address":"worker/t147"}"#);
-            fixture
-                .e
-                .set_config("use = [\"herdr\", \"hc\"]", "use = [\"hc\"]");
+            fixture.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["hc"]).unwrap();
+            });
             fixture
         }
         _ => unreachable!(),
@@ -948,80 +1028,45 @@ fn legacy_profile(profile: &str, rex_installed: bool) -> Tmux {
         .unwrap();
         std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fixture.e.set_config(
-        "[launcher]",
-        "[workers.legacy]\nquery = 'type=research'\nslots = 1\n\n[launcher]",
-    );
-    fixture
-}
-
-fn compatibility_profile(profile: &str, rex_installed: bool, schema2: bool) -> Tmux {
-    let fixture = legacy_profile(profile, rex_installed);
-    if schema2 {
-        let path = fixture.e.trk_dir().join("config.toml");
-        let legacy: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let mut config: toml::Value = toml::from_str(
-            r#"
-schema = 2
-[issues]
-prefix = "orch"
-default_type = "research"
-[types.research]
-fields = []
-[routes.research]
-agent = "agents.worker"
-workflow = "workflows.work"
-[agents.worker]
-instructions = ["prompts.role"]
-tools = { mode = "unrestricted" }
-[prompts.role]
-source = "inline"
-text = "Exercise explicit legacy terminal adapters."
-[workflows.work]
-workspace = "project_root"
-deliverable = "notes"
-[compute]
-default = "compute.normal"
-[compute.profiles.normal]
-harness = "harnesses.local"
-[harnesses.local]
-command = "sh"
-args = []
-tool_policy = { unrestricted = [] }
-briefing = "send"
-[workers.legacy]
-query = "type=research"
-slots = 1
-"#,
-        )
-        .unwrap();
-        let mut adapter = legacy["launcher"][profile].clone();
-        for (key, value) in [
-            ("send_delay", 0),
-            ("send_retries", 1),
-            ("send_retry_delay", 0),
-        ] {
-            adapter
-                .as_table_mut()
-                .unwrap()
-                .insert(key.into(), value.into());
-        }
-        let mut profiles = toml::map::Map::new();
-        profiles.insert(profile.into(), adapter);
-        profiles.insert(
-            "rex".into(),
+    fixture.e.configure(|config| {
+        config.insert(
+            "workers".into(),
             toml::Value::try_from(json!({
-                "driver": "rex",
-                "server": "unix:///fixture/rex.sock"
+                "legacy": {"query": "type=research", "slots": 1}
             }))
             .unwrap(),
         );
-        config.as_table_mut().unwrap().insert(
-            "launcher".into(),
-            toml::Value::try_from(json!({"use": [profile], "profiles": profiles})).unwrap(),
+    });
+    fixture
+}
+
+fn compatibility_profile(profile: &str, rex_installed: bool) -> Tmux {
+    let fixture = legacy_profile(profile, rex_installed);
+    fixture.e.configure(|config| {
+        config["compute"] = toml::Value::try_from(json!({
+            "default": "compute.local",
+            "profiles": {"local": {"harness": "harnesses.local"}}
+        }))
+        .unwrap();
+        config["harnesses"].as_table_mut().unwrap().insert(
+            "local".into(),
+            toml::Value::try_from(json!({
+                "command": "sh", "args": [], "tool_policy": {"unrestricted": []},
+                "briefing": "send"
+            }))
+            .unwrap(),
         );
-        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-    }
+        config["launcher"]["profiles"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "rex".into(),
+                toml::Value::try_from(json!({
+                    "driver": "rex", "server": "unix:///fixture/rex.sock"
+                }))
+                .unwrap(),
+            );
+    });
     fixture
 }
 
@@ -1051,10 +1096,9 @@ fn assert_legacy_claim(fixture: &Tmux, id: &str, profile: &str) {
 #[test]
 fn explicit_legacy_profiles_start_single_and_batch_with_or_without_rex() {
     for profile in ["tmux", "hc"] {
-        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
-        {
+        for rex_installed in [false, true] {
             for batch in [false, true] {
-                let fixture = compatibility_profile(profile, rex_installed, schema2);
+                let fixture = compatibility_profile(profile, rex_installed);
                 let first = fixture
                     .e
                     .create(&["First legacy run", "--type", "research"]);
@@ -1083,18 +1127,17 @@ fn explicit_legacy_profiles_start_single_and_batch_with_or_without_rex() {
 #[test]
 fn explicit_legacy_workers_keep_capacity_and_pinned_routes_when_defaults_change() {
     for profile in ["tmux", "hc"] {
-        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
-        {
-            let fixture = compatibility_profile(profile, rex_installed, schema2);
+        for rex_installed in [false, true] {
+            let fixture = compatibility_profile(profile, rex_installed);
             let id = fixture.e.create(&["Legacy worker", "--type", "research"]);
             let tick = resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
             assert_eq!(tick["results"][0]["status"], "started", "{tick}");
             assert_eq!(tick["occupied_after"], 1, "{tick}");
             assert_legacy_claim(&fixture, &id, profile);
             let before = fixture.e.ok(&["show", &id])["claim"].clone();
-            fixture
-                .e
-                .set_config(&format!("use = [\"{profile}\"]"), "use = [\"rex\"]");
+            fixture.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::try_from(["rex"]).unwrap();
+            });
             fixture
                 .e
                 .ok(&["wait", &id, "--force", "-r", "human decision"]);
@@ -1130,10 +1173,9 @@ fn explicit_legacy_workers_keep_capacity_and_pinned_routes_when_defaults_change(
 #[test]
 fn unavailable_explicit_legacy_profiles_do_not_strand_batch_or_worker_admission() {
     for profile in ["tmux", "hc"] {
-        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
-        {
+        for rex_installed in [false, true] {
             for entry in ["single", "batch", "worker"] {
-                let fixture = compatibility_profile(profile, rex_installed, schema2);
+                let fixture = compatibility_profile(profile, rex_installed);
                 let executable = fixture.bin.join(profile);
                 let script = std::fs::read(&executable).unwrap();
                 std::fs::write(&executable, "#!/bin/sh\nexit 3\n").unwrap();
@@ -1173,48 +1215,39 @@ fn unavailable_explicit_legacy_profiles_do_not_strand_batch_or_worker_admission(
 
 #[test]
 fn foreground_and_prepared_runs_do_not_require_a_usable_launcher() {
-    for schema2 in [false, true] {
-        for rex_installed in [false, true] {
-            for foreground in [false, true] {
-                let fixture = compatibility_profile("tmux", rex_installed, schema2);
-                fixture.e.set_config("use = [\"tmux\"]", "use = []");
-                if schema2 {
-                    fixture
-                        .e
-                        .set_config("args = []", "args = [\"-c\", \"exit 0\"]");
-                } else {
-                    fixture.e.set_config(
-                        "[harness]",
-                        "[harness.local]\ncommand = \"sh\"\nargs = [\"-c\", \"exit 0\"]\n[harness.local.builtin_tools]\nread-only = []\n\n[harness]",
-                    );
-                }
-                let id = fixture.e.create(&["Local entry", "--type", "research"]);
-                let mut args = vec!["run", &id];
-                if !schema2 {
-                    args.extend(["--harness", "local"]);
-                }
-                args.push(if foreground {
-                    "--foreground"
-                } else {
-                    "--print"
-                });
-                let result = resume::success(legacy_command(&fixture), &args);
-                let issue = fixture.e.ok(&["show", &id, "--with", "runs"]);
-                assert_eq!(issue["runs"][0]["id"], result["run_id"]);
-                assert!(issue["runs"][0]["launcher"].is_null(), "{issue}");
-                assert!(issue["runs"][0]["terminal"].is_null(), "{issue}");
-                if foreground {
-                    assert_eq!(result["exit_code"], 0);
-                    assert_eq!(issue["state"], "open");
-                    assert!(issue["claim"].is_null());
-                } else {
-                    assert_eq!(issue["state"], "claimed");
-                    assert!(issue["claim"]["launcher"].is_null());
-                    assert!(issue["claim"]["terminal"].is_null());
-                }
-                assert_eq!(fixture.text("trace"), "");
-                assert_eq!(fixture.text("rex-calls"), "");
+    for rex_installed in [false, true] {
+        for foreground in [false, true] {
+            let fixture = compatibility_profile("tmux", rex_installed);
+            fixture.e.configure(|config| {
+                config["launcher"]["use"] = toml::Value::Array(vec![]);
+            });
+            fixture.e.configure(|config| {
+                config["harnesses"]["local"]["args"] =
+                    toml::Value::try_from(["-c", "exit 0"]).unwrap();
+            });
+            let id = fixture.e.create(&["Local entry", "--type", "research"]);
+            let mut args = vec!["run", &id];
+            args.push(if foreground {
+                "--foreground"
+            } else {
+                "--print"
+            });
+            let result = resume::success(legacy_command(&fixture), &args);
+            let issue = fixture.e.ok(&["show", &id, "--with", "runs"]);
+            assert_eq!(issue["runs"][0]["id"], result["run_id"]);
+            assert!(issue["runs"][0]["launcher"].is_null(), "{issue}");
+            assert!(issue["runs"][0]["terminal"].is_null(), "{issue}");
+            if foreground {
+                assert_eq!(result["exit_code"], 0);
+                assert_eq!(issue["state"], "open");
+                assert!(issue["claim"].is_null());
+            } else {
+                assert_eq!(issue["state"], "claimed");
+                assert!(issue["claim"]["launcher"].is_null());
+                assert!(issue["claim"]["terminal"].is_null());
             }
+            assert_eq!(fixture.text("trace"), "");
+            assert_eq!(fixture.text("rex-calls"), "");
         }
     }
 }
@@ -1222,9 +1255,8 @@ fn foreground_and_prepared_runs_do_not_require_a_usable_launcher() {
 #[test]
 fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
     for profile in ["tmux", "hc"] {
-        for (rex_installed, schema2) in [(false, false), (true, false), (false, true), (true, true)]
-        {
-            let fixture = compatibility_profile(profile, rex_installed, schema2);
+        for rex_installed in [false, true] {
+            let fixture = compatibility_profile(profile, rex_installed);
             let id = fixture
                 .e
                 .create(&["Dashboard legacy launch", "--type", "research"]);
@@ -1264,7 +1296,7 @@ fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
 #[test]
 fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_targets() {
     for profile in ["tmux", "hc"] {
-        let fixture = compatibility_profile(profile, true, true);
+        let fixture = compatibility_profile(profile, true);
         let id = fixture
             .e
             .create(&["Unverified legacy worker", "--type", "research"]);
@@ -1340,7 +1372,7 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
 fn delayed_mixed_launcher_wake_cannot_finish_or_release_after_expiry_or_replacement() {
     for profile in ["tmux", "hc"] {
         for replaced in [false, true] {
-            let fixture = compatibility_profile(profile, true, true);
+            let fixture = compatibility_profile(profile, true);
             let path = fixture.e.trk_dir().join("config.toml");
             let mut config: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1361,9 +1393,6 @@ fn delayed_mixed_launcher_wake_cannot_finish_or_release_after_expiry_or_replacem
                 .e
                 .gate(&id, "echo retained failure evidence; exit 1");
             resume::success(legacy_command(&fixture), &["worker", "tick", "legacy"]);
-            fixture.e.configure(|config| {
-                config["launcher"]["use"] = toml::Value::try_from(["rex"]).unwrap();
-            });
             fixture
                 .e
                 .wait_named(&id, &gate, &["--reason", "repair verification"]);
@@ -1417,8 +1446,8 @@ fn delayed_mixed_launcher_wake_cannot_finish_or_release_after_expiry_or_replacem
 
 #[test]
 fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_works() {
-    let fixture = compatibility_profile("tmux", false, true);
-    let other = compatibility_profile("tmux", false, true);
+    let fixture = compatibility_profile("tmux", false);
+    let other = compatibility_profile("tmux", false);
     let id = fixture
         .e
         .create(&["Original managed project", "--type", "research"]);
@@ -1476,12 +1505,14 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
 
 #[test]
 fn mixed_launcher_cleanup_uses_original_tmux_and_preserves_unrelated_sessions() {
-    let fixture = compatibility_profile("tmux", true, true);
+    let fixture = compatibility_profile("tmux", true);
     let id = fixture
         .e
         .create(&["Finished tmux run", "--type", "research"]);
     resume::success(legacy_command(&fixture), &["run", &id]);
-    fixture.e.set_config("use = [\"tmux\"]", "use = [\"rex\"]");
+    fixture.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["rex"]).unwrap();
+    });
     let unrelated = fixture.e.dir.path().join("sessions/unrelated");
     std::fs::write(&unrelated, "user-owned").unwrap();
     fixture.e.ok(&["close", &id, "--force"]);

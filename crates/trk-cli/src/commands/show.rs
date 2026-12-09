@@ -83,24 +83,14 @@ fn show_issue(
     verbose: bool,
 ) -> Result<serde_json::Value> {
     let mut issue = store.read(env.actor.as_deref(), |c| c.show(id, with))?;
-    if let Some(config) = &env.schema2 {
-        if let Some(name) = issue["type"].as_str()
-            && let Some(active) = config.catalog.types.get(name)
-        {
-            issue["routing"] = json!({
-                "type": name, "selection": active.selection,
-                "route": {"agent": active.route.value.agent, "workflow": active.route.value.workflow,
-                    "origins": active.route.origins},
-            });
-        }
-    } else if store
-        .opts
-        .known_types
-        .iter()
-        .any(|name| Some(name.as_str()) == issue["type"].as_str())
+    if let Some(name) = issue["type"].as_str()
+        && let Some(active) = env.schema2.catalog.types.get(name)
     {
-        let cfg = trk_agent::routing::RoutingConfig::new(&env.config);
-        issue["routing"] = json!(cfg.resolve(issue["type"].as_str().unwrap_or_default(), None)?);
+        issue["routing"] = json!({
+            "type": name, "selection": active.selection,
+            "route": {"agent": active.route.value.agent, "workflow": active.route.value.workflow,
+                "origins": active.route.origins},
+        });
     }
     let launches = store.read(env.actor.as_deref(), |c| {
         let id = issue["id"].as_str().unwrap_or(id);

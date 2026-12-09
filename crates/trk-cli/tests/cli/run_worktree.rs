@@ -56,34 +56,27 @@ impl WorktreeEnv {
     }
 
     fn configure(&self) {
-        std::fs::write(
-            self.e.trk_dir().join("config.toml"),
-            format!(
-                r#"
-[issues]
-prefix = "orch"
-[claims]
-agent_lease = "30m"
-[queue]
-interval = "5m"
-timeout = "10m"
-[run]
-base = "main"
-worktrees = {root}
-[launcher]
-use = ["fixture"]
-[launcher.fixture]
-start = ["sh", "-c", "printf '%s' \"$2\" > \"$1\"", "trk-launch", {launcher}, "{{cwd}}"]
-[harness.omp]
-command = "sh"
-args = ["-c", "exit 0"]
-builtin_tools = {{ read-only = [] }}
-"#,
-                root = toml::Value::String(self.root.to_str().unwrap().to_owned()),
-                launcher = toml::Value::String(self.launcher.to_str().unwrap().to_owned()),
-            ),
-        )
-        .unwrap();
+        self.e.configure(|config| {
+            config["run"].as_table_mut().unwrap().insert(
+                "worktrees".into(), toml::Value::String(self.root.to_str().unwrap().into()),
+            );
+            config.insert("launcher".into(), toml::Value::try_from(json!({
+                "use": ["fixture"],
+                "profiles": {"fixture": {
+                    "start": ["sh", "-c", "printf '%s' \"$2\" > \"$1\"", "trk-launch", self.launcher, "{cwd}"]
+                }}
+            })).unwrap());
+            config["harnesses"].as_table_mut().unwrap().insert(
+                "omp".into(),
+                toml::Value::try_from(json!({
+                    "command": "sh", "args": ["-c", "exit 0"],
+                    "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
+                })).unwrap(),
+            );
+            config.insert("compute".into(), toml::Value::try_from(json!({
+                "default": "compute.test", "profiles": {"test": {"harness": "harnesses.omp"}}
+            })).unwrap());
+        });
     }
 
     fn target(&self, id: &str) -> PathBuf {
@@ -131,7 +124,7 @@ builtin_tools = {{ read-only = [] }}
         let target_existed = self.target(id).exists();
         let mut errors = Vec::new();
         for preview in [true, false] {
-            let mut args = vec!["run", id, "--harness", "omp"];
+            let mut args = vec!["run", id, "--harness", "harnesses.omp"];
             if preview {
                 args.push("--dry-run");
             }
@@ -149,16 +142,18 @@ builtin_tools = {{ read-only = [] }}
     fn reuse(&self, id: &str, checkout: &Path) {
         let before = DirtySnapshot::read(checkout);
         let registrations = self.registrations();
-        let preview = self.e.ok(&["run", id, "--harness", "omp", "--dry-run"]);
+        let preview = self
+            .e
+            .ok(&["run", id, "--harness", "harnesses.omp", "--dry-run"]);
         assert_eq!(
-            std::fs::canonicalize(preview["worktree"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(preview["workspace"]["worktree"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(checkout).unwrap()
         );
         self.assert_unlaunched(id);
         assert_eq!(DirtySnapshot::read(checkout), before);
         assert_eq!(self.registrations(), registrations);
 
-        let launched = self.e.ok(&["run", id, "--harness", "omp"]);
+        let launched = self.e.ok(&["run", id, "--harness", "harnesses.omp"]);
         assert_eq!(
             std::fs::canonicalize(launched["worktree"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(checkout).unwrap()
@@ -431,12 +426,12 @@ fn absent_configured_target_beneath_a_symlink_is_available_for_creation() {
     symlink(&physical_root, &f.root).unwrap();
     f.configure();
     let registrations = f.registrations();
-    f.e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
+    f.e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
     f.assert_unlaunched(&id);
     assert_eq!(f.registrations(), registrations);
     assert!(!physical_root.join(&id).exists());
 
-    let launched = f.e.ok(&["run", &id, "--harness", "omp"]);
+    let launched = f.e.ok(&["run", &id, "--harness", "harnesses.omp"]);
     let checkout = physical_root.join(&id);
     assert_eq!(
         std::fs::canonicalize(launched["worktree"].as_str().unwrap()).unwrap(),
@@ -477,16 +472,37 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Run without Git metadata"]);
     std::fs::remove_dir_all(f.e.repo().join(".git")).unwrap();
-    let preview = f.e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
-    assert!(preview["worktree"].is_null());
-    assert_eq!(preview["cwd"], preview["session_dir"]);
+    f.e.configure(|config| {
+        config["workflows"].as_table_mut().unwrap().insert(
+            "fixture".into(),
+            toml::Value::try_from(json!({
+                "workspace": "session_directory", "deliverable": "notes"
+            }))
+            .unwrap(),
+        );
+        config["bindings"]["landing"]
+            .as_table_mut()
+            .unwrap()
+            .remove("workflows.fixture");
+    });
+    let preview =
+        f.e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
+    assert!(preview["workspace"]["worktree"].is_null());
+    assert_eq!(
+        preview["workspace"]["cwd"],
+        preview["identity"]["session_dir"]
+    );
     f.assert_unlaunched(&id);
     assert!(!f.root.exists());
 
-    let printed = f.e.ok(&["run", &id, "--harness", "omp", "--print"]);
-    assert!(printed["worktree"].is_null());
-    assert_eq!(printed["cwd"], printed["session_dir"]);
-    let session = Path::new(printed["session_dir"].as_str().unwrap());
+    let printed =
+        f.e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    assert!(printed["workspace"]["worktree"].is_null());
+    assert_eq!(
+        printed["workspace"]["cwd"],
+        printed["identity"]["session_dir"]
+    );
+    let session = Path::new(printed["identity"]["session_dir"].as_str().unwrap());
     assert!(
         session.starts_with(
             std::fs::canonicalize(f.e.trk_dir())

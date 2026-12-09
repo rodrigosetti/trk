@@ -22,24 +22,6 @@ pub enum Placement {
     },
 }
 
-impl Placement {
-    pub fn description(&self) -> String {
-        match self {
-            Self::Visible { space, .. } => format!("Herdr space {space}"),
-            Self::Failed { reason } => {
-                format!("Herdr placement failed: {reason}; session and claim retained")
-            }
-        }
-    }
-
-    pub fn warning(&self) -> Option<String> {
-        match self {
-            Self::Failed { .. } => Some(self.description()),
-            _ => None,
-        }
-    }
-}
-
 pub(crate) fn command(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new(program)
         .args(args)

@@ -5,13 +5,7 @@ use crate::env::Env;
 use crate::render::Out;
 
 pub(super) fn run(env: &Env, issue_type: Option<&str>) -> Result<Out> {
-    let schema = env.schema2.as_ref().ok_or_else(|| {
-        Error::new(
-            Code::InvalidField,
-            "named fields require schema-2 configuration",
-        )
-        .with_hint("legacy projects use trk create TITLE -d DESCRIPTION")
-    })?;
+    let schema = &env.schema2;
     let issue_type = issue_type.unwrap_or(&env.user.issues.default_type).trim();
     let fields = schema.type_field(issue_type).ok_or_else(|| {
         Error::new(

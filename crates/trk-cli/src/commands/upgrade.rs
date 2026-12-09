@@ -1,6 +1,5 @@
 //! Upgrade inspection deliberately bypasses Env and Store's migrate-on-open path.
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::json;
@@ -23,8 +22,6 @@ struct Resources {
     missing: Vec<String>,
     added_on_install: Vec<String>,
     customized: Vec<String>,
-    local_only: Vec<String>,
-    upgrades: Vec<String>,
 }
 
 impl Resources {
@@ -35,85 +32,16 @@ impl Resources {
             missing: vec![],
             added_on_install: vec![],
             customized: vec![],
-            local_only: vec![],
-            upgrades: vec![],
         }
     }
-}
-
-fn config_bytes(bytes: &[u8], builtin: bool) -> Option<toml::Table> {
-    let template = std::str::from_utf8(bytes)
-        .ok()?
-        .replace("{{EMAIL_LINE}}", "")
-        .replace("{{PREFIX}}", "trk")
-        .replace("{{DEFAULT_TYPE}}", seed::DEFAULT_TYPE)
-        .replace("{{BASE}}", "\"main\"")
-        .replace("{{LANDING}}", "\"merge\"");
-    let mut table: toml::Table = toml::from_str(&template).ok()?;
-    // Identity and install-time machine preferences are not resource drift.
-    for (section, keys) in [
-        ("user", &["email"][..]),
-        ("issues", &["prefix"][..]),
-        ("run", &["base"][..]),
-    ]
-    .into_iter()
-    .chain(builtin.then_some(("harness", &["prefer"][..])))
-    {
-        if let Some(value) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
-            for key in keys {
-                value.remove(*key);
-            }
-            if value.is_empty() {
-                table.remove(section);
-            }
-        }
-    }
-    if builtin {
-        for (section, key) in [("launcher", "use"), ("compute", "default")] {
-            if let Some(value) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
-                value.remove(key);
-                if value.is_empty() {
-                    table.remove(section);
-                }
-            }
-        }
-    }
-    Some(table)
-}
-
-// Only resource trees: never traverse runtime worktrees, sessions or backups.
-fn local_resources(dir: &Path, prefix: &Path, paths: &mut BTreeSet<PathBuf>) -> Result<()> {
-    let path = dir.join(prefix);
-    let entries = match std::fs::read_dir(&path) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let relative = prefix.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            local_resources(dir, &relative, paths)?;
-        } else {
-            paths.insert(relative);
-        }
-    }
-    Ok(())
 }
 
 fn compare(dir: &Path, source: &Source) -> Result<Resources> {
-    let config = std::fs::read(dir.join("config.toml"))?;
-    let legacy = std::str::from_utf8(&config)
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Table>(text).ok())
-        .is_none_or(|table| table.get("schema").and_then(toml::Value::as_integer) != Some(2));
     let (preset, from, minimal) = match source {
         Source::Bundle { composition, .. } => (composition.as_str(), None, false),
-        Source::Preset { name } => (name.as_str(), None, false),
         Source::Manifest { path, composition } if composition == "local" => {
             ("local", Some(path.as_path()), false)
         }
-        Source::Custom { path } => ("local", Some(path.as_path()), false),
         Source::Shared => ("local", None, true),
         _ => {
             return Ok(Resources::empty(
@@ -122,7 +50,7 @@ fn compare(dir: &Path, source: &Source) -> Result<Resources> {
             ));
         }
     };
-    let (files, _) = super::install::source_files(preset, from, minimal, legacy)?;
+    let files = super::install::source_files(preset, from, minimal)?;
     let mut resources = Resources::empty("available", None);
     for (relative, content) in &files {
         let name = relative.to_string_lossy().into_owned();
@@ -138,17 +66,11 @@ fn compare(dir: &Path, source: &Source) -> Result<Resources> {
             }
             Err(e) => return Err(e.into()),
         };
-        if std::str::from_utf8(&installed)
-            .ok()
-            .and_then(|text| seed::upgraded_resource(&name, text))
-            .is_some()
         {
-            resources.upgrades.push(name);
-        } else {
             let different = if name == "config.toml" {
                 match (
-                    config_bytes(&installed, from.is_none()),
-                    config_bytes(content, from.is_none()),
+                    super::install::config_bytes(&installed, from.is_none()),
+                    super::install::config_bytes(content, from.is_none()),
                 ) {
                     (Some(local), Some(seed)) => local != seed,
                     _ => installed != content.as_ref(),
@@ -161,15 +83,6 @@ fn compare(dir: &Path, source: &Source) -> Result<Resources> {
             }
         }
     }
-    let mut local = BTreeSet::new();
-    for prefix in ["agents", "types", "prompts", "harnesses"] {
-        local_resources(dir, Path::new(prefix), &mut local)?;
-    }
-    resources.local_only = local
-        .into_iter()
-        .filter(|path| !files.contains_key(path))
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
     Ok(resources)
 }
 
@@ -193,13 +106,14 @@ pub(super) fn run(
         } else {
             std::env::current_dir()?.join(path)
         };
-        Some(if path.is_file() {
-            Source::Manifest {
-                path,
-                composition: "local".into(),
-            }
-        } else {
-            Source::Custom { path }
+        if !path.is_file() {
+            return Err(trk_core::error::bad_args(
+                "--from requires an explicit TOML bundle manifest, not a directory",
+            ));
+        }
+        Some(Source::Manifest {
+            path,
+            composition: "local".into(),
         })
     } else if let Some(name) = bundle {
         if !seed::PRESETS.contains(&name) {
@@ -223,6 +137,7 @@ pub(super) fn run(
 
 fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -> Result<Out> {
     let provenance = install_source::status(&loc.dir);
+    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.dir))?;
 
     // Copy DB + WAL/journal under source locks. SQLite recovery, if needed,
     // touches only this disposable copy. Never call Store::open/install here.
@@ -230,17 +145,23 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
     let database = snapshot.path().join(DB_NAME);
     super::show_snapshot::copy(&loc.db(), &database)?;
     let conn = rusqlite::Connection::open(&database)?;
-    let current: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let target = trk_core::store::schema_version();
-    let pending = target.saturating_sub(current);
-    let populated: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
-        [],
-        |row| row.get(0),
-    )?;
-    let backup_required = pending > 0 && (current != 0 || populated);
-    let status = if current > target {
+    let minimum = trk_core::store::MIN_SCHEMA_VERSION;
+    let admission = trk_core::Store::check_upgrade(&database);
+    let supported_version = current >= i64::from(minimum) && current <= i64::from(target);
+    let pending = if supported_version {
+        i64::from(target) - current
+    } else {
+        0
+    };
+    let backup_required = admission.is_ok() && pending > 0;
+    let status = if current > i64::from(target) {
         "newer"
+    } else if !supported_version {
+        "unsupported"
+    } else if admission.is_err() {
+        "blocked"
     } else if pending > 0 {
         "pending"
     } else {
@@ -261,15 +182,15 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "Before applying: finish sessions, stop queue writers and observers, back up the entire tracker directory and retain the old binary; restart processes with the new binary afterward.".to_owned(),
     ];
     if resources.status != "available" {
-        warnings.push("Resource comparison is incomplete. Select an available source explicitly with --bundle NAME, --from MANIFEST_OR_DIR or --minimal; no source is guessed.".into());
+        warnings.push("Resource comparison is incomplete. Select an available source explicitly with --bundle NAME, --from MANIFEST or --minimal; no source is guessed.".into());
     }
-    if current > target {
-        warnings.push("Database is newer than this binary supports. Upgrade the binary; do not reset or downgrade the database.".into());
+    if let Err(error) = &admission {
+        warnings.push(error.to_string());
     }
-    warnings.push("Differing files may be local customizations or changed defaults; provenance does not record original file contents. Legacy configuration is preserved, not converted to schema 2. Resolve configuration errors (including legacy [check]) before applying install.".into());
+    warnings.push("Differing files may be local customizations or changed defaults; provenance does not record original file contents. Only schema-2 configuration is supported; no implicit configuration conversion is performed.".into());
     let command = selected
         .as_ref()
-        .filter(|_| resources.status == "available" && current <= target)
+        .filter(|_| resources.status == "available" && admission.is_ok())
         .map(|source| {
             let mut args = vec![
                 "trk".to_owned(),
@@ -281,8 +202,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
                 Source::Bundle { composition, .. } => {
                     args.extend(["--bundle".into(), composition.clone()])
                 }
-                Source::Preset { name } => args.extend(["--bundle".into(), name.clone()]),
-                Source::Manifest { path, .. } | Source::Custom { path } => {
+                Source::Manifest { path, .. } => {
                     args.extend(["--from".into(), path.to_string_lossy().into_owned()])
                 }
                 Source::Shared => args.push("--minimal".into()),
@@ -292,8 +212,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
     let preserves = [
         "Existing configuration, project identity, issue data and custom resources; no implicit configuration conversion or deletion.",
         "Recorded install provenance, including unknown provenance, unless explicitly reseeding with --force.",
-        "Missing built-in resource overrides stay absent on existing projects; custom directory installs add missing seed files.",
-        "Only byte-for-byte recognized shipped MCP-era prompts are upgraded automatically; edited prompts are kept.",
+        "Custom resources are retained; configuration changes require an explicit reviewed candidate.",
     ];
     let refreshes = [
         "Pending SQLite migrations (with automatic backup for an existing nonempty database)",
@@ -302,7 +221,8 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
     let data = json!({
         "read_only": true, "root": loc.root, "dir": loc.dir,
         "install_source": provenance, "selected_source": selected,
-        "database": {"current_version": current, "target_version": target, "pending_migrations": pending, "status": status,
+        "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
+            "admission_error": admission.as_ref().err().map(|error| error.to_json()),
             "backup_required": backup_required, "backup_directory": loc.dir.join("backups"),
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
@@ -330,11 +250,6 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         (
             "Local customizations or changed defaults (kept)",
             &resources.customized,
-        ),
-        ("Local-only resources (kept)", &resources.local_only),
-        (
-            "Recognized shipped resources (upgraded on install)",
-            &resources.upgrades,
         ),
     ] {
         if !paths.is_empty() {

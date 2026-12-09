@@ -129,9 +129,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         ("{tool_policy_args}", tool_args),
     ];
     let fallback_groups = groups.map(|(marker, group)| {
-        let marked = args.iter().any(|source| {
-            source == marker || (marker == "{tool_policy_args}" && source == "{builtin_tools_args}")
-        });
+        let marked = args.iter().any(|source| source == marker);
         if marked { &[][..] } else { group }
     });
     let prefix_args: Vec<String> = input
@@ -171,10 +169,7 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
             let sources = match source.as_str() {
                 "{model_args}" => model_args,
                 "{reasoning_args}" => reasoning_args,
-                "{tool_policy_args}" | "{builtin_tools_args}" => tool_args,
-                // Standard adapters retain this legacy extension point; schema 2
-                // has no agent-owned harness argv to insert here.
-                "{agent_args}" => &[],
+                "{tool_policy_args}" => tool_args,
                 _ => std::slice::from_ref(source),
             };
             for source in sources {

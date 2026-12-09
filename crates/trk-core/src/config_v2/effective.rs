@@ -1,4 +1,4 @@
-//! Typed, selected-resource inheritance, separate from activation and legacy config.
+//! Typed, selected-resource inheritance, separate from activation.
 
 use std::collections::{BTreeMap, BTreeSet};
 

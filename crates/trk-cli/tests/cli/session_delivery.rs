@@ -4,16 +4,20 @@ use super::*;
 fn send_uses_configured_attempts_with_zero_and_normal_defaults() {
     for (retries, expected) in [(Some(0), 1), (Some(3), 3), (None, 10)] {
         let ui = WaitingUi::new();
-        ui.e.set_config(
-            r#"send       = ["hc", "send", "{name}", "{text}"]"#,
-            r#"send = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; echo refused >&2; exit 9"]"#,
-        );
-        ui.e.set_config(
-            "send_retries = 10",
-            &retries
-                .map(|n| format!("send_retries = {n}"))
-                .unwrap_or_default(),
-        );
+        ui.e.configure(|config| {
+            config["launcher"]["profiles"]["herdr"]["send"] = toml::Value::try_from([
+                "sh",
+                "-c",
+                "echo attempt >> \"$TRK_TEST_UI/attempts\"; echo refused >&2; exit 9",
+            ])
+            .unwrap();
+            let launcher = config["launcher"].as_table_mut().unwrap();
+            if let Some(retries) = retries {
+                launcher.insert("send_retries".into(), retries.into());
+            } else {
+                launcher.remove("send_retries");
+            }
+        });
         let id = ui.waiting("exit 75", false);
         let out = ui
             .cmd()
@@ -37,22 +41,32 @@ fn send_uses_configured_attempts_with_zero_and_normal_defaults() {
 fn briefing_resume_and_check_delivery_use_configured_attempts() {
     for delivery in ["briefing", "resume", "wake", "notification"] {
         let ui = WaitingUi::new();
-        ui.e.set_config(
-            r#"send       = ["hc", "send", "{name}", "{text}"]"#,
-            r#"send = ["sh", "-c", "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 9"]"#,
-        );
-        ui.e.set_config("send_retries = 10", "send_retries = 2");
+        ui.e.configure(|config| {
+            config["launcher"]["profiles"]["herdr"]["send"] = toml::Value::try_from([
+                "sh",
+                "-c",
+                "echo attempt >> \"$TRK_TEST_UI/attempts\"; exit 9",
+            ])
+            .unwrap();
+            config["launcher"]["send_retries"] = 2.into();
+        });
         if delivery == "briefing" {
-            ui.e.set_config("driver = \"herdr\"", "");
-            ui.e.set_config(
-                r#"start      = ["hc", "run", "--bg", "--no-parent", "--name", "{name}", "--cwd", "{cwd}", "--", "sh", "-c", "{shell_command}"]"#,
-                r#"start = ["sh", "-c", "exit 0"]"#,
-            );
-            ui.e.set_config("send_delay = 5", "send_delay = 0");
-            ui.e.set_config("[harness.omp]", "[harness.omp]\nbriefing = \"send\"");
-            ui.e.set_config("command = \"omp\"", "command = \"sh\"");
+            ui.e.configure(|config| {
+                let profile = config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap();
+                profile.remove("driver");
+                profile.insert(
+                    "start".into(),
+                    toml::Value::try_from(["sh", "-c", "exit 0"]).unwrap(),
+                );
+                config["launcher"]["send_delay"] = 0.into();
+                let harness = config["harnesses"]["omp"].as_table_mut().unwrap();
+                harness.insert("briefing".into(), "send".into());
+                harness.insert("command".into(), "sh".into());
+            });
             let id = ui.e.create(&["Briefing delivery"]);
-            let result = resume::success(ui.cmd(), &["run", &id, "--harness", "omp"]);
+            let result = resume::success(ui.cmd(), &["run", &id, "--harness", "harnesses.omp"]);
             assert_eq!(result["briefing_sent"], false);
         } else {
             let id = if delivery == "notification" {
@@ -259,7 +273,12 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
     ] {
         let ui = WaitingUi::new();
         if mode.starts_with("template-") {
-            ui.e.set_config("driver = \"herdr\"", "");
+            ui.e.configure(|config| {
+                config["launcher"]["profiles"]["herdr"]
+                    .as_table_mut()
+                    .unwrap()
+                    .remove("driver");
+            });
             let template = match mode {
                 "template-live" => {
                     r#"["sh", "-c", "case \"$1\" in exact-origin|new-session) exit 0;; *) exit 1;; esac", "probe", "{name}"]"#
@@ -271,10 +290,14 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
                 _ => "",
             };
             if !template.is_empty() {
-                ui.e.set_config(
-                    "[launcher.herdr]",
-                    &format!("[launcher.herdr]\nexists = {template}"),
-                );
+                ui.e.configure(|config| {
+                    let probe: toml::Table =
+                        toml::from_str(&format!("exists = {template}")).unwrap();
+                    config["launcher"]["profiles"]["herdr"]
+                        .as_table_mut()
+                        .unwrap()
+                        .insert("exists".into(), probe["exists"].clone());
+                });
             }
         }
         let waiting = ui.waiting("echo dormant failure evidence; exit 1", false);
