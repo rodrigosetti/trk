@@ -490,6 +490,19 @@ fn only_dead_local_reserved_owners_are_reconciled_and_leave_factual_notes() {
                 .unwrap()
                 .contains("cancelled before launch")
     }));
+    let dashboard = store
+        .read(None, |ctx| {
+            ctx.dashboard(0, &|_, _, _| {
+                panic!("a cancelled reservation has no session")
+            })
+        })
+        .unwrap();
+    let row = dashboard.issues.iter().find(|row| row.id == issue).unwrap();
+    assert_eq!(
+        row.attention,
+        ["reservation cancelled before launch; claim ended"]
+    );
+    assert!(row.session.is_none());
 }
 
 #[test]

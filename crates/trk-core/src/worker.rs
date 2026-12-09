@@ -354,7 +354,7 @@ impl Ctx<'_> {
         self.run_session_ended()
     }
 
-    /// Reap only a never-launched reservation whose exact local owner is proven gone.
+    /// Cancel only a never-launched reservation whose exact local owner is proven gone.
     /// Uncertain (`launching`) attempts are deliberately never recovered automatically.
     pub fn worker_cancel_reserved(&self, id: &str) -> Result<bool> {
         let attempt = self.worker_attempt(id)?;
@@ -364,8 +364,8 @@ impl Ctx<'_> {
         {
             return Ok(false);
         }
-        // This is an internal reap, not an actor-gate override: revalidate the exact
-        // reserved claim, so a later live or foreign claim can never be released.
+        // Cancellation is not a session ending or an actor-gate override: revalidate
+        // the exact reserved claim, so a later live or foreign claim cannot be ended.
         let released = self.conn.execute(
             "UPDATE claim SET released_at = ?2, release_reason = 'unclaimed'
              WHERE id = ?1 AND issue_id = ?3 AND actor = ?4 AND released_at IS NULL
@@ -386,6 +386,8 @@ impl Ctx<'_> {
             "Worker {} reservation {} was cancelled before launch: local owner process {} no longer exists or its PID was reused.",
             attempt.worker, attempt.id, attempt.pid
         )}))?;
+        // Retain the historical release event shape. `reaped` with `worker_attempt`
+        // identifies prelaunch cancellation, not a confirmed-ended session.
         self.event(
             Some(&attempt.issue),
             "release",

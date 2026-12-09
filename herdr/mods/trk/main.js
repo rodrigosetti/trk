@@ -150,7 +150,18 @@ function eventText(e) {
   switch (e.op) {
     case "create": return "created";
     case "claim": return "claimed";
-    case "release": return `released${p.reason ? ` (${p.reason})` : ""}`;
+    case "release":
+      switch (p.reason) {
+        case "waiting": return "claim ended, waiting";
+        case "closed": return "claim ended (closed)";
+        case "expired": return "lease expired, open again";
+        case "stolen": return "claim taken over";
+        default:
+          if (p.reaped === true) return typeof p.worker_attempt === "string"
+            ? "reservation cancelled before launch, open again"
+            : "session ended, open again";
+          return "released, open again";
+      }
     case "wait": return "started waiting";
     case "close": return `closed ${p.reason ?? ""}`.trim();
     case "reopen": return "reopened";
@@ -1063,7 +1074,7 @@ export default class Trk extends View {
     if (issue.state === "waiting" && hasCheck(issue.waiting)) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's check, due or not" }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
     list.push(this.button(t, `edit-${id}`, "Edit", (cx) => { this.ask({ kind: "edit", id, tags: issue.tags }); cx.notify(); }, { tip: "Assign or remove tags, or open the full issue editor" }));
-    if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
+    if (issue.state === "claimed") list.push(this.button(t, `release-${id}`, "Release", (cx) => { if (this.confirmed(`release-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
     if (issue.state === "waiting") list.push(this.button(t, `reopen-${id}`, "Reopen", (cx) => { if (this.confirmed(`reopen-${id}`, cx)) this.act(cx, `reopen ${id}`, ["reopen", id]); }, { danger: true }));
     list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
     return h_flex().flex_wrap().gap(6).children(list);

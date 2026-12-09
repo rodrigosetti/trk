@@ -471,7 +471,7 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Pull ready work once using a named, capacity-limited project worker
+    /// Inspect capacity-limited project workers and manage ongoing admissions or one-off ticks
     Worker {
         #[command(subcommand)]
         cmd: WorkerCmd,
@@ -748,7 +748,7 @@ enum WorkerCmd {
     /// Internal single supervised admission
     #[command(hide = true)]
     Admit { name: String },
-    /// Start ready sessions up to this worker's free slots; never enables a daemon
+    /// Fill this worker's free slots once; never enables ongoing admissions or waiting checks
     Tick {
         /// Name from [workers.NAME] in project config.toml
         name: String,

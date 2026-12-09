@@ -30,5 +30,6 @@ Wake and resume continue an existing live session; neither starts a new one.
 - Observation, accepted wait identity, completion receipts and claim-bound delivery are separate. Delivery does not prove completion; failed delivery cannot reopen a replacement claim.
 - “B is blocked by A” describes issue readiness. A Rust crate's software dependencies and operating-system file ownership retain their ordinary technical meanings.
 - “Cleanup removed the terminal and worktree” does not mean “reap ran.” Reap handles claims of ended sessions; lease expiry does not require a dead terminal.
+- A worker reservation cancelled before launch ends its claim without ending a session: no session started. `worker tick` admits work once; `worker start` enables ongoing admissions. Neither tick nor worker start enables waiting checks.
 
 Internal symbols, historical storage values and migration examples may retain older spellings. They are API or compatibility details, not alternative prose terms.

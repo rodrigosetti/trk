@@ -815,7 +815,10 @@ impl Ctx<'_> {
                     ("reopen", _) if p["cause"]["kind"] == "gate_result" => {
                         "gate needs attention; open again"
                     }
-                    ("release", Some("expired")) => "lease expired; claim released",
+                    ("release", Some("expired")) => "lease expired; claim ended",
+                    ("release", _) if p["reaped"] == true && p["worker_attempt"].is_string() => {
+                        "reservation cancelled before launch; claim ended"
+                    }
                     ("release", _) if p["reaped"] == true => "session ended; claim reaped",
                     ("release", _) if p["gate_wake_failed"] == true => {
                         "gate needs attention; open again"

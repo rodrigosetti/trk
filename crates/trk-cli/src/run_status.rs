@@ -112,11 +112,11 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
     };
     if record.ended_at.is_some() {
         recovery = None;
-    } else if claim_authority == "expired" && recovery.is_none() {
-        recovery = Some(format!(
-            "Claim lease expired; terminal presence does not restore authority. Ask a human to inspect and release {} before starting a tracked replacement.",
-            record.issue_id,
-        ));
+    } else if claim_authority == "expired" && !retired {
+        recovery = Some(
+            "Claim lease expired; terminal presence does not restore authority. Stop claimant work and inspect the current issue and recorded run before choosing a next step; lease expiry alone does not establish recovery or justify a replacement."
+                .into(),
+        );
     }
 
     // Wake notes outlive the bounded condition journal. Attribute them through
@@ -316,28 +316,58 @@ mod tests {
 
     #[test]
     fn terminal_presence_never_verifies_harness_or_restores_expired_authority() {
-        let (_dir, mut store, env, run) = fixture("true");
-        store.opts.now = Some("2026-11-20T11:00:00Z".parse().unwrap());
-        let status = store
-            .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
-            .unwrap();
-        assert_eq!(status.terminal_presence, Some(true));
-        assert_eq!(status.harness_ready, None);
-        assert_eq!(status.claim_authority, "expired");
-        assert!(
-            status
-                .recovery
-                .as_deref()
-                .unwrap()
-                .contains("lease expired")
-        );
-        assert!(
-            store
-                .read(None, |c| c.active_claim(&run.issue_id))
-                .unwrap()
-                .is_some(),
-            "read-only diagnostics must not sweep an expired lease"
-        );
+        for probe in ["true", "false", "trk-nonexistent-diagnostic-probe"] {
+            let (_dir, mut store, env, _) = fixture(probe);
+            let run = store
+                .write(AGENT, false, |c| {
+                    let issue = c.create(NewIssue {
+                        title: "Ordinary managed lease".into(),
+                        ..Default::default()
+                    })?;
+                    let claim = c.claim(
+                        &issue,
+                        ClaimOpts {
+                            host: hostname().map(str::to_owned),
+                            launcher: Some("recorded".into()),
+                            terminal: Some("ordinary-terminal".into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    c.prepare_run(claim.id, Default::default())
+                })
+                .unwrap();
+            assert!(run.worker.is_none());
+            store.opts.now = Some("2026-11-20T11:00:00Z".parse().unwrap());
+            let status = store
+                .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+                .unwrap();
+            assert_eq!(
+                status.terminal_presence,
+                match probe {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                }
+            );
+            assert_eq!(status.harness_ready, None);
+            assert_eq!(status.claim_authority, "expired");
+            let advice = status.recovery.as_deref().unwrap();
+            assert!(advice.contains("lease expired"), "{advice}");
+            assert!(
+                advice.contains("inspect the current issue and recorded run"),
+                "{advice}"
+            );
+            assert!(!advice.contains("release"), "{advice}");
+            assert!(!advice.contains("start a tracked replacement"), "{advice}");
+            assert!(advice.contains("does not establish recovery"), "{advice}");
+            assert!(
+                store
+                    .read(None, |c| c.active_claim(&run.issue_id))
+                    .unwrap()
+                    .is_some(),
+                "read-only diagnostics must not sweep an expired lease"
+            );
+        }
     }
 
     #[test]

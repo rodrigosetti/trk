@@ -615,7 +615,7 @@ fn an_expired_lease_returns_the_issue_to_open() {
     let r = d.issues.iter().find(|i| i.id == id).unwrap();
     assert_eq!(r.state, State::Open);
     assert_eq!(r.group, Group::Attention);
-    assert_eq!(r.attention, ["lease expired; claim released"]);
+    assert_eq!(r.attention, ["lease expired; claim ended"]);
     assert!(r.session.is_none());
 }
 
@@ -647,7 +647,7 @@ fn dashboard_reports_a_confirmed_reap_as_an_ended_session() {
 }
 
 #[test]
-fn waiting_releases_the_claim_and_keeps_the_worktree() {
+fn waiting_ends_the_claim_and_keeps_the_worktree() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "Work");
     // Only a claimed issue can start waiting.

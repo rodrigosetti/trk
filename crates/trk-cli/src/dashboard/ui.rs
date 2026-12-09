@@ -609,8 +609,11 @@ pub fn describe(e: &Event) -> String {
             Some("closed") => "claim ended (closed)".into(),
             Some("expired") => "lease expired, open again".into(),
             Some("stolen") => "claim taken over".into(),
-            _ if p["reaped"] == true => "reaped, open again".into(),
-            _ => "unclaimed, open again".into(),
+            _ if p["reaped"] == true && p["worker_attempt"].is_string() => {
+                "reservation cancelled before launch, open again".into()
+            }
+            _ if p["reaped"] == true => "session ended, open again".into(),
+            _ => "released, open again".into(),
         },
         "wait" if p["kind"] == "gated" => format!(
             "waiting on gate {}: {}",
@@ -2713,6 +2716,62 @@ mod automation_tests {
             .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn release_activity_renders_actual_claim_ending_causes() {
+        use serde_json::json;
+
+        let (_dir, _store, mut ui) = fixture();
+        for (payload, phrase) in [
+            (json!({"reason": "waiting"}), "claim ended, waiting"),
+            (json!({"reason": "closed"}), "claim ended (closed)"),
+            (json!({"reason": "expired"}), "lease expired, open again"),
+            (json!({"reason": "stolen"}), "claim taken over"),
+            (json!({"reaped": true}), "session ended, open again"),
+            (
+                json!({"reaped": true, "worker_attempt": "attempt-1"}),
+                "reservation cancelled before launch, open again",
+            ),
+            (
+                json!({"worker_attempt": "attempt-1"}),
+                "released, open again",
+            ),
+            (
+                json!({"reaped": true, "worker_attempt": null}),
+                "session ended, open again",
+            ),
+            (json!({"reason": "unclaimed"}), "released, open again"),
+            (json!({}), "released, open again"),
+        ] {
+            ui.snap.activity = vec![Event {
+                seq: 1,
+                issue_id: Some("t-test".into()),
+                actor: "human:test@example.com".into(),
+                at: "2026-11-20T10:00:00Z".into(),
+                op: "release".into(),
+                payload,
+            }];
+            let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    activity(f, area, &ui);
+                })
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(120)
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains(phrase), "{phrase}: {text}");
+            if phrase.starts_with("reservation cancelled") {
+                assert!(!text.contains("session ended"), "{text}");
+            }
+        }
     }
 
     #[test]

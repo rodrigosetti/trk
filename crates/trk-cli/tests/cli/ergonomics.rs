@@ -57,3 +57,23 @@ fn obsolete_commands_and_flags_are_not_aliases() {
     }
     assert_eq!(e.ok(&["show", &id])["state"], "open");
 }
+
+#[test]
+fn worker_help_distinguishes_ongoing_admissions_from_one_off_ticks() {
+    let e = Env::new();
+    for (args, expected) in [
+        (
+            vec!["worker", "--help"],
+            "manage ongoing admissions or one-off ticks",
+        ),
+        (
+            vec!["worker", "tick", "--help"],
+            "once; never enables ongoing admissions or waiting checks",
+        ),
+    ] {
+        let output = e.cmd().args(args).output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
+}
