@@ -28,6 +28,18 @@ use crate::launcher::{self, Launcher, run_template};
 
 mod schema2;
 
+/// Check the launch-time admission inside the transaction that will mutate it.
+fn original_admission(c: &trk_core::Ctx<'_>, run: &trk_core::run::RunRecord) -> Result<bool> {
+    let current = c.run_record(&run.id)?;
+    Ok(current.ended_at.is_none()
+        && current.authority_generation == run.authority_generation
+        && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
+            claim.actor == run.actor
+                && claim.run_id.as_deref() == Some(run.id.as_str())
+                && claim.authority_generation == Some(run.authority_generation)
+        }))
+}
+
 /// Release only the exact admission proven not to have reached creation.
 fn herdr_launch_error(
     store: &mut trk_core::Store,
@@ -47,16 +59,7 @@ fn herdr_launch_error(
     let message = format!("Herdr launch {classification} (run {}): {reason}", run.id);
     let released = store.write(actor, false, |c| {
         c.run_launch_failed(&run.id, &message)?;
-        let current = c.run_record(&run.id)?;
-        if not_launched
-            && current.ended_at.is_none()
-            && current.authority_generation == run.authority_generation
-            && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
-                claim.actor == run.actor
-                    && claim.run_id.as_deref() == Some(run.id.as_str())
-                    && claim.authority_generation == Some(run.authority_generation)
-            })
-        {
+        if not_launched && original_admission(c, run)? {
             c.release_claim(&run.issue_id, false, Some(&message))?;
             return Ok(true);
         }
@@ -138,12 +141,7 @@ fn rex_start(
             );
             let released = store.write(&run.actor, false, |c| {
                 c.run_launch_failed(&run.id, &message)?;
-                if !failure.uncertain
-                    && c.active_claim(&run.issue_id)?.is_some_and(|claim| {
-                        claim.run_id.as_deref() == Some(run.id.as_str())
-                            && claim.authority_generation == Some(run.authority_generation)
-                    })
-                {
+                if !failure.uncertain && original_admission(c, run)? {
                     c.release_claim(&run.issue_id, false, Some(&message))?;
                     return Ok(true);
                 }

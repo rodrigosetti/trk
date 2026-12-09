@@ -337,9 +337,7 @@ pub(super) fn run(
     let undo = |store: &mut trk_core::Store, reason: &str| {
         let _ = store.write(&actor, false, |c| {
             c.run_launch_failed(&run.id, reason)?;
-            if c.active_claim(id)?
-                .is_some_and(|claim| claim.actor == actor)
-            {
+            if original_admission(c, &run)? {
                 c.release_claim(id, false, Some(reason))?;
             }
             Ok(())
@@ -370,6 +368,9 @@ pub(super) fn run(
         ("title", title.to_owned()),
     ]);
     if !store.write(&actor, false, |c| {
+        if !original_admission(c, &run)? {
+            return Ok(false);
+        }
         if let Some((name, _, true)) = worker
             && !c.worker_setting(name)?.enabled
         {
@@ -453,11 +454,10 @@ pub(super) fn run(
     };
     if !launcher.is_rex() {
         store.write(&actor, false, |c| {
-            if c.active_claim(id)?
-                .is_some_and(|claim| claim.actor == actor)
-            {
-                c.bind_terminal(id, &terminal)?;
+            if !original_admission(c, &run)? {
+                return Ok(());
             }
+            c.bind_terminal(id, &terminal)?;
             if let Some(attempt) = &attempt {
                 c.worker_phase(&attempt.id, "started")?;
             } else {
