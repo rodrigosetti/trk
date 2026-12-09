@@ -1,6 +1,7 @@
 //! Harness capability validation and launcher shell helpers.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::Path;
 
 use trk_core::error::{Code, Error, Result};
@@ -73,14 +74,31 @@ pub fn validate_binding(
     Ok(())
 }
 
-/// Is `cmd` an executable on PATH (or an existing path)?
+/// Is `cmd` executable using the ambient PATH and current directory?
 pub fn installed(cmd: &str) -> bool {
+    std::env::current_dir()
+        .is_ok_and(|cwd| executable(cmd, std::env::var_os("PATH").as_deref(), &cwd))
+}
+
+/// Discover an executable without running it, using an explicit PATH and absolute cwd.
+pub fn executable(cmd: &str, path: Option<&OsStr>, cwd: &Path) -> bool {
     if cmd.contains('/') {
-        return Path::new(cmd).exists();
+        return which::which_in(cmd, None::<&OsStr>, cwd).is_ok();
     }
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
-        .unwrap_or(false)
+    path.is_some_and(|path| {
+        std::env::split_paths(path).any(|entry| {
+            // Resolve before which sees the candidate: PATH tildes are literal
+            // during exec, whereas which's PATH search expands them. Passing
+            // candidates directly also handles cwd names containing PATH separators.
+            let mut candidate = if entry.is_absolute() {
+                entry
+            } else {
+                cwd.join(entry)
+            };
+            candidate.push(cmd);
+            which::which_in(candidate, None::<&OsStr>, cwd).is_ok()
+        })
+    })
 }
 
 pub fn sh_quote(s: &str) -> String {
@@ -111,6 +129,72 @@ pub fn subst(s: &str, vars: &BTreeMap<&str, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_discovery_matches_execution() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let temp = tempfile::Builder::new()
+            .prefix("trk:discovery-")
+            .tempdir()
+            .unwrap();
+        let cwd = temp.path();
+        for dir in ["directory", "blocked", "bin", "~/bin"] {
+            std::fs::create_dir_all(cwd.join(dir)).unwrap();
+        }
+        std::fs::create_dir(cwd.join("directory/tool")).unwrap();
+        std::fs::write(cwd.join("blocked/tool"), "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(
+            cwd.join("blocked/tool"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        for name in ["tool", "bin/tool", "~/bin/tool"] {
+            std::fs::write(cwd.join(name), "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(cwd.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        for (cmd, path, expected) in [
+            ("tool", Some("directory:blocked:bin"), true),
+            ("tool", Some("directory:blocked"), false),
+            ("./directory/tool", None, false),
+            ("./blocked/tool", None, false),
+            ("./bin/tool", None, true),
+            ("tool", Some("bin"), true),
+            ("tool", Some(""), true),
+            ("tool", Some("missing:"), true),
+            ("tool", Some(":missing"), true),
+            ("tool", Some("~/bin"), true),
+            ("~/bin/tool", None, true),
+            ("tool", None, false),
+        ] {
+            assert_eq!(
+                executable(cmd, path.map(OsStr::new), cwd),
+                expected,
+                "{cmd} {path:?}"
+            );
+            // Explicit paths need no PATH; bare commands without PATH have
+            // platform-defined defaults, outside this discovery contract.
+            if path.is_some() || cmd.contains('/') {
+                let mut child = Command::new(cmd);
+                child.current_dir(cwd).env_remove("PATH");
+                if let Some(path) = path {
+                    child.env("PATH", path);
+                }
+                assert_eq!(
+                    child.status().is_ok_and(|status| status.success()),
+                    expected,
+                    "execution: {cmd} {path:?}"
+                );
+            }
+        }
+        let absolute = cwd.join("bin/tool");
+        assert!(executable(absolute.to_str().unwrap(), None, cwd));
+        std::fs::remove_file(cwd.join("~/bin/tool")).unwrap();
+        assert!(!executable("tool", Some(OsStr::new("~/bin")), cwd));
+    }
 
     #[test]
     fn quoting() {

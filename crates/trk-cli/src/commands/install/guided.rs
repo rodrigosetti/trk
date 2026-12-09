@@ -246,11 +246,14 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         let prefer_rex = super::shared_launcher()?
             .as_ref()
             .is_none_or(|launcher| !super::has_launcher_choice(launcher));
-        let mut source = trk_core::seed::BUNDLE_CONFIG
+        let source = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
             .replace("{{EMAIL_LINE}}", "# email not set")
             .replace("{{PREFIX}}", "trk")
             .replace("{{BASE}}", "\"main\"");
+        let mut source = source
+            .parse::<toml_edit::DocumentMut>()
+            .expect("rendered bundle config");
         let mut detected = super::detect_bundle_profiles(&mut source, false);
         if detected.harnesses.is_empty() {
             println!(
@@ -354,7 +357,7 @@ pub(super) fn cancelled() -> Out {
 }
 
 impl Setup {
-    pub(super) fn apply(&self, config: &mut String) {
+    pub(super) fn apply(&self, config: &mut toml_edit::DocumentMut) {
         for (section, key, value) in &self.settings {
             if *section == "harness" && *key == "prefer" {
                 if let Some(harness) = value
@@ -462,25 +465,113 @@ impl Setup {
 
 // Edit only selected values in a new config, retaining the seeded comments and
 // profile definitions. Existing project configs never reach this function.
-pub(super) fn set(config: &mut String, section: &str, key: &str, value: &toml::Value) {
-    let header = format!("[{section}]\n");
-    let Some(start) = config.find(&header).map(|pos| pos + header.len()) else {
-        config.push_str(&format!("\n{header}{key} = {value}\n"));
-        return;
-    };
-    let end = config[start..]
-        .find("\n[")
-        .map_or(config.len(), |pos| start + pos + 1);
-    let mut offset = start;
-    for line in config[start..end].split_inclusive('\n') {
-        if line
-            .split_once('=')
-            .is_some_and(|(name, _)| name.trim() == key)
-        {
-            config.replace_range(offset..offset + line.len(), &format!("{key} = {value}\n"));
-            return;
+pub(super) fn set(
+    config: &mut toml_edit::DocumentMut,
+    section: &str,
+    key: &str,
+    value: &toml::Value,
+) {
+    let mut table = config.as_item_mut();
+    for part in section.split('.') {
+        if table.get(part).is_none() {
+            let mut child = toml_edit::Table::new();
+            child.set_implicit(true);
+            table[part] = toml_edit::Item::Table(child);
         }
-        offset += line.len();
+        table = &mut table[part];
     }
-    config.insert_str(start, &format!("{key} = {value}\n"));
+    let mut replacement =
+        serde::Serialize::serialize(value, toml_edit::ser::ValueSerializer::new())
+            .expect("installer setting value");
+    if let Some(previous) = table.get(key).and_then(toml_edit::Item::as_value) {
+        *replacement.decor_mut() = previous.decor().clone();
+    }
+    table[key] = toml_edit::Item::Value(replacement);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selections_replace_multiline_values_under_equivalent_headers() {
+        let mut config: toml_edit::DocumentMut = r#"# seed comment
+["run"] # quoted run header
+# verification guidance
+"verify" = """
+old command
+[not.a.table]
+""" # keep inline guidance
+worktrees = ".trk/worktrees"
+
+['launcher'] # quoted launcher header
+'use' = [
+    "tmux",
+    "hc",
+] # keep launcher guidance
+
+["compute"]
+default = "std.compute.normal"
+"#
+        .parse()
+        .unwrap();
+        let setup = Setup {
+            minimal: false,
+            preset: "github",
+            agents: true,
+            existing: false,
+            settings: vec![
+                (
+                    "harness",
+                    "prefer",
+                    toml::Value::Array(vec!["opencode".into()]),
+                ),
+                ("launcher", "use", toml::Value::Array(vec![])),
+                ("run", "landing", "pr".into()),
+                ("run", "verify", "printf 'chosen'\nprintf 'next'".into()),
+            ],
+            rex_server: Some("unix:///chosen.sock".into()),
+        };
+        setup.apply(&mut config);
+        let rendered = config.to_string();
+        let parsed: toml::Table = toml::from_str(&rendered).unwrap();
+        assert_eq!(
+            parsed["run"]["verify"].as_str(),
+            Some("printf 'chosen'\nprintf 'next'")
+        );
+        assert_eq!(parsed["run"]["worktrees"].as_str(), Some(".trk/worktrees"));
+        assert!(!parsed["run"].as_table().unwrap().contains_key("landing"));
+        assert!(!parsed.contains_key("harness"));
+        assert!(parsed["launcher"]["use"].as_array().unwrap().is_empty());
+        assert_eq!(
+            parsed["launcher"]["profiles"]["rex"]["driver"].as_str(),
+            Some("rex")
+        );
+        assert_eq!(
+            parsed["launcher"]["profiles"]["rex"]["server"].as_str(),
+            Some("unix:///chosen.sock")
+        );
+        assert_eq!(
+            parsed["compute"]["default"].as_str(),
+            Some("compute.installed")
+        );
+        assert_eq!(
+            parsed["compute"]["profiles"]["installed"]["harness"].as_str(),
+            Some("std.harnesses.opencode")
+        );
+        assert_eq!(
+            parsed["compute"]["profiles"]["installed"]["model"].as_str(),
+            Some("openai/gpt-6.1-sol")
+        );
+        for comment in [
+            "# seed comment",
+            "# quoted run header",
+            "# verification guidance",
+            "# keep inline guidance",
+            "# quoted launcher header",
+            "# keep launcher guidance",
+        ] {
+            assert!(rendered.contains(comment), "{rendered}");
+        }
+    }
 }

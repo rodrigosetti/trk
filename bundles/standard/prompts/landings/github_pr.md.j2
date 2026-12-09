@@ -2,14 +2,14 @@
 
 Finish and commit the scoped change in the recorded issue worktree, verify the affected behavior and record its evidence. Push the issue branch to the intended GitHub remote without overwriting unrelated work. Inspect for an existing PR for this branch and base `{{ base }}` before creating one; reuse it on recovery. Authentication, permission, transport and lookup errors are not evidence that no PR exists. A closed-unmerged PR requires an explicit replacement decision.
 
-If no PR exists after a successful lookup, create it with `gh pr create` targeting `{{ base }}` and the issue branch. Preserve human-authored content when updating it. Link the actual PR, then submit its number to the selected gate:
+Use a host-qualified `--repo HOST/OWNER/REPO` for `gh` PR commands, matching the intended origin and selected gate; do not rely on `GH_HOST` to select a destination. If no PR exists after a successful lookup, create it with `gh pr create` targeting `{{ base }}` and the issue branch. Preserve human-authored content when updating it. Link the actual PR URL returned by GitHub, then submit its number to the selected gate:
 
 ```sh
-trk link {{ issue.id }} https://github.com/OWNER/REPO/pull/12 -l "OWNER/REPO#12" --json
+trk link {{ issue.id }} "$pr_url" -l "OWNER/REPO#12" --json
 trk wait {{ issue.id }} --gate pr-merged --param pr=12 --reason "deliver the issue branch through PR 12" --json
 ```
 
-Replace the example repository and number with the actual PR. Only the PR number is an input: trusted acceptance binds provider, repository, base, head branch and accepted commit. Do not author a polling command or select a different destination through gate inputs.
+Set `pr_url` to the actual PR URL (for example, from `gh pr view 12 --repo HOST/OWNER/REPO --json url --jq .url`); replace the example repository and number and discover the selected gate with `trk gates --issue {{ issue.id }} --json`. Only the PR number is an input: trusted acceptance binds the allowed origin hostname, repository, base, head branch and accepted commit. Enterprise hosts must already be allowed by trusted project gate configuration and authenticated for the queue user. Do not author a polling command or select a different destination through gate inputs.
 
 The gate observes only; it grants NO merge, approval, review submission, thread resolution, push or CI-rerun authority. A correct merge discharges the bound revision. Open/review/CI pending and unknown mergeability remain pending; conflicts, closed-unmerged, wrong destination and failing current-head CI need attention by default. Unresolved-thread policy belongs to the trusted bundle. Unknown observations are not zero or clean.
 

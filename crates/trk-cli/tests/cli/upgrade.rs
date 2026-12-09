@@ -640,6 +640,44 @@ fn refuse_migration(e: &Env, args: &[&str]) {
 }
 
 #[test]
+fn upgrade_apply_locks_directory_across_config_replacement() {
+    use rustix::fs::{FlockOperation, flock};
+    use std::os::unix::fs::MetadataExt;
+
+    let e = Env::named();
+    let (path, report) = changed_report(&e);
+    let directory = std::fs::File::open(e.trk_dir()).unwrap();
+    let config = e.trk_dir().join("config.toml");
+    let inode = std::fs::metadata(&config).unwrap().ino();
+    let refuse_locked = || {
+        let before = snapshot(&e.trk_dir());
+        let (code, envelope) = e.run(&[
+            "upgrade",
+            "--apply",
+            path.to_str().unwrap(),
+            "--accept",
+            migration_acceptance(&report),
+        ]);
+        assert_ne!(code, 0, "{envelope:#}");
+        assert_eq!(
+            envelope["error"]["message"],
+            "another migration holds the project directory lock"
+        );
+        assert_unchanged(&e.trk_dir(), before);
+    };
+    flock(&directory, FlockOperation::LockExclusive).unwrap();
+    refuse_locked();
+    flock(&directory, FlockOperation::Unlock).unwrap();
+    assert_eq!(apply_migration(&e, &path, &report)["applied"], true);
+    assert_ne!(std::fs::metadata(&config).unwrap().ino(), inode);
+    // The original directory handle still excludes a repeated apply after rename.
+    flock(&directory, FlockOperation::LockExclusive).unwrap();
+    refuse_locked();
+    flock(&directory, FlockOperation::Unlock).unwrap();
+    assert_eq!(apply_migration(&e, &path, &report)["repeated"], true);
+}
+
+#[test]
 fn upgrade_apply_requires_exact_review() {
     let e = Env::named();
     std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();

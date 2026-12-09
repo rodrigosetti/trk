@@ -341,15 +341,24 @@ only when it implements durable reconciliation: interrupted attempts then receiv
 The standard local landing contributes `std.gates.local-merged` with no inputs.
 It journals integration, verification and guarded publication of the accepted
 revision. `[run] verify` is pinned at acceptance; empty skips only the command,
-and any nonzero verification exit (including 75) needs attention. Dirty/wrong
-checkouts, unexpected commits and base movement never authorize stale publication.
+and any nonzero verification exit (including 75) needs attention. Publication uses
+a hooks-disabled `git merge --ff-only` of the exact verified revision, with branch,
+expected-base and clean-checkout checks before publication and exact-revision and
+clean-checkout checks afterward. Recovery requires that same exact revision.
+All writers to the primary checkout must honor the queue lock or stay idle during
+landing. Git fast-forward alone cannot detect a noncooperating writer moving the
+base to another ancestor of the verified revision after the final preflight.
 The GitHub landing contributes `std.gates.pr-merged`; its only input is a positive
-integer `pr`. Trusted acceptance binds origin provider/repository, base, issue head
-and accepted commit. It observes only; it cannot approve or merge. The bundle's
-trusted `handler.context.policy` decides whether conflicts, failed head CI and
-unresolved threads need attention or remain pending/informational.
+integer `pr`. Trusted acceptance binds origin provider hostname/repository, base,
+issue head and accepted commit. It observes only; it cannot approve or merge.
+The trusted gate's `display.link_hosts` is its allowed GitHub hostname list
+(`["github.com"]` by default); acceptance rejects origins outside that list and
+freezes displayed links to the accepted host. The bundle's trusted
+`handler.context.policy` decides whether conflicts, failed head CI and unresolved
+threads need attention or remain pending/informational.
 Both executables require Python 3; the GitHub observer also requires authenticated
-`gh` with read access. Script gates remain disabled without an isolated executor.
+`gh` with read access to the accepted host. Script gates remain disabled without
+an isolated executor.
 Branch completion requires the actual recorded issue Git worktree; no directory
 or primary-checkout fallback can substitute.
 
@@ -357,6 +366,59 @@ Live managed sessions retain their recorded selection. Missing or changed
 workflow, landing or gate contracts disable gated discovery instead of silently
 using a new route; manual waiting remains available. Unsupported legacy shell-wait
 evidence is refused at the database baseline, without conversion or execution.
+
+### GitHub host configuration
+
+The standard PR gate supports GitHub.com, GitHub Enterprise Cloud tenants on
+`SUBDOMAIN.ghe.com`, and GitHub Enterprise Server **3.13 or later**. Earlier GHES
+versions are unqualified; see [schema validation and authentication](waiting-and-queue.md#github-enterprise-pr-delivery)
+for the tested floor and its limits.
+
+Explicitly allow an Enterprise hostname by extending the standard gate, extending
+its landing, and rebinding the selected workflow in `.trk/config.toml`:
+
+```toml
+# Keep the existing schema/use/imports and other project settings.
+[gates.pr-merged]
+extends = "std.gates.pr-merged"
+display = { link_hosts = ["github.enterprise.example"], fields = [
+  { key = "state", label = "State", type = "string" },
+  { key = "mergeability", label = "Mergeability / conflict", type = "string" },
+  { key = "head_ci", label = "Current-head CI", type = "string" },
+  { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" },
+  { key = "head_oid", label = "Current head", type = "string" },
+] }
+
+[landings.enterprise_pr]
+extends = "std.landings.github_pr"
+gate = "gates.pr-merged"
+
+[bindings.landing]
+"std.workflows.repository_change" = "landings.enterprise_pr"
+```
+
+The example assumes `[imports] std = "builtin:standard@1"` and the standard
+repository-change workflow. Bind a custom workflow by its own reference instead.
+Use the actual bare DNS hostname, not a URL, path, port, wildcard or API endpoint;
+for Enterprise Cloud use the tenant's `SUBDOMAIN.ghe.com`. The primary worktree's
+`origin` fetch URL binds the destination; the issue worktree's `origin` push URL
+binds the head repository. They must identify the same allowed host. For a fork,
+configure `git remote set-url --push origin <same-host-fork-url>` before waiting.
+HTTPS, SCP-style SSH and `ssh://` remotes are supported.
+Listing multiple hosts permits those origins, not cross-host PRs.
+
+`display` replaces the entire inherited display field, so preserve the fact
+fields as shown. Leave `handler` omitted: it inherits the packaged executable,
+brokers and policy with their bundle-relative paths. A partial
+`handler.context` override does **not** inherit the rest of the handler.
+No new bundle or handler override is needed. Merely defining the gate does not
+select it; the landing binding is required. Discover the selected gate with
+`trk gates --issue ID --json` before waiting.
+
+Neither `GH_HOST` nor wait inputs can choose another provider. The only gate input
+remains `--param pr=12`; host, repositories, branches and commit identities come
+from trusted acceptance. This configuration grants no merge or review authority.
+
 
 ### Prompt inputs and trust boundaries
 

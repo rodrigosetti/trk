@@ -32,9 +32,14 @@ agent; `trk agent check` also validates declared exports.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
 A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
-you can with `trk link orch-4kq https://… -l "PR #12"`; `trk unlink` removes it. trk only stores
-and shows them: the first link appears on the issue's row in the dashboard, where `l` opens it
-in the browser, and the details list them all. In Herdr the links are clickable.
+you can with `trk link orch-4kq https://… -l "PR #12"`; `trk unlink` removes it.
+In the terminal dashboard, left-click the first link's compact row chip or any
+label/URL in the detail **Links** section to open its full stored URL. Truncation
+does not change the target. Surrounding text and the `+N` count are not clickable.
+Mouse-reporting terminals need **no modifier**; terminal-specific shortcuts such
+as Cmd-click or Ctrl-click may instead invoke the terminal's own URL detection,
+which cannot reliably resolve labeled or truncated chips. Lowercase `l` still opens
+the selected issue's first link without a mouse. In Herdr the links are clickable.
 
 The terminal dashboard keeps **Needs you**, **In flight**, **Waiting**, **Ready**, and
 **Blocked** as its top-level groups. Press **`E`** (uppercase; `e` edits) to toggle

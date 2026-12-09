@@ -617,20 +617,18 @@ pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
 
 /// One automatic admission, separately serialized from waiting conditions.
 pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
-    use std::os::fd::AsRawFd;
     crate::check::lifecycle::human(env)?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(env.dir.join("worker-dispatch.lock"))?;
-    // SAFETY: the owned descriptor retains this admission lock until return.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::WouldBlock {
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
             return Ok(Out::Silent(json!({"busy": true})));
         }
-        return Err(error.into());
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     let setting = env.store()?.read(None, |c| c.worker_setting(name))?;
     if !setting.enabled || retry_pending(&setting) {

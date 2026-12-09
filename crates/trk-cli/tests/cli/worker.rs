@@ -1818,6 +1818,26 @@ fn kill_worker_supervisor(e: &Env) -> i64 {
 }
 
 #[test]
+fn worker_admission_distinguishes_lock_contention_from_io_errors() {
+    use rustix::fs::{FlockOperation, flock};
+
+    let e = Env::new();
+    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    let path = e.trk_dir().join("worker-dispatch.lock");
+    let lock = std::fs::File::create(&path).unwrap();
+    flock(&lock, FlockOperation::LockExclusive).unwrap();
+    assert_eq!(e.ok(&["worker", "admit", "bugs"])["busy"], true);
+    drop(lock);
+    assert_eq!(e.ok(&["worker", "admit", "bugs"])["skipped"], true);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (code, envelope) = e.run(&["worker", "admit", "bugs"]);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["ok"], false);
+    assert_ne!(envelope["data"]["busy"], true);
+}
+
+#[test]
 fn stopped_worker_rejects_hidden_admission_without_launching() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
