@@ -110,6 +110,8 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     let mut global = global.clone();
     global.actor = Some(actor.to_owned());
     let env = Env::new(&global)?;
+    // Startup only: renewal reloads configuration while retaining its Store.
+    crate::commands::show_snapshot::check_upgrade(&env.db)?;
     let mut store = env.store()?;
     let bootstrap = store.read(Some(actor), |c| {
         c.active_claim(issue)?

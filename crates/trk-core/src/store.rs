@@ -147,10 +147,18 @@ impl Store {
 
     /// Read-only admission for install/upgrade callers, before they write any
     /// configuration or resources. This neither creates nor migrates a database.
+    /// SQLite may still touch WAL sidecars. Byte-preserving callers must use a
+    /// disposable snapshot or a locked, sidecar-preserving inspection connection.
     pub fn check_upgrade(path: &Path) -> Result<()> {
         let probe = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         probe.busy_timeout(std::time::Duration::from_millis(5000))?;
         validate_database(&probe, path)
+    }
+
+    /// Validate an inspection connection without taking ownership of its I/O mode.
+    /// `path` identifies the original database in diagnostics, even for a snapshot.
+    pub fn validate_upgrade(conn: &Connection, path: &Path) -> Result<()> {
+        validate_database(conn, path)
     }
 
     fn connect(path: &Path, opts: StoreOpts, create: bool) -> Result<Store> {
@@ -286,8 +294,8 @@ fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
             })?;
         if unsupported {
             return Err(Error::new(Code::UnsupportedDatabase,
-                "SQLite storage contains unsupported historical shell-wait evidence")
-                .with_hint("preserve this tracker and use its original binary; no shell-wait importer or automatic deletion is provided"));
+                "SQLite storage contains unsupported wait state or historical shell-wait evidence")
+                .with_hint("preserve this tracker; finish pending named gates with the original binary before upgrading. No wait importer or automatic deletion is provided"));
         }
         if live {
             return Err(Error::new(Code::Busy,
@@ -1094,8 +1102,8 @@ mod tests {
              VALUES ('historical-attempt', 'bugs', 'trk-old', 'human:alice@example.com', 9,
                'ended', 1, '2026-11-20T09:00:00Z', 'historical-run');
              INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot)
-             VALUES ('manual-wait', 'trk-wait', 1,
-               '{\"wait_id\":\"manual-wait\",\"revision\":1,\"accepted_at\":\"2026-11-20T10:00:00Z\",
+             VALUES ('manual-wait', 'trk-wait', 2,
+               '{\"wait_id\":\"manual-wait\",\"revision\":2,\"accepted_at\":\"2026-11-20T10:00:00Z\",
                  \"pending_work\":\"Discuss legacy_shell wording\",\"obligations\":{},\"kind\":\"manual\"}');
              UPDATE queue_setting SET enabled = 0, set_by = 'human:alice@example.com',
                set_at = '2026-11-20T10:00:00Z';
@@ -1103,6 +1111,53 @@ mod tests {
              VALUES ('bugs', 0, 'human:alice@example.com', '2026-11-20T10:00:00Z', NULL, NULL);",
         )
         .unwrap();
+        for (issue, wait_id) in [
+            ("trk-done", "completed-gate"),
+            ("trk-wait", "superseded-gate"),
+        ] {
+            let snapshot = json!({
+                "wait_id": wait_id,
+                "revision": 1,
+                "accepted_at": "2026-11-20T09:00:00Z",
+                "pending_work": "Retained named wait",
+                "obligations": {},
+                "kind": "gated",
+                "gate": "std.gates.local-merged",
+                "definition_fingerprint": "retired-policy-v26",
+                "inputs": {"issue": issue},
+                "context": {"issue": issue},
+                "handler": {"program": "historical-gate"},
+                "display": crate::gate::DisplaySchema::default(),
+                "schedule": {
+                    "interval_seconds": 60,
+                    "timeout_ms": 1000,
+                    "next_check_at": "2026-11-20T10:01:00Z"
+                },
+                "on_pass": "close",
+                "purpose": "completion"
+            });
+            conn.execute(
+                "INSERT INTO accepted_wait(wait_id, issue_id, revision, snapshot) VALUES (?1, ?2, 1, ?3)",
+                params![wait_id, issue, snapshot.to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn pending_named_wait_from_retired_policy_is_refused_without_modification() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let conn = baseline_connection(&path);
+        seed_supported_records(&conn);
+        conn.execute_batch(
+            "UPDATE issue SET state = 'waiting', close_reason = NULL, closed_at = NULL,
+               waiting_reason = 'Retained named wait', check_interval = 60,
+               next_check_at = '2026-11-20T10:01:00Z' WHERE id = 'trk-done';",
+        )
+        .unwrap();
+        drop(conn);
+        assert_refused_without_changes(&path, Code::UnsupportedDatabase);
     }
 
     #[test]
@@ -1236,6 +1291,19 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(wait.wait_id, "manual-wait");
+            assert_eq!(wait.revision, 2);
+            for (wait_id, issue) in [
+                ("completed-gate", "trk-done"),
+                ("superseded-gate", "trk-wait"),
+            ] {
+                let historical = database.read(None, |ctx| ctx.wait_record(wait_id)).unwrap();
+                assert_eq!(historical.wait_id, wait_id);
+                let crate::waits::WaitPayload::Gated { gate } = historical.payload else {
+                    panic!("historical gate evidence changed kind");
+                };
+                assert_eq!(gate.definition_fingerprint, "retired-policy-v26");
+                assert_eq!(gate.inputs["issue"], issue);
+            }
             assert_eq!(wait.pending_work, "Discuss legacy_shell wording");
             let history = database.read(None, |ctx| ctx.events("trk-old")).unwrap();
             assert_eq!(history[0].seq, 7);

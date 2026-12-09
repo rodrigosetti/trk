@@ -269,7 +269,12 @@ For each future database change:
    or migration-backup changes. The 26 → 27 step rejects populated
    `waiting_check`/`last_check_exit`, any `legacy_wait_result` row and accepted-wait
    JSON containing `legacy_shell` or `legacy_record` definitions before removing
-   the obsolete columns and table. Never erase evidence to make a migration pass.
+   the obsolete columns and table. Active latest named-gate waits are refused
+   because their policy fingerprint semantics changed; historical completed gate
+   evidence is retained unchanged. Never erase evidence to make a migration pass.
+   SQLite read-only opens can still change WAL/SHM. Keep source-preserving
+   admission at initial CLI entry, before source SQLite connections; runtime
+   readers must use SQLite-coordinated handles rather than raw file snapshots.
 4. Retain consistent pre-migration snapshots, transactional rollback, pending
    failure snapshots and successful-backup retention. Snapshot creation failure
    must prevent migration. Recovery remains operator-controlled; never reset,

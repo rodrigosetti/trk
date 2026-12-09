@@ -54,6 +54,79 @@ fn unchanged(e: &Env, args: &[&str]) -> Value {
 }
 
 #[test]
+fn normal_list_refuses_unsupported_storage_without_changing_source() {
+    for version in [25, 28] {
+        for in_wal in [false, true] {
+            for (keep_shm, symlinked) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let e = Env::with_install(true);
+                let database = e.trk_dir().join("trk.db");
+                let conn = rusqlite::Connection::open(&database).unwrap();
+                conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+                conn.pragma_update(None, "user_version", version).unwrap();
+                if !in_wal {
+                    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                        .unwrap();
+                }
+                conn.set_db_config(
+                    rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                    true,
+                )
+                .unwrap();
+                drop(conn);
+                let wal = e.trk_dir().join("trk.db-wal");
+                let shm = e.trk_dir().join("trk.db-shm");
+                assert!(wal.is_file());
+                assert!(shm.is_file());
+                if !in_wal {
+                    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+                    std::fs::remove_file(&wal).unwrap();
+                }
+                if !keep_shm {
+                    std::fs::remove_file(&shm).unwrap();
+                }
+                let expected_path = std::fs::canonicalize(&database).unwrap();
+                if symlinked {
+                    let physical = e.dir.path().join("physical db %?#.sqlite");
+                    for (file, suffix) in [(&database, ""), (&wal, "-wal"), (&shm, "-shm")] {
+                        if file.exists() {
+                            let mut target = physical.as_os_str().to_owned();
+                            target.push(suffix);
+                            std::fs::rename(file, std::path::PathBuf::from(target)).unwrap();
+                        }
+                    }
+                    std::os::unix::fs::symlink(&physical, &database).unwrap();
+                }
+                let before = snapshot(e.dir.path());
+                for args in [
+                    &["list"][..],
+                    &["dashboard"][..],
+                    &["dashboard", "--wait-change", "", "--timeout", "0s"][..],
+                ] {
+                    let error = e.err(
+                        args,
+                        1,
+                        if version == 25 {
+                            "unsupported_database"
+                        } else {
+                            "newer_database"
+                        },
+                    );
+                    assert_eq!(error["database_version"], version);
+                    assert_eq!(error["database"], expected_path.to_str().unwrap());
+                    assert_eq!(
+                        snapshot(e.dir.path()),
+                        before,
+                        "args={args:?}, version={version}, in_wal={in_wal}, keep_shm={keep_shm}, symlinked={symlinked}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn upgrade_supported_database_and_wal_data_leave_everything_unchanged() {
     let e = Env::with_install(true);
     let database = e.trk_dir().join("trk.db");

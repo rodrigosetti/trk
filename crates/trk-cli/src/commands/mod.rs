@@ -107,6 +107,11 @@ pub(super) fn dispatch(
     } else {
         Env::new(g)?
     };
+    if !matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
+        // This dispatch is called only by main, before source SQLite connections.
+        // Runtime configuration reloads must not take these process-wide file locks.
+        show_snapshot::check_upgrade(&env.db)?;
+    }
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
         Cmd::Herdr {

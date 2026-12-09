@@ -463,10 +463,12 @@ do not reset the tracker or edit its version number to bypass the floor.
 The 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
 `legacy_wait_result`. It refuses a database containing any populated legacy check
 or exit value, any legacy result row, or an accepted wait with a `legacy_shell` or
-`legacy_record` definition. Resolve that state deliberately with the compatible
-old binary before upgrading; migration does not discard it or invent replacement
-evidence. Live ownership and queue activity also block migration. Finish sessions
-and stop the queue, writers and observers before retrying.
+`legacy_record` definition. Pending named gates also block migration: their old
+policy fingerprints cannot authorize execution under the current policy model.
+Finish those gates with the compatible old binary before upgrading. Completed
+gate evidence remains unchanged. Migration does not discard retained wait state
+or invent replacement evidence. Live ownership and queue activity also block
+migration. Finish sessions and stop the queue, writers and observers before retrying.
 
 Commands that open the database for normal read/write access, including `trk list`
 and `trk install`, apply pending schema migrations. In contrast,

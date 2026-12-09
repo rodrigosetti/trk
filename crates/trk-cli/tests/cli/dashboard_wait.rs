@@ -374,6 +374,34 @@ fn polling_opens_read_only_even_while_another_connection_holds_the_writer_lock()
 }
 
 #[test]
+fn polling_preserves_read_only_access_with_clean_files_or_existing_wal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for existing_wal in [false, true] {
+        let e = Env::new();
+        let database = e.trk_dir().join("trk.db");
+        let keeper = existing_wal.then(|| {
+            let conn = rusqlite::Connection::open(&database).unwrap();
+            conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            conn.pragma_update(None, "user_version", trk_core::store::schema_version())
+                .unwrap();
+            conn
+        });
+        let first = snapshot(&e);
+        let original_permissions = std::fs::metadata(&database).unwrap().permissions();
+        std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let current = data(waiter(&e, "", "0s").finish(Duration::from_secs(2)));
+        assert_eq!(
+            token(&current),
+            token(&first),
+            "existing_wal={existing_wal}"
+        );
+        std::fs::set_permissions(&database, original_permissions).unwrap();
+        drop(keeper);
+    }
+}
+
+#[test]
 fn a_closed_stdout_pipe_abandons_a_matching_poll_promptly() {
     let e = Env::new();
     let first = snapshot(&e);
