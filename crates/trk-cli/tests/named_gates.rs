@@ -717,6 +717,85 @@ fn timer_at(f: &Fixture, now: &str, args: &[&str]) -> Value {
 }
 
 #[test]
+fn mixed_precision_future_waits_sort_as_instants_in_list_and_schedule() {
+    let f = timer_fixture();
+    let start = "2026-12-01T00:00:00Z";
+    let later = &f.id;
+    let earlier = timer_at(&f, start, &["create", "Earlier timer"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tied = timer_at(&f, start, &["create", "Tied timer"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in [&earlier, &tied] {
+        f.store()
+            .write(ACTOR, false, |c| {
+                c.claim(
+                    id,
+                    ClaimOpts {
+                        terminal: Some("fixture-terminal".into()),
+                        host: trk_core::system::hostname().map(str::to_owned),
+                        launcher: Some("fixture".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+    }
+    for (id, deadline) in [
+        (later, "2026-12-01T00:00:01.000000001Z"),
+        (&earlier, "2026-12-01T00:00:01Z"),
+        (&tied, "2026-12-01T00:00:01.000000000Z"),
+    ] {
+        timer_at(
+            &f,
+            start,
+            &[
+                "wait",
+                id,
+                "--gate",
+                "timer",
+                "--param",
+                &format!("at={deadline:?}"),
+                "--reason",
+                "Inspect report",
+            ],
+        );
+    }
+    let mut chronological = vec![earlier, tied];
+    chronological.sort();
+    let descending = vec![
+        later.clone(),
+        chronological[0].clone(),
+        chronological[1].clone(),
+    ];
+    chronological.push(later.clone());
+    for (sort, expected) in [("next-run", &chronological), ("-next-run", &descending)] {
+        let listed = timer_at(&f, start, &["list", &format!("--sort={sort}")]);
+        let ids: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let schedule = timer_at(&f, start, &["queue", "schedule"]);
+    let ids: Vec<_> = schedule["scheduled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["issue"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        chronological.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn timer_due_schedule_survives_early_forced_polls_and_overdue_restart() {
     let f = timer_fixture();
     let start = "2026-12-01T00:00:00Z";
