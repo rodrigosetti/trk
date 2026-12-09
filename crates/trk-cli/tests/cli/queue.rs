@@ -923,6 +923,27 @@ fn lifecycle_command_capture_does_not_wait_for_descendant_eof() {
 }
 
 #[test]
+fn lifecycle_supervisor_retains_lock_until_exit() {
+    use rustix::fs::{FlockOperation, flock};
+
+    let e = Env::new();
+    let _cleanup = DetachedQueue::new(&e);
+    queue_ok(&e, &["queue", "start", "--pause", "1s", "--no-gc"]);
+    let lock = std::fs::File::open(e.trk_dir().join("queue-supervisor.lock")).unwrap();
+    assert_eq!(
+        flock(&lock, FlockOperation::NonBlockingLockExclusive),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    let (code, envelope) = e.run(&["queue", "supervise"]);
+    assert_ne!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["ok"], false);
+    queue_ok(&e, &["queue", "stop"]);
+    check_wait_until("supervisor lock release", || {
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok()
+    });
+}
+
+#[test]
 fn lifecycle_blocked_concurrent_starts_and_cleanup_are_bounded() {
     use std::os::fd::AsRawFd;
 
