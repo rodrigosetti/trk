@@ -1636,7 +1636,7 @@ impl Ctx<'_> {
         } else {
             let mut body = if cause["result"] == "failed" {
                 format!(
-                    "The waiting follow-up could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
+                    "The automatic wake for the failed waiting gate could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
                 )
             } else {
                 format!(
