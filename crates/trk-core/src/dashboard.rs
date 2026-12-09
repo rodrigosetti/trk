@@ -360,13 +360,7 @@ impl Dashboard {
                 activity,
             ),
         )?;
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut etag = String::with_capacity(64);
-        for byte in writer.0.finalize().iter() {
-            etag.push(char::from(HEX[(byte >> 4) as usize]));
-            etag.push(char::from(HEX[(byte & 15) as usize]));
-        }
-        Ok(etag)
+        Ok(data_encoding::HEXLOWER.encode(&writer.0.finalize()))
     }
 }
 

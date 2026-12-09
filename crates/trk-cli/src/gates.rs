@@ -535,11 +535,7 @@ fn submission_inputs(
         let content = String::from_utf8(bytes).map_err(|error| {
             admission_error(format!("--script-file must contain UTF-8: {error}"))
         })?;
-        use std::fmt::Write;
-        let mut sha256 = String::with_capacity(64);
-        for byte in Sha256::digest(content.as_bytes()) {
-            write!(sha256, "{byte:02x}").expect("writing to string");
-        }
+        let sha256 = data_encoding::HEXLOWER.encode(&Sha256::digest(content.as_bytes()));
         inputs.push((
             name.as_str().to_owned(),
             json!({"content":content, "sha256":sha256}),
@@ -616,11 +612,7 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
                     &argv[0],
                 )
                 .map_err(admission_error)?;
-                use std::fmt::Write as _;
-                let mut digest = String::with_capacity(64);
-                for byte in Sha256::digest(asset.text.as_bytes()) {
-                    write!(digest, "{byte:02x}").expect("writing to string");
-                }
+                let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(asset.text.as_bytes()));
                 let directory = artifacts.join(digest);
                 std::fs::create_dir_all(&directory)?;
                 let executable =
@@ -697,10 +689,7 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
     }
     let mut fingerprint = String::with_capacity(71);
     fingerprint.push_str("sha256:");
-    use std::fmt::Write;
-    for byte in digest.finalize() {
-        write!(&mut fingerprint, "{byte:02x}").expect("writing to string");
-    }
+    data_encoding::HEXLOWER.encode_append(&digest.finalize(), &mut fingerprint);
     let executable = executable
         .to_str()
         .ok_or_else(|| admission_error("gate handler path must be valid UTF-8"))?;

@@ -291,17 +291,10 @@ impl GateParameter {
                 if content.len() > max_bytes.unwrap_or(MAX_SCRIPT_BYTES) {
                     return Err(invalid(field, "script exceeds max_bytes"));
                 }
-                const HEX: &[u8; 16] = b"0123456789abcdef";
                 let digest = Sha256::digest(content.as_bytes());
-                if sha256.len() != 64
-                    || !digest
-                        .iter()
-                        .zip(sha256.as_bytes().chunks_exact(2))
-                        .all(|(byte, pair)| {
-                            pair[0] == HEX[(byte >> 4) as usize]
-                                && pair[1] == HEX[(byte & 15) as usize]
-                        })
-                {
+                let mut expected = [0u8; 64];
+                data_encoding::HEXLOWER.encode_mut(&digest, &mut expected);
+                if sha256.as_bytes() != expected {
                     return Err(invalid(
                         field,
                         "script sha256 does not match immutable content",

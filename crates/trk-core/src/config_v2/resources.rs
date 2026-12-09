@@ -99,13 +99,9 @@ static STANDARD_BUNDLE: LazyLock<EmbeddedBundle> = LazyLock::new(|| {
         digest.update((text.len() as u64).to_le_bytes());
         digest.update(text.as_bytes());
     }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut version = String::with_capacity("sha256:".len() + 64);
     version.push_str("sha256:");
-    for byte in digest.finalize().iter() {
-        version.push(char::from(HEX[(byte >> 4) as usize]));
-        version.push(char::from(HEX[(byte & 15) as usize]));
-    }
+    data_encoding::HEXLOWER.encode_append(&digest.finalize(), &mut version);
     EmbeddedBundle {
         identifier: "builtin:standard@1".to_owned(),
         version,

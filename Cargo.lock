@@ -2104,6 +2104,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "comfy-table",
+ "data-encoding",
  "insta",
  "jiff",
  "libc",
@@ -2129,6 +2130,7 @@ dependencies = [
 name = "trk-core"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "jiff",
  "jsonschema",
  "libc",

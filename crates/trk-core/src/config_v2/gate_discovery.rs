@@ -443,14 +443,10 @@ fn fingerprint(gate: &EffectiveGate) -> String {
         "timeout": gate.timeout.as_ref().map(|field| &field.value),
         "lineage": gate.lineage.iter().map(|reference| &reference.identity).collect::<Vec<_>>(),
     });
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(serde_json::to_vec(&value).expect("serializable gate"));
     let mut result = String::with_capacity(71);
     result.push_str("sha256:");
-    for byte in digest {
-        result.push(char::from(HEX[(byte >> 4) as usize]));
-        result.push(char::from(HEX[(byte & 15) as usize]));
-    }
+    data_encoding::HEXLOWER.encode_append(&digest, &mut result);
     result
 }
 

@@ -238,10 +238,31 @@ parameters = { script = {type = "script", required = true, description = "Immuta
             .unwrap()["script"],
         script
     );
+    for (content, sha256) in [
+        (
+            "",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "286",
+            "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60",
+        ),
+    ] {
+        let script = json!({"content": content, "sha256": sha256});
+        assert_eq!(
+            gate.validate_inputs(inputs(&[("script", script.clone())]))
+                .unwrap()["script"],
+            script
+        );
+    }
     for script in [
         json!("/tmp/script"),
         json!({"content": "changed", "sha256": "bad"}),
         json!({"content": "abc", "sha256": "bad", "path": "/tmp/script"}),
+        json!({"content": "abc", "sha256": script["sha256"].as_str().unwrap().to_uppercase()}),
+        json!({"content": "abc", "sha256": &script["sha256"].as_str().unwrap()[1..]}),
+        json!({"content": "abc", "sha256": format!("{}0", script["sha256"].as_str().unwrap())}),
+        json!({"content": "changed", "sha256": script["sha256"]}),
     ] {
         assert!(gate.validate_inputs(inputs(&[("script", script)])).is_err());
     }
