@@ -73,10 +73,16 @@ pub(crate) fn schedule(env: &Env, renderer: &Renderer) -> Result<Out> {
                 CheckPhase::Stalled => snapshot.stalled.push(check),
             }
         }
+        let next_instant = |check: &ScheduleCheck| {
+            check.waiting.next_check_at.as_deref().map(|timestamp| {
+                timestamp
+                    .parse::<jiff::Timestamp>()
+                    .expect("accepted check schedule has a valid timestamp")
+            })
+        };
         snapshot.scheduled.sort_unstable_by(|a, b| {
-            a.waiting
-                .next_check_at
-                .cmp(&b.waiting.next_check_at)
+            next_instant(a)
+                .cmp(&next_instant(b))
                 .then_with(|| a.issue.cmp(&b.issue))
         });
         Ok(snapshot)

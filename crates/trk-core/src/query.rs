@@ -261,7 +261,7 @@ fn target(name: &str) -> Result<Target> {
         "created" => Target::Time("i.created_at"),
         "updated" => Target::Time("i.updated_at"),
         "closed" => Target::Time("i.closed_at"),
-        "next-run" => Target::Time("i.next_check_at"),
+        "next-run" => Target::Time("i.next_check_at COLLATE trk_timestamp"),
         "text" => Target::Text,
         "blocks" => Target::Blocks,
         "blocked-by" => Target::BlockedBy,
@@ -308,16 +308,16 @@ pub fn resolve_time(raw: &str, now: jiff::Timestamp) -> Result<String> {
         } else {
             now + d
         };
-        return Ok(crate::model::fmt_ts(ts));
+        return Ok(ts.to_string());
     }
     if raw == "now" {
-        return Ok(crate::model::fmt_ts(now));
+        return Ok(now.to_string());
     }
     if let Ok(d) = raw.parse::<jiff::civil::Date>() {
         return Ok(format!("{d}T00:00:00Z"));
     }
     if let Ok(ts) = raw.parse::<jiff::Timestamp>() {
-        return Ok(crate::model::fmt_ts(ts));
+        return Ok(ts.to_string());
     }
     Err(Error::new(Code::BadQuery, format!("invalid time '{raw}'"))
         .with_hint("use -7d, -12h, 2026-11-01, or an RFC 3339 timestamp"))
@@ -514,7 +514,7 @@ pub fn order_by(sort: Option<&str>) -> Result<String> {
             "closed" => "i.closed_at",
             "claimed-by" => "i.claimant",
             "lease" => "i.lease_until",
-            "next-run" => "i.next_check_at",
+            "next-run" => "i.next_check_at COLLATE trk_timestamp",
             f => {
                 return Err(Error::new(
                     Code::BadArgs,
@@ -587,12 +587,12 @@ mod tests {
     fn next_run_queries_and_sorting_use_existing_database_column() {
         assert!(matches!(
             target("next-run").unwrap(),
-            Target::Time("i.next_check_at")
+            Target::Time("i.next_check_at COLLATE trk_timestamp")
         ));
         assert!(target("next-check").is_err());
         assert_eq!(
             order_by(Some("next-run,-priority")).unwrap(),
-            "i.next_check_at ASC, i.priority DESC, i.id"
+            "i.next_check_at COLLATE trk_timestamp ASC, i.priority DESC, i.id"
         );
         assert!(order_by(Some("next-check")).is_err());
     }
