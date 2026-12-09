@@ -101,6 +101,7 @@ impl Fixture {
             .env("TRK_DIR", self.dir.path().join(".trk"))
             .env("TRK_USER_DIR", self.dir.path().join("user"))
             .env("TRK_ACTOR", ACTOR)
+            .env("GH_HOST", "untrusted.example")
             .env(
                 "PATH",
                 std::env::join_paths(std::iter::once(self.dir.path().join("bin")).chain(
@@ -140,6 +141,16 @@ impl Fixture {
         self.ok(&["queue", "run", &self.id, "--no-gc"])["results"][0].clone()
     }
     fn github_snapshot(&self, state: &str, mergeability: &str, ci: Option<&str>) {
+        self.github_snapshot_on("github.com", "owner/repo", state, mergeability, ci);
+    }
+    fn github_snapshot_on(
+        &self,
+        host: &str,
+        head_repository: &str,
+        state: &str,
+        mergeability: &str,
+        ci: Option<&str>,
+    ) {
         let bin = self.dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let head = self.git(&self.worktree, &["rev-parse", "HEAD"]);
@@ -153,7 +164,7 @@ impl Fixture {
                     "mergeCommit": if state == "MERGED" { json!({"oid": "a".repeat(40)}) } else { Value::Null },
                     "mergeable": mergeability, "baseRefName": "main",
                     "headRefName": self.id, "headRefOid": head,
-                    "repository": repository, "headRepository": repository,
+                    "repository": repository, "headRepository": {"nameWithOwner": head_repository},
                     "reviewThreads": Value::Null,
                 },
                 "object": {
@@ -166,20 +177,23 @@ impl Fixture {
             },
         });
         std::fs::write(bin.join("snapshot.json"), snapshot.to_string()).unwrap();
+        std::fs::write(bin.join("hostname"), host).unwrap();
         let gh = bin.join("gh");
         std::fs::write(
             &gh,
             r#"#!/usr/bin/env python3
 import json, pathlib, sys
-assert sys.argv[1:] == ['api', 'graphql', '--hostname', 'github.com', '--input', '-']
+assert sys.argv[1:] == ['api', 'graphql', '--hostname', (pathlib.Path(__file__).resolve().parent / 'hostname').read_text(), '--input', '-']
 p = pathlib.Path(__file__).resolve().parent
 r = json.load(sys.stdin)
 s = json.loads((p / 'snapshot.json').read_text())
-assert r['variables']['owner'] == 'owner' and r['variables']['name'] == 'repo'
+expected = s['repository']['pullRequest']['headRepository']['nameWithOwner'] if 'GateHeadChecks(' in r['query'] else s['repository']['nameWithOwner']
+assert r['variables']['owner'] + '/' + r['variables']['name'] == expected
 if 'GatePullRequest(' in r['query']:
     assert r['variables']['number'] == 42
 elif 'GateHeadChecks(' in r['query']:
     assert r['variables']['oid'] == s['repository']['pullRequest']['headRefOid']
+    s['repository']['nameWithOwner'] = expected
 else:
     raise AssertionError('unexpected provider operation')
 with (p / 'requests.jsonl').open('a') as f:
@@ -201,6 +215,39 @@ print(json.dumps({'data': s}))
             "--reason",
             "Observe accepted pull request",
         ])
+    }
+    fn configure_github_host(&self, host: &str) {
+        let path = self.dir.path().join(".trk/config.toml");
+        let mut config = std::fs::read_to_string(&path).unwrap();
+        config.push_str(&format!(
+            r#"
+[gates.enterprise]
+extends = 'std.gates.pr-merged'
+display = {{ link_hosts = ['{host}'], fields = [
+  {{ key = 'state', label = 'State', type = 'string' }},
+  {{ key = 'mergeability', label = 'Mergeability', type = 'string' }},
+  {{ key = 'head_ci', label = 'CI', type = 'string' }},
+  {{ key = 'unresolved_threads', label = 'Threads', type = 'integer' }},
+  {{ key = 'head_oid', label = 'Head', type = 'string' }},
+] }}
+[landings.enterprise]
+extends = 'std.landings.github_pr'
+gate = 'gates.enterprise'
+[bindings.landing]
+'std.workflows.repository_change' = 'landings.enterprise'
+"#
+        ));
+        std::fs::write(path, config).unwrap();
+    }
+    fn enterprise_origin(&self, destination: &str, source: &str) {
+        self.git(
+            self.dir.path(),
+            &["remote", "set-url", "origin", destination],
+        );
+        self.git(
+            &self.worktree,
+            &["remote", "set-url", "--push", "origin", source],
+        );
     }
 }
 
@@ -451,5 +498,222 @@ fn github_conflict_and_failed_head_ci_reopen_without_merge_authority() {
             }
         );
         assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), before);
+    }
+}
+
+#[test]
+fn enterprise_remotes_bind_host_and_same_host_forks_for_observation_and_display() {
+    for (host, destination, source) in [
+        (
+            "github.corp.example",
+            "https://github.corp.example/owner/repo.git",
+            "https://github.corp.example/fork/repo.git",
+        ),
+        (
+            "github.corp.example",
+            "git@github.corp.example:owner/repo.git",
+            "git@github.corp.example:fork/repo.git",
+        ),
+        (
+            "github.corp.example",
+            "ssh://git@github.corp.example/owner/repo.git",
+            "ssh://git@github.corp.example/fork/repo.git",
+        ),
+        (
+            "tenant.ghe.com",
+            "https://tenant.ghe.com/owner/repo.git",
+            "git@tenant.ghe.com:fork/repo.git",
+        ),
+    ] {
+        let f = Fixture::new("github", "");
+        f.configure_github_host(host);
+        f.enterprise_origin(destination, source);
+        f.github_snapshot_on(host, "fork/repo", "OPEN", "MERGEABLE", Some("SUCCESS"));
+        f.ok(&[
+            "wait",
+            &f.id,
+            "--gate",
+            "enterprise",
+            "--param",
+            "pr=42",
+            "--reason",
+            "observe",
+        ]);
+        let accepted = f
+            .store()
+            .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap()))
+            .unwrap();
+        let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload else {
+            panic!("expected gated wait")
+        };
+        assert_eq!(
+            gate.context["provider"],
+            json!({"host":host,"repository":"owner/repo","head_repository":"fork/repo"})
+        );
+        assert_eq!(gate.display.link_hosts, [host]);
+        assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+        // Changing either remote after acceptance cannot redirect a broker.
+        f.enterprise_origin(
+            "https://untrusted.example/other/repo.git",
+            "git@untrusted.example:other/repo.git",
+        );
+        assert_eq!(f.run()["result"], "retry");
+        let shown = f.ok(&["show", &f.id]);
+        let observation = &shown["waiting"]["result"]["evidence"]["observation"];
+        let link = format!("https://{host}/owner/repo/pull/42");
+        assert_eq!(observation["primary_link"]["url"], link);
+        let output = f
+            .command()
+            .args(["--format", "pretty", "--no-color", "show", &f.id])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8(output.stdout).unwrap().contains(&link));
+        f.github_snapshot_on(host, "fork/repo", "MERGED", "MERGEABLE", Some("SUCCESS"));
+        assert_eq!(f.run()["result"], "passed");
+    }
+}
+
+#[test]
+fn unconfigured_mismatched_and_malformed_hosts_are_rejected_without_provider_calls() {
+    for (configured, destination, source) in [
+        (
+            None,
+            "https://github.corp.example/owner/repo.git",
+            "git@github.corp.example:owner/repo.git",
+        ),
+        (
+            Some("github.corp.example"),
+            "https://github.com/owner/repo.git",
+            "git@github.com:owner/repo.git",
+        ),
+        (
+            Some("github.corp.example"),
+            "https://github.corp.example/owner/repo.git",
+            "git@other.example:owner/repo.git",
+        ),
+        (
+            Some("github.corp.example"),
+            "https://github.corp.example@other.example/owner/repo.git",
+            "git@github.corp.example:owner/repo.git",
+        ),
+        (
+            Some("github.corp.example"),
+            "https://github.corp.example:443/owner/repo.git",
+            "git@github.corp.example:owner/repo.git",
+        ),
+    ] {
+        let f = Fixture::new("github", "");
+        if let Some(host) = configured {
+            f.configure_github_host(host);
+        }
+        f.enterprise_origin(destination, source);
+        f.github_snapshot("OPEN", "MERGEABLE", Some("SUCCESS"));
+        let gate = if configured.is_some() {
+            "enterprise"
+        } else {
+            "pr-merged"
+        };
+        let output = f
+            .command()
+            .args([
+                "--json", "wait", &f.id, "--gate", gate, "--param", "pr=42", "--reason", "observe",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{destination}, {source}");
+        assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+        assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+    }
+}
+
+#[test]
+fn enterprise_wait_inputs_cannot_replace_trusted_host_repository_branch_or_commit() {
+    let f = Fixture::new("github", "");
+    f.configure_github_host("github.corp.example");
+    f.enterprise_origin(
+        "https://github.corp.example/owner/repo.git",
+        "git@github.corp.example:fork/repo.git",
+    );
+    f.github_snapshot_on(
+        "github.corp.example",
+        "fork/repo",
+        "OPEN",
+        "MERGEABLE",
+        Some("SUCCESS"),
+    );
+    for param in [
+        "host=\"other.example\"",
+        "repository=\"other/repo\"",
+        "head_repository=\"other/repo\"",
+        "base=\"other\"",
+        "head=\"other\"",
+        "head_oid=\"other\"",
+    ] {
+        let output = f
+            .command()
+            .args([
+                "--json",
+                "wait",
+                &f.id,
+                "--gate",
+                "enterprise",
+                "--param",
+                "pr=42",
+                "--param",
+                param,
+                "--reason",
+                "observe",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{param}");
+    }
+    assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+}
+
+#[test]
+fn enterprise_observations_still_enforce_repository_branch_and_commit_bindings() {
+    for field in [
+        "repository",
+        "headRepository",
+        "baseRefName",
+        "headRefName",
+        "headRefOid",
+    ] {
+        let f = Fixture::new("github", "");
+        f.configure_github_host("github.corp.example");
+        f.enterprise_origin(
+            "https://github.corp.example/owner/repo.git",
+            "git@github.corp.example:fork/repo.git",
+        );
+        f.github_snapshot_on(
+            "github.corp.example",
+            "fork/repo",
+            "OPEN",
+            "MERGEABLE",
+            Some("SUCCESS"),
+        );
+        let path = f.dir.path().join("bin/snapshot.json");
+        let mut snapshot: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        snapshot["repository"]["pullRequest"][field] = match field {
+            "repository" | "headRepository" => json!({"nameWithOwner":"other/repo"}),
+            "headRefOid" => json!("not-a-commit"),
+            _ => json!("other"),
+        };
+        std::fs::write(path, snapshot.to_string()).unwrap();
+        f.ok(&[
+            "wait",
+            &f.id,
+            "--gate",
+            "enterprise",
+            "--param",
+            "pr=42",
+            "--reason",
+            "observe",
+        ]);
+        assert_eq!(f.run()["result"], "failed", "{field}");
+        assert_eq!(f.ok(&["show", &f.id])["state"], "open");
     }
 }

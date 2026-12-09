@@ -370,12 +370,40 @@ pub(crate) fn accept(
             ));
         }
         let head_oid = git(recorded, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-        let provider = git(&primary.primary, &["remote", "get-url", "origin"])
-            .ok().and_then(|url| github_repository(&url)).map(|repository| {
-                let head_repository = git(recorded, &["remote", "get-url", "origin"])
-                    .ok().and_then(|url| github_repository(&url));
-                json!({"host":"github.com", "repository":repository, "head_repository":head_repository})
-            });
+        // Only trusted gate configuration may authorize a provider host. Neither
+        // wait parameters nor the queue user's GH_HOST participates in binding.
+        let provider = if selected.permissions.iter().any(|p| p == "provider:read") {
+            let (host, repository) =
+                github_repository(&git(&primary.primary, &["remote", "get-url", "origin"])?)
+                    .ok_or_else(|| {
+                        admission_error("destination origin is not a supported GitHub remote")
+                    })?;
+            if !selected
+                .display
+                .link_hosts
+                .iter()
+                .any(|allowed| allowed == &host)
+            {
+                return Err(admission_error(
+                    "destination GitHub host is not configured in gate display.link_hosts",
+                ));
+            }
+            // The destination uses origin's fetch URL; the issue head lives at
+            // origin's push URL, which may be a same-host fork.
+            let (head_host, head_repository) =
+                github_repository(&git(recorded, &["remote", "get-url", "--push", "origin"])?)
+                    .ok_or_else(|| {
+                        admission_error("issue origin is not a supported GitHub remote")
+                    })?;
+            if head_host != host {
+                return Err(admission_error(
+                    "issue and destination GitHub hosts must match",
+                ));
+            }
+            json!({"host":host, "repository":repository, "head_repository":head_repository})
+        } else {
+            Value::Null
+        };
         branch_context = json!({
             "primary_worktree": std::fs::canonicalize(&primary.primary)?,
             "worktree": std::fs::canonicalize(recorded)?,
@@ -427,11 +455,15 @@ pub(crate) fn accept(
         }
     }
     serde_json::to_writer(RequestBytes(0), &(&inputs, &context)).map_err(admission_error)?;
-    let display = serde_json::from_value::<trk_core::gate::DisplaySchema>(serde_json::to_value(
-        &selected.display,
-    )?)?
-    .validated()
-    .map_err(admission_error)?;
+    let mut display = serde_json::from_value::<trk_core::gate::DisplaySchema>(
+        serde_json::to_value(&selected.display)?,
+    )?;
+    if let Some(host) = context["provider"]["host"].as_str() {
+        // Display links have the same authority as this accepted observation,
+        // not every host that might be permitted for a future wait.
+        display.link_hosts = vec![host.to_owned()];
+    }
+    let display = display.validated().map_err(admission_error)?;
     let gate = GatedWait {
         gate: selected.reference.clone(),
         definition_fingerprint: selected.definition_fingerprint.clone(),
@@ -753,11 +785,34 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
     Ok(())
 }
 
-fn github_repository(url: &str) -> Option<String> {
-    let repository = url
-        .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("https://github.com/"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+fn github_repository(url: &str) -> Option<(String, String)> {
+    let (host, repository) = if let Some(remote) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://git@"))
+    {
+        remote.split_once('/')?
+    } else {
+        url.strip_prefix("git@")?.split_once(':')?
+    };
+    if host.len() > 253
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return None;
+    }
     let repository = repository
         .trim_end_matches('/')
         .strip_suffix(".git")
@@ -765,6 +820,8 @@ fn github_repository(url: &str) -> Option<String> {
     let (owner, name) = repository.split_once('/')?;
     if owner.is_empty()
         || name.is_empty()
+        || matches!(owner, "." | "..")
+        || matches!(name, "." | "..")
         || name.contains('/')
         || !repository
             .bytes()
@@ -772,7 +829,7 @@ fn github_repository(url: &str) -> Option<String> {
     {
         return None;
     }
-    Some(repository.to_owned())
+    Some((host.to_ascii_lowercase(), repository.to_owned()))
 }
 
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,

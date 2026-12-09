@@ -78,6 +78,7 @@ DEFAULT_POLICY = {"unresolved_threads": "pending", "conflict": "needs_attention"
                   "failed_head_ci": "needs_attention"}
 OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\Z")
 
 
 class ObservationError(Exception):
@@ -115,8 +116,8 @@ def validate(request):
     if not isinstance(context, dict) or not isinstance(execution, dict):
         raise ObservationError("Missing trusted execution context")
     provider = context.get("provider")
-    if not isinstance(provider, dict) or provider.get("host") != "github.com":
-        raise ObservationError("Trusted provider must be github.com")
+    if not isinstance(provider, dict) or not isinstance(provider.get("host"), str) or len(provider["host"]) > 253 or not HOST.fullmatch(provider["host"]):
+        raise ObservationError("Trusted provider must be a normalized bare DNS hostname")
     for key in ("repository", "head_repository"):
         value = provider.get(key)
         if not isinstance(value, str) or not REPOSITORY.fullmatch(value) or any(part in (".", "..") for part in value.split("/")):
@@ -136,14 +137,15 @@ def validate(request):
 
 
 class GitHub:
-    def __init__(self, timeout_ms):
+    def __init__(self, host, timeout_ms):
+        self.host = host
         self.deadline = time.monotonic() + timeout_ms / 1000
         self.retries_left = 2
 
     def query(self, query, **variables):
         # A JSON GraphQL envelope prevents gh's field/file/endpoint interpretation.
         payload = json.dumps({"query": query, "variables": variables})
-        argv = ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"]
+        argv = ["gh", "api", "graphql", "--hostname", self.host, "--input", "-"]
         for attempt in range(3):
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
@@ -304,7 +306,7 @@ def observe(request):
         provider = context["provider"]
         expected_repo = provider["repository"]
         owner, name = expected_repo.split("/")
-        client = GitHub(request["execution"]["timeout_ms"])
+        client = GitHub(provider["host"], request["execution"]["timeout_ms"])
         pr = repository(client.query(PR_QUERY, owner=owner, name=name, number=number), expected_repo).get("pullRequest")
         if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] != number:
             raise ObservationError("PR not found in bound repository")
@@ -360,7 +362,7 @@ def handle(request):
         validate(request)
         provider = request["context"]["provider"]
         label = provider["repository"] + "#" + str(request["inputs"]["pr"])
-        result["primary_link"] = {"label": label, "url": "https://github.com/" + provider["repository"] + "/pull/" + str(request["inputs"]["pr"])}
+        result["primary_link"] = {"label": label, "url": "https://" + provider["host"] + "/" + provider["repository"] + "/pull/" + str(request["inputs"]["pr"])}
         capability = request["execution"].get("capabilities", {}).get("provider:read")
         if not isinstance(capability, dict):
             raise ObservationError("Authenticated provider observation is unavailable")
