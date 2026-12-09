@@ -341,8 +341,13 @@ only when it implements durable reconciliation: interrupted attempts then receiv
 The standard local landing contributes `std.gates.local-merged` with no inputs.
 It journals integration, verification and guarded publication of the accepted
 revision. `[run] verify` is pinned at acceptance; empty skips only the command,
-and any nonzero verification exit (including 75) needs attention. Dirty/wrong
-checkouts, unexpected commits and base movement never authorize stale publication.
+and any nonzero verification exit (including 75) needs attention. Publication uses
+a hooks-disabled `git merge --ff-only` of the exact verified revision, with branch,
+expected-base and clean-checkout checks before publication and exact-revision and
+clean-checkout checks afterward. Recovery requires that same exact revision.
+All writers to the primary checkout must honor the queue lock or stay idle during
+landing. Git fast-forward alone cannot detect a noncooperating writer moving the
+base to another ancestor of the verified revision after the final preflight.
 The GitHub landing contributes `std.gates.pr-merged`; its only input is a positive
 integer `pr`. Trusted acceptance binds origin provider/repository, base, issue head
 and accepted commit. It observes only; it cannot approve or merge. The bundle's

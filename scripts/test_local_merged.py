@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
 import sys
@@ -74,22 +75,13 @@ original = os.replace
 stage = sys.argv[1]
 handler = sys.argv[2]
 if stage == 'committed':
-    class CommitOutput:
-        def __init__(self, stream):
-            self.stream = stream
-        def __getattr__(self, name):
-            return getattr(self.stream, name)
-        def readline(self):
-            line = self.stream.readline()
-            if line.strip() == b'commit: ok':
-                os._exit(91)
-            return line
-    class CrashProcess(subprocess.Popen):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            if 'update-ref' in args[0]:
-                self.stdout = CommitOutput(self.stdout)
-    subprocess.Popen = CrashProcess
+    original_run = subprocess.run
+    def interrupt_merge(*args, **kwargs):
+        result = original_run(*args, **kwargs)
+        if '--ff-only' in args[0] and result.returncode == 0:
+            os._exit(91)
+        return result
+    subprocess.run = interrupt_merge
 def interrupt(source, destination):
     if str(destination).endswith('/operation.json'):
         with open(source) as stream:
@@ -204,55 +196,115 @@ runpy.run_path(handler, run_name='__main__')
         self.assertEqual(ledger["stage"], "publishing")
         self.assertEqual(ledger["verification_result"], 0)
         self.assertEqual(self.oid(self.primary), ledger["verified_oid"])
-        advanced = self.commit(self.primary, "later-base", "later\n")
         new_issue = self.commit(self.issue, "not-accepted", "do not land\n")
         self.request["execution"].update(attempt_id="attempt-2", recovery=True)
         capability = self.invoke()
         self.assertNotIn("error", capability, capability)
         self.assertEqual(capability["evidence"]["verified_oid"], ledger["verified_oid"])
-        self.assertEqual(capability["evidence"]["published_oid"], advanced)
+        self.assertEqual(capability["evidence"]["published_oid"], ledger["verified_oid"])
         self.assertEqual(self.marker.read_text(), "x")
         self.assertEqual(self.oid(self.issue), new_issue)
         self.assertFalse((self.primary / "not-accepted").exists())
         self.assertEqual(self.present(capability)["outcome"], "satisfied")
 
-    def test_committed_crash_recovery_removes_only_owned_checkout_locks(self):
+    def test_committed_crash_recovery_needs_no_custom_checkout_locks(self):
         self.verify_counter()
         self.invoke(crash_stage="committed")
         ledger = self.ledger()
         self.assertEqual(ledger["stage"], "publishing")
         self.assertEqual(self.oid(self.primary), ledger["verified_oid"])
-        self.assertEqual({Path(lock["path"]).name for lock in ledger["owned_locks"]},
-                         {"HEAD.lock", "index.lock"})
-        for lock in ledger["owned_locks"]:
-            metadata = Path(lock["path"]).lstat()
-            self.assertEqual((metadata.st_dev, metadata.st_ino), (lock["device"], lock["inode"]))
+        self.assertEqual(self.git(self.primary, "status", "--porcelain"), "")
+        for name in ("HEAD.lock", "index.lock"):
+            self.assertFalse((self.primary / ".git" / name).exists())
         self.request["execution"].update(attempt_id="attempt-2", recovery=True)
         self.assert_landed(self.invoke())
-        for lock in ledger["owned_locks"]:
-            self.assertFalse(Path(lock["path"]).exists())
         self.assertEqual(self.marker.read_text(), "x")
 
-    def test_recovery_preserves_replacement_locks_and_unrelated_paths(self):
+    def test_recovery_refuses_later_base_revision(self):
+        self.verify_counter()
         self.invoke(crash_stage="committed")
-        ledger = self.ledger()
-        replaced = next(lock for lock in ledger["owned_locks"] if Path(lock["path"]).name == "index.lock")
-        path = Path(replaced["path"])
-        replacement = path.with_name("replacement-lock")
-        replacement.write_text("another writer owns this lock")
-        os.replace(replacement, path)
-        metadata = path.lstat()
-        self.assertNotEqual((metadata.st_dev, metadata.st_ino), (replaced["device"], replaced["inode"]))
-        unrelated = self.directory / "do-not-remove"
-        unrelated.write_text("not a checkout lock")
-        metadata = unrelated.lstat()
-        ledger["owned_locks"].append({"path": str(unrelated), "device": metadata.st_dev, "inode": metadata.st_ino})
-        (self.operation / "operation.json").write_text(json.dumps(ledger))
+        advanced = self.commit(self.primary, "later-base", "later\n")
         self.request["execution"].update(attempt_id="attempt-2", recovery=True)
+        self.assert_blocked(self.invoke())
+        self.assertEqual(self.oid(self.primary), advanced)
+        self.assertEqual(self.marker.read_text(), "x")
+
+    def at_publication(self, action):
+        # Interleave a real writer after the initial publication preflight.
+        broker = runpy.run_path(str(HANDLER))["reconcile"]
+        namespace = broker.__globals__
+        original = namespace["record"]
+        def record(directory, ledger, stage, **values):
+            original(directory, ledger, stage, **values)
+            if stage == "publishing":
+                action()
+        namespace["record"] = record
+        return broker(self.request)
+
+    def test_base_moves_after_preflight_refuse_stale_publication(self):
+        for movement in ("divergent", "ancestor"):
+            with self.subTest(movement=movement):
+                if movement == "ancestor":
+                    # Separate operation and fresh clean primary, sharing only
+                    # this test's disposable repository.
+                    self.git(self.primary, "switch", "-c", "ancestor-base", self.initial)
+                    self.request["context"]["base"] = "ancestor-base"
+                    self.operation = self.primary / ".git" / "ancestor-operation"
+                    self.request["context"]["operation_dir"] = str(self.operation)
+                    middle = self.accepted
+                    self.accepted = self.commit(self.issue, "verified-tip", "tip\n")
+                    self.request["context"]["head_oid"] = self.accepted
+                moved = []
+                def writer():
+                    if movement == "ancestor":
+                        self.git(self.primary, "merge", "--ff-only", middle)
+                        moved.append(middle)
+                    else:
+                        moved.append(self.commit(self.primary, "external", "external\n"))
+                self.assert_blocked(self.at_publication(writer))
+                self.assertEqual(self.oid(self.primary), moved[0])
+                self.assertEqual(self.git(self.primary, "status", "--porcelain"), "")
+                self.assertFalse((self.primary / "verified-tip").exists())
+                if movement == "divergent":
+                    self.assertFalse((self.primary / "issue-only").exists())
+
+    def test_dirty_checkout_after_preflight_preserves_user_edits(self):
+        def writer():
+            (self.primary / "shared").write_text("user edits\n")
+        self.assert_blocked(self.at_publication(writer))
+        self.assertEqual(self.oid(self.primary), self.initial)
+        self.assertEqual((self.primary / "shared").read_text(), "user edits\n")
+        self.assertFalse((self.primary / "issue-only").exists())
+
+    def test_publication_disables_hooks(self):
+        hook = self.primary / ".git/hooks/post-merge"
+        hook.write_text("#!/bin/sh\nprintf ran > " + shlex.quote(str(self.marker)) + "\nexit 1\n")
+        hook.chmod(0o755)
         self.assert_landed(self.invoke())
-        self.assertEqual(path.read_text(), "another writer owns this lock")
-        self.assertEqual(unrelated.read_text(), "not a checkout lock")
-        self.assertFalse((self.primary / ".git" / "HEAD.lock").exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_publication_refuses_ignored_primary_collision(self):
+        (self.primary / ".git/info/exclude").write_text("issue-only\n")
+        local = self.primary / "issue-only"
+        local.write_text("private bytes\n")
+        self.assert_blocked(self.invoke())
+        self.assertEqual(local.read_text(), "private bytes\n")
+        self.assertEqual(self.oid(self.primary), self.initial)
+
+    def test_publication_does_not_report_success_for_later_tip(self):
+        broker = runpy.run_path(str(HANDLER))["reconcile"]
+        namespace = broker.__globals__
+        original = namespace["git"]
+        moved = []
+        def git(worktree, *args, **kwargs):
+            result = original(worktree, *args, **kwargs)
+            if "--ff-only" in args and result.returncode == 0:
+                moved.append(self.commit(self.primary, "external", "later\n"))
+            return result
+        namespace["git"] = git
+        self.assert_blocked(broker(self.request))
+        self.assertEqual(self.oid(self.primary), moved[0])
+        self.assertNotIn("published_oid", self.ledger())
 
     def test_interrupted_verification_never_reexecutes_during_recovery(self):
         self.verify_counter()
