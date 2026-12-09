@@ -295,6 +295,82 @@ failure or restored-claim expiry never authorizes replay. A replacement must ins
 the digest, evidence, policy and pending work and explicitly accept a new wait.
 Dry-run obtains no credentials and invokes no transport or script.
 
+### GitHub Enterprise PR delivery
+
+The standard `pr-merged` gate supports GitHub.com, Enterprise Cloud tenants on
+`SUBDOMAIN.ghe.com`, and GitHub Enterprise Server **3.13 or later**. This is the
+qualified schema floor, not a claim that older servers are incompatible or that
+GitHub still maintains every version above the floor. Earlier versions are
+unqualified. Use a maintained GHES release in production.
+
+Configure the trusted gate's `display.link_hosts`, extend the GitHub landing and
+bind it to the selected workflow using the
+[complete configuration example](config-schema-2.md#github-host-configuration).
+The default allows only `github.com`. The configured hostname must match the
+primary `origin` fetch URL and issue worktree `origin` push URL; same-host forks
+are supported via origin's push URL. Acceptance binds the host and repositories
+before any authenticated provider call, and
+displayed PR links are restricted to that accepted host. `GH_HOST` and gate
+parameters cannot redirect it. PR number remains the only input; this is
+read-only observation, not approval, merge, review submission, thread resolution
+or CI-rerun authority.
+
+A human must authenticate `gh` for the **OS user and environment that actually
+run the queue**, not just an interactive developer account on another machine:
+
+```sh
+gh auth login --hostname github.enterprise.example
+gh auth status --hostname github.enterprise.example
+# For Enterprise Cloud, substitute the tenant's SUBDOMAIN.ghe.com.
+```
+
+Use a GitHub CLI version supporting the target platform. Ensure Python 3, `gh`,
+host-specific credentials, trusted server TLS certificates and network access
+are available to the detached runner. Its home/config directory and credential
+store must be usable without an interactive unlock prompt. Provision only the
+read access needed for the bound repository, commits, checks and review threads;
+never put tokens in gate context, wait inputs, issue notes or commands recorded
+in history. Follow the official
+[`gh auth login`](https://cli.github.com/manual/gh_auth_login) and
+[multiple-platform account guidance](https://docs.github.com/en/enterprise-cloud@latest/github-cli/github-cli/using-multiple-accounts).
+Authentication succeeds independently of GraphQL compatibility; neither discovery
+nor `gh auth status` proves the queries work.
+
+#### Reproducing the GHES schema check
+
+All four actual query constants in `bundles/standard/bin/pr-merged`—
+`PR_QUERY`, `THREAD_QUERY`, `COMMIT_QUERY` and `HISTORY_QUERY`—passed GraphQL
+document validation against GitHub's versioned **GHES 3.13** public schema.
+This covers PR identity/merge state, review-thread pagination, current-head
+check rollups and accepted-head ancestry, including field/argument types,
+variables and union fragments.
+
+The schema is from the official `github/docs` repository at
+[`c03ab141635cd1334ca0b59d51f2a92deeb19aac`](https://github.com/github/docs/blob/c03ab141635cd1334ca0b59d51f2a92deeb19aac/src/graphql/data/ghes-3.13/schema.docs-enterprise.graphql),
+SHA-256 `372ab4c6849e8855b2d0898b0ab9abedda282be41cf4d0112e205186c74ed4b1`.
+The [versioned schema documentation](https://docs.github.com/en/enterprise-server@3.13/graphql/overview/public-schema)
+identifies that SDL; its retired public download URL is unavailable, so the check
+uses the immutable official source revision instead.
+
+```sh
+uv --cache-dir target/ghes-schema/uv-cache run --no-project \
+  --with graphql-core==3.2.7 python scripts/test_pr_merged_schema.py
+# Offline, after downloading the pinned SDL:
+uv --cache-dir target/ghes-schema/uv-cache run --no-project \
+  --with graphql-core==3.2.7 python scripts/test_pr_merged_schema.py \
+  --schema target/ghes-schema/3.13.graphql
+```
+
+The narrow script reads the shipped constants without importing the provider,
+hash-checks the official SDL, and validates all four documents. Downloads and
+dependency cache stay under ignored `target/`; no large fixture is committed.
+Offline execution also requires the validator dependency already installed or
+cached. This is static schema evidence, **not** a live GHES/GHE.com integration
+trial: permissions, instance policy, network/TLS, runtime responses and future
+schema changes still need target-instance qualification. No authenticated
+Enterprise provider request was used as compatibility evidence.
+
+
 ### Landing and running the queue
 
 Select the completion gate supplied by the project's landing policy; do not
