@@ -5,11 +5,11 @@ named gate, or `trk wait ID --reason TEXT` for a manual decision. `trk queue`
 defaults to `list`; `queue run` executes due checks, and human-only `queue start`
 launches a detached runner.
 
-A reason-only request accepts an explicit `manual` wait: it needs no executor,
-has no due time and is never checked, even by `queue run --all`. Manual requests
-reject `--every` and explicit `--on-pass` options, including `close`, without
-releasing the claim. Raw shell waits are not supported; executable waits must select
-an eligible named gate.
+A reason-only request accepts an explicit `manual` wait: it has no executing
+handler, due time or result. `queue run --all` excludes it, and an explicit queue
+ID cannot execute it. Manual requests reject `--every` and explicit `--on-pass`
+options, including `close`, without releasing the claim. Raw shell waits are not
+supported; executable waits must select an eligible named gate.
 
 JSON schema 9 gives each accepted wait a stable `wait_id`, lifecycle revision,
 acceptance time, original claim and `pending_work`. Replacing a wait allocates a
@@ -125,6 +125,12 @@ execution; changed or revoked handlers cannot supply a usable observation.
 All handlers use the same `gate-v1` JSON stdin/stdout protocol. The request separates
 literal `inputs`, trusted `context` and runner-owned `execution` metadata (issue,
 wait/revision, attempt, start time, definition fingerprint, timeout and output limits).
+Accepted repository, worktree, branch and base are supplied in `context`, not
+promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary trusted handlers inherit the
+runner environment except `TRK_ACTOR`, `TRK_RUN_ID` and
+`TRK_AUTHORITY_GENERATION`; this is not a sandbox. Isolated script execution has
+the separate environment boundary described below.
+
 Write exactly one JSON result to stdout, for example:
 
 ```json
@@ -160,9 +166,10 @@ RFC3339 instant with a known explicit offset. Invalid dates, missing/unknown
 offsets, leap seconds, unsupported precision and overflow fail with the claim
 intact. Absolute instants normalize to UTC; past instants are immediately due.
 The relative delay binds once to a durable deadline. The queue schedules that
-deadline without a sleeping handler; forced early checks remain pending at the
-same deadline, and a restarted overdue queue wakes the original eligible session.
-`--every` and `--on-pass close` are rejected.
+deadline without a sleeping handler; explicit-ID and `--all` early checks remain
+pending at the same deadline, and a restarted overdue queue wakes the original
+eligible session. This timer behavior does not permit unscheduled isolated
+production-script retries. `--every` and `--on-pass close` are rejected.
 
 One successful pass-wake is allowed per original session across all gates.
 Changing the deadline, gate or wait reason does not reset it. To request another,
@@ -255,9 +262,11 @@ The fixed pinned transport receives one bounded JSON object on stdin:
 `wait_id`, `revision`, `attempt_id`, `recovery`, wall/output limits and definition
 fingerprint. The profile contains the operator-bound target, audience, scopes,
 image digest, audit identity, isolation attestation and resource ceilings, not argv
-or host workspace paths. The transport receives no inherited tracker, home or
-credential environment; only a fixed system PATH. It must obtain its own
-authenticated operator context without handing credentials to the guest.
+or host workspace paths. The transport and pinned result handler receive no
+inherited tracker, home or credential environment; only `PATH=/usr/bin:/bin`.
+This host-side restriction does not itself create guest isolation. The operator
+must enforce that boundary and obtain authenticated context without handing
+credentials to the guest.
 
 The transport must durably reserve the attempt before execution, authenticate and
 pin current policy, enforce all declared limits, verify the script digest, and
@@ -303,7 +312,7 @@ trk wait orch-4kq --reason "SQLite or Dolt?" --json
 trk queue                     # list accepted waits
 trk queue schedule --json     # read stored execution and schedule information
 trk queue run                 # execute due gates, serialized
-trk queue run orch-4kq        # check this gate now
+trk queue run orch-4kq        # select this gate; isolated retry schedules still apply
 trk queue run --dry-run       # preview due gates and eligible cleanup
 trk queue run --no-gc         # execute without automatic cleanup
 trk queue status              # inspect queue intent and liveness
@@ -370,8 +379,9 @@ within about a second, including the immediately due first condition after `trk 
 Conditions remain serialized: work becoming due during a running condition waits behind it.
 `--watch PAUSE` remains accepted (default `30s`, minimum `1s`): it bounds idle
 sleep and sets the automatic cleanup cadence, rather than delaying due conditions.
-Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence
-instead of continuously replaying unchanged work.
+Forced passes (`--all` or an explicit ID) and `--dry-run` repeat on that cadence,
+not continuously. Selection flags do not bypass isolated script retry schedules
+or authorize replay of completed observations.
 
 Without a condition, the human can close the issue if nothing remains, reopen it for a new
 session, run `trk resume <ID> --message "<your decision>"` to continue the live waiting
@@ -734,11 +744,12 @@ Three properties follow from that:
   the issue reopens and the next session reads the output in the notes. A command that
   is missing or times out (`[queue] timeout`, 10m) fails rather than waiting forever.
 
-`trk queue run` owns each condition's process group as well as the queue lock. On shell exit,
-timeout, SIGINT, SIGTERM or SIGHUP, it stops remaining group members (SIGTERM, then
-SIGKILL after two seconds) and reaps the shell before releasing ownership. Interrupting
-the runner stops the pass/watch loop and leaves the interrupted issue waiting without
-recording a partial result. Conditions must not detach from their process group.
+`trk queue run` owns each gate attempt's process group as well as the queue lock.
+On handler exit, timeout, SIGINT, SIGTERM or SIGHUP, it stops remaining group members
+(SIGTERM, then SIGKILL after two seconds) and reaps the child before releasing
+ownership. Interrupting the runner stops the pass/watch loop and leaves the
+interrupted issue waiting without recording a partial result. Handlers must not
+detach from their process group.
 
 After SIGKILL or a runner crash, a new runner reports busy while the previous runner
 or any live member of its recorded group survives. Once both are gone, it recovers

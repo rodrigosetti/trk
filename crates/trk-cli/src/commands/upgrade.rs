@@ -117,10 +117,10 @@ pub(super) fn run(
         })
     } else if let Some(name) = bundle {
         if !seed::PRESETS.contains(&name) {
-            return Err(
-                trk_core::error::bad_args(format!("unknown install bundle {name:?}"))
-                    .with_hint("run `trk install --list-bundles`"),
-            );
+            return Err(trk_core::error::bad_args(format!(
+                "unknown standard bundle composition {name:?}"
+            ))
+            .with_hint("run `trk install --list-bundles`"));
         }
         Some(Source::Bundle {
             name: "builtin:standard@1".into(),

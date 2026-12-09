@@ -28,15 +28,16 @@ An ordinary successful `--json` command writes one JSON document to stdout:
   "ok": true,
   "schema_version": 9,
   "data": [
-    {"id": "orch-4kq", "state": "open", "type": "code-change"}
+    {"id": "orch-4kq", "state": "open", "type": "change"}
   ]
 }
 ```
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**8**, independent of the installed binary's version or the SQLite migration
-version. Within an output schema version, keys are only added; removing or
+**9**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+independent of the installed binary's version or SQLite migration version. Within
+an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
 field with required `type`; version 4 removed issue `project` and `repo` because a
 database contains one project. Version 5 simplifies note objects to the fields
@@ -57,13 +58,18 @@ Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
 schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
 
-`whoami` and `install` also expose `install_source` within schema **6**.
-Its `status` is `unknown` without recorded provenance, `available` with a `source`,
-or `unavailable` with a nullable `source` and a diagnostic `reason`.
-Source objects have `kind: "preset"` with `name`, `kind: "custom"` with an absolute
-`path`, or `kind: "shared"` for `--minimal`. Availability describes access to the
-recorded source, not whether installed files match it; a missing custom source is
-not replaced by a built-in preset. Failed setup does not publish a new record.
+`whoami` and `install` also expose `install_source`. Its `status` is `unknown`
+when `.trk/install-source.json` is missing, `available` with a `source`, or
+`unavailable` with a nullable `source` and a diagnostic `reason`.
+Source objects have `kind: "bundle"` with `name: "builtin:standard@1"` and
+`composition: "local"` or `"github"`; `kind: "manifest"` with an absolute `path`
+and `composition`; or `kind: "shared"` for `--minimal`.
+Availability describes access to the recorded source, not whether installed
+files match it. A missing manifest is not replaced by the standard bundle.
+Unreadable or invalid metadata (including old source kinds) is unavailable with
+a null source; an unsupported metadata version retains its parsed source.
+Reads neither infer provenance from configuration nor migrate metadata.
+Failed setup does not publish a new record.
 
 The type of `data` depends on the command:
 
@@ -267,19 +273,19 @@ The normal issue representation contains:
 | `waiting` | Null unless waiting. Otherwise a durable accepted snapshot with required `kind` (`"manual"` or `"gated"`), `wait_id`, lifecycle `revision`, `accepted_at`, `pending_work`, `original_claim` and bound `obligations`. See [accepted waits](#accepted-waits). |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher` and immediate restoration `cause`. A waiting session's ended claim is not an active claim. |
 | `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, close_reason, priority, epic}`; `close_reason` is `done`, `abandoned` or null, and `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
-| `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (objects with `id` and `priority`). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; `closed` counts only those closed as done, not abandoned. |
+| `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (outgoing edges to non-closed higher-priority issues, with `id` and `priority`; not a promise of downstream readiness). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; the historical key `closed` is a done count, excluding abandoned blockers. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
 
 Additional fields depend on context:
 
 - `links` appears only when nonempty; each entry has `url` and an optional `label`.
 - `wake_count` appears when positive and the issue is waiting or claimed.
-- `show --with notes,events,claims` adds the requested arrays (`--with all` adds
-  all three). Notes have `seq`, `actor`, `at`, `body`, `amends`.
+- `show --with notes,events,deps,claims,runs` selects extra sections (`--with all`
+  selects all). Notes have `seq`, `actor`, `at`, `body`, `amends`.
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
-  These options also include `runs`, the durable execution history; `--with runs`
-  selects both run and claim history. Managed claims add `run_id` and
+  Selecting `claims`, `runs` or `all` includes both claim history and `runs`, the
+  durable execution history. Managed claims add `run_id` and
   `authority_generation`; manual claims omit them. Run records survive claim
   release and terminal loss, and expose optional worker ownership, launch intent,
   workspace and terminal outcome without probing a runtime. Wait/wake retains the
@@ -559,8 +565,12 @@ code, queue disposition or delivery status.
 
 Normal results include `issue`, `title`, `result`, `exit`, `timed_out`,
 `duration_ms`, `state` and `next_run_at`. Compatibility-shaped `exit` values
-are not handler evidence: consult the exact structured gate result.
-`failed` and `woken` include diagnostic `output`. State and schedule are read
+are `75` for pending, `1` for needs attention, `0` for satisfied and `null`
+for runner errors. These are not process exit codes or handler evidence:
+consult the exact structured gate result. Actual nonzero handler exits,
+including 75, are runner errors, never pending observations.
+`failed` and `woken` include a bounded observation summary or runner-error
+diagnostic in `output`. State and schedule are read
 after processing, not a promise that another actor cannot change them.
 
 `--dry-run` returns entries with `result: "would_run"`, `issue`, `title`, `gate`,
@@ -579,18 +589,22 @@ invalid explicit issue/condition request still use the error protocol below.
 append-only issue activity. It contains the latest 100 completed executions across
 the project, ordered by descending `seq`, including retries and skipped/stale runs.
 Every entry has `seq`, `issue_id`, `result`, `at` (completion timestamp, RFC 3339 UTC),
-`duration_ms` (command execution time), `exit` (nullable), `timed_out`, `output`
-(combined stdout/stderr, including success/retry output), and `output_truncated`.
+`duration_ms` (command execution time), `exit` (nullable compatibility value),
+`timed_out`, `output` (bounded observation summary or runner-error diagnostic),
+and `output_truncated`. This is not combined handler stdout/stderr.
 The journal retains at most 100 records, each with a 4096-byte UTF-8 output tail.
 Truncation is explicit; empty output is `""`. Dry runs and busy queue responses
-do not create records. Runs from before this journal was installed are not backfilled.
+do not create records. Historical entries are unchanged; runs from before this
+journal was installed are not backfilled.
 
 Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
-Successful pass wakes map to `woken` with exit 0; successful conditions that
-reopen for an unavailable pass wake map to `passed`. Failed wakes use `woken` with
-a nonzero/null exit or `timed_out: true`. One-pass `queue run` results retain their
-more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
-final delivery/recovery outcome, not just the initial lifecycle transition.
+Satisfied continuation wakes map to `woken`; satisfied gates that reopen for
+an unavailable continuation map to `passed`. Attention and runner-error repair
+wakes also use `woken`. These are queue dispositions, not evidence outcomes.
+The compatibility `exit` mapping above is not an actual handler process exit;
+read the exact structured gate result for evidence. One-pass `queue run` results
+retain their more specific `pass_woken` / `pass_reopened` values above. The journal
+reflects the final delivery/recovery outcome, not just the initial lifecycle transition.
 
 Condition results may also include `wake`; recorded executions always expose nullable
 `wake` (older records are null). It is independent of `result` and contains `status`,
@@ -613,13 +627,13 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 7,
+  "schema_version": 9,
   "error": {
     "code": "blocked",
     "message": "orch-9xa is blocked by orch-4kq",
     "issue": "orch-9xa",
     "blocked_by": ["orch-4kq"],
-    "hint": "close its blockers first, or remove the edge with `trk dep remove orch-4kq --blocks orch-9xa`"
+    "hint": "complete the required blockers as done, or remove the edge with `trk dep remove`"
   }
 }
 ```

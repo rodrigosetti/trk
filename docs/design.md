@@ -63,8 +63,9 @@ The system owns state, close reason, waiting metadata, authorship and timestamps
 
 IDs have the form `<prefix>-<random lowercase base32 suffix>`. New suffixes start
 at three characters and lengthen on collisions. The prefix is configurable;
-changing it does not rename existing issues. Unique ID/suffix prefixes may be
-used in the CLI; ambiguous matches fail rather than selecting an issue arbitrarily.
+changing it does not rename existing issues. A full ID or a unique prefix of either
+the full ID or its suffix may be used in the CLI; ambiguous matches fail rather
+than selecting an issue arbitrarily.
 
 Links are issue-owned HTTP(S) pointers with optional single-line labels of at most
 40 characters. Their URL is the key: adding it again updates its label. Links
@@ -120,8 +121,9 @@ Closing an issue does not delete it.
 ### Waiting holds no claim
 
 Entering waiting ends the claim with reason `waiting`. Accepted waits have one
-of two kinds: `manual`, with no executable or schedule, and `gated`, with a pinned
-named definition, typed inputs, trusted context and schedule. Custom project
+of two kinds: `manual`, with no executing handler, schedule or result, and `gated`,
+with a pinned named definition, typed inputs, trusted context and schedule. Manual
+waits cannot execute through `--all` or an explicit queue ID. Custom project
 gates use the same catalog and protocol as standard gates.
 
 Handlers return `pending`, `satisfied` or `needs_attention` observations;
@@ -239,7 +241,9 @@ also searches the corresponding path and ancestors in the primary checkout, so
 nested projects resolve correctly. The fallback is the primary Git checkout root,
 or the current directory outside Git. Normal commands require an installed database
 and configuration; they never implicitly create a new project database.
-Launched sessions and conditions receive `TRK_DIR` to preserve project identity.
+Launched sessions receive `TRK_DIR` to preserve project identity. Gate handlers
+instead receive accepted repository/worktree/branch/base identity in JSON context;
+trk does not synthesize the former shell-condition `TRK_DIR`/`TRK_BASE` exports.
 
 ### Transactions and condition ownership
 
@@ -258,6 +262,10 @@ Launched sessions and conditions receive `TRK_DIR` to preserve project identity.
 - Local publication uses a durable journal and matching receipt to reconcile an
   interrupted attempt. Observation replay is not unconditional permission to
   repeat side effects; handlers must follow their declared replay contract.
+- Explicit queue IDs and `--all` may observe a timer early without changing its
+  deadline, but cannot bypass an isolated script's retry schedule. Interrupted
+  isolated attempts recover the same attempt's receipt without resubmitting code;
+  completed evidence is reused for delivery, not executed again.
 
 Normal read/write opens admit supported SQLite `user_version` identities before
 applying ordered migrations. Storage versions below 26 or above 27 are refused,
@@ -299,8 +307,12 @@ alternative to core operations.
 
 Named executable gates run under their accepted, pinned execution contract.
 Manual waits never execute. Project and user configuration remain trusted inputs,
-including handler artifacts, launcher commands and templates. Process-group
-ownership prevents overlapping managed execution; it is not a sandbox.
+including handler artifacts, launcher commands and templates. Ordinary handlers
+inherit the runner environment except managed actor/run/authority variables;
+process-group ownership prevents overlapping managed execution, not host access.
+Isolated script transports and result handlers instead receive only a fixed
+system PATH. The operator separately enforces guest isolation and keeps broker
+credentials outside the guest; clearing an environment does not create a sandbox.
 Inspect `trk gates --issue ID`, accepted evidence in `trk show ID`, and the queue
 preview before enabling a watcher. Custom gates remain available through the
 same typed protocol; raw shell waiting commands are not supported.

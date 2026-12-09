@@ -48,7 +48,7 @@ fn pretty_output() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(text.contains(&format!("✗ {a}  failed")), "{text}");
+    assert!(text.contains(&format!("✗ {a}  needs_attention")), "{text}");
     let out = e
         .cmd()
         .args(["--format", "pretty", "close", &b, "--reason", "nope"])

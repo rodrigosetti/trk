@@ -253,7 +253,19 @@ Discover standard or custom project gates with `trk gates --issue ID --json`.
 Their typed parameters cannot override trusted context or execution metadata.
 Custom executable handlers use the same pinned `gate-v1` protocol; imported
 resources must be activated by the selected workflow to become eligible.
-Manual waits never execute. `--every` is allowed only by repeating gates.
+Manual waits have no executing handler, schedule or result: `--all` excludes them,
+and an explicit queue ID cannot execute them. `--every` is allowed only by repeating gates.
+
+Trusted handlers receive repository, worktree, branch and base through JSON
+`context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers inherit
+the runner environment except managed actor/run/authority variables and are not
+sandboxed. Isolated script transports and result handlers instead receive only
+a fixed system PATH; operator credentials must remain outside the guest.
+
+Explicit queue IDs and `--all` allow early timer observations, which remain pending
+at the accepted deadline. They cannot bypass isolated production-script retry
+schedules. Interrupted isolated attempts query the same attempt's durable receipt
+without resubmitting code; completed evidence is reused for delivery, not replayed.
 
 `local-merged` binds the actual worktree and accepted revision, verifies the
 combined tree using trusted `[run] verify`, then guards publication and records
@@ -333,21 +345,32 @@ and eligible work ahead; they are approximate, not reservations or timeout
 predictions. Plain `trk queue run --dry-run` instead previews only due conditions
 and eligible cleanup, not the full future schedule.
 
-`trk queue run --json` normal results distinguish condition success from issue completion:
+`trk queue run --json` dispositions describe lifecycle and delivery, separately
+from the exact gate result's observation or runner-error evidence:
 
 | Result | Outcome |
 | --- | --- |
-| `passed` | Condition passed; issue closed as done. |
-| `pass_woken` | Condition passed; original session's claim and fresh lease restored and wake delivered. Issue remains claimed for pending work, not closed. |
-| `pass_reopened` | Condition passed, but wake restoration or delivery was unavailable; issue reopened with the passed result and pending wait reason in a note. Work remains. |
-| `retry` | Issue remains waiting. |
-| `woken` | Condition failed; original session's claim restored and repair prompt delivered. |
-| `failed` | Condition failed; issue reopened (no eligible live session, wake cap reached or failed delivery). |
+| `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `pass_woken` | Satisfied gate restored the original claim and fresh lease and delivered continuation. Issue remains claimed for pending work, not closed. |
+| `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
+| `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
+| `woken` | Needs-attention observation or runner error restored the original claim and delivered repair work. |
+| `failed` | Needs-attention observation or runner error reopened work (no eligible live session, wake cap reached or failed delivery). |
 | `skipped` | Issue changed during the condition or wake delivery. |
 
-`woken` and `failed` include diagnostic output. Restoration requires the original session confirmed live on its known local host with its pinned launcher send operation. Unknown or remote liveness cannot authorize restoration. A nonzero handler exit, including 75, is a runner error; only a valid `pending` observation schedules a retry.
+`woken` and `failed` include a bounded observation summary or runner-error
+diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
+are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; they
+are not process exits or substitutes for structured evidence. An actual nonzero
+handler exit, including 75, is a runner error; only a valid `pending` observation
+schedules a retry. The dashboard journal likewise records bounded summaries or
+diagnostics; historical entries remain unchanged. Its `woken` disposition covers
+both satisfied continuation and attention/error repair wakes, not a process outcome.
+Restoration requires the original session confirmed live on its known local host
+with its pinned launcher send operation. Unknown or remote liveness cannot
+authorize restoration.
 
-`[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
+`[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic failure wakes, not successful continuations under their separate one-shot allowance. The cap check and persistent `wake_count` increment happen transactionally with failure claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
 
 After each non-ID pass, including a pass with no due conditions, `trk queue run` cleans up all eligible
 closed-as-done issues, including manual closes; abandoned issues are excluded. `[queue] gc`

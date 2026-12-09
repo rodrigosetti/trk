@@ -105,6 +105,11 @@ fn schema2_exports(schema2: &crate::schema2::Schema2, diagnostics: &mut Vec<Valu
 pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
     use trk_agent::plan::{Difficulty, Overrides};
     let schema2 = &env.schema2;
+    let heading = if matches!(&cmd, AgentCmd::List) {
+        "Prospective schema-2 plans per active issue type"
+    } else {
+        "Prospective schema-2 plans"
+    };
 
     let data = match cmd {
         AgentCmd::Preview { agent, issue } => {
@@ -209,7 +214,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
     };
     // Human and machine output share the exact same redacted inspection view.
     let text = format!(
-        "Prospective schema-2 plans (availability unresolved; no probes run)\n{}",
+        "{heading} (availability unresolved; no probes run)\n{}",
         serde_json::to_string_pretty(&data)?
     );
     Ok(Out::Text(text, data))

@@ -3,6 +3,7 @@ use super::*;
 use trk_core::gate::{
     GateObservation, GateOutcome, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, RunnerError, RunnerErrorKind,
 };
+use trk_core::model::CHECK_RETRY_EXIT;
 use trk_core::waits::{AcceptedWait, GateEvidence, GatedWait};
 
 #[path = "gate_receipt.rs"]
@@ -529,6 +530,9 @@ fn execute_inner(
     }
 }
 
+// Compatibility telemetry for queue JSON and the bounded execution journal.
+// These exit values classify observations; they are never handler process exits.
+// Evidence and lifecycle decisions must use the durable GateEvidence instead.
 pub(super) fn telemetry(evidence: &GateEvidence) -> CheckRun {
     match evidence {
         GateEvidence::Observation { observation } => CheckRun {

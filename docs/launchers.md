@@ -57,7 +57,7 @@ see [failed-launch recovery](issues.md#quick-start). Stderr is diagnostics, neve
 a session address.
 The hc seed uses `hc run --json --bg` and `start_output = "json"` to bind the
 terminal object's address. Existing configs are preserved on install: add
-`start_output = "json"` under `[launcher.hc]` and `--json` to its `hc run` argv
+`start_output = "json"` under `[launcher.profiles.hc]` and `--json` to its `hc run` argv
 when upgrading; custom profiles keep their existing contract unless opted in.
 The tmux seed requests a stable session ID so rename does not break later operations.
 Legacy retry settings on `[launcher]` apply unless overridden on the profile.

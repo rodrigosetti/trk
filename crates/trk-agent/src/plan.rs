@@ -430,13 +430,13 @@ impl<'g, 'p> Compiler<'g, 'p> {
             .overrides
             .compute
             .as_deref()
-            .map(|name| self.override_reference(name, ResourceKind::Compute, "--compute"))
+            .map(|name| self.override_reference(name, ResourceKind::Compute, "compute override"))
             .transpose()?
             .or_else(|| compute_selection.map(|field| field.value.clone()))
             .ok_or_else(|| {
                 Error::new(
                     Code::ConfigInvalid,
-                    "no default compute selection; declare compute.default or select --compute",
+                    "no default compute selection; set [compute] default to a compute profile reference",
                 )
             })?;
         let compute_def = Resolver::new(self.graph(&compute_ref.identity.bundle))

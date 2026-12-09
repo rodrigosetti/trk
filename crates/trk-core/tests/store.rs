@@ -2417,6 +2417,8 @@ fn pass_wake_delivery_failure_and_lease_expiry_retain_pending_reason() {
         let body = notes.last().unwrap()["body"].as_str().unwrap();
         assert!(body.contains("still pending"), "{body}");
         assert!(body.contains("post-merge deployment"), "{body}");
+        assert!(body.contains("automatic continuation"), "{body}");
+        assert!(!body.contains("resum"), "{body}");
         assert!(
             body.contains(if expire { "lease expired" } else { "delivery" }),
             "{body}"
@@ -2505,6 +2507,16 @@ fn failed_wake_handoff_uses_the_immediate_wait_result() {
                     "{body}"
                 );
                 assert!(body.contains("failed"), "{body}");
+                assert!(body.contains("automatic wake"), "{body}");
+                assert!(!body.contains("resum"), "{body}");
+                assert!(
+                    body.contains(if expire {
+                        "lease expired"
+                    } else {
+                        "delivery failed"
+                    }),
+                    "{body}"
+                );
                 assert!(!body.contains("passed"), "{body}");
                 assert!(!body.contains("merge"), "{body}");
                 assert!(body.contains(&format!("trk run {id}")), "{body}");
@@ -2595,6 +2607,9 @@ fn human_resume_has_its_own_handoff_without_resetting_the_pass_guard() {
             .unwrap();
         let body = note.payload["body"].as_str().unwrap();
         assert!(body.contains("Inspect the new decision"), "{body}");
+        assert!(body.contains("human-authorized resumed session"), "{body}");
+        assert!(!body.contains("automatic wake"), "{body}");
+        assert!(!body.contains("automatic continuation"), "{body}");
         assert!(!body.contains("passed"), "{body}");
         assert!(!body.contains("merge"), "{body}");
         assert_eq!(s.read(None, |c| c.issue(&id)).unwrap().wake_count, 0);

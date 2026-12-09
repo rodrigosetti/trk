@@ -146,8 +146,9 @@ fn waiting_sessions_accept_send_and_attach_and_runs_labels_both_states() {
     for (id, state) in [(&waiting, "waiting"), (&active, "claimed")] {
         let row = table.lines().find(|line| line.contains(id)).unwrap();
         assert!(row.contains(state), "{table}");
-        assert!(row.contains("terminal restored"), "{table}");
-        assert!(row.contains("agent unverified"), "{table}");
+        assert!(row.contains("present"), "{table}");
+        assert!(row.contains("unknown"), "{table}");
+        assert_eq!(row.contains("historical"), state == "waiting", "{table}");
     }
     let mut expired = ui.cmd();
     expired.env("TRK_NOW", "2026-11-21T10:00:00Z");
@@ -224,7 +225,7 @@ fn send_and_attach_prefer_active_claim_even_without_a_terminal() {
 }
 
 #[test]
-fn reap_skips_waiting_sessions_even_when_their_mcp_server_has_exited() {
+fn reap_skips_waiting_sessions_while_reaping_absent_active_terminals() {
     let ui = WaitingUi::new();
     let waiting = ui.waiting("exit 75", false);
     let dead = ui.e.create(&["Ended active session"]);
@@ -256,7 +257,7 @@ fn reap_skips_waiting_sessions_even_when_their_mcp_server_has_exited() {
 }
 
 #[test]
-fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
+fn recorded_launcher_presence_controls_wakes_and_reap() {
     for (mode, live) in [
         ("herdr-live", Some(true)),
         ("herdr-gone", Some(false)),
@@ -344,6 +345,34 @@ fn terminal_liveness_controls_dormant_mcp_wakes_and_reap() {
             session["session"]["alive"],
             json!(live),
             "{mode}: {session}"
+        );
+        let mut sessions = ui.cmd();
+        sessions
+            .env(
+                "TRK_TEST_UI_FAILURE",
+                match mode {
+                    "herdr-gone" => "missing",
+                    "herdr-unavailable" => "unavailable",
+                    _ => "",
+                },
+            )
+            .args(["--format", "pretty", "sessions"]);
+        let output = sessions.output().unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        let table = String::from_utf8(output.stdout).unwrap();
+        let row = table.lines().find(|line| line.contains(&active)).unwrap();
+        let presence = match live {
+            Some(true) => "present",
+            Some(false) => "absent",
+            None => "unknown",
+        };
+        assert!(
+            row.split_whitespace().any(|word| word == presence),
+            "{mode}: {table}"
+        );
+        assert!(
+            !row.contains("restored") && !row.contains("disconnected"),
+            "{mode}: {table}"
         );
         assert_eq!(
             session["group"],

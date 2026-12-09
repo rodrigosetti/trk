@@ -46,6 +46,12 @@ pane, preserving the dashboard, project space, other issue tabs and user-created
 splits. Uncertain ownership is skipped rather than deleting a tab or space.
 The last pane of the last native tab is retained because closing it would also
 close the shared project space.
+
+Native Rex cleanup removes only the recorded owned block on its pinned server,
+not the surviving project session, windows or unrelated blocks. Pretty GC output
+labels launcher resources `terminal`; the JSON compatibility key remains `session`.
+Its `removed` outcome describes the owned resource, not an entire Rex session.
+
 Historical claims whose working directory canonically resolves to the
 local primary checkout (including symlink aliases) do not establish ownership of a
 disposable worktree or issue-ID branch; their sessions remain eligible, and they do not

@@ -32,9 +32,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
-use trk_core::model::{ActorId, CHECK_RETRY_EXIT, Issue, OnPass, State};
+use trk_core::gate::GateOutcome;
+use trk_core::model::{ActorId, Issue, OnPass, State};
 use trk_core::ops::{CheckResult, CheckRun};
 use trk_core::system::{Liveness, group_liveness, hostname};
+use trk_core::waits::GateEvidence;
 use trk_core::wake::{WakeDisposition, WakeStatus};
 
 use crate::env::Env;
@@ -607,8 +609,16 @@ fn pass_locked(
         let gate_detail = gate_record.as_ref().map_or_else(
             || format!("Named gate {}", pinned.gate),
             |record| {
+                let evidence = match &record.evidence {
+                    GateEvidence::Observation { observation } => match observation.outcome {
+                        GateOutcome::Pending => "Gate observation: pending",
+                        GateOutcome::Satisfied => "Gate observation: satisfied",
+                        GateOutcome::NeedsAttention => "Gate observation: needs_attention",
+                    },
+                    GateEvidence::RunnerError { .. } => "Runner error",
+                };
                 format!(
-                    "Named gate {}; exact durable result {}",
+                    "Named gate {}; exact durable result {}\n{evidence}",
                     pinned.gate, record.result_id
                 )
             },
@@ -618,9 +628,14 @@ fn pass_locked(
             c.check_lock_current(lock.pid, hostname(), None, timeout_seconds)
         })?;
         interrupt.check()?;
-        let pass_wake = run.exit == Some(0) && !run.timed_out && i.waiting_on_pass == OnPass::Wake;
-        let failed = gate_record.is_some()
-            && (run.timed_out || !matches!(run.exit, Some(0 | CHECK_RETRY_EXIT)));
+        let pass_wake = gate_record.as_ref().is_some_and(|record| {
+            matches!(&record.evidence, GateEvidence::Observation { observation }
+                if observation.outcome == GateOutcome::Satisfied)
+        }) && i.waiting_on_pass == OnPass::Wake;
+        let failed = gate_record.as_ref().is_some_and(|record| {
+            !matches!(&record.evidence, GateEvidence::Observation { observation }
+                if matches!(observation.outcome, GateOutcome::Pending | GateOutcome::Satisfied))
+        });
         let mut wake = WakeDisposition {
             status: WakeStatus::NotRequested,
             detail: "This gate result does not request a session wake.".into(),
@@ -676,9 +691,9 @@ fn pass_locked(
                 (
                     "gate-wake",
                     format!(
-                        "The named gate needs attention for {} (wake {wake_count} of {}). Your claim has been restored. \
-                     Repair the reported failure within the selected workflow's authority, then submit \
-                     the named gate again, or release if this session cannot repair it.\n\n{gate_detail}\n\nOutput:\n{}",
+                        "The named gate requires repair for {} (wake {wake_count} of {}). Your claim has been restored. \
+                     Repair the reported observation or runner error within the selected workflow's authority, then submit \
+                     the named gate again, or release if this session cannot repair it.\n\n{gate_detail}\n\nSummary/diagnostic:\n{}",
                         i.id,
                         env.user.check.max_wakes,
                         run.output.trim_end(),
@@ -827,7 +842,7 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             "{} {id}  {}  {title}",
             r.activity("◷"),
             r.activity(&format!(
-                "retry (exit {CHECK_RETRY_EXIT}), next {}",
+                "pending → waiting, next {}",
                 run.next_check_at.as_deref().map(until).unwrap_or_default()
             ))
         ),
@@ -835,11 +850,13 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             "{} {id}  {} → {}, output in a note  {title}",
             r.failure("✗"),
             r.failure(&if run.timed_out {
-                "timed out".to_string()
+                "runner error (timed out)".to_string()
             } else {
+                // Compatibility exits distinguish observation telemetry from
+                // runner errors, not handler process status.
                 match run.exit {
-                    Some(c) => format!("failed (exit {c})"),
-                    None => "could not run".to_string(),
+                    Some(_) => "needs_attention".to_string(),
+                    None => "runner error".to_string(),
                 }
             }),
             if matches!(&v.outcome, CheckOutcome::Woken(_)) {

@@ -19,11 +19,16 @@ and scheduled conditions show a countdown. Stalled conditions are marked explici
 a live runner the header says **no runner** and no start ETA is invented. The header
 otherwise shows **next pass in Ns · every Ns · runner pid N**. Countdowns tick each second.
 The same schedule phases appear on waiting issue rows and in their details, rather than
-treating every due condition as immediately runnable. Human-decision waits are not queued.
+treating every due condition as immediately runnable. Manual human-decision waits have no
+handler and are not queued. **Run now** observes an executable waiting gate subject to its
+replay policy: an early timer observation may remain pending, while an isolated production
+gate cannot be forced to replay before its next scheduled observation.
 
 Below Upcoming, **Completed** lists the latest 100 executions, newest first: UTC timestamp,
-copyable issue ID, result, and duration in milliseconds. **Output** expands the captured
-combined stdout/stderr as literal text, including successful conditions and retries.
+copyable issue ID, queue disposition, and duration in milliseconds. **Output** expands
+the bounded observation summary or runner-error diagnostic as literal text, not
+combined handler stdout/stderr. Queue dispositions describe lifecycle/delivery,
+not observation evidence; consult the issue's exact structured gate result.
 Truncated output is marked. Click a queue or history row to open issue details, including
 closed issues; ID and Output clicks do not select the issue. **Failed only** filters history,
 including failed runs and failure wakes, but not successful wakes, retries, or stale/skipped
@@ -35,8 +40,9 @@ and remote spaces. Polling pauses while the window is hidden; buttons and `trk.r
 still load immediately. Older trk versions without this flag use a 10-second timer instead.
 ETAs are estimates based on retained per-issue run durations,
 with a 30-second default for conditions without history; earlier conditions can change their timing.
-Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
-earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,
+Runs survive panel/watcher restarts. Historical entries are unchanged; only executions
+by an updated binary are recorded, and earlier lifecycle events are not backfilled.
+The store retains 100 runs globally per project,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
 memory; set `"view": "queue"` in mod props to start on Automation.
 
@@ -61,15 +67,24 @@ narrow panels; the overview scrolls independently from issue details.
 
 The panel never starts the queue on load. The **Waiting checks** section has **Start checks**, **Stop checks**
 and **Log** controls, for local and remote projects alike. Start checks runs `trk queue start`:
-**this enables waiting conditions, including session-requested merges**. Stop requires
-a second click, then runs `trk queue stop` to disable the queue and stop its runner.
+**this enables queue intent for executable waiting gates, including session-requested merges**.
+It starts or adopts supervision; success can mean supervisor-only startup or retry, not a live
+runner. Manual human-decision waits have no handler and are not executed.
+Stop requires a second click, then runs `trk queue stop` to disable queue intent and stop
+verified local runners; remote runners stop at a disabled boundary. Queue controls do not
+enable or disable worker admissions, and worker controls do not enable waiting checks.
+Non-ID queue passes may also clean up eligible closed-as-done resources under the configured
+cleanup policy; an issue's **Run now** action does not perform cleanup.
 These settings belong to the project, not the panel; closing a panel, space or Herdr
 does not stop an enabled queue.
 
-The noninteractive header chip reads the dashboard's `queue` status on both tabs:
+The noninteractive header chip reads the dashboard's observed `queue` status on both tabs,
+separately from persisted enabled/disabled intent:
 **queue running**, **queue working**, **queue stopped**, **queue restarting**,
-**queue down** or **queue unmanaged**. Its tooltip includes runner identity and the
-last failure, consecutive failure count and restart backoff when present.
+**queue down** or **queue unmanaged**. Enabled intent alone does not mean a runner is live:
+**restarting** means supervision is live without a runner; **down** means neither is live.
+Its tooltip includes runner identity and the last failure, consecutive failure count and
+restart backoff when present.
 **Log** opens `trk queue log -f` in a pane below, pinned to the project's database.
 The detached runner and its restart policy are owned by trk, not Herdr.
 

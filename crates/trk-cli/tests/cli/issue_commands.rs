@@ -142,11 +142,17 @@ fn errors_and_exit_codes() {
     let other = e.create(&["Other"]);
     assert_eq!(e.ok(&["close", &other, "--dry-run"])["state"], "closed");
     assert_eq!(e.ok(&["show", &other])["state"], "open");
-    // Ambiguous id prefixes are refused.
+    // Full-ID and suffix prefixes resolve identically; ambiguous prefixes are refused.
     e.create(&["P", "--id", "orch-ab1"]);
     e.create(&["Q", "--id", "orch-ab2"]);
-    let err = e.err(&["show", "ab"], 3, "ambiguous_id");
-    assert_eq!(err["candidates"].as_array().unwrap().len(), 2);
+    e.create(&["R", "--id", "orch-ac123"]);
+    for reference in ["orch-ac123", "orch-ac", "ac123", "ac"] {
+        assert_eq!(e.ok(&["show", reference])["id"], "orch-ac123");
+    }
+    for reference in ["ab", "orch-ab"] {
+        let err = e.err(&["show", reference], 3, "ambiguous_id");
+        assert_eq!(err["candidates"].as_array().unwrap().len(), 2);
+    }
     // Without --json on a non-TTY the output is still JSON.
     let out = e.cmd().args(["show", "nope-zzz"]).output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
