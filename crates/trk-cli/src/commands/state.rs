@@ -64,7 +64,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 )?;
                 return with_open(env, |s| {
                     s.write(&actor, dry_run, |c| {
-                        c.wait_gated(&id, reason.as_deref().unwrap_or_default(), gate)?;
+                        gate.write(c, reason.as_deref().unwrap_or_default())?;
                         c.show(&id, SHOWN)
                     })
                     .map(Out::Issue)

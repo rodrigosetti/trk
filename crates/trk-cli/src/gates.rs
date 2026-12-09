@@ -61,40 +61,119 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
 }
 
 fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<GateDiscovery> {
-    let (issue, claim, runs, events) = store.read(env.actor.as_deref(), |c| {
-        let issue = c.show(id, With::default())?;
-        let id = issue["id"].as_str().expect("shown issue identity");
-        let claim = c.active_claim(id)?;
-        let claim = if issue["state"] == "waiting" {
-            c.accepted_wait(id)?
-                .and_then(|wait| wait.original_claim)
-                .or(c
-                    .latest_claim(id)?
-                    .filter(|claim| claim.release_reason.as_deref() == Some("waiting")))
+    let origin = Origin::read(env, id, store)?;
+    let workflow = origin.workflow(env)?;
+    discover_origin(env, &origin, workflow)
+}
+
+/// All lifecycle provenance used by discovery and admission comes from this
+/// single read transaction. Filesystem and executable inspection happens later.
+struct Origin {
+    issue: Value,
+    claim: Option<trk_core::model::Claim>,
+    plan: Option<Value>,
+    branch: String,
+    revision: i64,
+}
+
+fn originating_claim(
+    c: &trk_core::Ctx<'_>,
+    issue: &Value,
+) -> Result<Option<trk_core::model::Claim>> {
+    let id = issue["id"].as_str().expect("shown issue identity");
+    if issue["state"] == "waiting" {
+        Ok(c.accepted_wait(id)?
+            .and_then(|wait| wait.original_claim)
+            .or(c
+                .latest_claim(id)?
+                .filter(|claim| claim.release_reason.as_deref() == Some("waiting"))))
+    } else {
+        c.active_claim(id)
+    }
+}
+
+impl Origin {
+    fn read(env: &Env, id: &str, store: &trk_core::Store) -> Result<Self> {
+        store.read(env.actor.as_deref(), |c| {
+            let issue = c.show(id, With::default())?;
+            let id = issue["id"].as_str().expect("shown issue identity");
+            let claim = originating_claim(c, &issue)?;
+            let runs = c.run_history(id)?;
+            let events = c.log(id)?;
+            let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
+            let plan = events.iter().rev().find_map(|event| {
+                let plan = event.payload.get("launch_plan")?;
+                let matches = if let Some(run_id) = run_id {
+                    plan["run_id"]
+                        .as_str()
+                        .or_else(|| plan["identity"]["run_id"].as_str())
+                        == Some(run_id)
+                } else {
+                    claim
+                        .as_ref()
+                        .is_some_and(|claim| event.payload["claim"].as_i64() == Some(claim.id))
+                };
+                matches.then(|| plan.clone())
+            });
+            let branch = run_id
+                .and_then(|id| runs.iter().find(|run| run.id == id))
+                .and_then(|run| run.branch.clone())
+                .unwrap_or_else(|| id.to_owned());
+            let revision = c.issue_revision(id)?;
+            Ok(Self {
+                issue,
+                claim,
+                plan,
+                branch,
+                revision,
+            })
+        })
+    }
+
+    fn workflow<'a>(
+        &self,
+        env: &'a Env,
+    ) -> Result<Option<&'a trk_core::config_v2::effective::EffectiveWorkflow>> {
+        let catalog = &env.schema2.catalog;
+        if let Some(plan) = &self.plan {
+            Ok(catalog
+                .resources
+                .workflows
+                .iter()
+                .find(|(identity, _)| {
+                    serde_json::to_value(identity).ok().as_ref()
+                        == Some(&plan["workflow"]["reference"]["identity"])
+                })
+                .map(|(_, workflow)| workflow))
+        } else if self
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.run_id.is_some())
+        {
+            Ok(None)
         } else {
-            claim
-        };
-        let runs = c.run_history(id)?;
-        let events = c.log(id)?;
-        Ok((issue, claim, runs, events))
-    })?;
+            let (active, _) = catalog
+                .select_type(self.issue["type"].as_str())
+                .map_err(invalid)?;
+            Ok(catalog
+                .resources
+                .workflows
+                .get(&active.route.value.workflow.identity))
+        }
+    }
+}
+
+fn discover_origin(
+    env: &Env,
+    origin: &Origin,
+    definition: Option<&trk_core::config_v2::effective::EffectiveWorkflow>,
+) -> Result<GateDiscovery> {
+    let issue = &origin.issue;
+    let claim = &origin.claim;
     let id = issue["id"].as_str().expect("shown issue identity");
     let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
-    let plan = events.iter().rev().find_map(|event| {
-        let plan = event.payload.get("launch_plan")?;
-        let matches = if let Some(run_id) = run_id {
-            plan["run_id"]
-                .as_str()
-                .or_else(|| plan["identity"]["run_id"].as_str())
-                == Some(run_id)
-        } else {
-            claim
-                .as_ref()
-                .is_some_and(|claim| event.payload["claim"].as_i64() == Some(claim.id))
-        };
-        matches.then_some(plan)
-    });
     let worktree = claim.as_ref().and_then(|claim| claim.worktree.as_deref());
+    let plan = origin.plan.as_ref();
     let Some(plan) = plan else {
         if run_id.is_some() {
             return Ok(GateDiscovery::manual_only(
@@ -105,14 +184,7 @@ fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<
         return current(env, &issue, worktree.map(Path::new));
     };
     let schema = &env.schema2;
-    let selected = &plan["workflow"]["reference"]["identity"];
-    let workflow = schema
-        .catalog
-        .resources
-        .workflows
-        .iter()
-        .find(|(identity, _)| serde_json::to_value(identity).ok().as_ref() == Some(selected))
-        .and_then(|(_, workflow)| workflow.lineage.last());
+    let workflow = definition.and_then(|definition| definition.lineage.last());
     let Some(workflow) = workflow else {
         return Ok(GateDiscovery::manual_only(
             id,
@@ -135,11 +207,16 @@ fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<
             "The recorded selected landing differs from current trusted policy; select changed policy in a new session",
         ));
     }
-    let definition = &schema.catalog.resources.workflows[&workflow.identity];
-    let workspace_kind =
-        serde_json::to_value(definition.workspace.as_ref().map(|field| field.value))?;
-    let deliverable =
-        serde_json::to_value(definition.deliverable.as_ref().map(|field| field.value))?;
+    let workspace_kind = serde_json::to_value(
+        definition
+            .and_then(|definition| definition.workspace.as_ref())
+            .map(|field| field.value),
+    )?;
+    let deliverable = serde_json::to_value(
+        definition
+            .and_then(|definition| definition.deliverable.as_ref())
+            .map(|field| field.value),
+    )?;
     let landing_kind = serde_json::to_value(
         landing
             .and_then(|reference| schema.catalog.resources.landings.get(&reference.identity))
@@ -158,11 +235,7 @@ fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<
         .as_str()
         .map(str::to_owned)
         .or_else(|| env.user.run.base.clone());
-    let branch = run_id
-        .and_then(|id| runs.iter().find(|run| run.id == id))
-        .and_then(|run| run.branch.as_deref())
-        .unwrap_or(id);
-    let workspace = workspace(worktree.map(Path::new), base, branch);
+    let workspace = workspace(worktree.map(Path::new), base, &origin.branch);
     let discovery = gate_discovery::discover(&schema.catalog, id, workflow, landing, &workspace)
         .map_err(invalid)?;
     let current = serde_json::to_value(&discovery)?;
@@ -194,6 +267,30 @@ fn admission_error(error: impl std::fmt::Display) -> Error {
     Error::new(Code::InvalidField, error.to_string())
 }
 
+/// Prepared outside the write transaction; consumed only if its origin is still current.
+pub(crate) struct Admission {
+    issue: String,
+    revision: i64,
+    claim: Option<i64>,
+    gate: GatedWait,
+}
+
+impl Admission {
+    pub(crate) fn write(self, c: &trk_core::Ctx<'_>, reason: &str) -> Result<()> {
+        let issue = c.show(&self.issue, With::default())?;
+        if c.issue_revision(&self.issue)? != self.revision
+            || originating_claim(c, &issue)?.map(|claim| claim.id) != self.claim
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "gate origin changed during admission; retry discovery",
+            )
+            .with_issue(&self.issue));
+        }
+        c.wait_gated(&self.issue, reason, self.gate)
+    }
+}
+
 /// Validate and freeze an eligible gate without invoking its executable.
 pub(crate) fn accept(
     env: &Env,
@@ -203,11 +300,13 @@ pub(crate) fn accept(
     script_file: Option<&Path>,
     on_pass: Option<&str>,
     every: Option<&str>,
-) -> Result<GatedWait> {
+) -> Result<Admission> {
     // Wait admission is a lifecycle operation, not a sidecar-preserving probe.
     // Cooperate with supervisor writes through SQLite instead of raw file locks.
     let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
-    let discovery = for_issue_from_store(env, id, &store)?;
+    let origin = Origin::read(env, id, &store)?;
+    let workflow = origin.workflow(env)?;
+    let discovery = discover_origin(env, &origin, workflow)?;
     let selected = discovery.select(name).map_err(admission_error)?;
     let schema = &env.schema2;
     let requested_on_pass = on_pass.map(|value| match value {
@@ -270,52 +369,11 @@ pub(crate) fn accept(
     } else {
         now
     };
-    let (issue, claim, plan) = store.read(env.actor.as_deref(), |c| {
-        let issue = c.show(&discovery.issue, With::default())?;
-        let claim = if issue["state"] == "waiting" {
-            c.accepted_wait(&discovery.issue)?
-                .and_then(|wait| wait.original_claim)
-                .or(c
-                    .latest_claim(&discovery.issue)?
-                    .filter(|claim| claim.release_reason.as_deref() == Some("waiting")))
-        } else {
-            c.active_claim(&discovery.issue)?
-        };
-        let events = c.log(&discovery.issue)?;
-        let plan = events.iter().rev().find_map(|event| {
-            let plan = event.payload.get("launch_plan")?;
-            let claim = claim.as_ref()?;
-            let matches = if let Some(run_id) = &claim.run_id {
-                plan["run_id"]
-                    .as_str()
-                    .or_else(|| plan["identity"]["run_id"].as_str())
-                    == Some(run_id.as_str())
-            } else {
-                event.payload["claim"].as_i64() == Some(claim.id)
-            };
-            matches.then(|| plan.clone())
-        });
-        Ok((issue, claim, plan))
-    })?;
-    let current_workflow = if let Some(plan) = &plan {
-        schema
-            .catalog
-            .resources
-            .workflows
-            .iter()
-            .find(|(id, _)| {
-                serde_json::to_value(id).ok().as_ref()
-                    == Some(&plan["workflow"]["reference"]["identity"])
-            })
-            .map(|(_, workflow)| workflow)
-            .expect("discovery validated selected workflow")
-    } else {
-        let (active, _) = schema
-            .catalog
-            .select_type(issue["type"].as_str())
-            .map_err(invalid)?;
-        &schema.catalog.resources.workflows[&active.route.value.workflow.identity]
-    };
+    let issue = &origin.issue;
+    let claim = &origin.claim;
+    let plan = &origin.plan;
+    let current_workflow =
+        workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
     let default_worktree = env.worktrees_dir().join(&discovery.issue);
     let worktree = claim
         .as_ref()
@@ -327,7 +385,7 @@ pub(crate) fn accept(
         .and_then(|plan| plan["base"].as_str())
         .map(str::to_owned)
         .or_else(|| env.user.run.base.clone());
-    let workspace = workspace(worktree, base, &discovery.issue);
+    let workspace = workspace(worktree, base, &origin.branch);
     // Completion requires the recorded workspace, never the discovery fallback.
     let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
     let mut branch_context = json!({});
@@ -497,7 +555,12 @@ pub(crate) fn accept(
         }),
     };
     gate.validate()?;
-    Ok(gate)
+    Ok(Admission {
+        issue: discovery.issue,
+        revision: origin.revision,
+        claim: claim.as_ref().map(|claim| claim.id),
+        gate,
+    })
 }
 
 fn submission_inputs(
