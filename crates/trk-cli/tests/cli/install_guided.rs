@@ -392,6 +392,10 @@ fn agents_save_selected_harness_foreground_local_and_literal_verification() {
     );
     let preview = session.until("Apply setup? [y/N]");
     assert!(preview.contains(verification), "{preview}");
+    assert!(
+        preview.contains("Compute default ([compute] default), resolved profile: normal"),
+        "{preview}"
+    );
     assert_eq!(
         project.snapshot(),
         before,
@@ -609,6 +613,17 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
         }
         let preview = session.until("Apply setup? [y/N]");
         assert!(preview.to_lowercase().contains("unchanged"), "{preview}");
+        let expected_compute = if source == "2\n" {
+            "shared"
+        } else {
+            "normal"
+        };
+        assert!(
+            preview.contains(&format!(
+                "Compute default ([compute] default), resolved profile: {expected_compute}"
+            )),
+            "{preview}"
+        );
         assert_eq!(project.snapshot(), before, "shared preview wrote files");
         session.confirm("y\n");
         assert_next_create(&session.success());

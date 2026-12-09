@@ -491,12 +491,20 @@ trk worker list --json                    # fleet capacity, selection and indepe
 trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
 trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
-trk agent preview implementer --issue <ID> --json # rendered instructions and briefing
+trk agent preview std.agents.implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
 trk send <ID> "Wrap up and finish" --json # native Rex/legacy terminal delivery
 trk inbox <ID> --json                    # inspect retained historical inbox records
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
+
+The preview example assumes `[imports] std = "builtin:standard@1"`.
+`trk agent list` compiles one prospective plan per active issue type, not all
+exported agents; `trk agent check` also validates declared exports.
+Compute profiles select model/reasoning defaults and harness adapters; agents
+select role instructions, tools and integrations. In plan previews,
+`workspace.kind` is policy, `workspace.cwd` the prospective launch directory and
+`workspace.worktree` a prospective Git worktree path or null, not a boolean.
 
 Only ready issues can be run. A session ends its claim by closing, waiting or releasing; a failed condition wakes its original live session, otherwise reopens the issue with notes telling the next session why. Do not run `trk attach`: it takes over the terminal interactively, so suggest it to the user instead.
 
@@ -616,8 +624,8 @@ selects workspace policy. Only actual Git worktrees are recorded as worktrees;
 a session directory is not proof of an issue branch or landing authority.
 Current Rex, Herdr, hc and tmux backends remain supported. Retained attempts keep
 their pinned routing; today's configuration cannot silently reroute them.
-Agent preview without `--json` summarizes tool names, required arguments and descriptions,
-not their full input schemas.
+Agent preview without `--json` prints the same redacted plan inspection as JSON,
+including rendered instructions and briefing; it does not expose a tracker tool catalog.
 
 `trk run --agent NAME` requests an explicit agent override for that run, validated
 by the schema-2 compiler. Resources resolve through the explicit catalog and

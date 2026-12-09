@@ -452,13 +452,13 @@ enum Cmd {
         /// Maximum ready sessions to start once (default: 1; not a concurrency cap)
         #[arg(long, conflicts_with = "id")]
         limit: Option<usize>,
-        /// Agent definition to use instead of the issue type's agent
+        /// Agent resource reference to use instead of the issue type's routed agent
         #[arg(long)]
         agent: Option<String>,
-        /// Harness profile to use instead of the configured default
+        /// Harness adapter reference to use instead of the compute profile's harness
         #[arg(long)]
         harness: Option<String>,
-        /// Override the agent or harness profile model for this run
+        /// Override the compute profile's model for this run
         #[arg(long)]
         model: Option<String>,
         /// Run the harness in this terminal
@@ -772,17 +772,17 @@ enum SessionCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
-    /// List agent definitions and their effective models
+    /// List prospective launch plans per active issue type, not all exported agents
     List,
-    /// What a session receives: instructions, briefing and configured MCP servers
+    /// Preview a launch plan, including rendered instructions and briefing
     Preview {
-        /// Agent definition name to preview
+        /// Agent resource reference to preview (e.g. std.agents.implementer)
         agent: String,
         /// Render for this issue instead of a sample
         #[arg(long)]
         issue: Option<String>,
     },
-    /// Check agent definitions, their templates and harness profiles
+    /// Check declared exports and active type plans, templates and harness adapters
     Check,
 }
 
