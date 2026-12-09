@@ -96,8 +96,9 @@ base = "develop"
 When writing a new config, `trk install` detects the branch named by `origin/HEAD`,
 then the current branch of the primary checkout, and finally falls back to `main`.
 When `base` is omitted, runtime uses the same repository detection. An explicit `base`
-takes precedence. Waiting conditions receive the resolved branch as `TRK_BASE`; instruction
-and briefing prompt templates can use `{{ base }}`.
+takes precedence. Gate handlers receive the accepted base in JSON `context.base`,
+not a synthesized `TRK_BASE` environment variable; instruction and briefing prompt
+templates can use `{{ base }}`.
 
 Landing is bound by the selected composition and workflow, not a filename recipe.
 `--bundle local` selects verified local integration; `--bundle github` selects PR
@@ -107,11 +108,19 @@ GitHub delivery requires installed, authenticated `gh`.
 Define custom workflows and landings in an explicit manifest; see the
 [schema-2 reference](config-schema-2.md).
 
+Trusted gate context also records issue/workflow, repository, worktree, branch
+and run identity separately from typed inputs. Ordinary handlers inherit the
+runner environment except managed actor/run/authority variables; no shell-condition
+`TRK_DIR` export is promised. Isolated script transports and result handlers instead
+receive only `PATH=/usr/bin:/bin`, not tracker, home or credential variables.
+The operator must separately enforce the credential-free guest boundary; see
+[waiting and queue](waiting-and-queue.md#opt-in-isolated-production-observations).
+
 | Queue setting | Default, also when omitted | Meaning |
 | --- | --- | --- |
-| `[queue] interval` | `"5m"` | Default interval between condition runs |
-| `[queue] timeout` | `"10m"` | Maximum duration of one shell condition |
-| `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables automatic failure waking |
+| `[queue] interval` | `"5m"` | Default interval between repeating gate checks |
+| `[queue] timeout` | `"10m"` | Maximum gate-attempt duration; a gate or isolated executor may impose a lower limit |
+| `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables failure wakes, not successful continuations under their separate allowance |
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 

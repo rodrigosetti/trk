@@ -744,8 +744,11 @@ fn timer_due_schedule_survives_early_forced_polls_and_overdue_restart() {
         json!([])
     );
     assert_eq!(timer_at(&f, start, &["list", "due"]), json!([]));
-    for now in [start, "2026-12-01T00:00:00.122999999Z"] {
-        let run = timer_at(&f, now, &["queue", "run", &f.id, "--no-gc"]);
+    for (now, selection) in [
+        (start, f.id.as_str()),
+        ("2026-12-01T00:00:00.122999999Z", "--all"),
+    ] {
+        let run = timer_at(&f, now, &["queue", "run", selection, "--no-gc"]);
         assert_eq!(run["results"][0]["result"], "retry");
         let shown = timer_at(&f, now, &["show", &f.id]);
         assert_eq!(shown["state"], "waiting");

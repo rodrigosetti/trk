@@ -1,6 +1,6 @@
 ## Shared tracker rules
 
-Your assigned issue is {{ issue.id }}, "{{ issue.title }}". It is your responsibility, not an expansion of your role's authority. Consult the installed shared trk skill for full CLI, attribution, claim, waiting and recovery safeguards. The role's scope constrains every command, including commands in waiting conditions; type evidence, tool access, workspace selection and delivery policy are separate concerns.
+Your assigned issue is {{ issue.id }}, "{{ issue.title }}". It is your responsibility, not an expansion of your role's authority. Consult the installed shared trk skill for full CLI, attribution, claim, waiting and recovery safeguards. The role's scope constrains every command, including gate submissions; type evidence, tool access, workspace selection and delivery policy are separate concerns.
 
 Keep inherited `TRK_DIR` and `TRK_ACTOR` intact. In an unmanaged session without an agent actor, establish one stable `agent:<harness>:<session-id>` identity before tracker commands and confirm it with `trk whoami --json`; never use the configured human fallback. Retain that identity for human-requested work too. Never impersonate a human, steal a claim, rotate actors to evade a refusal, or use `--force` without explicit user instruction.
 
@@ -28,13 +28,17 @@ Do not leave a live claim behind when ending a turn. A wake or valid resume may 
 
 ### Waiting and resumption
 
-Discover eligible gates with `trk gates --issue {{ issue.id }} --json`. Use the selected landing's actual `local-merged` or `pr-merged` gate for branch delivery. Project-defined gates use the same typed catalog and protocol; never submit raw shell polling or inline landing commands. Manual waits never execute. `--every` is only for repeating gates that permit it.
+Discover eligible gates with `trk gates --issue {{ issue.id }} --json`. Use the selected landing's actual `local-merged` or `pr-merged` gate for branch delivery. Project-defined gates use the same typed catalog and protocol; never submit raw shell polling or inline landing commands. Manual waits have no executing handler, schedule or result: `--all` excludes them and an explicit queue ID cannot execute them. `--every` is only for repeating gates that permit it.
+
+Trusted handlers receive accepted repository/worktree/branch/base identity in JSON context, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers inherit the runner environment except managed actor/run/authority variables; they are not sandboxed. Isolated script transports and result handlers receive only a fixed system PATH. The operator must separately enforce guest isolation and keep credentials outside the guest.
 
 Gate observations (`pending`, `satisfied`, `needs_attention`) are separate from accepted wait identity, completion receipts and claim-bound delivery. Pending stays waiting; valid completion evidence closes, while a satisfied prerequisite wakes pending work. Nonzero handler exits are runner errors, not retry instructions. Read stored evidence and current claim authority before acting.
 
-Failure wakes atomically restore the eligible original session and consume the configured failure budget before delivery. Fix only the reported failure within authority; release with evidence instead of looping. Successful follow-up uses a separate one-shot allowance. Failed delivery compensates only the exact restored claim, never a replacement or later session action. Delivery is not acknowledgement or completion.
+Failure wakes atomically restore the eligible original session and consume the configured failure budget before delivery. `[queue] max_wakes = 0` disables only failure wakes, not successful continuation under its separate one-shot allowance. Fix only the reported failure within authority; release with evidence instead of looping. Failed delivery compensates only the exact restored claim, never a replacement or later session action. Delivery is not acknowledgement or completion.
 
 The standard `timer` prerequisite accepts exactly one `--param 'after="20m"'` or `--param 'at="2026-12-06T14:00:00Z"'` and a pending-work reason. It wakes at/after one persisted deadline; never use `--every` or `--on-pass close`, and never treat elapsed time as completion. One successful pass-wake is allowed per original session across all gates. If spent, use a manual decision wait: only a human can explicitly authorize one further wake with `trk resume {{ issue.id }} --allow-pass-wake --message "instructions" --json`. Ordinary human resume and chat-report resume never replenish it; agents must not invoke that human authorization path.
+
+Explicit queue IDs and `--all` may observe a timer early, leaving it pending at the same deadline. They cannot bypass isolated production-script retry schedules. Interrupted isolated attempts recover the same attempt's durable receipt without resubmitting code; completed observations are reused for delivery, not replayed.
 
 Waiting ends your claim, not your terminal. Notes and related tracker maintenance remain possible, but `trk send` alone never authorizes continuation. Human CLI resume must be run by the human: `trk resume {{ issue.id }} --message "decision or instructions" --json`. Never autonomously invoke that authorization path or substitute a human actor. Condition waits always require human CLI resume for a human-directed continuation; chat reporting cannot bypass their condition or wake safeguards.
 

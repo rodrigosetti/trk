@@ -2182,7 +2182,7 @@ test("Automation scans many workers and opens a waiting slot's issue at narrow a
     view.trk = async () => ({ data: { id: "a" } });
     let tree = view.render();
     const text = content(tree).join("\n");
-    for (const state of ["Workers", "Waiting checks", "full", "paused", "no ready match", "service down", "last launch failed", "waiting-to-land", "slot retained", "Checks disabled"]) assert.ok(text.includes(state), state);
+    for (const state of ["Workers", "Waiting checks", "full", "paused", "no ready match", "service down", "last launch failed", "waiting-to-land", "slot retained"]) assert.ok(text.includes(state), state);
     assert.ok(content(findElement(tree, "worker-detail")).includes(`Selector: ${view.worker().query}`));
     for (let n = 1; n < 9; n++) view.key({ key_char: "j" }, sortContext);
     tree = view.render();

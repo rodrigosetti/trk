@@ -1060,7 +1060,7 @@ export default class Trk extends View {
     if (this.runnable(issue)) list.push(this.button(t, `run-${id}`, "Run", (cx) => { if (this.confirmed(`run-${id}`, cx)) this.act(cx, `run ${id}`, ["run", id], 120000); }, { primary: true, tip: "Start an agent session on this issue" }));
     if (reachable) list.push(this.button(t, `send-${id}`, "Send…", ask("send"), { tip: "Type text into the session's terminal (s)" }));
     if (issue.state === "waiting") list.push(this.button(t, `resume-${id}`, "Resume…", ask("resume"), { tip: "Authorize the waiting session to continue (v)" }));
-    if (issue.state === "waiting" && hasCheck(issue.waiting)) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Run this issue's check, due or not" }));
+    if (issue.state === "waiting" && hasCheck(issue.waiting)) list.push(this.button(t, `check-${id}`, "Run now", (cx) => this.act(cx, `run ${id}`, ["queue", "run", id], 600000), { tip: "Observe this gate subject to its replay policy. An early timer check may stay pending; isolated production gates cannot be forced to replay." }));
     list.push(this.button(t, `note-${id}`, "Note…", ask("note"), { tip: "Add a note (m)" }));
     list.push(this.button(t, `edit-${id}`, "Edit", (cx) => { this.ask({ kind: "edit", id, tags: issue.tags }); cx.notify(); }, { tip: "Assign or remove tags, or open the full issue editor" }));
     if (issue.state === "claimed") list.push(this.button(t, `unclaim-${id}`, "Unclaim", (cx) => { if (this.confirmed(`unclaim-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
@@ -1160,7 +1160,7 @@ export default class Trk extends View {
     if (!queue) return null;
     const failure = queue.last_failure;
     const detail = [
-      `Queue ${queue.status} · ${queue.enabled ? "enabled" : "disabled"}`,
+      `Queue intent ${queue.enabled ? "enabled" : "disabled"} · observed ${queue.status}`,
       queue.runner ? `runner pid ${queue.runner.pid} on ${queue.runner.host}` : null,
       failure ? `Last failure at ${failure.at}: ${failure.message}` : null,
       failure ? `${failure.consecutive_failures} consecutive failures` : null,
@@ -1178,10 +1178,10 @@ export default class Trk extends View {
     if (!this.data?.queue || !this.context?.dir) return null;
     return h_flex().id("queue-controls").flex_none().gap(3).items_center().flex_wrap()
       .child(this.button(t, "queue-start", "Start checks", (cx) => this.act(cx, "queue start", ["queue", "start"]),
-        { tip: "Enable the queue and start its runner for named gates" }))
+        { tip: "Enable queue intent and start or adopt supervision for executable waiting gates; check observed status for a live runner. Manual waits have no handler. Non-ID passes may also clean up eligible closed-as-done resources. Worker admissions are independent." }))
       .child(this.button(t, "queue-stop", "Stop checks", (cx) => {
         if (this.confirmed("queue-stop", cx)) this.act(cx, "queue stop", ["queue", "stop"]);
-      }, { danger: true, tip: "Disable the queue and stop its runner for this project" }))
+      }, { danger: true, tip: "Disable queue intent and stop verified local runners; remote runners stop at a disabled boundary. Enabled worker admissions remain independent." }))
       .child(this.button(t, "queue-log", "Log", () => {
         this.reveal();
         run("terminal.open", {
@@ -1306,7 +1306,7 @@ export default class Trk extends View {
           .child(this.button(t, `worker-start-${worker.worker}`, "Start worker", (cx) => this.workerAction("start", cx), { tip: "Enable new session starts for this worker only (s; confirm)" }))
           .child(this.button(t, `worker-stop-${worker.worker}`, "Pause new starts", (cx) => this.workerAction("stop", cx), { tip: "Do not cancel sessions or waiting checks (x; confirm)" }))
           .child(this.button(t, `worker-preview-${worker.worker}`, "Preview (no launch)", (cx) => this.workerAction("preview", cx))))
-        .child(line("Pausing does not cancel sessions or waiting checks. Queue controls below affect checks only."))
+        .child(line("Pausing does not cancel sessions or waiting checks. Queue controls below are independent of worker admissions; non-ID queue passes may also clean up eligible closed-as-done resources."))
         .when(Boolean(preview), (el) => el.child(line(`Preview result: ${preview.decision}; would start ${(preview.results ?? []).map((r) => r.issue).join(", ") || "none"}; nothing launched.`)))
         .child(line("Occupied slots (click to inspect the owning issue)"))
         .when(!worker.attempts.length, (el) => el.child(line("No occupied slots.")))
@@ -1392,7 +1392,7 @@ export default class Trk extends View {
       .child(v_flex().id("automation-checks").min_w(0).px(8).pt(12).pb(4).gap(6).border_t(1).border_color(t.border)
         .child(div().font_semibold().child("Waiting checks"))
         .when(Boolean(this.data.queue), (el) => el.child(div().whitespace_normal().text_size(11.5).text_color(t.muted)
-          .child(`Checks ${this.data.queue?.enabled ? "enabled" : "disabled"} · ${this.data.queue?.status}. Independent of worker admissions.`)))
+          .child(`Queue intent ${this.data.queue?.enabled ? "enabled" : "disabled"} · observed ${this.data.queue?.status}. Executable waiting gates only; manual waits have no handler. Non-ID passes may also clean up eligible closed-as-done resources. Worker admissions are independent.`)))
         .when(Boolean(controls), (el) => el.child(controls))
         .child(this.button(t, "queue-failed", this.failedOnly ? "Failed only: On" : "Failed only: Off", (cx) => {
           this.failedOnly = !this.failedOnly; cx.notify();

@@ -363,7 +363,7 @@ fn wake_budget_is_shown_in_both_active_states_and_caps_delivered_wakes() {
 }
 
 #[test]
-fn zero_wake_budget_never_delivers_to_a_live_waiting_session() {
+fn zero_wake_budget_never_delivers_failure_wakes_to_a_live_waiting_session() {
     let ui = WaitingUi::new();
     ui.e.set_config("max_wakes = 5", "max_wakes = 0");
     let id = ui.waiting("echo disabled wake evidence; exit 1", true);

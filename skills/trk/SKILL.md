@@ -281,13 +281,21 @@ trk wait <ID> --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --
 trk wait <ID> --reason "Which store: SQLite or Dolt?" --json
 ```
 
-Only `manual` and `gated` waits exist. Manual waits have no executor, schedule or
-result and never run, even with `queue run --all`. They reject gate-only options.
+Only `manual` and `gated` waits exist. Manual waits have no executing handler,
+schedule or result. `queue run --all` excludes them; an explicit ID cannot run them.
+They reject gate-only options.
 Discover the selected workflow's eligible gates before submitting typed
 `--param NAME=JSON` values. Project-defined gates use the same catalog and
 `gate-v1` executable contract as standard gates; do not author raw shell waits.
 An imported definition alone is not activation. Unknown inputs, wrong types,
 revoked handlers and unavailable required capabilities refuse rather than fall back.
+
+Trusted gate handlers receive accepted repository, worktree, branch and base in
+JSON `context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers
+inherit the runner environment except managed actor/run/authority variables;
+this is not isolation. Isolated script transports and result handlers instead
+receive only a fixed system PATH, with operator-bound context kept separate from
+the credential-free guest.
 
 Keep observation, accepted identity, completion evidence and delivery separate.
 A result is pinned to one wait/revision/attempt. `pending` stays waiting;
@@ -311,8 +319,11 @@ The standard prerequisite `timer` gate resumes pending work at one durable deadl
 `trk wait <ID> --gate timer --param 'after="20m"' --reason "inspect after cooldown" --json`.
 Alternatively supply `--param 'at="2026-12-06T14:00:00Z"'`; exactly one is required.
 It rejects invalid/ambiguous time, `--every` and `--on-pass close`. Relative time
-binds once; early forced checks stay pending and overdue checks resume after
-downtime. It does not complete work or replace the selected landing gate.
+binds once; explicit-ID or `--all` early checks stay pending at the same deadline,
+and overdue checks resume after downtime. It does not complete work or replace
+the selected landing gate. This does not authorize early production-script retries:
+isolated pending observations require their next scheduled attempt, even with
+an explicit ID or `--all`; interrupted attempts recover receipts without replay.
 
 `local-merged` binds the actual issue branch/worktree and accepted revision,
 verifies the combined result, then guards fast-forward publication to the primary
@@ -346,7 +357,7 @@ While waiting, the session can still add notes and receive requests from the hum
 
 While claimed or waiting with a nonzero count, issue JSON includes top-level `wake_count` and pretty `trk show` displays a `wakes` line. Otherwise the count is omitted.
 
-Without a condition, the issue waits until a human closes it if nothing remains, reopens it for a new session, authorizes CLI resume, or replies in the same waiting session's chat and that agent successfully reports the reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default). The conditionless `trk wait` result includes the exact `trk resume <ID> --message "<your decision>"` command with the real issue id. When `[wait] chat_resume = false`, say plainly that a chat reply alone will not continue the work, and end your chat question with that exact command. If the human replies only in chat while chat resume is disabled, repeat the command rather than only recording a note. Running `trk wait` on an issue that is already waiting replaces its condition, interval and reason.
+For a manual wait, the issue waits until a human closes it if nothing remains, reopens it for a new session, authorizes CLI resume, or replies in the same waiting session's chat and that agent successfully reports the reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` when chat resume is enabled (the default). The manual `trk wait` result includes the exact `trk resume <ID> --message "<your decision>"` command with the real issue id. When `[wait] chat_resume = false`, say plainly that a chat reply alone will not continue the work, and end your chat question with that exact command. If the human replies only in chat while chat resume is disabled, repeat the command rather than only recording a note. An authorized human replacement of an accepted wait allocates a new wait identity; waiting agents cannot replace their own wait.
 
 ### Human-authorized resume
 
@@ -386,11 +397,11 @@ the boundary. Condition waits always refuse CLI chat resume: request human
 ## Run the waiting queue
 
 ```bash
-trk queue run --json              # run the conditions that are due, one at a time
-trk queue run <ID> --json         # run one issue's condition now
-trk queue run --all --json        # run every condition, due or not
-trk queue run --dry-run --json    # preview conditions and eligible cleanup without changing anything
-trk queue run --no-gc --json      # run conditions without automatic cleanup
+trk queue run --json              # run due named gates, one at a time
+trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
+trk queue run --all --json        # include not-yet-due gates, except isolated script retries
+trk queue run --dry-run --json    # preview gates and eligible cleanup without changing anything
+trk queue run --no-gc --json      # run gates without automatic cleanup
 ```
 
 Each normal result distinguishes condition success from issue completion:
