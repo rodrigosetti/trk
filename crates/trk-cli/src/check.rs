@@ -59,6 +59,8 @@ struct Lock<'a> {
     pid: i64,
     child: Option<Child>,
     release_attempted: bool,
+    #[cfg(test)]
+    after_authorization: Option<Box<dyn FnOnce(u32)>>,
 }
 
 impl Lock<'_> {
@@ -66,7 +68,11 @@ impl Lock<'_> {
         &mut self,
         cmd: &mut Command,
         (issue, wait_id): (&str, &str),
-    ) -> std::io::Result<()> {
+        deadline: Instant,
+    ) -> std::io::Result<bool> {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
         self.child = Some(cmd.spawn()?);
         let child = self.child.as_mut().unwrap();
         let pgid = i64::from(child.id());
@@ -89,7 +95,17 @@ impl Lock<'_> {
                 })
             })
             .map_err(std::io::Error::other)?;
-        child.stdin.take().unwrap().write_all(b"run\n")
+        #[cfg(test)]
+        if let Some(hook) = self.after_authorization.take() {
+            hook(child.id());
+        }
+        // Authorization may have waited on SQLite. Never release the barrier
+        // using a budget sampled before that transaction.
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        child.stdin.take().unwrap().write_all(b"run\n")?;
+        Ok(true)
     }
 
     fn finish(&mut self) -> std::io::Result<()> {
@@ -200,6 +216,8 @@ fn lock<'a>(env: &'a Env, actor: &str) -> Result<std::result::Result<Lock<'a>, V
                 pid,
                 child: None,
                 release_attempted: false,
+                #[cfg(test)]
+                after_authorization: None,
             }));
         }
     }

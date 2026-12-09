@@ -317,7 +317,7 @@ fn invoke(
         command.env_clear().env("PATH", "/usr/bin:/bin");
     }
     interrupt.check()?;
-    lock.start_checked(
+    let authorized = lock.start_checked(
         &mut command,
         (
             gate.context["issue"]
@@ -325,23 +325,26 @@ fn invoke(
                 .ok_or_else(|| invalid("missing trusted issue identity"))?,
             &accepted.wait_id,
         ),
+        deadline,
     )?;
     drop(command);
-    let started = Instant::now();
-    let mut timed_out = false;
+    let mut timed_out = !authorized;
     let status = loop {
+        if timed_out {
+            break None;
+        }
         interrupt.check()?;
         stdout.drain()?;
         stderr.drain()?;
         if stdout.overflow() || stderr.overflow() {
             break None;
         }
-        if let Some(status) = lock.child.as_mut().unwrap().try_wait()? {
-            break Some(status);
-        }
-        if started.elapsed() >= timeout {
+        if Instant::now() >= deadline {
             timed_out = true;
             break None;
+        }
+        if let Some(status) = lock.child.as_mut().unwrap().try_wait()? {
+            break Some(status);
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -625,3 +628,7 @@ pub(super) fn observe(
         )
     })
 }
+
+#[cfg(test)]
+#[path = "gate_deadline_tests.rs"]
+mod deadline_tests;
