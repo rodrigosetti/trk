@@ -36,6 +36,66 @@ fn shell(e: &Env, script: &str) {
 }
 
 #[test]
+fn previews_leave_missing_harness_availability_unresolved() {
+    let e = Env::new();
+    harness(&e, "./missing-harness", &[]);
+    for mode in ["--dry-run", "--print"] {
+        let id = e.create(&["Preview without executable discovery"]);
+        let preview = e.ok(&["run", &id, mode]);
+        assert_eq!(preview["availability"][0]["availability"], "unresolved");
+    }
+}
+
+#[test]
+fn foreground_discovers_commands_using_workspace_cwd_and_compiled_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (command, path) in [
+        ("./bin/cwd-proof", "/usr/bin:/bin"),
+        ("cwd-proof", "blocked:directory:bin:/usr/bin:/bin"),
+        ("cwd-proof", ":/usr/bin:/bin"),
+        ("cwd-proof", "~/bin:/usr/bin:/bin"),
+    ] {
+        let e = Env::new();
+        let root = e.repo();
+        let caller = e.dir.path().join("caller");
+        std::fs::create_dir(&caller).unwrap();
+        for dir in ["bin", "blocked", "directory/cwd-proof", "~/bin"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("blocked/cwd-proof"), "not executable").unwrap();
+        for name in ["bin/cwd-proof", "cwd-proof", "~/bin/cwd-proof"] {
+            let file = root.join(name);
+            std::fs::write(&file, "#!/bin/sh\npwd > observed-cwd\n").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        harness(&e, command, &[]);
+        e.configure(|config| {
+            config["workflows"].as_table_mut().unwrap().insert(
+                "advice".into(),
+                toml::Value::try_from(json!({"workspace": "project_root", "deliverable": "notes"}))
+                    .unwrap(),
+            );
+            config["routes"]["research"]["workflow"] = "workflows.advice".into();
+        });
+        let id = e.create(&["Resolve from the workspace", "--type", "research"]);
+        let mut launch = e.cmd();
+        launch
+            .current_dir(&caller)
+            .env("TRK_DIR", e.trk_dir())
+            .env("PATH", path);
+        let result = resume::success(launch, &["run", &id, "--foreground"]);
+        assert_eq!(result["exit_code"], 0, "{command} {path}: {result}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("observed-cwd"))
+                .unwrap()
+                .trim(),
+            std::fs::canonicalize(&root).unwrap().to_str().unwrap(),
+        );
+    }
+}
+
+#[test]
 fn foreground_exit_releases_unfinished_claim_with_status() {
     for (command, args, code) in [
         ("sh", vec!["-c", "exit 0"], 0),

@@ -91,6 +91,12 @@ pub enum Node {
     },
 }
 
+struct LinkTarget {
+    area: Rect,
+    issue: usize,
+    link: usize,
+}
+
 pub struct Ui {
     pub project: String,
     pub snap: Dashboard,
@@ -130,6 +136,7 @@ pub struct Ui {
     pub checks_scroll: u16,
     /// Read-only command results stay available independently of transient status.
     pub previews: BTreeMap<String, Status>,
+    link_targets: Vec<LinkTarget>,
 }
 
 impl Ui {
@@ -164,9 +171,21 @@ impl Ui {
             automation_scroll: 0,
             checks_scroll: 0,
             previews: BTreeMap::new(),
+            link_targets: Vec::new(),
         };
         ui.refilter(None);
         ui
+    }
+
+    pub fn link_at(&self, column: u16, row: u16) -> Option<&str> {
+        if !matches!(self.mode, Mode::Normal) || self.automation {
+            return None;
+        }
+        let target = self
+            .link_targets
+            .iter()
+            .find(|target| target.area.contains(Position::new(column, row)))?;
+        Some(&self.snap.issues[target.issue].links[target.link].url)
     }
 
     pub fn issue(&self) -> Option<&DashIssue> {
@@ -1186,11 +1205,13 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
     let id_width = id_width.min(width.saturating_sub(gutter + 20));
     let type_width = type_width.min(width.saturating_sub(gutter + id_width + 18));
     let title_indent = 2 + 2 + 1 + id_width + 2 + type_width + 2;
+    let mut targets = Vec::new();
     let lines: Vec<Line> = rows
         .iter()
         .skip(ui.list_top)
         .take(height)
-        .map(|row| match row {
+        .enumerate()
+        .map(|(y, row)| match row {
             Row::Node(n) => match &ui.visible[*n] {
                 Node::Section { group, count } => disclosure(
                     ui,
@@ -1247,6 +1268,20 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                     }
                     let title = fit(&i.title, room.saturating_sub(chip.width() + tag.width()));
                     let pad = room.saturating_sub(title.width() + chip.width() + tag.width()) + 1;
+                    if !chip.is_empty() {
+                        // Leading padding and the +N count are not part of the link.
+                        let label_width = 2 + fit(i.links[0].text(), 24).width();
+                        targets.push(LinkTarget {
+                            area: Rect::new(
+                                inner.x + (indent + title_indent + title.width() + 2) as u16,
+                                inner.y + y as u16,
+                                label_width as u16,
+                                1,
+                            ),
+                            issue: *index,
+                            link: 0,
+                        });
+                    }
                     let info_style = if i.group == Group::Attention {
                         Style::new().fg(Color::Red)
                     } else {
@@ -1287,6 +1322,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
             }
         })
         .collect();
+    ui.link_targets.extend(targets);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1416,7 +1452,12 @@ fn markdown(text: &str, out: &mut Vec<Line<'static>>) {
     }
 }
 
-fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'static>> {
+fn detail_lines(
+    i: &DashIssue,
+    detail: Option<&Detail>,
+    ui: &Ui,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
+    let mut links = Vec::new();
     let now = ui.now;
     let mut out = vec![
         Line::from(Span::styled(i.title.clone(), bold())),
@@ -1505,9 +1546,13 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         out.push(Line::default());
         out.push(section("Links"));
         for (n, l) in i.links.iter().enumerate() {
-            let mut spans = vec![Span::styled("  ↗ ", Style::new().fg(Color::Cyan))];
+            links.push((out.len(), n));
+            let style = Style::new()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::UNDERLINED);
+            let mut spans = vec![Span::raw("  "), Span::styled("↗ ", style)];
             if let Some(label) = &l.label {
-                spans.push(Span::raw(format!("{label}  ")));
+                spans.push(Span::styled(format!("{label}  "), style));
             }
             spans.push(Span::styled(
                 l.url.clone(),
@@ -1673,7 +1718,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
     }
 
     let Some(d) = detail else {
-        return out;
+        return (out, links);
     };
     match &d.content {
         IssueContent::LegacyDescription { text } => {
@@ -1729,7 +1774,7 @@ fn detail_lines(i: &DashIssue, detail: Option<&Detail>, ui: &Ui) -> Vec<Line<'st
         "created",
         format!("{} by {}", relative(&i.created_at, now), d.created_by),
     ));
-    out
+    (out, links)
 }
 
 fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
@@ -1742,18 +1787,79 @@ fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
         .as_ref()
         .filter(|(id, _)| *id == i.id)
         .map(|(_, d)| d);
-    let lines = detail_lines(i, loaded, ui);
+    let (lines, links) = detail_lines(i, loaded, ui);
     let block = Block::bordered().title(format!(" {} ", i.id));
     let inner = block.inner(area);
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    if ui.detail_scroll > 0 {
-        let max = paragraph
-            .line_count(inner.width)
-            .saturating_sub(inner.height as usize)
-            .min(u16::MAX as usize) as u16;
-        ui.detail_scroll = ui.detail_scroll.min(max);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
     }
-    frame.render_widget(paragraph.scroll((ui.detail_scroll, 0)).block(block), area);
+    let paragraphs: Vec<_> = lines
+        .into_iter()
+        .map(|line| {
+            let paragraph = Paragraph::new(line).wrap(Wrap { trim: false });
+            let height = paragraph.line_count(inner.width);
+            (paragraph, height)
+        })
+        .collect();
+    let height: usize = paragraphs.iter().map(|(_, height)| height).sum();
+    ui.detail_scroll = ui.detail_scroll.min(
+        height
+            .saturating_sub(inner.height as usize)
+            .min(u16::MAX as usize) as u16,
+    );
+    let Node::Issue { index, .. } = ui.visible[ui.selected] else {
+        return;
+    };
+    let mut top = 0;
+    let mut links = links.into_iter().peekable();
+    for (line, (paragraph, height)) in paragraphs.into_iter().enumerate() {
+        let link = if links.peek().is_some_and(|(n, _)| *n == line) {
+            links.next().map(|(_, link)| link)
+        } else {
+            None
+        };
+        let skip = (ui.detail_scroll as usize).saturating_sub(top).min(height);
+        let y = top.saturating_sub(ui.detail_scroll as usize);
+        top += height;
+        if skip == height || y >= inner.height as usize {
+            continue;
+        }
+        let area = Rect::new(
+            inner.x,
+            inner.y + y as u16,
+            inner.width,
+            (height - skip).min(inner.height as usize - y) as u16,
+        );
+        frame.render_widget(paragraph.scroll((skip as u16, 0)), area);
+        let Some(link) = link else { continue };
+        // Only link spans are underlined: padding and keyboard hints are excluded.
+        for y in area.y..area.bottom() {
+            let mut x = area.x;
+            while x < area.right() {
+                if !frame.buffer_mut()[(x, y)]
+                    .modifier
+                    .contains(Modifier::UNDERLINED)
+                {
+                    x += 1;
+                    continue;
+                }
+                let left = x;
+                while x < area.right()
+                    && frame.buffer_mut()[(x, y)]
+                        .modifier
+                        .contains(Modifier::UNDERLINED)
+                {
+                    x += 1;
+                }
+                ui.link_targets.push(LinkTarget {
+                    area: Rect::new(left, y, x - left, 1),
+                    issue: index,
+                    link,
+                });
+            }
+        }
+    }
 }
 
 fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {
@@ -2238,6 +2344,10 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
 
 const HELP: &[(&str, &str)] = &[
     (
+        "click",
+        "open a link chip or a link in details (no modifier)",
+    ),
+    (
         "w",
         "Automation: Workers and separate Waiting checks; w/Esc back",
     ),
@@ -2539,6 +2649,7 @@ fn overlay(frame: &mut Frame, ui: &mut Ui) {
 }
 
 pub fn draw(frame: &mut Frame, ui: &mut Ui) {
+    ui.link_targets.clear();
     let area = frame.area();
     if ui.automation {
         let [top, body, bottom] = Layout::vertical([
@@ -2635,7 +2746,7 @@ mod wake_tests {
             .read(None, |c| c.dashboard(0, &|_, _, _| None))
             .unwrap();
         let ui = Ui::new("test".into(), snap, store.now());
-        let lines = detail_lines(ui.issue().unwrap(), None, &ui);
+        let (lines, _) = detail_lines(ui.issue().unwrap(), None, &ui);
         let text = lines
             .iter()
             .map(ToString::to_string)
@@ -3040,6 +3151,7 @@ mod gate_tests {
         assert!(row.contains("gated project.gates.unknown"));
         assert!(row.contains("needs_attention: Report unavailable"));
         let text = detail_lines(issue, None, &ui)
+            .0
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -3277,6 +3389,7 @@ mod tag_tests {
         let text = screen(&mut ui, 140, 18);
         assert!(text.contains("[repair]"), "{text}");
         let details = detail_lines(ui.issue().unwrap(), None, &ui)
+            .0
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -3291,6 +3404,7 @@ mod tag_tests {
             .find(|i| i.title == "Roof paint")
             .unwrap();
         let details = detail_lines(unset, None, &ui)
+            .0
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()

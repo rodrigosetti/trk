@@ -115,7 +115,13 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
                 BTreeMap::new(),
             );
             let mut expected: Vec<String> = match adapter_name {
-                "omp" => vec!["omp", "--plugin-dir", "/state/session/trk"],
+                "omp" => vec![
+                    "omp",
+                    "--plugin-dir",
+                    "/state/session/trk",
+                    "--extension",
+                    "/state/session/trk-issue.ts",
+                ],
                 "codex" => vec!["codex", "--add-dir", "/project/.trk"],
                 "claude-code" => vec![
                     "claude",

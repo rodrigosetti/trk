@@ -6,6 +6,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
+- The standard OMP harness now ships and loads a read-only assigned-issue extension by default: issue state, clickable stored links, fresh `/trk` details and event-driven refresh, with a documented opt-out and unchanged MCP registration.
 - Project configuration now requires explicit `schema = 2`; unsupported and unversioned configs are refused without writes. Preview and launch use one compiler. Install accepts built-in local/GitHub bundles or explicit manifest files, not directory seeds; minimal installs also use schema 2. Historical issues and pinned routing are preserved, and supported launcher backends remain available.
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
 - Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
@@ -15,6 +16,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
 - Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
+- Standard PR gates support explicitly allowed GitHub Enterprise Server 3.13+ hosts and Enterprise Cloud `ghe.com` tenants, binding origins, provider calls and displayed links to one accepted host. All four PR/review/CI/ancestry queries validate against the official versioned GHES 3.13 schema; host-specific queue authentication and configuration are documented. PR number remains the only input; no merge authority is added.
 - Waiting views identify manual and named-gate waits and show durable gate evidence, last-check times, pending work and separate wake/delivery recovery details without refreshing providers. Manual waits never execute; old shell-wait evidence is refused at the upgrade boundary rather than converted or executed.
 - Standard-bundle conformance covers generic imported gates, replaceable provider/policy/display contracts, exact-result restart recovery and standard branch delivery through the public CLI, alongside the packaged-consumer trial.
 

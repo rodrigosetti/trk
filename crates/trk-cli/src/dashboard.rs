@@ -14,7 +14,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -163,8 +166,12 @@ pub fn dashboard(
     app.data_version = app.read_version();
     app.after_snapshot();
     let mut terminal = ratatui::init();
-    let result = app.run(&mut terminal);
+    let result = execute!(std::io::stdout(), EnableMouseCapture)
+        .map_err(Error::from)
+        .and_then(|()| app.run(&mut terminal));
+    let mouse_result = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
+    mouse_result?;
     result.map(|()| Out::Silent(Value::Null))
 }
 
@@ -245,14 +252,32 @@ impl App<'_> {
         while !self.quit {
             self.tick();
             terminal.draw(|f| ui::draw(f, &mut self.ui))?;
-            if event::poll(POLL)?
-                && let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                self.key(key, terminal)?;
+            if event::poll(POLL)? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        self.key(key, terminal)?;
+                    }
+                    Event::Mouse(mouse)
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                    {
+                        if let Some(url) =
+                            self.ui.link_at(mouse.column, mouse.row).map(str::to_owned)
+                        {
+                            self.open_link(&url);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(())
+    }
+
+    fn open_link(&mut self, url: &str) {
+        match open_url(url) {
+            Ok(()) => self.say(format!("opened {url}")),
+            Err(e) => self.fail(format!("cannot open {url}: {e}")),
+        }
     }
 
     /// Changes whenever another connection commits.
@@ -643,10 +668,7 @@ impl App<'_> {
                     KeyCode::Char('l') => {
                         match self.ui.issue().and_then(|i| i.links.first()).cloned() {
                             None => self.fail(format!("{id} has no link")),
-                            Some(link) => match open_url(&link.url) {
-                                Ok(()) => self.say(format!("opened {}", link.url)),
-                                Err(e) => self.fail(format!("cannot open {}: {e}", link.url)),
-                            },
+                            Some(link) => self.open_link(&link.url),
                         }
                     }
                     KeyCode::Char('x') => self.ui.mode = Mode::CloseReason,
@@ -955,10 +977,10 @@ impl App<'_> {
         f: impl FnOnce(&Self) -> T,
     ) -> Result<T> {
         disable_raw_mode()?;
-        execute!(std::io::stdout(), LeaveAlternateScreen)?;
+        execute!(std::io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
         let out = f(self);
         enable_raw_mode()?;
-        execute!(std::io::stdout(), EnterAlternateScreen)?;
+        execute!(std::io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
         terminal.clear()?;
         // Keys typed into the other program are not for the dashboard.
         while event::poll(Duration::ZERO)? {
@@ -2550,6 +2572,66 @@ mod tests {
         ui.refilter(None);
         ui.mode = Mode::Normal;
         assert!(screen(&mut ui, 120, 30).contains("Nothing matches the filter"));
+    }
+
+    #[test]
+    fn link_click_targets_follow_visible_labels_not_url_shapes() {
+        let (_dir, mut store) = sample();
+        let id = ui_of(&store).issue().unwrap().id.clone();
+        let first = "https://docs.example.net/view?id=42&mode=full#section";
+        let second = "https://preview.example.net/not-a-pull-request/second";
+        for label in ["PR #42", "非常に長いラベル with truncated text"] {
+            for (url, label) in [(first, Some(label)), (second, None)] {
+                store
+                    .write(HUMAN, false, |c| c.link_add(&id, url, label).map(|_| ()))
+                    .unwrap();
+            }
+            let mut ui = ui_of(&store);
+            ui.refilter(Some(&id));
+            for width in [140, 180] {
+                let text = screen(&mut ui, width, 40);
+                let (y, row) = text
+                    .lines()
+                    .enumerate()
+                    .find(|(_, row)| row.contains('↗'))
+                    .unwrap();
+                let x = row.split('↗').next().unwrap().width() as u16;
+                assert_eq!(ui.link_at(x, y as u16), Some(first));
+                assert_eq!(ui.link_at(x - 1, y as u16), None);
+                let count = row.split("+1").next().unwrap().width() as u16;
+                assert_eq!(ui.link_at(count, y as u16), None);
+                for (y, row) in text.lines().enumerate() {
+                    for x in 0..row.width() as u16 {
+                        if let Some(url) = ui.link_at(x, y as u16) {
+                            assert_eq!(url, first);
+                        }
+                    }
+                }
+            }
+            screen(&mut ui, 60, 40);
+            assert!((0..40).all(|y| (0..60).all(|x| ui.link_at(x, y).is_none())));
+            ui.zoom = true;
+            for width in [32, 140] {
+                for scroll in [0, 8, u16::MAX] {
+                    ui.detail_scroll = scroll;
+                    let text = screen(&mut ui, width, 60);
+                    let mut found = std::collections::BTreeSet::new();
+                    for (y, row) in text.lines().enumerate() {
+                        for x in 0..row.width() as u16 {
+                            if let Some(url) = ui.link_at(x, y as u16) {
+                                assert!([first, second].contains(&url), "{text}");
+                                found.insert(url);
+                            }
+                        }
+                    }
+                    assert!(found.contains(first), "{text}");
+                    assert!(found.contains(second), "{text}");
+                }
+            }
+            ui.mode = Mode::Help;
+            screen(&mut ui, 140, 40);
+            assert!((0..40).all(|y| (0..140).all(|x| ui.link_at(x, y).is_none())));
+        }
     }
 
     #[test]

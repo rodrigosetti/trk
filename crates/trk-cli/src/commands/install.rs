@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+use serde::de::IntoDeserializer;
 use serde_json::json;
 use trk_core::error::{Result, bad_args};
 use trk_core::seed;
@@ -80,7 +82,7 @@ fn native_rex_harness(name: &str) -> bool {
     matches!(name, "omp" | "claude-code" | "codex" | "pi")
 }
 
-fn set_rex_profile(config: &mut String, server: &str) {
+fn set_rex_profile(config: &mut toml_edit::DocumentMut, server: &str) {
     guided::set(config, "launcher.profiles.rex", "driver", &"rex".into());
     guided::set(config, "launcher.profiles.rex", "server", &server.into());
 }
@@ -112,36 +114,26 @@ fn has_launcher_choice(launcher: &toml::Table) -> bool {
 
 /// Do not shadow authored shared settings or whole launcher records with seeds.
 /// This edits only the generated built-in config; user files are never rewritten.
-fn inherit_launcher(config: &mut String, launcher: &toml::Table) {
-    let profiles = launcher.get("profiles").and_then(toml::Value::as_table);
-    let prefix = "launcher.profiles.";
-    let source = std::mem::take(config);
-    config.reserve(source.len());
-    let mut section = "";
-    for line in source.split_inclusive('\n') {
-        if let Some(header) = line
-            .trim()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-        {
-            section = header;
+fn inherit_launcher(config: &mut toml_edit::DocumentMut, launcher: &toml::Table) {
+    let generated = config["launcher"]
+        .as_table_like_mut()
+        .expect("seed launcher table");
+    for key in launcher.keys().filter(|key| key.as_str() != "profiles") {
+        generated.remove(key);
+    }
+    if let Some(profiles) = launcher.get("profiles").and_then(toml::Value::as_table)
+        && let Some(generated) = generated
+            .get_mut("profiles")
+            .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        for name in profiles.keys() {
+            generated.remove(name);
         }
-        if section
-            .strip_prefix(prefix)
-            .is_some_and(|name| profiles.is_some_and(|profiles| profiles.contains_key(name)))
-            || (section == "launcher"
-                && line
-                    .split_once('=')
-                    .is_some_and(|(key, _)| launcher.contains_key(key.trim())))
-        {
-            continue;
-        }
-        config.push_str(line);
     }
 }
 
 /// Keep machine choices local while the adapters and compute profiles stay in the bundle.
-fn select_compute(config: &mut String, harness: &str) {
+fn select_compute(config: &mut toml_edit::DocumentMut, harness: &str) {
     let profile = match harness {
         "omp" => "std.compute.normal",
         "claude-code" => "std.compute.normal_claude",
@@ -167,18 +159,25 @@ fn select_compute(config: &mut String, harness: &str) {
     guided::set(config, "compute", "default", &profile.into());
 }
 
-fn detect_bundle_profiles(config: &mut String, prefer_rex: bool) -> DetectedProfiles {
-    let source: toml::Table = toml::from_str(config).expect("rendered bundle config");
-    let profiles = &source["launcher"]["profiles"];
+fn detect_bundle_profiles(
+    config: &mut toml_edit::DocumentMut,
+    prefer_rex: bool,
+) -> DetectedProfiles {
+    let source = &config["launcher"];
+    let profiles = &source["profiles"];
     let mut detected = DetectedProfiles {
-        launchers: source["launcher"]["use"]
+        launchers: source["use"]
             .as_array()
             .expect("launcher preferences")
             .iter()
             .filter_map(|name| {
                 let name = name.as_str().expect("launcher name");
-                let profile: launcher::Launcher =
-                    profiles[name].clone().try_into().expect("builtin launcher");
+                let profile = profiles[name]
+                    .clone()
+                    .into_value()
+                    .expect("builtin launcher table");
+                let profile = launcher::Launcher::deserialize(profile.into_deserializer())
+                    .expect("builtin launcher");
                 profile.is_available().then(|| name.to_owned())
             })
             .collect(),
@@ -397,7 +396,7 @@ fn install(
     if let Some(content) = files.get_mut(Path::new("config.toml")) {
         let template = std::str::from_utf8(content)
             .map_err(|e| bad_args(format!("install source config.toml is not UTF-8: {e}")))?;
-        let mut rendered = template
+        let rendered = template
             .replace(
                 "{{EMAIL_LINE}}",
                 &match &email {
@@ -410,6 +409,9 @@ fn install(
                 "{{BASE}}",
                 &toml::Value::String(env::detect_base(&root)).to_string(),
             );
+        let mut document = rendered
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| bad_args(format!("install source config.toml: {error}")))?;
         let inherited_launcher = if !minimal && from.is_none() && (!config_path.exists() || force) {
             shared_launcher()?
         } else {
@@ -419,16 +421,17 @@ fn install(
             .as_ref()
             .is_none_or(|launcher| !has_launcher_choice(launcher));
         if !minimal && from.is_none() && (!config_path.exists() || force) && guided.is_none() {
-            detected = Some(detect_bundle_profiles(&mut rendered, prefer_rex));
+            detected = Some(detect_bundle_profiles(&mut document, prefer_rex));
         }
         if let Some(launcher) = &inherited_launcher {
-            inherit_launcher(&mut rendered, launcher);
+            inherit_launcher(&mut document, launcher);
         }
         if let Some(setup) = guided
             && !config_path.exists()
         {
-            setup.apply(&mut rendered);
+            setup.apply(&mut document);
         }
+        let rendered = document.to_string();
         if !config_path.exists() || force {
             let config = trk_core::config::ConfigDir::new(&dir);
             let schema2 = crate::schema2::Schema2::from_text(&config, &rendered)?;
@@ -617,4 +620,73 @@ fn install(
                "differ": differ, "detected": detected, "install_source": install_source, "skill": skill.data,
                "herdr": herdr.map(|(_, data)| data), "warnings": warnings}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_inheritance_removes_complete_values_and_whole_profiles() {
+        let mut config: toml_edit::DocumentMut = r#"# seed comment
+["launcher"] # quoted header
+use = [
+    "tmux",
+] # inherited order
+send_delay = 5
+description = """
+old description
+[not.a.table]
+"""
+
+[launcher.profiles."tmux"] # whole record
+start = [
+    "tmux",
+    "new-session",
+]
+send = ["seed-send"]
+[launcher.profiles."tmux".extra]
+value = "remove nested table too"
+
+[launcher.profiles."custom.name"]
+start = ["seed-custom"]
+
+[launcher.profiles.hc] # keep this profile
+start = ["hc"]
+
+[views.open]
+query = "state!=closed"
+"#
+        .parse()
+        .unwrap();
+        let shared: toml::Table = toml::from_str(
+            r#"[launcher]
+use = []
+description = "shared"
+[launcher.profiles.tmux]
+start = ["custom-tmux"]
+[launcher.profiles."custom.name"]
+start = ["custom"]
+"#,
+        )
+        .unwrap();
+        inherit_launcher(&mut config, shared["launcher"].as_table().unwrap());
+        let rendered = config.to_string();
+        let parsed: toml::Table = toml::from_str(&rendered).unwrap();
+        let launcher = parsed["launcher"].as_table().unwrap();
+        assert!(!launcher.contains_key("use"));
+        assert!(!launcher.contains_key("description"));
+        assert_eq!(launcher["send_delay"].as_integer(), Some(5));
+        let profiles = launcher["profiles"].as_table().unwrap();
+        assert!(!profiles.contains_key("tmux"));
+        assert!(!profiles.contains_key("custom.name"));
+        assert_eq!(profiles["hc"]["start"][0].as_str(), Some("hc"));
+        assert_eq!(
+            parsed["views"]["open"]["query"].as_str(),
+            Some("state!=closed")
+        );
+        assert!(rendered.contains("# seed comment"));
+        assert!(rendered.contains("# keep this profile"));
+        assert!(shared["launcher"]["use"].as_array().unwrap().is_empty());
+    }
 }

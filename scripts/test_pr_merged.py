@@ -27,7 +27,7 @@ root = pathlib.Path(os.environ['FAKE_GH_DIR'])
 plan = json.loads((root / 'plan.json').read_text())
 index_file = root / 'index'
 index = int(index_file.read_text()) if index_file.exists() else 0
-assert sys.argv[1:] == ['api', 'graphql', '--hostname', 'github.com', '--input', '-'], sys.argv
+assert sys.argv[1:] == ['api', 'graphql', '--hostname', os.environ['FAKE_GH_HOST'], '--input', '-'], sys.argv
 request = json.load(sys.stdin)
 assert set(request) == {{'query', 'variables'}}
 assert request['query'].lstrip().startswith('query ')
@@ -100,7 +100,7 @@ class PrMergedTests(unittest.TestCase):
         fake = self.directory / "gh"
         fake.write_text(FAKE_GH.format(python=sys.executable))
         fake.chmod(0o755)
-        self.environment = {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ.get("PATH", ""), "FAKE_GH_DIR": str(self.directory)}
+        self.environment = {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ.get("PATH", ""), "FAKE_GH_DIR": str(self.directory), "FAKE_GH_HOST": "github.com"}
 
     def invoke(self, value, observe=False):
         completed = subprocess.run([str(EXECUTABLE)] + (["--observe"] if observe else []),
@@ -152,6 +152,39 @@ class PrMergedTests(unittest.TestCase):
                 self.assertNotIn("receipt", result)
                 self.assertEqual(result["primary_link"], {"label": "owner/repo#42", "url": "https://github.com/owner/repo/pull/42"})
                 self.assertEqual(result["facts"]["head_oid"], {"type": "string", "value": ACCEPTED})
+
+    def test_trusted_host_controls_queries_and_links_despite_gh_host(self):
+        self.environment["GH_HOST"] = "attacker.example"
+        for host in ("github.com", "github.corp.example", "tenant.ghe.com", "git-1.example"):
+            with self.subTest(host=host):
+                self.environment["FAKE_GH_HOST"] = host
+                value = request()
+                value["context"]["provider"]["host"] = host
+                pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE})
+                result = self.handle(self.observe_pr(pr, value=value), value)
+                self.assertEqual(result["outcome"], "satisfied")
+                self.assertEqual(result["primary_link"]["url"], "https://" + host + "/owner/repo/pull/42")
+
+    def test_invalid_trusted_hosts_fail_before_provider_lookup(self):
+        hosts = (None, 42, "", "GitHub.com", "https://github.com", "github.com/path",
+                 "github.com:443", "user@github.com", "github.com.", ".github.com",
+                 "github..com", "-github.com", "github-.com", "git_hub.com",
+                 "gíthub.com", "github.com\n", " github.com", "github.com?query",
+                 "github.com#fragment", "[::1]", "a" * 64 + ".com",
+                 ".".join(["a" * 63] * 4))
+        for host in hosts:
+            with self.subTest(host=host):
+                value = request()
+                value["context"]["provider"]["host"] = host
+                broker = self.broker([], value)
+                self.assertIn("hostname", broker["error"])
+                result = self.assert_attention(broker, value)
+                self.assertNotIn("primary_link", result)
+
+    def test_host_is_not_an_accepted_input(self):
+        value = request()
+        value["inputs"]["host"] = "tenant.ghe.com"
+        self.assert_attention(self.broker([], value), value)
 
     def test_merged_deleted_head_ref_retains_authenticated_identity(self):
         pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE}, headRef=None)
@@ -277,12 +310,22 @@ class PrMergedTests(unittest.TestCase):
                 self.assert_attention(self.observe_pr(pr))
 
     def test_fork_queries_checks_and_ancestry_in_bound_head_repository(self):
-        value = request()
-        value["context"]["provider"]["head_repository"] = "contributor/fork"
-        pr = pull_request(headRefOid=ADVANCED, headRepository={"nameWithOwner": "contributor/fork"})
-        broker = self.broker([pr_event(pr), history_event([ADVANCED, ACCEPTED], owner="contributor", name="fork"),
-                              checks_event(ADVANCED, owner="contributor", name="fork")], value)
-        self.assertEqual(self.handle(broker, value)["outcome"], "pending")
+        for host in ("github.com", "github.corp.example", "tenant.ghe.com"):
+            with self.subTest(host=host):
+                self.environment["FAKE_GH_HOST"] = host
+                value = request()
+                value["context"]["provider"].update(host=host, head_repository="contributor/fork")
+                pr = pull_request(headRefOid=ADVANCED, headRepository={"nameWithOwner": "contributor/fork"})
+                broker = self.broker([pr_event(pr), history_event([ADVANCED, ACCEPTED], owner="contributor", name="fork"),
+                                      checks_event(ADVANCED, owner="contributor", name="fork")], value)
+                self.assertEqual(self.handle(broker, value)["outcome"], "pending")
+                for change in ({"baseRefName": "other"}, {"headRefName": "other"},
+                               {"repository": {"nameWithOwner": "other/repo"}},
+                               {"headRepository": {"nameWithOwner": "other/fork"}},
+                               {"headRepository": None}):
+                    invalid = pull_request(**{**pr, **change})
+                    self.assert_attention(self.broker([pr_event(invalid)], value), value)
+                self.assert_attention(self.broker([pr_event(pr), history_event([ADVANCED, OTHER], owner="contributor", name="fork")], value), value)
 
     def test_check_oid_mismatch_or_malformed_provider_data_fails_immediately(self):
         wrong = checks_event()
@@ -374,7 +417,7 @@ class RetryBudgetTests(unittest.TestCase):
             return value
         with mock.patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(gate.time, "sleep", side_effect=sleep), mock.patch.object(gate.subprocess, "run", side_effect=run) as process:
             try:
-                result = gate.GitHub(timeout).query(gate.PR_QUERY, owner="owner", name="repo", number=42)
+                result = gate.GitHub("github.com", timeout).query(gate.PR_QUERY, owner="owner", name="repo", number=42)
                 error = None
             except gate.ObservationError as caught:
                 result, error = None, str(caught)
@@ -413,7 +456,7 @@ class RetryBudgetTests(unittest.TestCase):
         outcomes = [self.failure("dial tcp failed"), self.failure("TLS read failed"), success,
                     self.failure("read: connection reset")]
         with mock.patch.object(gate.time, "monotonic", return_value=0), mock.patch.object(gate.time, "sleep") as sleep, mock.patch.object(gate.subprocess, "run", side_effect=outcomes) as process:
-            client = gate.GitHub(30000)
+            client = gate.GitHub("github.com", 30000)
             client.query(gate.PR_QUERY)
             with self.assertRaises(gate.ObservationError):
                 client.query(gate.THREAD_QUERY)
@@ -421,7 +464,7 @@ class RetryBudgetTests(unittest.TestCase):
             self.assertEqual(process.call_count, 4)
         clock = [0]
         with mock.patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(gate.subprocess, "run", return_value=success) as process:
-            client = gate.GitHub(1000)
+            client = gate.GitHub("github.com", 1000)
             client.query(gate.PR_QUERY)
             clock[0] = 1
             with self.assertRaises(gate.ObservationError):
