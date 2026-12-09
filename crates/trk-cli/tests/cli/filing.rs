@@ -25,6 +25,36 @@ fn bug(e: &Env) -> String {
 }
 
 #[test]
+fn filing_documented_follow_up_uses_standard_change_fields() {
+    let e = Env::with_install(false);
+    // A follow-up must select its intended type even when the project default differs.
+    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    assert_eq!(
+        e.ok(&["fields", "--type", "change"])["fields"],
+        json!(["scope", "acceptance_criteria"])
+    );
+    let id = e.create(&[
+        "Add claim expiry coverage",
+        "--type",
+        "change",
+        "--field",
+        "scope=Cover expired claim handling in the CLI.",
+        "--field",
+        "acceptance_criteria=Expired claims become available; live claims remain owned.",
+    ]);
+    let issue = e.ok(&["show", &id]);
+    assert_eq!(issue["type"], "change");
+    assert_eq!(issue["title"], "Add claim expiry coverage");
+    assert_eq!(
+        issue["content"]["answers"],
+        json!({
+            "scope": "Cover expired claim handling in the CLI.",
+            "acceptance_criteria": "Expired claims become available; live claims remain owned."
+        })
+    );
+}
+
+#[test]
 fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
     let e = Env::with_install(false);
     e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");

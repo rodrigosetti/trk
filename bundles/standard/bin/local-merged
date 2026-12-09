@@ -116,6 +116,24 @@ def clean(worktree):
             raise Attention("Existing Git operation in " + str(worktree))
 
 
+def protect_ignored(worktree, base):
+    # Some Git merge strategies overwrite ignored files even with
+    # --no-overwrite-ignore. Check file and directory collisions before merging.
+    ignored = set(git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "-z").stdout.split(b"\0"))
+    ignored.discard(b"")
+    if not ignored:
+        return
+    incoming = set(git(worktree, "ls-tree", "-r", "--name-only", "-z", base).stdout.split(b"\0"))
+    incoming.discard(b"")
+    for paths, other in ((ignored, incoming), (incoming, ignored)):
+        for path in paths:
+            candidate = path
+            while candidate:
+                if candidate in other:
+                    raise Attention("Ignored local path collides with incoming base: " + bounded(os.fsdecode(path)))
+                candidate = candidate.rpartition(b"/")[0]
+
+
 def save(directory, ledger):
     descriptor, temporary = tempfile.mkstemp(prefix="operation-", suffix=".tmp", dir=directory)
     try:
@@ -356,8 +374,9 @@ def reconcile_locked(request, context, directory, identity, ledger):
     if stage in ("accepted", "integrating"):
         if oid(issue, "refs/heads/" + context["base"]) != ledger["base_oid"]:
             raise Attention("Base moved before integration")
+        protect_ignored(issue, ledger["base_oid"])
         record(directory, ledger, "integrating")
-        merged = git(issue, "-c", "core.hooksPath=/dev/null", "merge", "--no-edit", ledger["base_oid"], check=False)
+        merged = git(issue, "-c", "core.hooksPath=/dev/null", "merge", "--no-edit", "--no-overwrite-ignore", ledger["base_oid"], check=False)
         if merged.returncode:
             merge_head = Path(text(issue, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
             if merged.returncode == 1 and merge_head.exists() and merge_head.read_text().strip() == ledger["base_oid"] and oid(issue, "HEAD") == accepted:
