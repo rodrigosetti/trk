@@ -51,26 +51,10 @@ impl Doc {
 }
 
 fn multiline(s: &str) -> String {
-    // JSON and TOML basic strings share these escapes; only newline is made
-    // literal so the answer is an editable text area rather than one long line.
-    let quoted = serde_json::to_string(s).expect("strings serialize");
-    let mut text = String::from("\"\"\"\n");
-    let mut chars = quoted[1..quoted.len() - 1].chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next().expect("JSON escape") {
-                'n' => text.push('\n'),
-                escaped => {
-                    text.push('\\');
-                    text.push(escaped);
-                }
-            }
-        } else {
-            text.push(c);
-        }
-    }
-    text.push_str("\"\"\"");
-    text
+    use toml_writer::ToTomlValue as _;
+    toml_writer::TomlStringBuilder::new(s)
+        .as_ml_basic()
+        .to_toml_value()
 }
 
 pub fn document(errors: &[String], d: &Doc, catalog: &BTreeMap<String, String>) -> String {
@@ -363,6 +347,52 @@ mod tests {
         assert!(parse("no front matter").is_err());
         assert!(parse("+++\nowner = \"x\"\n+++\n").is_err());
         assert!(parse("+++\ntitle = \"Missing type\"\n+++\n").is_err());
+    }
+
+    #[test]
+    fn answer_strings_roundtrip_and_remain_multiline_editable() {
+        let controls: String = (0..=0x1f).chain([0x7f]).map(char::from).collect();
+        for answer in [
+            "",
+            "first\nsecond",
+            "\nleading and trailing\n",
+            "\" \"\" \"\"\" \"\"\"\"",
+            "\\ \\n \\\nend\\",
+            "+++\ninside\n+++\n",
+            "café → ✓",
+            controls.as_str(),
+        ] {
+            let d = Doc {
+                issue_type: "change".into(),
+                answers: Some(vec![("scope".into(), answer.into())]),
+                ..Default::default()
+            };
+            let text = document(&[], &d, &BTreeMap::new());
+            assert!(text.contains("text = \"\"\""), "{text}");
+            assert_eq!(parse(&text).unwrap(), d, "{answer:?}");
+            if answer == "first\nsecond" {
+                assert!(text.contains("first\nsecond"));
+                let edited = text.replace("first\nsecond", "first\ninserted\nsecond");
+                assert_eq!(
+                    parse(&edited).unwrap().answers.unwrap()[0].1,
+                    "first\ninserted\nsecond"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_answer_sections_keep_bad_args_errors() {
+        for source in [
+            "type = 'change'\nfields = 'bad'",
+            "type = 'change'\nfields = [1]",
+            "type = 'change'\nfields = [{name = 'scope', text = 1}]",
+            "type = 'change'\nfields = [{name = 'scope', text = '', extra = ''}]",
+            "type = 'change'\n[[fields]]\nname = 'scope'\ntext = \"\"\"\nunterminated",
+        ] {
+            let error = parse(&format!("+++\n{source}\n+++\n")).unwrap_err();
+            assert_eq!(error.code(), Code::BadArgs);
+        }
     }
 
     #[test]
