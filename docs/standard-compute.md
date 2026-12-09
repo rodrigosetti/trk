@@ -108,6 +108,54 @@ The existing launcher sends/retries, tracker environment/attribution, supervisor
 briefing/instructions files and CLI skill remain the delivery mechanism. These
 resources contain no merge/PR policy; branch delivery remains workflow-owned.
 
+## Assigned-issue UI in OMP
+
+The standard bundle's OMP adapter ships a read-only TypeScript extension and
+loads its session-local `trk-issue.ts` through `--extension` (OMP also accepts
+`-e`). A normal `trk install` followed by an OMP-backed `trk run ID` loads it
+without a package install, profile edit or per-run flag. The source lives in
+`harnesses.omp.files` in `bundles/standard/compute.toml`, alongside the existing
+MCP file template, and is embedded in the trk binary. No user-global OMP settings
+are modified. Custom harness definitions and other harnesses are not rewritten.
+The UI requires interactive OMP; verified with 19.4.9.
+
+To opt out, define a named profile that omits only the UI extension flag:
+
+```toml
+[harnesses.omp-no-issue-ui]
+extends = "std.harnesses.omp"
+args = ["--plugin-dir", "{{ session_dir }}/trk", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
+```
+
+Select it with `trk run ID --harness harnesses.omp-no-issue-ui --json`, or bind a
+custom compute profile to it for a persistent choice. Keep the plugin directory
+and inherited `files`: existing MCP registration is independent of this UI.
+OMP's `--no-extensions` does not disable an explicitly loaded `--extension`;
+omit the adapter's UI flag instead. Existing projects using the standard bundle
+get this default with the updated trk binary; independently authored/vendored
+harness definitions remain their owner's responsibility.
+
+The widget shows assigned ID, state, first stored link label (or its URL),
+`+N` remaining links, then title. Narrow terminals clip the title before the ID.
+`/trk` refreshes and opens read-only, scrollable details: full title, wait reason
+when present, and every URL with its stored label. Use ↑/↓ (or j/k) to scroll;
+Esc, Enter or q closes it. Labels (including truncated status labels) and detail
+URLs use terminal OSC 8 hyperlinks to the exact stored URL, without URL parsing.
+Cmd-click in Rex on macOS; other terminals use their configured hyperlink gesture
+(often Ctrl-click). The extension never fetches links. Without OSC 8 support,
+open `/trk` and copy the full displayed URL into a browser or appropriate app.
+
+Lookups run at startup, conversation switches, after an agent turn, and on `/trk`;
+there is no polling. Links added after launch appear on the next refresh.
+Only `trk show "$TRK_ISSUE" --json` is executed, using the inherited tracker
+environment and current working directory. No assigned `TRK_ISSUE` means no
+widget, command registration or lookup. A failed/timed-out lookup clears old
+state and links but retains the assigned ID; `/trk` reports the failure.
+Noninteractive sessions do not query the tracker or write UI.
+
+Run the extension's isolated behavior checks with Node.js 24+ and Python 3.11+:
+`node --test extensions/omp/trk.test.ts`.
+
 ## Evidence and limits
 
 Interfaces inspected: OMP 19.4.1, Claude Code 2.1.335, Codex CLI 0.172.0,

@@ -96,9 +96,145 @@ harness = "harnesses.pi"
 # No model defaults or role/tool grants in adapters. Only unrestricted is declared.
 [harnesses.omp]
 command = "omp"
-args = ["--plugin-dir", "{{ session_dir }}/trk", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
+args = ["--plugin-dir", "{{ session_dir }}/trk", "--extension", "{{ session_dir }}/trk-issue.ts", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
-files = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''' }
+files = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for server in mcp_servers %}{{ server.name | tojson }}:{"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}}{% if not loop.last %},{% endif %}{% endfor %}}}''', "{{ session_dir }}/trk-issue.ts" = '''
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+
+type Link = { url: string; label?: string | null };
+type Issue = { title: string; state: string; links?: Link[]; waiting?: { pending_work?: string | null } | null };
+
+function isIssue(value: unknown): value is Issue & { id: string } {
+	if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "string" ||
+		!("title" in value) || typeof value.title !== "string" ||
+		!("state" in value) || typeof value.state !== "string") return false;
+	if ("links" in value && value.links !== undefined &&
+		(!Array.isArray(value.links) || !value.links.every((link: unknown) =>
+			link !== null && typeof link === "object" && "url" in link && typeof link.url === "string" &&
+			(!("label" in link) || link.label === null || typeof link.label === "string")))) return false;
+	if ("waiting" in value && value.waiting != null &&
+		(typeof value.waiting !== "object" || ("pending_work" in value.waiting &&
+			value.waiting.pending_work != null && typeof value.waiting.pending_work !== "string"))) return false;
+	return true;
+}
+
+// Tracker text is data, never terminal control sequences.
+const plain = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+
+function hyperlink(label: string, url: string): string {
+	// OSC 8 destinations must not contain terminators or injected terminal controls.
+	if (/[\x00-\x20\x7f-\x9f]/.test(url)) return label;
+	return `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`;
+}
+
+function wrap(text: string, width: number): string[] {
+	const rows: string[] = [];
+	let row = "", cells = 0;
+	for (const char of plain(text)) {
+		// Conservative for non-Latin text; never split a surrogate pair.
+		const size = char.codePointAt(0)! > 255 ? 2 : 1;
+		if (cells + size > width && row) { rows.push(row); row = ""; cells = 0; }
+		row += char;
+		cells += size;
+	}
+	rows.push(row);
+	return rows;
+}
+
+export default function (pi: ExtensionAPI) {
+	const id = process.env.TRK_ISSUE?.trim();
+	if (!id) return;
+	let issue: Issue | undefined;
+	let generation = 0;
+	const interactive = (ctx: ExtensionContext) => ctx.hasUI && ctx.mode === "tui";
+
+	function status(ctx: ExtensionContext) {
+		const links = issue?.links ?? [];
+		const first = links[0];
+		const prefix = [id, issue?.state].filter(Boolean).map(text => plain(text!)).join(" · ");
+		const remaining = links.length > 1 ? ` +${links.length - 1}` : "";
+		const title = issue?.title;
+		ctx.ui.setWidget("trk-issue", () => ({
+			render(width: number) {
+				let row = prefix;
+				if (first && width > prefix.length + remaining.length + 4) {
+					const budget = width - prefix.length - remaining.length - 3;
+					const parts = wrap(first.label || first.url, Math.max(1, budget - 1));
+					const label = parts[0] + (parts.length > 1 ? "…" : "");
+					row += ` · ${hyperlink(label, first.url)}${remaining}`;
+					// Link control bytes consume no terminal cells.
+					const used = prefix.length + 3 + label.length + remaining.length;
+					if (title && width > used + 3) row += ` · ${wrap(title, width - used - 3)[0]}`;
+				} else if (!first && title && width > prefix.length + 3) {
+					row += ` · ${wrap(title, width - prefix.length - 3)[0]}`;
+				}
+				return [row];
+			},
+		}));
+	}
+
+	async function refresh(ctx: ExtensionContext) {
+		if (!interactive(ctx)) return;
+		const current = ++generation;
+		issue = undefined;
+		status(ctx);
+		try {
+			const result = await pi.exec("trk", ["show", id!, "--json"], { cwd: ctx.cwd, timeout: 5000 });
+			if (current !== generation) return;
+			if (result.code !== 0) return;
+			const response: unknown = JSON.parse(result.stdout);
+			if (!response || typeof response !== "object" || !("ok" in response) || response.ok !== true ||
+				!("data" in response) || !isIssue(response.data) || response.data.id !== id) return;
+			issue = response.data;
+		} catch {
+			// Failed lookups leave only the inherited ID, never stale state or links.
+		} finally {
+			if (current === generation) status(ctx);
+		}
+	}
+
+	pi.on("session_start", async (_event, ctx) => { await refresh(ctx); });
+	pi.on("session_switch", async (_event, ctx) => { await refresh(ctx); });
+	pi.on("agent_end", async (_event, ctx) => { await refresh(ctx); });
+	pi.registerCommand("trk", {
+		description: "Refresh and show the assigned trk issue and all its links",
+		handler: async (_args, ctx) => {
+			if (!interactive(ctx)) return;
+			await refresh(ctx);
+			const details = issue;
+			const lines: { text: string; url?: string }[] = details ? [
+				...[id!, details.state, details.title,
+					...(details.waiting?.pending_work ? [`Wait: ${details.waiting.pending_work}`] : []),
+				].map(text => ({ text })),
+				...(details.links?.length ? details.links.flatMap(link =>
+					(link.label ? [link.label, link.url] : [link.url]).map(text => ({ text, url: link.url }))) :
+					[{ text: "No links" }]),
+			] : [{ text: id! }, { text: "Tracker lookup failed" }];
+			await ctx.ui.custom<void>((ui, _theme, _keys, done) => {
+				let offset = 0;
+				return {
+					render(width: number) {
+						const rows = lines.flatMap(line => wrap(line.text, Math.max(1, width - 2))
+							.map(row => line.url ? hyperlink(row, line.url) : row));
+						const height = Math.max(1, ui.size().rows - 6);
+						offset = Math.min(offset, Math.max(0, rows.length - height));
+						return [...rows.slice(offset, offset + height), "↑/↓ scroll · Esc close"];
+					},
+					handleInput(data: string) {
+						// Rows receive raw bytes, including unmodified Kitty-protocol keys.
+						const kitty = /^\x1b\[(\d+)(?:;1(?::([123]))?)?u$/.exec(data);
+						if (kitty?.[2] === "3") return;
+						if (kitty) data = String.fromCodePoint(Number(kitty[1]));
+						if (data === "\x1b" || data === "q" || data === "\r" || data === "\x03") done();
+						else if (["\x1b[B", "\x1bOB", "\x1b[1;1B", "j"].includes(data)) { offset++; ui.requestRender(); }
+						else if (["\x1b[A", "\x1bOA", "\x1b[1;1A", "k"].includes(data)) { offset = Math.max(0, offset - 1); ui.requestRender(); }
+					},
+				};
+			}, { overlay: true });
+		},
+	});
+}
+''' }
 reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
 models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
 tool_policy = { unrestricted = [] }

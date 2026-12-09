@@ -223,6 +223,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
                 "instructions.md",
                 "mcp.json",
                 "trk/.mcp.json",
+                "trk-issue.ts",
             ] {
                 assert!(session.join(name).is_file(), "{name}");
             }
