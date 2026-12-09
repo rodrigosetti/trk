@@ -24,6 +24,38 @@ fn install(e: &Env, bin: &Path, args: &[&str]) -> Value {
     resume::success(command, args)
 }
 
+#[test]
+fn install_discovers_only_usable_commands_in_ambient_path_and_cwd() {
+    for path in ["blocked:directory", "blocked:directory:bin", "", "~/bin"] {
+        let (e, bin) = isolated();
+        let root = e.repo();
+        std::fs::create_dir_all(root.join("directory/omp")).unwrap();
+        std::fs::create_dir(root.join("blocked")).unwrap();
+        std::fs::write(root.join("blocked/omp"), "not executable").unwrap();
+        let tools = match path {
+            "" => root.clone(),
+            "~/bin" => root.join("~/bin"),
+            _ => root.join("bin"),
+        };
+        std::fs::create_dir_all(&tools).unwrap();
+        executable(&tools, "omp", "exit 91");
+        let search =
+            std::env::join_paths(std::env::split_paths(path).chain(std::iter::once(bin))).unwrap();
+        let mut command = e.cmd();
+        command.env("PATH", search);
+        let result = resume::success(command, &["install", "--bundle", "local"]);
+        let expected = if path == "blocked:directory" {
+            json!([])
+        } else {
+            json!(["omp"])
+        };
+        assert_eq!(
+            result["detected"]["harnesses"], expected,
+            "{path}: {result}"
+        );
+    }
+}
+
 pub(super) fn fake_rex(bin: &Path, mode: &str) {
     if mode == "absent" {
         return;

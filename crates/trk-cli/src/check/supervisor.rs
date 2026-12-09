@@ -1,7 +1,6 @@
 //! One project supervisor; dispatch never shares the serialized condition lock.
 
 use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -169,10 +168,7 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
         .truncate(false)
         .write(true)
         .open(env.dir.join("queue-supervisor.lock"))?;
-    // SAFETY: the owned descriptor retains sole project supervision.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
-        return Err(std::io::Error::last_os_error().into());
-    }
+    lock.try_lock().map_err(std::io::Error::from)?;
     let now = jiff::Timestamp::now().to_string();
     let mut supervisor = Supervisor {
         env,

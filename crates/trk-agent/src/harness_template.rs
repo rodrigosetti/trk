@@ -11,43 +11,6 @@ fn filter_error(error: impl std::error::Error + Send + Sync + 'static) -> miniji
     .with_source(error)
 }
 
-fn toml_value(value: &toml::Value, out: &mut String) {
-    use std::fmt::Write;
-    match value {
-        toml::Value::Array(values) => {
-            out.push('[');
-            for (i, value) in values.iter().enumerate() {
-                if i != 0 {
-                    out.push_str(", ");
-                }
-                toml_value(value, out);
-            }
-            out.push(']');
-        }
-        toml::Value::Table(values) => {
-            out.push('{');
-            for (i, (key, value)) in values.iter().enumerate() {
-                if i != 0 {
-                    out.push_str(", ");
-                }
-                if !key.is_empty()
-                    && key
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                {
-                    out.push_str(key);
-                } else {
-                    write!(out, "{}", toml::Value::String(key.clone())).unwrap();
-                }
-                out.push_str(" = ");
-                toml_value(value, out);
-            }
-            out.push('}');
-        }
-        _ => write!(out, "{value}").unwrap(),
-    }
-}
-
 pub(crate) struct Renderer {
     env: Environment<'static>,
 }
@@ -69,7 +32,8 @@ impl Renderer {
         env.add_filter("toml", |value: Value| {
             let value = toml::Value::try_from(value).map_err(filter_error)?;
             let mut out = String::new();
-            toml_value(&value, &mut out);
+            serde::Serialize::serialize(&value, toml::ser::ValueSerializer::new(&mut out))
+                .map_err(filter_error)?;
             Ok::<_, minijinja::Error>(out)
         });
         Self { env }

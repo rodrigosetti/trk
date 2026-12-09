@@ -1,7 +1,6 @@
 //! Config-only migration: validate first, durably prepare recovery, atomically publish.
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -91,10 +90,14 @@ pub(in crate::commands) fn apply(
     // Lock the directory inode, which survives config replacement. Serializes
     // semantic applies without creating a lock file on a refused application.
     let directory = File::open(&loc.dir)?;
-    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(bad_args(
-            "another migration holds the project directory lock",
-        ));
+    match directory.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(bad_args(
+                "another migration holds the project directory lock",
+            ));
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     let recovery = loc.dir.join("migrations").join(&hash);
     let journal_path = recovery.join("journal.json");

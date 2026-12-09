@@ -128,18 +128,18 @@ fn standard_adapters_lower_real_templates_without_expanding_integration_values()
             }
             "codex" => {
                 assert_eq!(lowered.argv[1], "-c");
-                assert_eq!(
-                    lowered.argv[2],
-                    "mcp_servers.docs.command=\"never-execute-me\""
-                );
-                assert!(
-                    lowered
-                        .argv
-                        .iter()
-                        .any(|arg| arg == "mcp_servers.docs.env={TOKEN = \"${env:PATH}\"}")
-                );
-                let args: toml::Value = toml::from_str(&lowered.argv[4]).unwrap();
-                assert_eq!(args["mcp_servers"]["docs"]["args"][0].as_str(), Some(TEXT));
+                for pair in lowered.argv.windows(2).filter(|pair| pair[0] == "-c") {
+                    let config: toml::Value = toml::from_str(&pair[1]).unwrap();
+                    if let Some(servers) = config.get("mcp_servers") {
+                        let server = &servers["docs"];
+                        let key = server.as_table().unwrap().keys().next().unwrap();
+                        assert_eq!(
+                            server[key],
+                            toml::Value::try_from(&lowered.mcp_servers["mcpServers"]["docs"][key])
+                                .unwrap()
+                        );
+                    }
+                }
             }
             "opencode" => {
                 let config: Value =
@@ -518,4 +518,59 @@ fn invalid_json_arguments_and_unrooted_file_paths_are_rejected() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("absolute context cwd"));
+}
+
+#[test]
+fn toml_arguments_roundtrip_nested_values_and_quoted_keys() {
+    let mut adapter = adapter();
+    adapter.args = Some(vec!["-c".into(), "value={{ value | toml }}".into()]);
+    for value in [
+        json!({
+            "": {},
+            "quoted \"key\"": {"dotted.key": [[], {}, {"space key": TEXT}]},
+            "array": [1, 1.25, true, false, TEXT],
+            "controls": "\u{0000}\u{0008}\u{000c}\u{007f}"
+        }),
+        json!([{"nested": [1, 2]}, [], {}]),
+        json!(TEXT),
+        json!(false),
+        json!(42),
+        json!(1.25),
+    ] {
+        let mut context = context();
+        context["value"] = value.clone();
+        let lowered = lower_with(
+            &adapter,
+            &ToolPolicy::Unrestricted {},
+            &BTreeMap::new(),
+            None,
+            None,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(lowered.argv[1], "-c");
+        let parsed: toml::Value = toml::from_str(&lowered.argv[2]).unwrap();
+        assert_eq!(parsed["value"], toml::Value::try_from(&value).unwrap());
+    }
+}
+
+#[test]
+fn unsupported_toml_values_keep_config_invalid_errors() {
+    let mut adapter = adapter();
+    adapter.args = Some(vec!["-c".into(), "value={{ value | toml }}".into()]);
+    for value in [json!(null), json!([null]), json!({"nested": null})] {
+        let mut context = context();
+        context["value"] = value;
+        let error = lower_with(
+            &adapter,
+            &ToolPolicy::Unrestricted {},
+            &BTreeMap::new(),
+            None,
+            None,
+            &context,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Code::ConfigInvalid);
+        assert!(error.to_string().contains("cannot serialize profile value"));
+    }
 }
