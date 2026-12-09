@@ -5,7 +5,7 @@ description: Use when the user tracks work with trk, the local issue tracker and
 
 # trk
 
-trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, a description, notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
+trk keeps a project's work in a local database inside the project, in `.trk/`. An issue has a title, named filing answers (or a historical description), notes, a priority, an optional difficulty, a required type (default from `[issues] default_type`, initially `change`) and one of four states. Use the `trk` CLI.
 
 ```
 open → claimed → closed
@@ -73,11 +73,11 @@ agent-attributed, including work requested by a human.
 - Pass `--json` on CLI commands, but check exit status and keep stdout and stderr separate before parsing. Ordinary command results use `{"ok": true, "data": …}` or `{"ok": false, "error": {"code", "message", "hint"}}` (`hint` is optional). For a domain error, follow its hint when present; do not guess around it.
 - Do not expect an envelope from `queue log` (raw log text, even without `--follow`; a missing or empty log without `--follow` succeeds with empty stdout), `queue run --watch` (human-readable progress), or help/version output. Use one `queue run --json` pass or `dashboard --json` for structured queue results.
 - Invalid CLI syntax fails before JSON rendering: unknown options (such as removed `resume -m`), missing required arguments, or invalid option values produce stderr usage text and exit 2, with empty stdout even with `--json`. Read stderr and fix the invocation; do not parse the empty response or confuse it with a domain-error envelope.
-- Never rely on the interactive editor: give the title and description on the command line. Long text goes through stdin: `-d @-`.
+- Never rely on the interactive editor: discover required answers with `trk fields --type TYPE --json`, then supply the title and repeated `--field NAME=TEXT` options. For long answers, read stdin into a shell variable and pass it as a quoted field value; `-d @-` is only for historical description edits, not named answers.
 - Keep agent attribution for agent-issued commands; never substitute a human actor. Human-authorized resume must be run by the human, separately from the eligible same-session chat-report path.
-- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, description, priority, difficulty, type, epic membership and blocker mode.
+- CLI state changes only through `claim`, `release`, `close`, `wait`, human-authorized `resume`, `reopen` and `trk queue run`. The same waiting agent can also use CLI chat resume for a conditionless wait when enabled. `edit` changes title, named answers or historical description, priority, difficulty, type, epic membership and blocker mode.
 - Do not use `--force` or close someone else's claim unless the user asks.
-- Issue ids look like `orch-4kq`; a unique suffix such as `4kq` also works.
+- Issue IDs accept a full ID or a unique prefix of either the full ID or its suffix.
 
 ## Orient
 
@@ -85,7 +85,7 @@ agent-attributed, including work requested by a human.
 trk whoami --json                         # actor, project directory, database, id prefix
 trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
-trk show <ID> --json                      # description, notes, blockers, claim, waiting, derived
+trk show <ID> --json                      # content, notes, blockers, claim, waiting, derived
 trk show ../api:api-4kq --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```

@@ -40,7 +40,6 @@ fn obsolete_commands_and_flags_are_not_aliases() {
     let id = e.create(&["Issue"]);
     for args in [
         vec!["unclaim", &id],
-        vec!["runs"],
         vec!["agents"],
         vec!["epic", "ls"],
         vec!["epic", "new", "legacy"],
@@ -56,4 +55,28 @@ fn obsolete_commands_and_flags_are_not_aliases() {
         e.cmd().args(&args).assert().code(2);
     }
     assert_eq!(e.ok(&["show", &id])["state"], "open");
+}
+
+#[test]
+fn runs_requires_an_issue_id_but_is_a_supported_history_command() {
+    let e = Env::new();
+    let out = e.cmd().args(["runs"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("required arguments"), "{error}");
+    assert!(error.contains("<ID>"), "{error}");
+    assert!(!error.contains("unrecognized subcommand"), "{error}");
+
+    let id = e.create(&["Issue"]);
+    assert_eq!(e.ok(&["runs", &id]), json!([]));
+    e.ok(&["claim", &id]);
+    e.ok(&["release", &id]);
+    let history = e.ok(&["show", &id, "--with", "claims"]);
+    assert!(history["claims"][0]["released_at"].is_string());
+    for selector in ["runs", "claims", "all"] {
+        let shown = e.ok(&["show", &id, "--with", selector]);
+        assert_eq!(shown["runs"], json!([]));
+        assert_eq!(shown["claims"], history["claims"]);
+    }
 }
