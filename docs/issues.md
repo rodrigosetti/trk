@@ -112,10 +112,10 @@ trk edit orch-4kq --type bug \
 ```
 
 `trk show` displays answers under their saved filing-time labels, in filing order,
-even if the type definition later changes. Legacy-mode projects still use `-d`
-for free-text descriptions. Existing legacy issues retain their descriptions on
-reads and unrelated edits; passing a complete `--field` set explicitly converts
-one to named answers in a schema-2 project.
+even if the type definition later changes. Existing historical issues retain
+their descriptions on reads and unrelated edits; passing a complete `--field`
+set explicitly converts one to named answers. Unversioned project configuration
+is not supported.
 
 ## Showing issues in another local project
 
@@ -176,9 +176,9 @@ Creation and changes (including clearing) are attributed in `trk log`.
 Difficulty does not change priority, ready ordering, authority or a live session.
 In schema-2 projects it selects compute at launch: both standard compositions map
 small to light, standard to normal and hard to deep. Unset uses normal without
-storing an estimate. Project bindings may replace those selections; legacy launch
-behavior is unchanged. Preview and retained launch history distinguish an absent
-estimate from explicit standard. Later estimate/config edits affect only later runs.
+storing an estimate. Project bindings may replace those selections. Preview and
+retained launch history distinguish an absent estimate from explicit standard.
+Later estimate/config edits affect only later runs.
 
 ## Blockers
 

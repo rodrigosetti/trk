@@ -264,9 +264,10 @@ fn legacy_config_table_is_an_actionable_error() {
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "config_invalid");
     assert!(
-        envelope["error"]["hint"]
+        envelope["error"]["message"]
             .as_str()
-            .is_some_and(|hint| hint.contains("[queue]"))
+            .unwrap()
+            .contains("check")
     );
 }
 

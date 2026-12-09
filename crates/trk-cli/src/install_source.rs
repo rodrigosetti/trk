@@ -13,8 +13,6 @@ pub const FILE: &str = "install-source.json";
 pub enum Source {
     Bundle { name: String, composition: String },
     Manifest { path: PathBuf, composition: String },
-    Preset { name: String },
-    Custom { path: PathBuf },
     Shared,
 }
 
@@ -44,8 +42,6 @@ impl fmt::Display for Source {
             Self::Manifest { path, composition } => {
                 write!(f, "bundle {} ({composition})", path.display())
             }
-            Self::Preset { name } => write!(f, "preset {name}"),
-            Self::Custom { path } => write!(f, "custom {}", path.display()),
             Self::Shared => f.write_str("shared (--minimal)"),
         }
     }
@@ -107,15 +103,6 @@ pub fn status(dir: &Path) -> Status {
             Source::Manifest { path, .. } => std::fs::read(path)
                 .err()
                 .map(|e| format!("cannot read bundle manifest {}: {e}", path.display())),
-            Source::Preset { name } if !trk_core::seed::PRESETS.contains(&name.as_str()) => {
-                Some(format!("unknown built-in preset {name:?}"))
-            }
-            Source::Custom { path } if !path.is_absolute() => {
-                Some("recorded custom source path is not absolute".to_owned())
-            }
-            Source::Custom { path } => std::fs::read_dir(path)
-                .err()
-                .map(|e| format!("cannot read custom source {}: {e}", path.display())),
             _ => None,
         }
     };

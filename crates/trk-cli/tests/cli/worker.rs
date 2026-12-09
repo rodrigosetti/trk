@@ -3,45 +3,50 @@ use std::time::Duration;
 use super::*;
 
 fn configure(e: &Env, workers_and_views: &str) {
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        format!(
-            r#"
-[issues]
-prefix = "orch"
-[launcher]
-use = ["shell"]
-send_delay = 0
-send_retries = 1
-send_retry_delay = 0
-[launcher.shell]
-start = ["sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "trk-launch", "{{name}}", "{}"]
-exists = ["sh", "-c", "exit 0"]
-send = ["sh", "-c", "exit 0"]
-[harness]
-prefer = ["omp"]
-[harness.omp]
-command = "sh"
-args = ["-c", "exit 0"]
-{workers_and_views}
-"#,
-            e.repo().join("launches").display()
-        ),
-    )
-    .unwrap();
-    for name in ["change", "bug"] {
-        std::fs::write(
-            e.trk_dir().join(format!("types/{name}.toml")),
-            format!("name = {name:?}\ndescription = \"Worker test task\"\nagent = \"implementer\"\nworktree = false\n"),
-        )
+    e.configure(|config| {
+        config.insert("launcher".into(), toml::Value::try_from(json!({
+            "use": ["shell"], "send_delay": 0, "send_retries": 1, "send_retry_delay": 0,
+            "profiles": {"shell": {
+                "start": ["sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"", "trk-launch", "{name}", e.repo().join("launches")],
+                "exists": ["sh", "-c", "exit 0"], "send": ["sh", "-c", "exit 0"]
+            }}
+        })).unwrap());
+        config["harnesses"].as_table_mut().unwrap().insert(
+            "omp".into(),
+            toml::Value::try_from(json!({
+                "command": "sh", "args": ["-c", "exit 0"],
+                "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
+            })).unwrap(),
+        );
+        config.insert("compute".into(), toml::Value::try_from(json!({
+            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.omp"}}
+        })).unwrap());
+        config["workflows"].as_table_mut().unwrap().insert("worker".into(), toml::Value::try_from(json!({
+            "workspace": "project_root", "deliverable": "notes"
+        })).unwrap());
+        for name in ["change", "bug"] {
+            config["routes"][name].as_table_mut().unwrap().insert(
+                "workflow".into(), toml::Value::String("workflows.worker".into()),
+            );
+            config["routes"][name].as_table_mut().unwrap().insert(
+                "agent".into(), toml::Value::String("std.agents.implementer".into()),
+            );
+        }
+        for key in ["workers", "views", "tags"] {
+            config.remove(key);
+        }
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(e.trk_dir().join("config.toml"))
         .unwrap();
-    }
+    writeln!(file, "\n{workers_and_views}").unwrap();
 }
 
 fn launcher_argv(e: &Env, operation: &str, argv: &[&str]) {
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["launcher"]["shell"]
+    config["launcher"]["profiles"]["shell"]
         .as_table_mut()
         .unwrap()
         .insert(operation.into(), toml::Value::try_from(argv).unwrap());
@@ -140,7 +145,12 @@ limit = 2
     let excluded = e.create(&["Excluded bug", "--type", "bug", "-p", "P3"]);
     let unrelated = e.create(&["Unrelated change", "-p", "P0"]);
     // A worker preview selects IDs only: it must not resolve a launch spec.
-    std::fs::write(e.trk_dir().join("agents/implementer.toml"), "invalid = [").unwrap();
+    e.configure(|config| {
+        config["harnesses"]["omp"].as_table_mut().unwrap().insert(
+            "args".into(),
+            toml::Value::try_from(["{{ missing_argument }}"]).unwrap(),
+        );
+    });
     launcher_argv(&e, "available", &["definitely-not-a-trk-launcher"]);
     let before = e.ok(&["log"]);
     let bytes = run_launch::tracker_bytes(&e.trk_dir());
@@ -364,7 +374,7 @@ fn worker_definitions_are_project_only() {
     std::fs::create_dir_all(e.user_dir()).unwrap();
     std::fs::write(
         e.user_dir().join("config.toml"),
-        "[workers.shared]\nquery = 'type=bug'\nslots = 5\n",
+        "schema = 2\n[workers.shared]\nquery = 'type=bug'\nslots = 5\n",
     )
     .unwrap();
     let id = e.create(&["Project-owned selection", "--type", "bug"]);
@@ -411,7 +421,7 @@ fn worker_manual_sessions_do_not_count_and_nonmatching_issues_still_occupy() {
         "-p",
         "P2",
     ]);
-    e.ok(&["run", &manual, "--harness", "omp"]);
+    e.ok(&["run", &manual, "--harness", "harnesses.omp"]);
     let data = e.ok(&["worker", "tick", "bugs"]);
     assert_tick(&data, "bugs", 1, 0, false);
     assert_results(&data, &[(&first, "started")]);
@@ -571,16 +581,18 @@ fn worker_supervised_harness_exit_frees_its_slot_without_closing_a_waiting_issue
     let output = e.repo().join("supervised-tick.json");
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["harness"]["omp"]["args"] = toml::Value::try_from(json!([
-        "-ec",
-        "\"$1\" --json wait \"$2\" --reason 'Human decision still pending' >/dev/null; : > \"$3\"; n=0; while [ ! -f \"$4\" ]; do n=$((n+1)); [ \"$n\" -lt 1000 ] || exit 1; sleep 0.01; done",
-        "worker-harness",
-        assert_cmd::cargo::cargo_bin("trk"),
-        first,
-        ready,
-        finish
-    ]))
-    .unwrap();
+    config["harnesses"]["omp"].as_table_mut().unwrap().insert(
+        "args".into(),
+        toml::Value::try_from(json!([
+            "-ec",
+            "\"$1\" --json wait \"$2\" --reason 'Human decision still pending' >/dev/null; : > \"$3\"; n=0; while [ ! -f \"$4\" ]; do n=$((n+1)); [ \"$n\" -lt 1000 ] || exit 1; sleep 0.01; done",
+            "worker-harness",
+            assert_cmd::cargo::cargo_bin("trk"),
+            first,
+            ready,
+            finish
+        ])).unwrap(),
+    );
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     // Run the actual generated shell_command and its supervisor, rather than
     // echoing launch success. Keeping the launcher attached lets CheckRunner
@@ -637,13 +649,16 @@ fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot()
     let ready = e.repo().join("harness-ready");
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["harness"]["omp"]["args"] = toml::Value::try_from(json!([
-        "-c",
-        ": > \"$1\"; while :; do sleep 0.02; done",
-        "worker-harness",
-        ready
-    ]))
-    .unwrap();
+    config["harnesses"]["omp"].as_table_mut().unwrap().insert(
+        "args".into(),
+        toml::Value::try_from(json!([
+            "-c",
+            ": > \"$1\"; while :; do sleep 0.02; done",
+            "worker-harness",
+            ready
+        ]))
+        .unwrap(),
+    );
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     // The launcher blocks until the supervisor exits, so no parent confirmation
     // can occur while the harness is running.
@@ -684,11 +699,12 @@ fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot()
 fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_issue() {
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
-    std::fs::write(
-        e.trk_dir().join("types/bug.toml"),
-        "name = 'bug'\ndescription = 'Worker test task'\nagent = 'implementer'\nworktree = true\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        config["routes"]["bug"].as_table_mut().unwrap().insert(
+            "workflow".into(),
+            toml::Value::String("std.workflows.repository_change".into()),
+        );
+    });
     git(&e.repo(), &["config", "user.name", "Worker landing test"]);
     git(&e.repo(), &["config", "user.email", "worker@example.test"]);
     let base = git(&e.repo(), &["rev-parse", "HEAD"]);
@@ -908,11 +924,12 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
 
     let e = Env::new();
     configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
-    std::fs::write(
-        e.trk_dir().join("types/bug.toml"),
-        "name = 'bug'\ndescription = 'Worker test task'\nagent = 'implementer'\nworktree = true\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        config["routes"]["bug"].as_table_mut().unwrap().insert(
+            "workflow".into(),
+            toml::Value::String("std.workflows.repository_change".into()),
+        );
+    });
     let id = e.create(&["Interrupted preparation", "--type", "bug"]);
     let real_git = StdCommand::new("sh")
         .args(["-c", "command -v git"])
@@ -1152,11 +1169,26 @@ fn worker_zero_limit_saved_view_selects_nothing() {
 fn worker_preparation_failure_reports_issue_and_continues_later_selected_work() {
     let e = Env::new();
     configure(&e, "[workers.all]\nquery = 'state=open'\nslots = 2\n");
-    std::fs::write(
-        e.trk_dir().join("types/bug.toml"),
-        "name = 'bug'\ndescription = 'Worker test task'\nagent = 'missing-worker-test-agent'\nworktree = false\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        config["agents"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "extends": "std.agents.implementer", "instructions": ["prompts.broken"]
+            }))
+            .unwrap(),
+        );
+        config["prompts"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "source": "inline", "text": "{{ missing_worker_value }}"
+            }))
+            .unwrap(),
+        );
+        config["routes"]["bug"]
+            .as_table_mut()
+            .unwrap()
+            .insert("agent".into(), toml::Value::String("agents.broken".into()));
+    });
     let broken = e.create(&["Cannot prepare", "--type", "bug", "-p", "P0"]);
     let good = e.create(&["Can prepare", "-p", "P1"]);
     let (status, envelope) = e.run(&["worker", "tick", "all"]);
@@ -1667,8 +1699,26 @@ fn supervised_worker_failure_backs_off_without_starving_healthy_worker() {
         env: &e,
         names: &["broken", "healthy"],
     };
-    std::fs::write(e.trk_dir().join("types/bug.toml"),
-        "name = 'bug'\ndescription = 'Broken routing'\nagent = 'missing-worker-agent'\nworktree = false\n").unwrap();
+    e.configure(|config| {
+        config["agents"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "extends": "std.agents.implementer", "instructions": ["prompts.broken"]
+            }))
+            .unwrap(),
+        );
+        config["prompts"].as_table_mut().unwrap().insert(
+            "broken".into(),
+            toml::Value::try_from(json!({
+                "source": "inline", "text": "{{ missing_worker_value }}"
+            }))
+            .unwrap(),
+        );
+        config["routes"]["bug"]
+            .as_table_mut()
+            .unwrap()
+            .insert("agent".into(), toml::Value::String("agents.broken".into()));
+    });
     e.create(&["Broken task", "--type", "bug", "-p", "P0"]);
     let healthy = e.create(&["Healthy task"]);
     e.ok(&["worker", "start", "broken", "healthy"]);
@@ -2385,67 +2435,59 @@ fn inline_worker_conflicts_and_concurrent_definitions_do_not_replace_policy() {
 }
 
 #[test]
-fn inline_worker_preserves_inline_tables_and_quoted_names_in_both_config_schemas() {
-    for schema2 in [false, true] {
-        let rex = super::rex_launch::Rex::new(schema2, false, false);
-        let e = &rex.e;
-        let name = if schema2 {
-            "quoted-worker"
-        } else {
-            "quoted.worker \"x\""
-        };
-        let _cleanup = SupervisedWorkers {
-            env: e,
-            names: &[name],
-        };
-        let path = e.trk_dir().join("config.toml");
-        let previous = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, format!("workers = {{ existing = {{ query = 'type=research', slots = 2 }} }} # retained\n{previous}")).unwrap();
-        if schema2 {
-            let before = std::fs::read(&path).unwrap();
-            assert_ne!(
-                e.run(&[
-                    "worker",
-                    "start",
-                    "bad.name",
-                    "--query",
-                    "type=research",
-                    "--slots",
-                    "1"
-                ])
-                .0,
-                0
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
-        }
-        let args = [
+fn inline_worker_preserves_inline_tables_and_validated_names() {
+    let rex = super::rex_launch::Rex::new(false, false);
+    let e = &rex.e;
+    let name = "quoted-worker";
+    let _cleanup = SupervisedWorkers {
+        env: e,
+        names: &[name],
+    };
+    let path = e.trk_dir().join("config.toml");
+    let previous = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("workers = {{ existing = {{ query = 'type=research', slots = 2 }} }} # retained\n{previous}")).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_ne!(
+        e.run(&[
             "worker",
             "start",
-            name,
+            "bad.name",
             "--query",
             "type=research",
             "--slots",
-            "1",
-        ];
-        let (code, result) = e.run(&args);
-        assert_eq!(
-            code,
-            0,
-            "schema2={schema2}: {result}; log: {}",
-            std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default()
-        );
-        let status = worker_status(e, name);
-        assert_eq!(status["query"], "type=research");
-        assert_eq!(status["slots"], 1);
-        assert_eq!(status["enabled"], true);
-        assert_eq!(worker_status(e, "existing")["slots"], 2);
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("# retained"));
-        assert!(saved.ends_with(&previous));
-        e.ok(&args);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-        e.ok(&["worker", "stop", name]);
-        assert_eq!(worker_status(e, name)["enabled"], false);
-    }
+            "1"
+        ])
+        .0,
+        0
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(e.ok(&["queue", "status"])["supervisor"].is_null());
+    let args = [
+        "worker",
+        "start",
+        name,
+        "--query",
+        "type=research",
+        "--slots",
+        "1",
+    ];
+    let (code, result) = e.run(&args);
+    assert_eq!(
+        code,
+        0,
+        "{result}; log: {}",
+        std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default()
+    );
+    let status = worker_status(e, name);
+    assert_eq!(status["query"], "type=research");
+    assert_eq!(status["slots"], 1);
+    assert_eq!(status["enabled"], true);
+    assert_eq!(worker_status(e, "existing")["slots"], 2);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("# retained"));
+    assert!(saved.ends_with(&previous));
+    e.ok(&args);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    e.ok(&["worker", "stop", name]);
+    assert_eq!(worker_status(e, name)["enabled"], false);
 }

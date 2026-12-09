@@ -44,21 +44,20 @@ impl Fixture {
             id: String::new(),
         };
         fixture.ok(&["install", "--minimal", "--prefix", "test"]);
-        std::fs::create_dir(fixture.root.join(".trk/types")).unwrap();
-        std::fs::write(
-            fixture.root.join(".trk/types/change.toml"),
-            "description = \"Legacy change\"\nagent = \"implementer\"\n",
-        )
-        .unwrap();
-        fixture.id = fixture.ok(&[
-            "create",
-            "Original report",
-            "-d",
-            "Literal {{ 7 * 7 }} report",
-        ])["id"]
+        fixture.configure(false);
+        fixture.id = fixture.ok(&["create", "Original report"])["id"]
             .as_str()
             .unwrap()
             .to_owned();
+        // Retained pre-schema-2 issues remain readable and launchable without
+        // inventing named answers or supporting a legacy configuration mode.
+        rusqlite::Connection::open(fixture.root.join(".trk/trk.db"))
+            .unwrap()
+            .execute(
+                "UPDATE issue SET content = NULL, description = ?1 WHERE id = ?2",
+                rusqlite::params!["Literal {{ 7 * 7 }} report", fixture.id],
+            )
+            .unwrap();
         fixture.ok(&["note", &fixture.id, "Returning-session context"]);
         let script = fixture.temp.path().join("harness.sh");
         std::fs::write(
@@ -134,7 +133,7 @@ source = "inline"
 text = "ROLE {{{{ agent.name }}}}"
 [prompts.kind]
 source = "inline"
-text = "TYPE {{{{ type.name }}}} {{{{ issue.content.text }}}}"
+text = "TYPE {{{{ type.name }}}} {{% if issue.content.kind == 'legacy_description' %}}{{{{ issue.content.text }}}}{{% endif %}}"
 [workflows.work]
 workspace = "{}"
 deliverable = "{}"
@@ -997,17 +996,23 @@ fn tag_query_is_revalidated_at_schema2_admission_for_manual_and_worker_dispatch(
         let path = f.root.join(".trk/config.toml");
         let mut config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        config["launcher"]["profiles"]["controlled"]["available"] = toml::Value::try_from(vec![
-            assert_cmd::cargo::cargo_bin("trk")
-                .to_string_lossy()
-                .into_owned(),
-            "edit".into(),
-            f.id.clone(),
-            "--remove-tag".into(),
-            "visual-proof".into(),
-            "--json".into(),
-        ])
-        .unwrap();
+        config["launcher"]["profiles"]["controlled"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "available".into(),
+                toml::Value::try_from(vec![
+                    assert_cmd::cargo::cargo_bin("trk")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "edit".into(),
+                    f.id.clone(),
+                    "--remove-tag".into(),
+                    "visual-proof".into(),
+                    "--json".into(),
+                ])
+                .unwrap(),
+            );
         std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
         if worker {
             let tick = f.ok(&["worker", "tick", "visual"]);

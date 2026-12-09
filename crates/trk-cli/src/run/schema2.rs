@@ -26,13 +26,7 @@ fn executable(command: &str, plan: &RunPlan) -> bool {
 }
 
 fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Result<Launcher> {
-    let defaults = &env
-        .schema2
-        .as_ref()
-        .expect("schema-2 environment")
-        .catalog
-        .settings
-        .launcher;
+    let defaults = &env.schema2.catalog.settings.launcher;
     launcher::from_schema2(&candidate.name, &candidate.profile, defaults)
 }
 
@@ -154,16 +148,19 @@ fn write_files(
 
 pub(super) fn run(
     env: &Env,
+    read_store: &trk_core::Store,
     args: &RunArgs,
     id: &str,
     title: &str,
     worker: Option<(&str, usize, bool)>,
     selection_query: Option<&str>,
 ) -> Result<Out> {
-    let config = env.schema2.as_ref().expect("schema-2 environment");
+    let config = &env.schema2;
     let human = env.actor()?;
-    // Reading and compilation precede writes, claims, availability probes and session preparation.
-    let (_snapshot, read_store) = env.snapshot_store()?;
+    // Reuse the caller's selection connection (a private snapshot for dry-run).
+    // Opening a second source reader can create sidecars before validation;
+    // raw snapshot file descriptors can release another Store's POSIX locks.
+    // This read transaction ends before compilation, claims or external work.
     let (mut issue, epics) = read_store.read(Some(human), |c| {
         Ok((
             c.show(
@@ -177,7 +174,6 @@ pub(super) fn run(
             c.epics(false)?,
         ))
     })?;
-    drop(read_store);
     let uuid = uuid::Uuid::new_v4().to_string();
     let session_dir = env.sessions_dir().join(&uuid);
     let checkout = env.checkout();
@@ -436,36 +432,34 @@ pub(super) fn run(
         terminal = address;
         (String::new(), Some(placement))
     } else {
-        let output = launcher::capture(launcher.start.as_deref().expect("validated start"), &vars)
-            .inspect_err(|error| {
-                if attempt.is_none() {
-                    undo(&mut store, &format!("launch failed: {error}"));
-                } else {
-                    let _ = store.write(&actor, false, |c| {
-                        c.run_launch_failed(&run.id, &error.to_string())
-                    });
-                }
-            })?;
-        if !output.success {
-            if attempt.is_none() {
-                undo(&mut store, &format!("launch failed: {}", output.text));
-            } else {
-                let _ = store.write(&actor, false, |c| {
-                    c.run_launch_failed(&run.id, &output.text)
-                });
+        let output = match launcher::capture(
+            launcher.start.as_deref().expect("validated start"),
+            &vars,
+        ) {
+            Ok(output) if output.success => output,
+            result => {
+                let reason = match result {
+                    Ok(output) => output.text,
+                    Err(error) => error.to_string(),
+                };
+                let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
+                return Err(Error::new(
+                    Code::Internal,
+                    format!("launcher start failed: {reason}"),
+                )
+                .with_issue(id)
+                .with_hint("claim and any worker slot retained: launch ownership is uncertain; inspect the launcher, then release the claim only after confirming no session started"));
             }
-            return Err(Error::new(
-                Code::Internal,
-                format!("launcher start failed: {}", output.text),
-            )
-            .with_issue(id));
-        }
+        };
         if let Some(address) = launcher
             .start_address(&output.stdout)
-            .inspect_err(|error| {
+            .map_err(|error| {
                 let _ = store.write(&actor, false, |c| {
                     c.run_launch_failed(&run.id, &error.to_string())
                 });
+                error.with_issue(id).with_hint(
+                    "claim and any worker slot retained to avoid a duplicate launch; inspect the launcher before releasing the claim",
+                )
             })?
         {
             terminal = address;

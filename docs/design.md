@@ -6,9 +6,9 @@ sessions. A launched session is responsible for its assigned issue, not restrict
 to it. Dashboards provide an interactive view of the same project state.
 
 An **agent** is instructions plus tools; a **harness** runs the agent; a
-**launcher** provides its terminal/session. Types route issues to agents, choose
-whether a run uses an issue worktree, and may supply optional task-specific guidance.
-They do not introduce different state machines or custom issue fields.
+**launcher** provides its terminal/session. Explicit catalog routes bind issue
+types to agents and workflows. Types define named text fields and contract prompts;
+workflows select worktree and delivery policy without changing the issue state machine.
 
 ## Goals and boundaries
 
@@ -22,32 +22,22 @@ They do not introduce different state machines or custom issue fields.
   errors forever.
 - Share domain rules across CLI and the queue runner through `trk-core`.
 
-There are no configurable workflows, issue hierarchies, network synchronization,
-networked multi-user service or web issue editor. Types do not require evidence on
-close: completion requirements belong in instructions and conditions, not a built-in
-review/CI model. External status is read by conditions when needed, not mirrored into
-issue fields. Conditions and agent identities are not security sandboxes.
+There is no network synchronization, networked multi-user service or web issue
+editor. Completion requirements belong to the selected workflow and its instructions.
+Agent identities and instructions are not security sandboxes.
 
-Type guidance is optional inline MiniJinja text in `types/<name>.toml`, rendered
-with the agent instruction context and appended under `## Type guidance`. It can
-include shared prompt templates rather than duplicating agent definitions. An
-explicit `--agent` override changes the selected agent but retains the issue type's
-guidance. Absent guidance leaves existing prompt output unchanged.
+Project configuration must explicitly declare `schema = 2`. Its catalog resolves
+explicit manifests, imports and bundle-local prompts; no directory resource lookup
+or legacy runtime path remains. Unversioned and unsupported configs fail without writes.
+Agent preview and run dry-run use the same compiler as real launches.
+`trk agent check` inspects declared exports, including inactive resources.
+See [configuration](config-schema-2.md) for resource and prompt contracts.
 
-Types resolve project-over-user as whole files, not merged fields; included templates
-use that same project-first search order. Guidance provenance identifies the resolved
-type file as `types/<name>.toml#guidance` and records included templates. Agent check
-validates every routed type with a sample issue in addition to its representative
-agent context; preview and run dry-run expose the rendered result and sources.
-See [type guidance](configuration.md#type-guidance) for configuration examples.
-
-Both install presets (`local` and `github`) seed `change` and `bug` through
-`implementer` in issue worktrees inside Git (session directories outside Git), `research` through `researcher` without a
-worktree, and `ops` through `operator` without a worktree or type guidance.
+Both built-in compositions (`local` and `github`) activate eleven types. Repository
+changes use implementer and issue worktrees inside Git; research and plan use
+their own roles, while ops uses operator without a branch landing recipe.
 Operations cover deploys, rollbacks, migrations, credential rotation and incident
-investigation on running services. The operator has default built-in tools
-(full shell), shared tracker rules and no landing recipe. Projects can add cloud
-or observability MCP servers; none are enabled in the seed.
+investigation. The operator has full shell access; no extra MCP servers are enabled.
 
 The operations contract lives in the operator instructions: establish and note
 current state, note each state-changing command before running it, then verify
@@ -56,9 +46,9 @@ in the session and proceeding only on their authorizing answer, not a trk `wait`
 Repository code/config fixes become follow-up `change` issues rather than edits.
 The deliverable is the operation plus its record; `close` records the outcome.
 
-Both presets also seed `trk_config` through its dedicated full-shell agent without
-a worktree. It verifies the project's primary checkout is on `main`, edits only
-project-local trk configuration, and requires `trk agent check --json` to pass
+Both compositions also route `trk_config` through its dedicated full-shell agent
+without an issue worktree. It verifies the primary checkout is on the configured base,
+edits only project-local trk configuration, and requires `trk agent check --json` to pass
 before committing or closing as done. Only changed tracked configuration is
 committed; ignored local-only settings need no commit. It records validation and
 any commit, then closes directly without a landing recipe, wait, merge or PR.
@@ -66,9 +56,9 @@ Source and built-in preset changes remain `change` issues.
 
 ## Issues, readiness and blockers
 
-An issue has a required title, Markdown description, priority (`P0` urgent through
-`P3` low; default `P2`), and required routing type (configured default, otherwise
-`change`). Notes are history events, not a mutable description extension.
+An issue has a required title, named text answers (or a retained historical
+description), priority (`P0` urgent through `P3` low; default `P2`), and required
+routing type. Notes are history events, not a mutable description extension.
 The system owns state, close reason, waiting metadata, authorship and timestamps.
 
 IDs have the form `<prefix>-<random lowercase base32 suffix>`. New suffixes start
@@ -241,9 +231,9 @@ interfaces, project resolution, launch orchestration and the queue runner;
 
 Project `.trk/` contains `trk.db`, configuration/resources, worktrees, session
 scratch files and condition logs. Optional user configuration has no issue database or
-session state. Settings merge **built-in defaults < user < project**; agent, type
-and prompt files resolve project-first then user by filename without merging
-contents. See [Configuration](configuration.md) for paths and precedence details.
+session state. Ordinary settings merge **built-in defaults < user < project**;
+resources resolve through explicit manifests, not filename discovery.
+See [Configuration](configuration.md) for paths and precedence details.
 
 Project discovery uses explicit `--dir`/`TRK_DIR` first. Otherwise it searches
 ancestors for `.trk/trk.db` within the current checkout. In a linked worktree it

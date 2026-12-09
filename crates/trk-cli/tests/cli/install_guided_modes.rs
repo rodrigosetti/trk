@@ -160,11 +160,9 @@ fn guided_requires_both_stdin_and_stdout_terminals_without_writes() {
 fn guided_conflicting_install_modifiers_fail_without_prompt_or_writes() {
     for modifier in [
         vec!["--force"],
-        vec!["--preset", "local"],
         vec!["--bundle", "local"],
         vec!["--from", "."],
         vec!["--minimal"],
-        vec!["--list-presets"],
         vec!["--list-bundles"],
     ] {
         let e = isolated();

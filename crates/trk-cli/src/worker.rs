@@ -129,6 +129,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
         }
         match run::run_one(
             env,
+            &store,
             &args,
             issue,
             Some((name, slots, supervised)),
@@ -304,12 +305,8 @@ pub(crate) fn start(
             definition.insert("slots", slot_value.expect("inline slots validated").into());
             document["workers"][name] = toml_edit::value(definition);
             let rendered = document.to_string();
-            if env.schema2.is_some() {
-                trk_core::config_v2::Manifest::parse(&path, &rendered)
-                    .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
-            } else {
-                env.config.parse_user_config(&rendered)?;
-            }
+            trk_core::config_v2::Manifest::parse(&path, &rendered)
+                .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
             proposed = Some(rendered);
         }
     }

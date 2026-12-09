@@ -1,8 +1,0 @@
-name        = "researcher"
-description = "Answers a question with evidence and writes the answer up"
-
-instructions = "prompts/researcher.instructions.md.j2"
-briefing     = "prompts/briefing.md.j2"
-
-[harness]
-builtin_tools = "default"

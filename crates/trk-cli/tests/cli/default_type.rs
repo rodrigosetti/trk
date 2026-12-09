@@ -4,19 +4,27 @@ use std::io::Read;
 #[test]
 fn configured_default_type_drives_create_editor_and_whoami() {
     let e = Env::new();
-    e.set_config("default_type = \"change\"", "default_type = \"task\"");
-    std::fs::write(
-        e.trk_dir().join("types/task.toml"),
-        "name = \"task\"\ndescription = \"Project task\"\nagent = \"implementer\"\n",
-    )
-    .unwrap();
-    std::fs::remove_file(e.trk_dir().join("types/change.toml")).unwrap();
+    e.configure(|config| {
+        config["issues"]["default_type"] = "task".into();
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("task".into(), route);
+        config["routes"]["task"]["type"] = "types.task".into();
+        let issue_type = config["types"]["change"].clone();
+        config["types"]
+            .as_table_mut()
+            .unwrap()
+            .insert("task".into(), issue_type);
+        config["routes"].as_table_mut().unwrap().remove("change");
+        config["types"].as_table_mut().unwrap().remove("change");
+    });
 
     assert_eq!(e.ok(&["whoami"])["default_type"], "task");
     let id = e.create(&["Use the project default"]);
     let issue = e.ok(&["show", &id]);
     assert_eq!(issue["type"], "task");
-    assert_eq!(issue["routing"]["agent"], "implementer");
     let explicit = e.create(&["Use an explicit type", "--type", "research"]);
     assert_eq!(e.ok(&["show", &explicit])["type"], "research");
 
@@ -64,6 +72,8 @@ fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
         .env("TRK_ACTOR", "human:alice@example.com")
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
         .env_remove("TRK_DIR")
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .env_remove("TRK_FORMAT")
         .env_remove("VISUAL")
         .env("EDITOR", format!("sh {}", editor.display()))
@@ -85,18 +95,20 @@ fn assert_unknown_type(error: &Value, allowed: &[String]) {
     actual.sort();
     assert_eq!(actual, allowed);
     let hint = error["hint"].as_str().unwrap();
-    assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
+    assert!(hint.contains("type"), "{hint}");
 }
 
 fn project_types(e: &Env) -> Vec<String> {
-    let mut types: Vec<String> = std::fs::read_dir(e.trk_dir().join("types"))
+    let config: toml::Table =
+        toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
+    let mut names: Vec<_> = config["routes"]
+        .as_table()
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
-        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+        .keys()
+        .cloned()
         .collect();
-    types.sort();
-    types
+    names.sort();
+    names
 }
 
 #[test]
@@ -128,11 +140,13 @@ fn unknown_type_is_rejected_on_create_and_explicit_edit() {
     assert_unknown_type(&error, &allowed);
     assert_eq!(e.ok(&["show", &id]), before);
 
-    std::fs::write(
-        e.trk_dir().join("types/project-task.toml"),
-        "name = \"project-task\"\ndescription = \"Custom project task\"\nagent = \"implementer\"\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("project-task".into(), route);
+    });
     let custom = e.create(&["Custom task", "--type", "project-task"]);
     assert_eq!(e.ok(&["show", &custom])["type"], "project-task");
     e.ok(&["edit", &id, "--type", "project-task"]);
@@ -142,12 +156,21 @@ fn unknown_type_is_rejected_on_create_and_explicit_edit() {
 #[test]
 fn removed_type_remains_readable_and_editable_without_changing_type() {
     let e = Env::new();
-    let id = e.create(&["Legacy issue", "--type", "research"]);
-    std::fs::remove_file(e.trk_dir().join("types/research.toml")).unwrap();
-    assert_eq!(e.ok(&["show", &id])["type"], "research");
+    e.configure(|config| {
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("retired".into(), route);
+    });
+    let id = e.create(&["Legacy issue", "--type", "retired"]);
+    e.configure(|config| {
+        config["routes"].as_table_mut().unwrap().remove("retired");
+    });
+    assert_eq!(e.ok(&["show", &id])["type"], "retired");
     let listed = e.ok(&["list"]);
     assert_eq!(listed[0]["id"], id);
-    assert_eq!(listed[0]["type"], "research");
+    assert_eq!(listed[0]["type"], "retired");
     e.ok(&["edit", &id, "--title", "Retitled legacy issue"]);
     assert_eq!(e.ok(&["show", &id])["title"], "Retitled legacy issue");
 
@@ -163,8 +186,8 @@ fn removed_type_remains_readable_and_editable_without_changing_type() {
     );
     let issue = e.ok(&["show", &id]);
     assert_eq!(issue["title"], "Editor legacy title");
-    assert_eq!(issue["type"], "research");
-    let error = e.err(&["edit", &id, "--type", "research"], 4, "invalid_field");
+    assert_eq!(issue["type"], "retired");
+    let error = e.err(&["edit", &id, "--type", "retired"], 4, "invalid_field");
     assert_unknown_type(&error, &project_types(&e));
 }
 
@@ -192,10 +215,7 @@ fn editor_create_and_edit_reject_changed_unknown_type() {
             .expect("invalid editor type should reopen the editor with validation errors");
         assert!(retry.contains("# error:"), "{retry}");
         assert!(retry.contains("not-a-project-type"), "{retry}");
-        assert!(
-            retry.contains("project's .trk/") && retry.contains("user config directory"),
-            "{retry}"
-        );
+        assert!(retry.contains("type"), "{retry}");
         match id {
             Some(id) => assert_eq!(e.ok(&["show", &id]), before.unwrap()),
             None => assert_eq!(e.ok(&["list"]), json!([])),
@@ -205,12 +225,12 @@ fn editor_create_and_edit_reject_changed_unknown_type() {
 
 #[test]
 fn epic_editor_assigns_preserves_archived_membership_and_clears() {
-    let e = Env::new();
+    let e = Env::with_install(false);
     e.ok(&["epic", "create", "session-safety"]);
     let output = run_editor(
         &e,
         &["create"],
-        "cat > \"$1\" <<'EOF'\n+++\ntitle = \"Editor epic\"\npriority = \"P2\"\ntype = \"change\"\nepic = \"session-safety\"\n+++\nCreated through editor.\nEOF\n",
+        "if [ -e \"$EDITED.create\" ]; then exit 1; fi\ntouch \"$EDITED.create\"\ncat > \"$1\" <<'EOF'\n+++\ntitle = \"Editor epic\"\npriority = \"P2\"\ntype = \"change\"\nepic = \"session-safety\"\n[[fields]]\nname = \"scope\"\ntext = \"Created through editor\"\n[[fields]]\nname = \"acceptance_criteria\"\ntext = \"Epic assignment is preserved\"\n+++\nEOF\n",
     );
     assert!(
         output.status.success(),
@@ -231,7 +251,7 @@ fn epic_editor_assigns_preserves_archived_membership_and_clears() {
     let output = run_editor(
         &e,
         &["edit", id],
-        "cat > \"$1\" <<'EOF'\n+++\ntitle = \"Editor epic\"\npriority = \"P2\"\ntype = \"change\"\nepic = \"\"\n+++\nCleared through editor.\nEOF\n",
+        "if [ -e \"$EDITED.clear\" ]; then exit 1; fi\ntouch \"$EDITED.clear\"\ncat > \"$1\" <<'EOF'\n+++\ntitle = \"Editor epic\"\npriority = \"P2\"\ntype = \"change\"\nepic = \"\"\n[[fields]]\nname = \"scope\"\ntext = \"Created through editor\"\n[[fields]]\nname = \"acceptance_criteria\"\ntext = \"Epic assignment is preserved\"\n+++\nEOF\n",
     );
     assert!(
         output.status.success(),
@@ -586,7 +606,14 @@ fn sections_editor_type_changes_show_target_fields_and_retain_historical_text() 
 #[test]
 fn sections_editor_keeps_legacy_rules_and_preserves_body_during_conversion() {
     let e = Env::new();
-    let id = e.create(&["Legacy", "-d", "historical\n\nmarkdown"]);
+    let id = e.create(&["Legacy"]);
+    rusqlite::Connection::open(e.trk_dir().join("trk.db"))
+        .unwrap()
+        .execute(
+            "UPDATE issue SET description = ?1, content = NULL WHERE id = ?2",
+            ("historical\n\nmarkdown", &id),
+        )
+        .unwrap();
     std::fs::write(
         e.trk_dir().join("config.toml"),
         "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
@@ -763,13 +790,7 @@ fn sections_editor_create_type_change_and_default_use_target_list() {
 
 #[test]
 fn sections_editor_unrelated_edits_keep_snapshot_without_active_catalog() {
-    let e = Env::new();
-    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
-    )
-    .unwrap();
+    let e = Env::with_install(false);
     let id = e.create(&[
         "Historical fields",
         "--field",
@@ -778,7 +799,7 @@ fn sections_editor_unrelated_edits_keep_snapshot_without_active_catalog() {
         "acceptance_criteria=saved criteria",
     ]);
     let before = e.ok(&["show", &id]);
-    std::fs::write(e.trk_dir().join("config.toml"), config).unwrap();
+    std::fs::write(e.trk_dir().join("config.toml"), "schema = 2\n").unwrap();
     e.ok(&["edit", &id, "-p", "P1"]);
     let output = run_editor(
         &e,
@@ -798,17 +819,16 @@ fn sections_editor_unrelated_edits_keep_snapshot_without_active_catalog() {
 
 #[test]
 fn tags_editor_creates_edits_preserves_orphans_and_rejects_unknown_atomically() {
-    for e in [Env::named(), Env::with_install(false)] {
+    for (e, named_fields) in [(Env::named(), false), (Env::with_install(false), true)] {
         let path = e.trk_dir().join("config.toml");
         let mut config = std::fs::read_to_string(&path).unwrap();
         config.push_str("\n[tags]\nalpha = 'Measure'\nzulu = 'Verify'\n");
         std::fs::write(&path, &config).unwrap();
-        let schema2 = config.contains("schema = 2");
-        let issue_type = if schema2 { "feature" } else { "change" };
-        let content = if schema2 {
+        let issue_type = "feature";
+        let content = if named_fields {
             "[[fields]]\nname = \"scope\"\ntext = \"Tags\"\n[[fields]]\nname = \"acceptance_criteria\"\ntext = \"Sets\"\n+++\n"
         } else {
-            "+++\nLegacy description\n"
+            "+++\n"
         };
         let doc = format!(
             "+++\ntitle = \"Editor tags\"\npriority = \"P2\"\ntype = \"{issue_type}\"\ntags = [\"zulu\", \"alpha\", \"zulu\"]\n{content}"

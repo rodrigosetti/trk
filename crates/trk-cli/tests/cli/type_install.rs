@@ -1,71 +1,5 @@
 use super::*;
 
-#[test]
-fn install_preserves_legacy_files_and_issue_types_even_when_forced() {
-    let e = Env::new();
-    let legacy = [
-        (
-            "types/code-change.toml",
-            "description = 'Legacy code change'\nagent = 'implementer'\nworktree = true\n",
-        ),
-        (
-            "types/review.toml",
-            "description = 'Legacy review'\nagent = 'reviewer'\nworktree = false\n",
-        ),
-        ("agents/reviewer.toml", "name = 'reviewer'\n"),
-        (
-            "prompts/reviewer.instructions.md.j2",
-            "Legacy reviewer instructions",
-        ),
-    ];
-    for (path, content) in legacy {
-        std::fs::write(e.trk_dir().join(path), content).unwrap();
-    }
-    e.set_config(
-        "default_type = \"change\"",
-        "default_type = \"code-change\"",
-    );
-    let existing = e.create(&["Legacy issue"]);
-    for (args, expected_default) in [
-        (vec!["install"], "code-change"),
-        (vec!["install", "--force"], "change"),
-    ] {
-        e.ok(&args);
-        for (path, content) in legacy {
-            assert_eq!(
-                std::fs::read_to_string(e.trk_dir().join(path)).unwrap(),
-                content
-            );
-        }
-        assert_eq!(e.ok(&["whoami"])["default_type"], expected_default);
-        assert_eq!(e.ok(&["show", &existing])["type"], "code-change");
-        let id = e.create(&["Legacy default remains available"]);
-        assert_eq!(e.ok(&["show", &id])["type"], expected_default);
-    }
-}
-
-const DEFAULT_FILES: &[&str] = &[
-    ".gitignore",
-    "agents/implementer.toml",
-    "agents/operator.toml",
-    "agents/researcher.toml",
-    "agents/trk_config.toml",
-    "config.toml",
-    "prompts/_landing.merge.md.j2",
-    "prompts/_landing.pr.md.j2",
-    "prompts/_rules.md.j2",
-    "prompts/briefing.md.j2",
-    "prompts/implementer.instructions.md.j2",
-    "prompts/operator.instructions.md.j2",
-    "prompts/researcher.instructions.md.j2",
-    "prompts/trk_config.instructions.md.j2",
-    "types/bug.toml",
-    "types/change.toml",
-    "types/ops.toml",
-    "types/research.toml",
-    "types/trk_config.toml",
-];
-
 fn sorted_paths(value: &Value) -> Vec<&str> {
     let mut paths: Vec<_> = value
         .as_array()
@@ -112,279 +46,11 @@ fn install_bundles_share_embedded_routes_with_distinct_landings() {
             })
         );
         e.ok(&["agent", "check"]);
-        let again = e.ok(&["install", "--preset", bundle]);
+        let again = e.ok(&["install", "--bundle", bundle]);
         assert_eq!(again["written"], json!([]));
         assert_eq!(sorted_paths(&again["kept"]), [".gitignore", "config.toml"]);
         assert_eq!(again["differ"], json!([]));
     }
-}
-
-#[test]
-fn install_adds_configuration_agent_and_preserves_project_and_user_customizations() {
-    let configuration_files = [
-        "agents/trk_config.toml",
-        "prompts/trk_config.instructions.md.j2",
-        "types/trk_config.toml",
-    ];
-    for preset in ["local", "github"] {
-        let e = Env::new();
-        // Simulate an existing installation without the new configuration resources.
-        for path in configuration_files {
-            std::fs::remove_file(e.trk_dir().join(path)).unwrap();
-        }
-        e.set_config("default_type = \"change\"", "default_type = \"team\"");
-        for (path, content) in [
-            (
-                "types/team.toml",
-                "description = 'Team advice'\nagent = 'researcher'\nworktree = false\n",
-            ),
-            (
-                "types/change.toml",
-                "description = 'Custom change'\nagent = 'operator'\nworktree = false\n",
-            ),
-            (
-                "prompts/implementer.instructions.md.j2",
-                "Team instructions",
-            ),
-        ] {
-            std::fs::write(e.trk_dir().join(path), content).unwrap();
-        }
-        let existing: Vec<_> = DEFAULT_FILES
-            .iter()
-            .copied()
-            .filter(|path| !configuration_files.contains(path))
-            .chain(["types/team.toml"])
-            .map(|path| (path, std::fs::read(e.trk_dir().join(path)).unwrap()))
-            .collect();
-        let user_files = [
-            (
-                "config.toml",
-                "[user]\nemail = 'shared@example.com'\n[harness.omp.builtin_tools]\nteam = ['--team-policy']\n",
-            ),
-            (
-                "types/trk_config.toml",
-                "agent = 'researcher'\nworktree = true\n",
-            ),
-            (
-                "agents/trk_config.toml",
-                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'team'\n",
-            ),
-            (
-                "prompts/trk_config.instructions.md.j2",
-                "Shared configuration rules",
-            ),
-        ];
-        for (path, content) in user_files {
-            let path = e.user_dir().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, content).unwrap();
-        }
-        let installed = e.ok(&["install", "--preset", preset]);
-        assert_eq!(installed["written"], json!([]));
-        for path in configuration_files {
-            assert!(!e.trk_dir().join(path).exists(), "{path}");
-        }
-        let preserved = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
-        let parsed: toml::Value = toml::from_str(std::str::from_utf8(&preserved).unwrap()).unwrap();
-        assert!(parsed.get("schema").is_none());
-        assert!(parsed.get("use").is_none());
-        // Explicit reseeding may restore the missing legacy resources.
-        e.ok(&["install", "--preset", preset, "--force"]);
-        for (path, content) in &existing {
-            std::fs::write(e.trk_dir().join(path), content).unwrap();
-        }
-        std::fs::write(e.trk_dir().join("config.toml"), &preserved).unwrap();
-        let id = e.create(&["Configure project", "--type", "trk_config"]);
-
-        let customized = [
-            (
-                "agents/trk_config.toml",
-                "name = 'trk_config'\ninstructions = 'prompts/trk_config.instructions.md.j2'\n[harness]\nbuiltin_tools = 'team'\n",
-            ),
-            (
-                "prompts/trk_config.instructions.md.j2",
-                "Project configuration rules for {{ issue.id }}",
-            ),
-            (
-                "types/trk_config.toml",
-                "description = 'Custom configuration'\nagent = 'researcher'\nworktree = true\n",
-            ),
-        ];
-        for (path, content) in customized {
-            std::fs::write(e.trk_dir().join(path), content).unwrap();
-        }
-        let other_preset = if preset == "local" { "github" } else { "local" };
-        let updated = e.ok(&["install", "--preset", other_preset]);
-        assert_eq!(updated["written"], json!([]));
-        for (path, content) in customized {
-            assert_eq!(
-                std::fs::read_to_string(e.trk_dir().join(path)).unwrap(),
-                content
-            );
-            assert!(updated["differ"].as_array().unwrap().contains(&json!(path)));
-        }
-        for (path, content) in existing {
-            assert_eq!(
-                std::fs::read(e.trk_dir().join(path)).unwrap(),
-                content,
-                "{path}"
-            );
-        }
-        for (path, content) in user_files {
-            assert_eq!(
-                std::fs::read_to_string(e.user_dir().join(path)).unwrap(),
-                content
-            );
-        }
-        let default = e.create(&["Team default"]);
-        assert_eq!(e.ok(&["show", &default])["type"], "team");
-        let change = e.create(&["Custom change", "--type", "change"]);
-        let route = e.ok(&["run", &change, "--harness", "omp", "--dry-run"]);
-        assert_eq!(route["agent"], "operator");
-        assert_eq!(route["routing"]["worktree"], false);
-        let route = e.ok(&["run", &id, "--harness", "omp", "--dry-run"]);
-        assert_eq!(route["agent"], "researcher");
-        assert_eq!(route["routing"]["worktree"], true);
-        let preview = e.ok(&["agent", "preview", "trk_config", "--issue", &id]);
-        assert_eq!(
-            preview["instructions"],
-            format!("Project configuration rules for {id}")
-        );
-        e.ok(&["agent", "check"]);
-    }
-}
-
-#[test]
-fn install_custom_source_is_direct_recursive_binary_and_has_no_builtin_fallback() {
-    let e = Env::new();
-    let config = std::fs::read_to_string(e.trk_dir().join("config.toml"))
-        .unwrap()
-        .replace("email = \"alice@example.com\"", "{{EMAIL_LINE}}")
-        .replace("prefix = \"orch\"", "prefix = \"{{PREFIX}}\"")
-        .replace("landing = \"merge\"", "landing = {{LANDING}}")
-        .replace("base = \"main\"", "base = {{BASE}}");
-    assert!(config.contains("{{EMAIL_LINE}}"));
-    assert!(config.contains("{{PREFIX}}"));
-    assert!(config.contains("{{BASE}}"));
-    let source = e.dir.path().join("custom-seed");
-    std::fs::create_dir_all(source.join("assets/nested")).unwrap();
-    std::fs::create_dir_all(source.join("prompts")).unwrap();
-    std::fs::create_dir_all(source.join("presets/local")).unwrap();
-    std::fs::write(source.join(".gitignore"), "*\n").unwrap();
-    std::fs::write(source.join("config.toml"), config).unwrap();
-    let binary = [0, 255, 128, 10];
-    std::fs::write(source.join("assets/nested/logo.bin"), binary).unwrap();
-    let prompt = "{{EMAIL_LINE}} {{PREFIX}} {{BASE}} {{LANDING}}\n";
-    std::fs::write(source.join("prompts/custom.md.j2"), prompt).unwrap();
-    std::fs::write(source.join("presets/local/ordinary.txt"), "not an overlay").unwrap();
-    std::fs::remove_dir_all(e.trk_dir()).unwrap();
-    let source_arg = source.to_str().unwrap();
-    let expected = [
-        ".gitignore",
-        "assets/nested/logo.bin",
-        "config.toml",
-        "presets/local/ordinary.txt",
-        "prompts/custom.md.j2",
-    ];
-
-    let installed = e.ok(&["install", "--from", source_arg, "--prefix", "custom"]);
-    assert_eq!(sorted_paths(&installed["written"]), expected);
-    assert_eq!(installed["kept"], json!([]));
-    assert_eq!(installed["differ"], json!([]));
-    assert!(
-        !installed["warnings"]
-            .to_string()
-            .contains("skip verification")
-    );
-    assert!(!installed["warnings"].to_string().contains("gh auth login"));
-    assert_eq!(
-        std::fs::read(e.trk_dir().join("assets/nested/logo.bin")).unwrap(),
-        binary
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("prompts/custom.md.j2")).unwrap(),
-        prompt,
-        "only config.toml substitutes install markers"
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("presets/local/ordinary.txt")).unwrap(),
-        "not an overlay"
-    );
-    for path in DEFAULT_FILES.iter().filter(|path| !expected.contains(path)) {
-        assert!(
-            !e.trk_dir().join(path).exists(),
-            "{path}: unexpected builtin fallback"
-        );
-    }
-    let installed_config = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap();
-    for marker in ["{{EMAIL_LINE}}", "{{PREFIX}}", "{{BASE}}", "{{LANDING}}"] {
-        assert!(!installed_config.contains(marker), "{marker}");
-    }
-    let parsed: toml::Table = toml::from_str(&installed_config).unwrap();
-    assert_eq!(parsed["user"]["email"].as_str(), Some("alice@example.com"));
-    assert_eq!(parsed["issues"]["prefix"].as_str(), Some("custom"));
-    assert_eq!(parsed["run"]["base"].as_str(), Some("main"));
-
-    // Project identity is not config drift; custom harness changes are.
-    e.set_config("prefix = \"custom\"", "prefix = \"local\"");
-    let unchanged = e.ok(&["install", "--from", source_arg]);
-    assert_eq!(unchanged["written"], json!([]));
-    assert_eq!(sorted_paths(&unchanged["kept"]), expected);
-    assert_eq!(unchanged["differ"], json!([]));
-    let mut updated: toml::Table = toml::from_str(
-        &std::fs::read_to_string(source.join("config.toml"))
-            .unwrap()
-            .replace("{{EMAIL_LINE}}", "email = \"alice@example.com\"")
-            .replace("{{PREFIX}}", "custom")
-            .replace("{{LANDING}}", "\"merge\"")
-            .replace("{{BASE}}", "\"main\""),
-    )
-    .unwrap();
-    updated["harness"]["omp"]["command"] = toml::Value::String("custom-omp".into());
-    let updated_config = toml::to_string(&updated).unwrap();
-    std::fs::write(source.join("config.toml"), &updated_config).unwrap();
-    std::fs::write(source.join("assets/nested/logo.bin"), [255, 0, 1]).unwrap();
-    std::fs::write(source.join("prompts/custom.md.j2"), "updated prompt").unwrap();
-    let kept = e.ok(&["install", "--from", source_arg]);
-    assert_eq!(kept["written"], json!([]));
-    assert_eq!(sorted_paths(&kept["kept"]), expected);
-    assert_eq!(
-        sorted_paths(&kept["differ"]),
-        [
-            "assets/nested/logo.bin",
-            "config.toml",
-            "prompts/custom.md.j2"
-        ]
-    );
-    assert_eq!(
-        std::fs::read(e.trk_dir().join("assets/nested/logo.bin")).unwrap(),
-        binary
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("prompts/custom.md.j2")).unwrap(),
-        prompt
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap(),
-        installed_config.replace("prefix = \"custom\"", "prefix = \"local\"")
-    );
-    std::fs::write(e.trk_dir().join("local-only.txt"), "keep me").unwrap();
-    let forced = e.ok(&["install", "--from", source_arg, "--force"]);
-    assert_eq!(sorted_paths(&forced["written"]), expected);
-    assert_eq!(forced["kept"], json!([]));
-    assert_eq!(forced["differ"], json!([]));
-    for path in expected {
-        assert_eq!(
-            std::fs::read(e.trk_dir().join(path)).unwrap(),
-            std::fs::read(source.join(path)).unwrap(),
-            "{path}"
-        );
-    }
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("local-only.txt")).unwrap(),
-        "keep me",
-        "--force overwrites selected files without pruning other content"
-    );
 }
 
 #[test]
@@ -394,7 +60,7 @@ fn install_lists_presets_outside_a_project_without_writing() {
     };
     std::fs::create_dir(e.repo()).unwrap();
     assert_eq!(
-        e.ok(&["install", "--list-presets"]),
+        e.ok(&["install", "--list-bundles"]),
         json!({"bundles": ["github", "local"]})
     );
     assert_eq!(std::fs::read_dir(e.repo()).unwrap().count(), 0);
@@ -411,10 +77,11 @@ fn install_rejects_unknown_sources_presets_and_conflicting_options() {
     let empty = e.dir.path().join("empty-seed");
     std::fs::create_dir(&empty).unwrap();
     for args in [
-        vec!["install", "--preset", "unknown"],
-        vec!["install", "--preset", "default"],
-        vec!["install", "--preset", "minimal"],
+        vec!["install", "--bundle", "unknown"],
+        vec!["install", "--bundle", "default"],
+        vec!["install", "--bundle", "minimal"],
         vec!["install", "--from", missing.to_str().unwrap()],
+        vec!["install", "--from", empty.to_str().unwrap()],
     ] {
         e.err(&args, 2, "bad_args");
         assert!(!e.trk_dir().exists(), "{args:?} wrote an installation");
@@ -431,22 +98,22 @@ fn install_rejects_unknown_sources_presets_and_conflicting_options() {
             "install",
             "--from",
             empty.to_str().unwrap(),
-            "--preset",
+            "--bundle",
             "local",
         ],
-        vec!["install", "--list-presets", "--force"],
-        vec!["install", "--list-presets", "--prefix", "orch"],
-        vec!["install", "--list-presets", "--preset", "github"],
+        vec!["install", "--list-bundles", "--force"],
+        vec!["install", "--list-bundles", "--prefix", "orch"],
+        vec!["install", "--list-bundles", "--bundle", "github"],
         vec![
             "install",
-            "--list-presets",
+            "--list-bundles",
             "--from",
             empty.to_str().unwrap(),
         ],
-        vec!["install", "--minimal", "--preset", "local"],
+        vec!["install", "--minimal", "--bundle", "local"],
         vec!["install", "--minimal", "--from", empty.to_str().unwrap()],
-        vec!["install", "--minimal", "--list-presets"],
-        vec!["install", "--preset"],
+        vec!["install", "--minimal", "--list-bundles"],
+        vec!["install", "--bundle"],
         vec!["install", "--from"],
     ] {
         let output = e.cmd().arg("--json").args(&args).output().unwrap();
@@ -456,33 +123,6 @@ fn install_rejects_unknown_sources_presets_and_conflicting_options() {
             "{args:?}: {output:?}"
         );
         assert!(!e.trk_dir().exists(), "{args:?} wrote an installation");
-    }
-}
-
-#[test]
-fn install_custom_source_rejects_symlink_files_and_directories() {
-    let e = Env::new();
-    let source = e.dir.path().join("custom-seed");
-    std::fs::create_dir(&source).unwrap();
-    std::fs::copy(e.trk_dir().join("config.toml"), source.join("config.toml")).unwrap();
-    let outside = e.dir.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::fs::write(outside.join("private.txt"), "not seed content").unwrap();
-    std::fs::remove_dir_all(e.trk_dir()).unwrap();
-
-    let link = source.join("linked");
-    for target in [outside.join("private.txt"), outside.clone()] {
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        e.err(
-            &["install", "--from", source.to_str().unwrap()],
-            2,
-            "bad_args",
-        );
-        assert!(
-            !e.trk_dir().exists(),
-            "invalid source wrote an installation"
-        );
-        std::fs::remove_file(&link).unwrap();
     }
 }
 
@@ -526,6 +166,8 @@ fn packaged(e: &Env, args: &[&str]) -> Value {
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_ACTOR", "human:alice@example.com")
         .env_remove("TRK_DIR")
+        .env_remove("TRK_RUN_ID")
+        .env_remove("TRK_AUTHORITY_GENERATION")
         .env_remove("TRK_FORMAT")
         .arg("--json")
         .args(args)
@@ -631,7 +273,7 @@ fn packaged_minimal_inherits_only_explicit_shared_composition() {
     packaged(&e, &["install", "--minimal", "--prefix", "orch"]);
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
-    assert!(config.get("schema").is_none());
+    assert_eq!(config["schema"].as_integer(), Some(2));
     assert!(config.get("use").is_none());
     assert!(config.get("imports").is_none());
     std::fs::remove_dir_all(e.trk_dir()).unwrap();
@@ -744,4 +386,47 @@ compute = { default = "compute.normal" }
     for resource in ["agents", "types", "prompts"] {
         assert!(!e.trk_dir().join(resource).exists(), "{resource}");
     }
+}
+
+#[test]
+fn install_preserves_custom_catalog_and_history_and_force_keeps_unrelated_resources() {
+    let e = Env::new();
+    e.configure(|config| {
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("team-change".into(), route);
+        config["issues"]["default_type"] = "team-change".into();
+    });
+    std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
+    std::fs::write(
+        e.trk_dir().join("prompts/custom.j2"),
+        "Retained custom instructions",
+    )
+    .unwrap();
+    let existing = e.create(&["Existing custom type"]);
+    let original = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    e.ok(&["install"]);
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        original
+    );
+    assert_eq!(e.ok(&["whoami"])["default_type"], "team-change");
+    assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
+    e.ok(&["install", "--force"]);
+    assert_eq!(
+        std::fs::read_to_string(e.trk_dir().join("prompts/custom.j2")).unwrap(),
+        "Retained custom instructions"
+    );
+    assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
+    assert_eq!(e.ok(&["whoami"])["default_type"], "change");
+    let id = e.create(&[
+        "New standard default",
+        "--field",
+        "scope=Standard",
+        "--field",
+        "acceptance_criteria=Selected",
+    ]);
+    assert_eq!(e.ok(&["show", &id])["type"], "change");
 }

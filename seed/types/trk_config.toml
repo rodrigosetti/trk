@@ -1,4 +1,0 @@
-name = "trk_config"
-description = "update this project's trk configuration"
-agent = "trk_config"
-worktree = false

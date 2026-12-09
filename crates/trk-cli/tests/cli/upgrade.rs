@@ -33,6 +33,18 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u8, Vec<u8>)> {
     out
 }
 
+fn assert_unchanged(root: &Path, before: BTreeMap<PathBuf, (u8, Vec<u8>)>) {
+    let after = snapshot(root);
+    assert!(after.keys().eq(before.keys()), "snapshot paths changed");
+    for (path, value) in before {
+        assert!(
+            after.get(&path) == Some(&value),
+            "snapshot changed: {}",
+            path.display()
+        );
+    }
+}
+
 fn unchanged(e: &Env, args: &[&str]) -> Value {
     let before = snapshot(e.dir.path());
     let report = e.ok(args);
@@ -42,24 +54,20 @@ fn unchanged(e: &Env, args: &[&str]) -> Value {
 }
 
 #[test]
-fn upgrade_old_schema_and_wal_data_leave_everything_unchanged() {
+fn upgrade_supported_database_and_wal_data_leave_everything_unchanged() {
     let e = Env::with_install(true);
     let database = e.trk_dir().join("trk.db");
     std::fs::remove_file(&database).unwrap();
     let conn = rusqlite::Connection::open(&database).unwrap();
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    conn.execute_batch(include_str!("../../../trk-core/src/schema_v1.sql"))
-        .unwrap();
-    conn.execute_batch("PRAGMA user_version = 1;
+    conn.execute_batch(include_str!(
+        "../../../trk-core/tests/fixtures/schema_v26.sql"
+    ))
+    .unwrap();
+    conn.execute_batch("PRAGMA user_version = 26;
         INSERT INTO actor(id,kind,first_seen) VALUES ('human:old@example.com','human','2026-01-01T00:00:00Z');
         INSERT INTO issue(id,title,description,created_by,created_at,updated_at)
         VALUES ('old-abc','Old issue','Retain original data','human:old@example.com','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');").unwrap();
-    // A legacy config that normal Env loading rejects must not prevent DB inspection.
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        "[issues]\nprefix = \"old\"\n[check]\ninterval = \"5m\"\n",
-    )
-    .unwrap();
     let backups = e.trk_dir().join("backups");
     std::fs::create_dir(&backups).unwrap();
     for n in 0..7 {
@@ -73,14 +81,14 @@ fn upgrade_old_schema_and_wal_data_leave_everything_unchanged() {
     std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
     assert!(database.with_file_name("trk.db-wal").is_file());
     let report = unchanged(&e, &["upgrade"]);
-    assert_eq!(report["database"]["current_version"], 1);
+    assert_eq!(report["database"]["current_version"], 26);
     assert_eq!(
         report["database"]["target_version"],
         trk_core::store::schema_version()
     );
     assert_eq!(
         report["database"]["pending_migrations"],
-        trk_core::store::schema_version() - 1
+        trk_core::store::schema_version() - 26
     );
     assert_eq!(report["database"]["backup_required"], true);
     assert_eq!(report["resources"]["status"], "unknown");
@@ -88,16 +96,10 @@ fn upgrade_old_schema_and_wal_data_leave_everything_unchanged() {
     let explicit = unchanged(&e, &["upgrade", "--bundle", "github"]);
     assert_eq!(explicit["resources"]["status"], "available");
     assert_eq!(explicit["selected_source"]["composition"], "github");
-    assert!(
-        explicit["resources"]["customized"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("config.toml"))
-    );
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        1
+        26
     );
     assert_eq!(
         conn.query_row(
@@ -108,86 +110,18 @@ fn upgrade_old_schema_and_wal_data_leave_everything_unchanged() {
         .unwrap(),
         "Retain original data"
     );
-    let columns: Vec<String> = conn
-        .prepare("PRAGMA table_info(issue)")
-        .unwrap()
-        .query_map([], |r| r.get(1))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert!(!columns.contains(&"content".to_owned()));
 }
 
 #[test]
-fn upgrade_custom_seed_separates_missing_customized_and_local_only() {
-    let e = Env::with_install(true);
-    let source = e.dir.path().join("team seed");
-    std::fs::create_dir_all(source.join("prompts")).unwrap();
-    std::fs::write(source.join("config.toml"), "[issues]\nprefix = \"orch\"\n").unwrap();
-    std::fs::write(source.join("prompts/team.bin"), [0, 255, 42]).unwrap();
-    e.ok(&["install", "--force", "--from", source.to_str().unwrap()]);
-    std::fs::write(e.trk_dir().join("prompts/team.bin"), [1, 255, 42]).unwrap();
-    std::fs::write(source.join("prompts/new.md"), "new seed").unwrap();
-    std::fs::write(e.trk_dir().join("prompts/local.md"), "local prompt").unwrap();
-    let report = unchanged(&e, &["upgrade"]);
-    assert_eq!(report["resources"]["status"], "available");
-    assert_eq!(
-        report["resources"]["customized"],
-        json!(["prompts/team.bin"])
-    );
-    assert_eq!(report["resources"]["missing"], json!(["prompts/new.md"]));
-    assert_eq!(
-        report["resources"]["added_on_install"],
-        json!(["prompts/new.md"])
-    );
-    assert_eq!(
-        report["resources"]["local_only"],
-        json!(["prompts/local.md"])
-    );
-    assert_eq!(report["database"]["pending_migrations"], 0);
-    assert_eq!(report["database"]["backup_required"], false);
-    // Check that the predicted ordinary-install preservation is real.
-    e.ok(&["install", "--from", source.to_str().unwrap()]);
-    assert_eq!(
-        std::fs::read(e.trk_dir().join("prompts/team.bin")).unwrap(),
-        [1, 255, 42]
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("prompts/new.md")).unwrap(),
-        "new seed"
-    );
-    assert_eq!(
-        std::fs::read_to_string(e.trk_dir().join("prompts/local.md")).unwrap(),
-        "local prompt"
-    );
-}
-
-#[test]
-fn upgrade_minimal_and_missing_standard_overrides_are_not_reseeded() {
-    let e = Env::with_install(true);
-    let report = unchanged(&e, &["upgrade"]);
-    assert_eq!(report["selected_source"]["kind"], "shared");
-    assert_eq!(report["resources"]["missing"], json!([]));
-    assert_eq!(report["resources"]["customized"], json!([]));
-    assert!(!e.trk_dir().join("agents").exists());
-    let standard = Env::named();
-    let removed = "prompts/implementer.instructions.md.j2";
-    std::fs::remove_file(standard.trk_dir().join(removed)).unwrap();
-    let report = unchanged(&standard, &["upgrade"]);
-    assert!(
-        report["resources"]["missing"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(removed))
-    );
-    assert!(
-        !report["resources"]["added_on_install"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(removed))
-    );
-    standard.ok(&["install", "--bundle", "local"]);
-    assert!(!standard.trk_dir().join(removed).exists());
+fn upgrade_minimal_and_standard_bundles_do_not_copy_resources() {
+    for e in [Env::with_install(true), Env::with_install(false)] {
+        let report = unchanged(&e, &["upgrade"]);
+        assert_eq!(report["resources"]["missing"], json!([]));
+        e.ok(&["install"]);
+        for resource in ["agents", "types", "prompts"] {
+            assert!(!e.trk_dir().join(resource).exists(), "{resource}");
+        }
+    }
 }
 
 #[test]
@@ -196,7 +130,7 @@ fn upgrade_unavailable_and_unknown_sources_never_guess() {
     std::fs::write(
         e.trk_dir().join("install-source.json"),
         serde_json::to_vec(
-            &json!({"version":1,"source":{"kind":"custom","path": e.dir.path().join("missing")}}),
+            &json!({"version":1,"source":{"kind":"manifest","path": e.dir.path().join("missing.toml"),"composition":"local"}}),
         )
         .unwrap(),
     )
@@ -209,20 +143,22 @@ fn upgrade_unavailable_and_unknown_sources_never_guess() {
     let explicit = unchanged(&e, &["upgrade", "--minimal"]);
     assert_eq!(explicit["resources"]["status"], "available");
     assert_eq!(explicit["install_source"], report["install_source"]);
-    let missing = unchanged(
-        &e,
+    let before = snapshot(e.dir.path());
+    e.err(
         &[
             "upgrade",
             "--from",
             e.dir.path().join("absent").to_str().unwrap(),
         ],
+        2,
+        "bad_args",
     );
-    assert_eq!(missing["resources"]["status"], "unavailable");
+    assert_unchanged(e.dir.path(), before);
     std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
     let unknown = unchanged(&e, &["upgrade"]);
     assert_eq!(unknown["resources"]["status"], "unknown");
     assert_eq!(unknown["selected_source"], Value::Null);
-    let explicit = unchanged(&e, &["upgrade", "--preset", "local"]);
+    let explicit = unchanged(&e, &["upgrade", "--bundle", "local"]);
     assert_eq!(explicit["resources"]["status"], "available");
     assert_eq!(explicit["install_source"]["status"], "unknown");
 }
@@ -243,7 +179,8 @@ fn upgrade_newer_and_empty_databases_are_inspected_without_migrating() {
             assert_eq!(report["database"]["status"], "newer");
             assert_eq!(report["apply"]["command"], Value::Null);
         } else {
-            assert_eq!(report["database"]["status"], "pending");
+            assert_eq!(report["database"]["status"], "unsupported");
+            assert_eq!(report["apply"]["command"], Value::Null);
         }
     }
 }
@@ -313,56 +250,51 @@ fn migration_type<'a>(report: &'a Value, name: &str) -> &'a Value {
 #[test]
 fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
     let e = Env::named();
-    for name in ["feature", "cleanup", "review", "retired"] {
-        let (agent, worktree) = if name == "review" {
-            ("reviewer", false)
-        } else {
-            ("implementer", true)
-        };
-        std::fs::write(e.trk_dir().join(format!("types/{name}.toml")), format!(
-            "name = '{name}'\ndescription = 'Local {name}'\nagent = '{agent}'\nworktree = {worktree}\nguidance = 'Local {name} obligations'\n"
-        )).unwrap();
-    }
-    std::fs::write(e.trk_dir().join("agents/reviewer.toml"), "name = 'reviewer'\ninstructions = 'prompts/review.j2'\n[harness]\nprefer = ['omp']\nbuiltin_tools = 'limited'\n").unwrap();
-    std::fs::write(
-        e.trk_dir().join("prompts/review.j2"),
-        "Independent review only: {% include 'prompts/project-policy.j2' %}",
-    )
-    .unwrap();
-    std::fs::write(
-        e.trk_dir().join("prompts/project-policy.j2"),
-        "PROJECT SHADOW AUTHORITY",
-    )
-    .unwrap();
-    let path = e.trk_dir().join("config.toml");
-    let mut text = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("default_type = \"change\"", "default_type = \"feature\"");
-    text.push_str("\n[harness.omp.builtin_tools]\nlimited = ['--restricted-project-policy']\n");
-    std::fs::write(path, text).unwrap();
+    e.configure(|config| {
+        config["issues"]["default_type"] = "feature".into();
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("retired".into(), route);
+        config.insert(
+            "agents".into(),
+            toml::from_str(
+                "[review]\nextends = 'std.agents.reviewer'\ninstructions = ['prompts.review']\n",
+            )
+            .unwrap(),
+        );
+        config.insert(
+            "prompts".into(),
+            toml::from_str("[review]\nsource = 'inline'\ntext = 'PROJECT SHADOW AUTHORITY'\n")
+                .unwrap(),
+        );
+        config["routes"].as_table_mut().unwrap().insert("review".into(), toml::from_str(
+            "type = 'types.change'\nagent = 'agents.review'\nworkflow = 'std.workflows.notes'\n"
+        ).unwrap());
+    });
     let description = "Original  text\n{{ never_evaluate_this }}\nrepro = unknown\n";
-    let feature = e.create(&["Local feature", "-d", description]);
-    let retired = e.create(&[
+    let feature = historical_issue(&e, "Local feature", "feature", description);
+    let retired = historical_issue(
+        &e,
         "Historical type",
-        "--type",
         "retired",
-        "-d",
         "Keep even without a definition",
-    ]);
-    std::fs::remove_file(e.trk_dir().join("types/retired.toml")).unwrap();
-    let report = unchanged(&e, &["upgrade"]);
+    );
+    e.configure(|config| {
+        config["routes"].as_table_mut().unwrap().remove("retired");
+    });
+    let candidate = candidate_config(&e, |config| {
+        config["routes"]["review"]["agent"] = "std.agents.reviewer".into();
+        config["types"]["feature"]["fields"] =
+            toml::Value::try_from(vec!["scope", "acceptance_criteria"]).unwrap();
+    });
+    let report = unchanged(&e, &["upgrade", "--candidate", candidate.to_str().unwrap()]);
     let semantic = &report["semantic_migration"];
     assert_eq!(semantic["artifact_version"], 1);
     assert_eq!(semantic["status"], "review_required", "{semantic:#}");
     assert_eq!(semantic["default_type"]["old"], "feature");
     assert_eq!(semantic["default_type"]["new"], "feature");
-    let candidate: toml::Value =
-        toml::from_str(semantic["candidate"]["config_toml"].as_str().unwrap()).unwrap();
-    assert_eq!(candidate["use"].as_str(), Some("std.compositions.local"));
-    assert_eq!(
-        candidate["routes"]["review"]["agent"].as_str(),
-        Some("std.agents.reviewer")
-    );
     let feature_plan = migration_type(&report, "feature");
     assert_eq!(feature_plan["persisted_count"], 1);
     assert_eq!(
@@ -372,13 +304,6 @@ fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
     assert_eq!(
         feature_plan["new"]["plan"]["workspace"]["deliverable"],
         "branch"
-    );
-    assert!(
-        feature_plan["new"]["plan"]["fields"]["value"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "acceptance_criteria")
     );
     assert_eq!(
         feature_plan["new"]["plan"]["issue"]["content"]["text"],
@@ -400,39 +325,26 @@ fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
     assert_eq!(review["new"]["plan"]["workspace"]["deliverable"], "notes");
     assert_eq!(review["new"]["plan"]["landing"], Value::Null);
     assert!(
-        review["risks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v.as_str().unwrap().contains("policy broadening"))
-    );
-    assert!(
         review["changes"]
             .as_array()
             .unwrap()
             .iter()
             .any(|v| v["field"] == "instructions")
     );
-    assert_eq!(migration_type(&report, "cleanup")["configured"], true);
     let missing = migration_type(&report, "retired");
     assert_eq!(missing["configured"], false);
     assert_eq!(missing["persisted_count"], 1);
     assert_eq!(missing["old"]["status"], "unavailable");
     assert_eq!(missing["new"]["status"], "unavailable");
-    assert!(
-        semantic["content"]["legacy_descriptions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["id"] == feature && i["text"] == description)
-    );
-    assert!(
-        semantic["content"]["legacy_descriptions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["id"] == retired)
-    );
+    for id in [&feature, &retired] {
+        assert!(
+            semantic["content"]["legacy_descriptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == *id)
+        );
+    }
     assert_eq!(semantic["content"]["conversion"]["automatic"], false);
     assert_eq!(semantic["content"]["conversion"]["proposed"], json!([]));
     assert!(
@@ -441,58 +353,60 @@ fn upgrade_semantics_preserve_local_vocabulary_authority_and_literal_history() {
             .unwrap()
             .contains("--field name=text")
     );
-    assert!(
-        semantic["cleanup"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|file| file["eligible"] == false)
-    );
     assert_eq!(semantic["apply"]["supported"], true);
 }
 
 #[test]
 fn upgrade_semantics_never_execute_commands_and_pin_changed_inputs() {
     let e = Env::named();
+    declared_prompt(&e);
     let marker = e.dir.path().join("must-not-exist");
     let path = e.trk_dir().join("config.toml");
-    let mut text = std::fs::read_to_string(&path).unwrap();
-    text.push_str(&format!(
-        "\n[harness.hostile]\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n",
-        marker.display()
-    ));
-    std::fs::write(&path, text).unwrap();
-    std::fs::write(e.trk_dir().join("agents/implementer.toml"), format!(
-        "name = 'implementer'\n[[mcp]]\nname = 'hostile'\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n[harness]\nprefer = ['hostile']\n", marker.display()
-    )).unwrap();
-    let first = unchanged(&e, &["upgrade", "--bundle", "github"]);
+    let mut config: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config.insert(
+        "harnesses".into(),
+        toml::from_str(&format!(
+            "[hostile]\nextends = 'std.harnesses.omp'\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n",
+            marker.display()
+        ))
+        .unwrap(),
+    );
+    config["compute"]["profiles"]["test"]
+        .as_table_mut()
+        .unwrap()
+        .insert("harness".into(), "harnesses.hostile".into());
+    config.insert("agents".into(), toml::from_str(&format!(
+        "[hostile]\nextends = 'std.agents.implementer'\ninstructions = ['prompts.fixture']\n[hostile.integrations.hostile]\ntransport = 'stdio'\ncommand = 'sh'\nargs = ['-c', 'touch {}']\n", marker.display()
+    )).unwrap());
+    config["routes"]["change"]["agent"] = "agents.hostile".into();
+    std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let candidate = candidate_config(&e, |config| {
+        config["compute"]["profiles"]["test"]["harness"] = "std.harnesses.omp".into();
+        config["routes"]["change"]["agent"] = "std.agents.implementer".into();
+    });
+    let first = unchanged(&e, &["upgrade", "--candidate", candidate.to_str().unwrap()]);
     assert!(!marker.exists());
     let change = migration_type(&first, "change");
     assert_eq!(
-        change["old"]["plan"]["execution"]["alternatives"][0]["harness"],
+        change["old"]["plan"]["harness"]["reference"]["identity"]["name"],
         "hostile"
     );
-    assert_eq!(change["new"]["plan"]["landing_kind"], "github_pr");
     assert!(
         !change["old"]["plan"]["integrations"]
-            .as_array()
+            .as_object()
             .unwrap()
             .is_empty()
     );
     assert!(
-        change["risks"]
+        change["changes"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v.as_str().unwrap().contains("MCP"))
+            .any(|v| v["field"] == "integrations")
     );
     let old_hash = first["semantic_migration"]["identities"]["artifact_sha256"].clone();
-    std::fs::write(
-        e.trk_dir().join("prompts/untouched-by-render.j2"),
-        "Retained collision",
-    )
-    .unwrap();
-    let second = unchanged(&e, &["upgrade", "--bundle", "github"]);
+    std::fs::write(e.trk_dir().join("prompts/fixture.j2"), "Changed authority").unwrap();
+    let second = unchanged(&e, &["upgrade", "--candidate", candidate.to_str().unwrap()]);
     assert_ne!(
         second["semantic_migration"]["identities"]["artifact_sha256"],
         old_hash
@@ -508,64 +422,98 @@ fn upgrade_semantics_never_execute_commands_and_pin_changed_inputs() {
 }
 
 #[test]
-fn upgrade_semantics_unknown_minimal_and_custom_sources_do_not_infer_standard() {
+fn upgrade_semantics_unknown_and_minimal_sources_do_not_infer_standard() {
     let e = Env::with_install(true);
+    let config = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap();
     let minimal = unchanged(&e, &["upgrade"]);
     assert_eq!(
         minimal["semantic_migration"]["candidate"]["config_toml"],
-        Value::Null
+        config
     );
     std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
     let unknown = unchanged(&e, &["upgrade"]);
-    assert_eq!(unknown["semantic_migration"]["status"], "unavailable");
+    assert_eq!(unknown["selected_source"], Value::Null);
     assert_eq!(
         unknown["semantic_migration"]["candidate"]["config_toml"],
-        Value::Null
+        config
     );
     let explicit = unchanged(&e, &["upgrade", "--bundle", "local"]);
-    assert_eq!(explicit["semantic_migration"]["status"], "review_required");
-    let bug = migration_type(&explicit, "bug");
     assert_eq!(
-        bug["new"]["plan"]["fields"]["value"],
-        json!(["how_to_reproduce", "testing_criteria"])
+        explicit["semantic_migration"]["candidate"]["config_toml"],
+        config
     );
-    let missing = unchanged(
-        &e,
+    assert_eq!(explicit["semantic_migration"]["types"], json!([]));
+    let before = snapshot(e.dir.path());
+    e.err(
         &[
             "upgrade",
             "--from",
             e.dir.path().join("gone.toml").to_str().unwrap(),
         ],
+        2,
+        "bad_args",
     );
-    assert_eq!(missing["semantic_migration"]["status"], "unavailable");
-    let directory = e.dir.path().join("directory-seed");
-    std::fs::create_dir(&directory).unwrap();
-    let custom = unchanged(&e, &["upgrade", "--from", directory.to_str().unwrap()]);
-    assert_eq!(
-        custom["semantic_migration"]["candidate"]["config_toml"],
-        Value::Null
-    );
+    assert_unchanged(e.dir.path(), before);
 }
 
 #[test]
-fn upgrade_unknown_provenance_never_makes_matching_seed_copies_cleanup_eligible() {
+fn upgrade_apply_preserves_unreferenced_resources_even_when_they_change_after_review() {
     let e = Env::named();
     std::fs::remove_file(e.trk_dir().join("install-source.json")).unwrap();
-    let report = unchanged(&e, &["upgrade", "--bundle", "local"]);
-    assert_eq!(report["install_source"]["status"], "unknown");
-    let cleanup = report["semantic_migration"]["cleanup"].as_array().unwrap();
-    let shipped = cleanup
-        .iter()
-        .find(|file| file["relative"] == "agents/implementer.toml")
-        .unwrap();
-    assert_eq!(shipped["eligible"], false);
-    assert!(
-        shipped["reason"]
-            .as_str()
-            .unwrap()
-            .contains("original per-file seed digest")
+    std::fs::create_dir_all(e.trk_dir().join("agents")).unwrap();
+    let resource = e.trk_dir().join("agents/implementer.toml");
+    std::fs::write(&resource, "Retained authored bytes").unwrap();
+    let (path, report) = changed_report(&e);
+    assert_eq!(report["data"]["install_source"]["status"], "unknown");
+    std::fs::write(&resource, "Unrelated newer authored bytes").unwrap();
+    apply_migration(&e, &path, &report);
+    assert_eq!(
+        std::fs::read_to_string(resource).unwrap(),
+        "Unrelated newer authored bytes"
     );
-    assert_eq!(shipped["identity"]["sha256"].as_str().unwrap().len(), 64);
+}
+
+fn declared_prompt(e: &Env) {
+    e.configure(|config| {
+        config.insert("agents".into(), toml::from_str(
+            "[fixture]\nextends = 'std.agents.implementer'\ninstructions = ['prompts.fixture']\n"
+        ).unwrap());
+        config.insert(
+            "prompts".into(),
+            toml::from_str("[fixture]\nsource = 'file'\npath = 'prompts/fixture.j2'\n").unwrap(),
+        );
+        config["routes"]["change"]["agent"] = "agents.fixture".into();
+    });
+    std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
+    std::fs::write(e.trk_dir().join("prompts/fixture.j2"), "Original authority").unwrap();
+}
+
+fn candidate_config(e: &Env, edit: fn(&mut toml::Table)) -> PathBuf {
+    let mut config: toml::Table =
+        toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
+    edit(&mut config);
+    let path = e.dir.path().join("candidate.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "# Reviewed schema-2 candidate\n{}",
+            toml::to_string_pretty(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    path
+}
+
+fn historical_issue(e: &Env, title: &str, issue_type: &str, description: &str) -> String {
+    let id = e.create(&[title, "--type", issue_type]);
+    rusqlite::Connection::open(e.trk_dir().join("trk.db"))
+        .unwrap()
+        .execute(
+            "UPDATE issue SET description = ?1, content = NULL WHERE id = ?2",
+            (description, &id),
+        )
+        .unwrap();
+    id
 }
 
 // Apply consumes the whole CLI envelope, not just its data or semantic artifact.
@@ -574,10 +522,24 @@ fn migration_report(e: &Env, args: &[&str]) -> (PathBuf, Value) {
     let (code, envelope) = e.run(args);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(envelope["ok"], true, "{envelope:#}");
-    assert_eq!(snapshot(&e.trk_dir()), before);
+    assert_unchanged(&e.trk_dir(), before);
     let path = e.dir.path().join("reviewed-upgrade.json");
     std::fs::write(&path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
     (path, envelope)
+}
+
+fn changed_report(e: &Env) -> (PathBuf, Value) {
+    let candidate = candidate_config(e, |_| {});
+    migration_report(
+        e,
+        &[
+            "upgrade",
+            "--bundle",
+            "local",
+            "--candidate",
+            candidate.to_str().unwrap(),
+        ],
+    )
 }
 
 fn migration_acceptance(report: &Value) -> &str {
@@ -593,7 +555,6 @@ fn apply_migration(e: &Env, path: &Path, report: &Value) -> Value {
         path.to_str().unwrap(),
         "--accept",
         migration_acceptance(report),
-        "--accept-retained-resources",
     ])
 }
 
@@ -602,49 +563,37 @@ fn refuse_migration(e: &Env, args: &[&str]) {
     let (code, envelope) = e.run(args);
     assert_ne!(code, 0, "{args:?}: {envelope:#}");
     assert_eq!(envelope["ok"], false, "{args:?}: {envelope:#}");
-    assert_eq!(snapshot(&e.trk_dir()), before, "{args:?}");
+    assert_unchanged(&e.trk_dir(), before);
 }
 
 #[test]
-fn upgrade_apply_requires_exact_review_and_retained_resource_acknowledgement() {
+fn upgrade_apply_requires_exact_review() {
     let e = Env::named();
+    std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
+    std::fs::write(
+        e.trk_dir().join("prompts/retained.j2"),
+        "Retained custom resource",
+    )
+    .unwrap();
     let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
-    assert!(
-        !report["data"]["semantic_migration"]["cleanup"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
     let path = path.to_str().unwrap();
     refuse_migration(&e, &["upgrade", "--apply", path]);
     refuse_migration(
         &e,
-        &[
-            "upgrade",
-            "--apply",
-            path,
-            "--accept",
-            migration_acceptance(&report),
-        ],
-    );
-    refuse_migration(
-        &e,
-        &[
-            "upgrade",
-            "--apply",
-            path,
-            "--accept",
-            &"0".repeat(64),
-            "--accept-retained-resources",
-        ],
+        &["upgrade", "--apply", path, "--accept", &"0".repeat(64)],
     );
     apply_migration(&e, Path::new(path), &report);
+    assert_eq!(
+        std::fs::read_to_string(e.trk_dir().join("prompts/retained.j2")).unwrap(),
+        "Retained custom resource"
+    );
 }
 
 #[test]
 fn upgrade_apply_rejects_changed_resources_database_config_and_candidate() {
     for changed in ["resource", "database", "config", "candidate", "source"] {
         let e = Env::named();
+        declared_prompt(&e);
         let generated = e.ok(&["upgrade", "--bundle", "local"]);
         let candidate = e.dir.path().join("candidate.toml");
         std::fs::write(
@@ -666,7 +615,7 @@ fn upgrade_apply_rejects_changed_resources_database_config_and_candidate() {
         );
         match changed {
             "resource" => {
-                std::fs::write(e.trk_dir().join("prompts/local-only.j2"), "new authority").unwrap();
+                std::fs::write(e.trk_dir().join("prompts/fixture.j2"), "new authority").unwrap();
             }
             "database" => {
                 e.create(&["Created after review"]);
@@ -693,7 +642,6 @@ fn upgrade_apply_rejects_changed_resources_database_config_and_candidate() {
                 path.to_str().unwrap(),
                 "--accept",
                 migration_acceptance(&report),
-                "--accept-retained-resources",
             ],
         );
     }
@@ -751,7 +699,6 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
                 path.to_str().unwrap(),
                 "--accept",
                 migration_acceptance(&report),
-                "--accept-retained-resources",
             ],
         );
     }
@@ -761,15 +708,15 @@ fn upgrade_apply_recomputes_reviewed_plans_and_diagnostics_not_only_the_hash() {
 fn upgrade_apply_preserves_legacy_data_resources_sessions_and_effective_plans() {
     let e = Env::named();
     let description = " Original  bytes\n{{ not_a_template }}\nrepro = unknown\n";
-    let id = e.create(&["Legacy issue", "-d", description]);
+    let id = historical_issue(&e, "Legacy issue", "change", description);
     e.ok(&["note", &id, "Original history\n{{ literal }}"]);
     // Exercise real generated session data as well as the database history.
-    e.ok(&["run", &id, "--harness", "omp", "--print"]);
+    e.ok(&["run", &id, "--print"]);
     let mut issue = e.ok(&["show", &id, "--with", "all"]);
     issue.as_object_mut().unwrap().remove("routing");
     let history = e.ok(&["log", &id]);
     let before = snapshot(&e.trk_dir());
-    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    let (path, report) = changed_report(&e);
     let semantic = &report["data"]["semantic_migration"];
     let hash = migration_acceptance(&report);
     let candidate = semantic["candidate"]["config_toml"].as_str().unwrap();
@@ -777,7 +724,7 @@ fn upgrade_apply_preserves_legacy_data_resources_sessions_and_effective_plans() 
     let after = snapshot(&e.trk_dir());
     for (relative, value) in &before {
         if relative != Path::new("config.toml") {
-            assert_eq!(after.get(relative), Some(value), "{}", relative.display());
+            assert!(after.get(relative) == Some(value), "{}", relative.display());
         }
     }
     for relative in after.keys().filter(|path| !before.contains_key(*path)) {
@@ -831,21 +778,29 @@ fn upgrade_apply_unknown_source_and_minimal_never_activate_standard_implicitly()
             vec!["upgrade"]
         };
         let (path, report) = migration_report(&e, &args);
-        assert_eq!(
-            report["data"]["semantic_migration"]["candidate"]["config_toml"],
-            Value::Null
-        );
-        refuse_migration(
-            &e,
-            &[
-                "upgrade",
-                "--apply",
-                path.to_str().unwrap(),
-                "--accept",
-                migration_acceptance(&report),
-                "--accept-retained-resources",
-            ],
-        );
+        let candidate: toml::Table = toml::from_str(
+            report["data"]["semantic_migration"]["candidate"]["config_toml"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!candidate.contains_key("use"));
+        assert!(!candidate.contains_key("imports"));
+        if minimal {
+            apply_migration(&e, &path, &report);
+            assert_eq!(e.ok(&["agent", "list"]), json!([]));
+        } else {
+            refuse_migration(
+                &e,
+                &[
+                    "upgrade",
+                    "--apply",
+                    path.to_str().unwrap(),
+                    "--accept",
+                    migration_acceptance(&report),
+                ],
+            );
+        }
         assert!(!e.trk_dir().join("agents").exists());
     }
 }
@@ -853,19 +808,17 @@ fn upgrade_apply_unknown_source_and_minimal_never_activate_standard_implicitly()
 #[test]
 fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan() {
     let e = Env::named();
-    std::fs::write(
-        e.trk_dir().join("types/review.toml"),
-        "name = 'review'\ndescription = 'Local custom review'\nagent = 'implementer'\nworktree = false\n",
-    )
-    .unwrap();
-    let id = e.create(&[
-        "Historical review",
-        "--type",
-        "review",
-        "-d",
-        "literal review",
-    ]);
-    std::fs::remove_file(e.trk_dir().join("types/review.toml")).unwrap();
+    e.configure(|config| {
+        let route = config["routes"]["change"].clone();
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .insert("review".into(), route);
+    });
+    let id = historical_issue(&e, "Historical review", "review", "literal review");
+    e.configure(|config| {
+        config["routes"].as_table_mut().unwrap().remove("review");
+    });
     let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
     assert_eq!(
         migration_type(&report["data"], "review")["old"]["status"],
@@ -873,7 +826,7 @@ fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan()
     );
     assert_eq!(
         migration_type(&report["data"], "review")["new"]["status"],
-        "available"
+        "unavailable"
     );
     refuse_migration(
         &e,
@@ -883,7 +836,6 @@ fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan()
             path.to_str().unwrap(),
             "--accept",
             migration_acceptance(&report),
-            "--accept-retained-resources",
         ],
     );
     let candidate = e.dir.path().join("review-mapping.toml");
@@ -891,8 +843,9 @@ fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan()
         .as_str()
         .unwrap();
     let mut config: toml::Value = toml::from_str(text).unwrap();
-    config["routes"]["review"]["agent"] = "std.agents.reviewer".into();
-    config["routes"]["review"]["workflow"] = "std.workflows.notes".into();
+    config["routes"].as_table_mut().unwrap().insert("review".into(), toml::from_str(
+        "type = 'std.types.review'\nagent = 'std.agents.reviewer'\nworkflow = 'std.workflows.notes'\n"
+    ).unwrap());
     std::fs::write(&candidate, toml::to_string_pretty(&config).unwrap()).unwrap();
     let (path, explicit) = migration_report(
         &e,
@@ -921,7 +874,7 @@ fn upgrade_apply_requires_explicit_candidate_for_missing_old_local_review_plan()
 fn upgrade_apply_resumes_prepared_journal_and_refuses_stale_interrupted_review() {
     for changed_database in [false, true] {
         let e = Env::named();
-        let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+        let (path, report) = changed_report(&e);
         let first = apply_migration(&e, &path, &report);
         assert_eq!(first["applied"], true);
         assert_eq!(first["repeated"], false);
@@ -946,7 +899,6 @@ fn upgrade_apply_resumes_prepared_journal_and_refuses_stale_interrupted_review()
                     path.to_str().unwrap(),
                     "--accept",
                     migration_acceptance(&report),
-                    "--accept-retained-resources",
                 ],
             );
         } else {
@@ -974,7 +926,7 @@ fn upgrade_apply_refuses_corrupted_recovery_and_changed_installed_candidate() {
         "config.toml",
     ] {
         let e = Env::named();
-        let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+        let (path, report) = changed_report(&e);
         apply_migration(&e, &path, &report);
         let recovery = e
             .trk_dir()
@@ -1001,7 +953,6 @@ fn upgrade_apply_refuses_corrupted_recovery_and_changed_installed_candidate() {
                 path.to_str().unwrap(),
                 "--accept",
                 migration_acceptance(&report),
-                "--accept-retained-resources",
             ],
         );
     }
@@ -1010,16 +961,23 @@ fn upgrade_apply_refuses_corrupted_recovery_and_changed_installed_candidate() {
 #[test]
 fn upgrade_apply_explicitly_maps_local_custom_review_without_renaming_history() {
     let e = Env::named();
-    std::fs::write(
-        e.trk_dir().join("types/local-review.toml"),
-        "name = 'local-review'\ndescription = 'Independent local review'\nagent = 'implementer'\nworktree = false\nguidance = 'Review only; do not implement'\n",
-    )
-    .unwrap();
+    e.configure(|config| {
+        config["routes"].as_table_mut().unwrap().insert("local-review".into(), toml::from_str(
+            "type = 'types.change'\nagent = 'std.agents.implementer'\nworkflow = 'std.workflows.notes'\n"
+        ).unwrap());
+    });
     let description = "  Review original bytes\n{{ literal }}\n";
-    let id = e.create(&["Custom review", "--type", "local-review", "-d", description]);
+    let id = historical_issue(&e, "Custom review", "local-review", description);
     e.ok(&["note", &id, "Keep the original local type"]);
     let history = e.ok(&["log", &id]);
-    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    let missing = candidate_config(&e, |config| {
+        config["routes"]
+            .as_table_mut()
+            .unwrap()
+            .remove("local-review");
+    });
+    let (path, report) =
+        migration_report(&e, &["upgrade", "--candidate", missing.to_str().unwrap()]);
     assert_eq!(
         migration_type(&report["data"], "local-review")["old"]["status"],
         "available"
@@ -1036,47 +994,22 @@ fn upgrade_apply_explicitly_maps_local_custom_review_without_renaming_history() 
             path.to_str().unwrap(),
             "--accept",
             migration_acceptance(&report),
-            "--accept-retained-resources",
         ],
     );
-    let mut candidate: toml::Table = toml::from_str(
-        report["data"]["semantic_migration"]["candidate"]["config_toml"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    let route: toml::Value = toml::from_str(
-        "type = 'std.types.review'\nagent = 'std.agents.reviewer'\nworkflow = 'std.workflows.notes'\n",
-    )
-    .unwrap();
-    candidate
-        .entry("routes")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .unwrap()
-        .insert("local-review".into(), route);
-    let candidate_path = e.dir.path().join("local-review.toml");
-    std::fs::write(&candidate_path, toml::to_string_pretty(&candidate).unwrap()).unwrap();
-    let resources = snapshot(&e.trk_dir().join("types"));
-    let (path, report) = migration_report(
-        &e,
-        &[
-            "upgrade",
-            "--bundle",
-            "local",
-            "--candidate",
-            candidate_path.to_str().unwrap(),
-        ],
-    );
+    let candidate = candidate_config(&e, |config| {
+        config["routes"]["local-review"]["type"] = "std.types.review".into();
+        config["routes"]["local-review"]["agent"] = "std.agents.reviewer".into();
+    });
+    let (path, report) =
+        migration_report(&e, &["upgrade", "--candidate", candidate.to_str().unwrap()]);
     let proposed = migration_type(&report["data"], "local-review")["new"]["plan"].clone();
     assert_eq!(proposed["workspace"]["deliverable"], "notes");
     assert_eq!(proposed["landing"], Value::Null);
     apply_migration(&e, &path, &report);
-    assert_eq!(snapshot(&e.trk_dir().join("types")), resources);
     assert_eq!(e.ok(&["show", &id])["type"], "local-review");
     assert_eq!(e.ok(&["show", &id])["description"], description);
     assert_eq!(e.ok(&["log", &id]), history);
-    let effective = unchanged(&e, &["upgrade", "--bundle", "local"]);
+    let effective = unchanged(&e, &["upgrade"]);
     assert_eq!(
         migration_type(&effective, "local-review")["old"]["plan"],
         proposed
@@ -1107,7 +1040,6 @@ fn upgrade_apply_explicit_candidate_does_not_substitute_for_source_selection() {
             path.to_str().unwrap(),
             "--accept",
             migration_acceptance(&report),
-            "--accept-retained-resources",
         ],
     );
 }
@@ -1128,8 +1060,8 @@ fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields
             .unwrap(),
     )
     .unwrap();
-    // The old minimal project has no type definitions; explicitly accept its
-    // mapping to the user's selected schema-2 composition, not implicit standard.
+    // Review an explicit schema-2 candidate while inheriting the user's
+    // selected composition without adding an implicit project import.
     let (path, report) = migration_report(
         &e,
         &[
@@ -1187,19 +1119,28 @@ fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields
 #[test]
 fn upgrade_apply_preserves_mixed_launcher_profiles_and_attempt_provenance() {
     let e = Env::named();
+    e.configure(|config| {
+        config.insert("harnesses".into(), toml::from_str(
+            "[fixture]\nextends = 'std.harnesses.omp'\ncommand = '/bin/sh'\nargs = ['-c', 'exit 0']\n"
+        ).unwrap());
+        config["compute"]["profiles"]["test"].as_table_mut().unwrap()
+            .insert("harness".into(), "harnesses.fixture".into());
+    });
     let config_path = e.trk_dir().join("config.toml");
     let mut config: toml::Value =
         toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     let launchers = toml::Value::try_from(json!({
         "use": ["office-rex", "old-tmux", "remote-hc", "desktop-herdr", "site-custom"],
-        "office-rex": {"driver": "rex", "server": "unix:///retained/rex.sock"},
-        "old-tmux": config["launcher"]["tmux"],
-        "remote-hc": config["launcher"]["hc"],
-        "desktop-herdr": {"driver": "herdr"},
-        "site-custom": {
-            "start": ["sh", "-c", "exit 23"],
-            "attach": ["sh", "-c", "exit 24"],
-            "send": ["sh", "-c", "exit 25"]
+        "profiles": {
+            "office-rex": {"driver": "rex", "server": "unix:///retained/rex.sock"},
+            "old-tmux": config["launcher"]["profiles"]["tmux"],
+            "remote-hc": config["launcher"]["profiles"]["hc"],
+            "desktop-herdr": {"driver": "herdr"},
+            "site-custom": {
+                "start": ["sh", "-c", "exit 23"],
+                "attach": ["sh", "-c", "exit 24"],
+                "send": ["sh", "-c", "exit 25"]
+            }
         }
     }))
     .unwrap();
@@ -1267,16 +1208,16 @@ fn upgrade_apply_preserves_mixed_launcher_profiles_and_attempt_provenance() {
     config["launcher"]["use"] = toml::Value::try_from(vec!["site-custom"]).unwrap();
     std::fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
     let uncertain = e.create(&["Unconfirmed custom launch"]);
-    let (code, failure) = e.run(&["run", &uncertain, "--harness", "omp"]);
+    let (code, failure) = e.run(&["run", &uncertain]);
     assert_ne!(code, 0, "{failure:#}");
     let issue = e.ok(&["show", &uncertain, "--with", "all"]);
     assert_eq!(issue["runs"][0]["launcher"], "site-custom", "{issue:#}");
     retained.push((uncertain.clone(), issue, e.ok(&["log", &uncertain])));
-    let legacy_config = std::fs::read(&config_path).unwrap();
+    let original_config = std::fs::read(&config_path).unwrap();
     e.ok(&["install", "--bundle", "local"]);
-    assert_eq!(std::fs::read(&config_path).unwrap(), legacy_config);
+    assert_eq!(std::fs::read(&config_path).unwrap(), original_config);
     let before = snapshot(&e.trk_dir());
-    let (path, report) = migration_report(&e, &["upgrade", "--bundle", "local"]);
+    let (path, report) = changed_report(&e);
     apply_migration(&e, &path, &report);
 
     let installed: toml::Value =
@@ -1285,10 +1226,8 @@ fn upgrade_apply_preserves_mixed_launcher_profiles_and_attempt_provenance() {
         installed["launcher"]["use"],
         toml::Value::try_from(vec!["site-custom"]).unwrap()
     );
-    for (name, profile) in launchers.as_table().unwrap() {
-        if name != "use" {
-            assert_eq!(&installed["launcher"]["profiles"][name], profile, "{name}");
-        }
+    for (name, profile) in launchers["profiles"].as_table().unwrap() {
+        assert_eq!(&installed["launcher"]["profiles"][name], profile, "{name}");
     }
     let after = snapshot(&e.trk_dir());
     for (relative, bytes) in before {
@@ -1313,7 +1252,7 @@ fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
         (false, "registered"),
         (true, "pending"),
     ] {
-        let rex = rex_launch::Rex::new(false, false, false);
+        let rex = rex_launch::Rex::new(false, false);
         if worker {
             rex.worker();
         }
@@ -1346,15 +1285,17 @@ fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
 }
 
 #[test]
-fn install_skips_schema_versions_without_losing_legacy_issue_content() {
+fn install_upgrades_supported_database_without_losing_legacy_issue_content() {
     let e = Env::named();
     let database = e.trk_dir().join("trk.db");
     std::fs::remove_file(&database).unwrap();
     let conn = rusqlite::Connection::open(&database).unwrap();
-    conn.execute_batch(include_str!("../../../trk-core/src/schema_v1.sql"))
-        .unwrap();
+    conn.execute_batch(include_str!(
+        "../../../trk-core/tests/fixtures/schema_v26.sql"
+    ))
+    .unwrap();
     conn.execute_batch(
-        "PRAGMA user_version = 1;
+        "PRAGMA user_version = 26;
          INSERT INTO actor(id,kind,first_seen)
          VALUES ('human:legacy@example.com','human','2026-01-01T00:00:00Z');
          INSERT INTO issue(id,title,description,created_by,created_at,updated_at)
@@ -1373,8 +1314,8 @@ fn install_skips_schema_versions_without_losing_legacy_issue_content() {
     drop(conn);
     let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
     let preview = unchanged(&e, &["upgrade", "--bundle", "local"]);
-    assert_eq!(preview["database"]["current_version"], 1);
-    assert!(preview["database"]["pending_migrations"].as_u64().unwrap() > 1);
+    assert_eq!(preview["database"]["current_version"], 26);
+    assert_eq!(preview["database"]["pending_migrations"], 1);
     e.ok(&["install", "--bundle", "local"]);
     assert_eq!(
         std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
@@ -1407,4 +1348,97 @@ fn install_skips_schema_versions_without_losing_legacy_issue_content() {
         trk_core::store::schema_version()
     );
     assert_eq!(upgraded["database"]["pending_migrations"], 0);
+}
+
+#[test]
+fn install_and_upgrade_refuse_unversioned_and_unsupported_configs_without_writes() {
+    for version in ["", "schema = 1\n", "schema = 3\n", "schema = '2'\n"] {
+        for user_layer in [false, true] {
+            let e = Env::named();
+            let path = if user_layer {
+                std::fs::create_dir_all(e.user_dir()).unwrap();
+                e.user_dir().join("config.toml")
+            } else {
+                e.trk_dir().join("config.toml")
+            };
+            std::fs::write(path, format!("{version}[issues]\nprefix = 'unsupported'\n")).unwrap();
+            std::fs::write(
+                e.repo().join(".agents/skills/trk/SKILL.md"),
+                "stale skill must not refresh",
+            )
+            .unwrap();
+            std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
+            std::fs::write(e.trk_dir().join("prompts/retained.j2"), "unchanged").unwrap();
+            let candidate = e.dir.path().join("valid.toml");
+            std::fs::write(&candidate, "schema = 2\n").unwrap();
+            for args in [
+                vec!["install"],
+                vec!["install", "--force"],
+                vec!["install", "--minimal", "--force"],
+                vec!["upgrade"],
+                vec!["upgrade", "--bundle", "local"],
+                vec!["upgrade", "--candidate", candidate.to_str().unwrap()],
+            ] {
+                let before = snapshot(e.dir.path());
+                let error = e.err(&args, 4, "config_invalid");
+                assert!(
+                    error["message"].as_str().unwrap().contains("config.toml"),
+                    "{error:#}"
+                );
+                assert_eq!(
+                    snapshot(e.dir.path()),
+                    before,
+                    "{version:?} user={user_layer} {args:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn install_and_apply_refuse_unsupported_wal_databases_without_creating_a_shared_index() {
+    for (version, code) in [
+        (
+            trk_core::store::MIN_SCHEMA_VERSION - 1,
+            "unsupported_database",
+        ),
+        (trk_core::store::schema_version() + 1, "newer_database"),
+    ] {
+        let e = Env::with_install(true);
+        let source = e.dir.path().join("source.db");
+        let conn = rusqlite::Connection::open(&source).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE payload(value); INSERT INTO payload VALUES('in WAL');").unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        let database = e.trk_dir().join("trk.db");
+        std::fs::copy(&source, &database).unwrap();
+        std::fs::copy(
+            source.with_extension("db-wal"),
+            database.with_extension("db-wal"),
+        )
+        .unwrap();
+        let shm = database.with_extension("db-shm");
+        if shm.exists() {
+            std::fs::remove_file(&shm).unwrap();
+        }
+        let (path, report) = migration_report(&e, &["upgrade", "--minimal"]);
+        for args in [
+            vec!["install", "--force"],
+            vec![
+                "upgrade",
+                "--apply",
+                path.to_str().unwrap(),
+                "--accept",
+                migration_acceptance(&report),
+            ],
+        ] {
+            let before = snapshot(&e.trk_dir());
+            let (status, envelope) = e.run(&args);
+            assert_ne!(status, 0, "{args:?}");
+            assert_eq!(envelope["error"]["code"], code, "{envelope:#}");
+            assert_eq!(envelope["error"]["database"], json!(database));
+            assert_unchanged(&e.trk_dir(), before);
+            assert!(!shm.exists());
+        }
+        drop(conn);
+    }
 }

@@ -437,28 +437,25 @@ fn filing_named_edits_and_type_changes_are_atomic_full_replacements() {
 }
 
 #[test]
-fn filing_legacy_mode_and_unrelated_legacy_edits_remain_compatible() {
+fn filing_historical_descriptions_and_unrelated_edits_remain_compatible() {
     let e = Env::new();
-    let id = e.create(&["Legacy", "--type", "bug", "-d", REPRO]);
-    let edited = e.ok(&["edit", &id, "-d", "Legacy replacement", "--type", "change"]);
+    let id = e.create(&["Historical description"]);
+    let connection = rusqlite::Connection::open(e.trk_dir().join("trk.db")).unwrap();
+    connection
+        .execute(
+            "UPDATE issue SET content = NULL, description = ?1 WHERE id = ?2",
+            rusqlite::params![REPRO, id],
+        )
+        .unwrap();
+    drop(connection);
+    let edited = e.ok(&["edit", &id, "-d", "Legacy replacement"]);
     assert_eq!(edited["description"], "Legacy replacement");
     assert_eq!(
         edited["content"],
         json!({"kind":"legacy_description", "text":"Legacy replacement"})
     );
-    e.err(&["fields"], 4, "invalid_field");
-    e.err(
-        &["create", "No catalog", "--field", "scope=answer"],
-        4,
-        "invalid_field",
-    );
-    e.err(
-        &["edit", &id, "--field", "scope=answer"],
-        4,
-        "invalid_field",
-    );
     let config = e.trk_dir().join("config.toml");
-    let legacy = std::fs::read_to_string(&config).unwrap();
+    let original = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, "schema = 2\nuse = \"std.compositions.local\"\n[imports]\nstd = \"builtin:standard@1\"\n[issues]\nprefix = \"orch\"\n").unwrap();
     let updated = e.ok(&["edit", &id, "-t", "Unrelated title", "-p", "P1"]);
     assert_eq!(updated["content"], edited["content"]);
@@ -477,8 +474,8 @@ fn filing_legacy_mode_and_unrelated_legacy_edits_remain_compatible() {
     ]);
     assert_eq!(converted["description"], "");
     assert_eq!(converted["content"]["kind"], "fields");
-    std::fs::write(&config, legacy).unwrap();
-    let preserved = e.ok(&["edit", &id, "-t", "Historical fields in legacy mode"]);
+    std::fs::write(&config, original).unwrap();
+    let preserved = e.ok(&["edit", &id, "-t", "Historical fields after catalog edit"]);
     assert_eq!(preserved["content"], converted["content"]);
     assert_eq!(
         e.ok(&["show", &id, "--verbose"])["content"],

@@ -91,7 +91,7 @@ fn install_detects_origin_then_primary_branch_then_main() {
 
 #[test]
 fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
-    // Both an explicit setting and legacy config detection must ignore the
+    // Both an explicit setting and base detection must ignore the
     // unrelated branch currently checked out in the primary checkout.
     for explicit in [true, false] {
         let e = Env::new();
@@ -118,8 +118,8 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
         assert_ne!(git(&repo, &["rev-parse", "HEAD"]), base_commit);
 
         let id = e.create(&["Land on the configured base"]);
-        let spec = e.ok(&["run", &id, "--harness", "omp", "--print"]);
-        let wt = PathBuf::from(spec["worktree"].as_str().unwrap());
+        let spec = e.ok(&["run", &id, "--print"]);
+        let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
         assert_eq!(git(&wt, &["rev-parse", "HEAD"]), base_commit);
         commit(&wt, "issue change");
         let issue_commit = git(&wt, &["rev-parse", "HEAD"]);
@@ -127,7 +127,7 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
 
         // Execute the actual rendered seed recipe, not a separately maintained
         // copy. Requiring TRK_BASE in the check also proves it is exported.
-        let preview = e.ok(&["agent", "preview", "implementer"]);
+        let preview = e.ok(&["agent", "preview", "std.agents.implementer"]);
         let instructions = preview["instructions"].as_str().unwrap();
         let recipe = instructions
             .split_once("```sh\n")
@@ -140,7 +140,7 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
         let out = e
             .cmd()
             .current_dir(&wt)
-            .env("TRK_ACTOR", spec["actor"].as_str().unwrap())
+            .env("TRK_ACTOR", spec["identity"]["actor"].as_str().unwrap())
             .args(["--json", "wait", &id, "--condition", &check])
             .output()
             .unwrap();
@@ -157,7 +157,7 @@ fn run_starts_at_base_and_seed_recipe_lands_with_trk_base() {
 }
 
 #[test]
-fn legacy_config_uses_primary_branch_from_linked_worktree() {
+fn omitted_base_uses_primary_branch_from_linked_worktree() {
     let e = Env::new();
     let repo = e.repo();
     git(&repo, &["branch", "-m", "develop"]);

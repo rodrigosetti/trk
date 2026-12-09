@@ -37,13 +37,17 @@ fn assert_eligibility(e: &Env, id: &str, ready: bool) {
     assert_eq!(row["blocker_mode"], shown["blocker_mode"]);
     if ready {
         assert_eq!(
-            e.ok(&["run", id, "--harness", "omp", "--dry-run"])["issue"],
+            e.ok(&["run", id, "--harness", "harnesses.omp", "--dry-run"])["issue"]["id"],
             id
         );
         e.ok(&["claim", id]);
         e.ok(&["release", id]);
     } else {
-        e.err(&["run", id, "--harness", "omp", "--dry-run"], 5, "blocked");
+        e.err(
+            &["run", id, "--harness", "harnesses.omp", "--dry-run"],
+            5,
+            "blocked",
+        );
         e.err(&["claim", id], 5, "blocked");
     }
 }

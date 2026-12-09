@@ -112,8 +112,7 @@ trk install --list-bundles              # local and github; no writes
 trk install --bundle local              # implicit default: verified local merge
 trk install --bundle github             # GitHub PR delivery
 trk install --from /path/to/bundle.toml  # custom.compositions.local
-trk install --from /path/to/team-seed    # legacy recursive directory copying
-trk install --minimal                   # identity/base; shared-user inheritance
+trk install --minimal                   # schema 2; identity/base; shared settings
 ```
 
 `--preset` and `--list-presets` remain compatibility aliases. Source options are
@@ -128,8 +127,8 @@ Detection persists available `[launcher] use` and profiles, and selects
 `[compute] default` for the first detected harness (`std.compute.normal`,
 `normal_claude`, `normal_codex`, or `normal_pi`; OpenCode uses a local profile
 without reasoning). With no detected harness, the composition default remains
-and installation warns to edit `[compute] default`. Legacy configs retain
-`[harness] prefer`; minimal inherits shared settings.
+and installation warns to edit `[compute] default`. Minimal inherits shared
+ordinary settings without implicitly activating standard.
 
 For a fresh built-in install with a detected native default harness and no shared
 launcher choice, setup can discover an already-running local Rex without
@@ -147,10 +146,10 @@ Capability detection is not harness authentication or permission approval.
 Changing selection affects new runs, not historical sessions. See
 [launcher profiles](launchers.md).
 
-A new schema-2 project cannot be combined with a nonempty unversioned user
-`config.toml`. Setup reports that conflict before writing project files. Use
-`--minimal` to keep inheriting legacy shared configuration, or explicitly migrate
-the shared configuration before choosing a bundle; setup never converts it.
+Every project config must explicitly declare `schema = 2`. Unsupported or
+unversioned project configuration is refused without writes, not converted or
+treated as defaults. Resolve incompatible shared configuration explicitly before
+setup; minimal is not a legacy runtime escape hatch.
 
 Both compositions activate eleven types: `change` (default), `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
@@ -192,19 +191,11 @@ the vendored directory. In an existing schema-2 configuration, replace the
 same exported composition selection. Relative imports remain anchored at each
 declaring manifest, not the invocation directory.
 
-For compatibility, `--from DIR` still copies a fully resolved layout recursively
-into `.trk/`, including nested and binary files, without built-in fallback.
-Only regular files and directories are accepted; symlinks and special entries
-are rejected. Supply your own `.gitignore` if wanted. A `presets/` directory is
-ordinary content. To adopt bundles, migrate directory seeds to an explicit TOML
-bundle manifest and pass that file, not its directory.
-`--minimal` writes identity, prefix and base settings without project agents,
-types or prompts; populate the shared user layer first. It does not delete
-existing project resources or implicitly activate standard.
-
-Legacy copied `config.toml` templates still support install-time email, prefix,
-default-type, base and landing markers; other copied files remain unchanged.
-These markers are not schema-2 import or template syntax.
+`--from DIR` is refused. Supply an explicit TOML bundle manifest; no recursive
+directory copy or implicit manifest discovery occurs.
+`--minimal` writes schema 2, identity, prefix and base settings without project
+agents, types or prompts. It neither deletes existing resources nor implicitly
+activates standard. Configure explicit catalog resources before managed launches.
 
 After successful setup, `.trk/install-source.json` records provenance separately
 from user-owned configuration. New built-in provenance has `kind = "bundle"`,
@@ -214,7 +205,6 @@ are also recorded. `trk whoami` and install results expose `install_source` with
 `available`, `unknown`, or `unavailable` status; missing sources never fall back
 to local. Ordinary reinstalls preserve the record. Projects without metadata
 remain unknown; only successful explicit `--force` reseeding replaces provenance.
-Custom directory sources must not contain reserved `install-source.json`.
 
 ### Guided project setup
 
@@ -269,7 +259,7 @@ Inspect a project **before opening it with ordinary commands**:
 ```sh
 trk upgrade                         # read-only preview
 trk upgrade --json                  # the same report in the JSON envelope
-trk upgrade --bundle local          # explicit source for legacy/unknown projects
+trk upgrade --bundle local          # explicit source for unknown provenance
 trk upgrade --from /path/to/bundle.toml
 trk upgrade --minimal
 trk upgrade --bundle github --candidate /path/to/proposed.toml --json > review.json
@@ -280,14 +270,11 @@ sources produce an incomplete-resource report and require explicit selection; th
 never fall back to standard. Overrides affect this preview only, not provenance.
 `--preset` aliases `--bundle`; source options are mutually exclusive.
 
-The report separates pending SQLite migrations and automatic-backup implications
-from missing seed files, differing files (local edits **or** newer defaults),
-local-only resources, and recognized shipped prompts that install would upgrade.
-It distinguishes missing files from those ordinary install would actually add:
-existing projects never acquire missing built-in resource overrides, while custom
-directory seeds can add missing files. Minimal mode does not seed standard resources.
-Existing configuration, identity, data and custom resources are preserved by ordinary
-install; legacy configuration is not converted to schema 2. `--force` is not an upgrade.
+The report distinguishes database upgrade requirements from configuration and
+resource review. Sources must be built-in bundles, explicit manifests or minimal;
+directory seed copying is not supported. Ordinary installation preserves supported
+configuration, identity, data and custom resources. Unversioned or unsupported
+project configs are refused without writes; `--force` is not schema migration.
 
 When skipping releases, review the intervening release notes and configuration
 migrations as well as the current preview. A database migration alone does not

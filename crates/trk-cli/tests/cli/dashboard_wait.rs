@@ -321,7 +321,7 @@ fn signals_terminate_matching_polls_promptly() {
     let mut config = std::fs::read_to_string(&config_path).unwrap();
     config.push_str(
         r#"
-[launcher.signal_probe]
+[launcher.profiles.signal_probe]
 start = ["true"]
 exists = ["sh", "-c", ": > \"$TRK_SIGNAL_READY\""]
 "#,

@@ -1,5 +1,5 @@
 //! Schema-2 authoring contract. Parsing is pure: no imports, commands, defaults,
-//! settings layers or resources are resolved here. Legacy runtime stays separate.
+//! settings layers or resources are resolved here.
 
 use std::collections::BTreeMap;
 use std::ops::Range;

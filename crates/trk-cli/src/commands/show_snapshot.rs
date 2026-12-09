@@ -53,6 +53,30 @@ fn lock(
     Ok(())
 }
 
+/// Check upgrade admission without SQLite touching the original WAL index.
+/// Like `copy`, the caller must hold no SQLite source connections.
+pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
+    let snapshot = tempfile::tempdir()?;
+    let database = snapshot.path().join(crate::env::DB_NAME);
+    copy(source, &database)?;
+    trk_core::Store::check_upgrade(&database).map_err(|mut error| {
+        if let Error::Coded(coded) = &mut error {
+            let temporary = database.to_string_lossy();
+            let original = source.to_string_lossy();
+            coded.message = coded.message.replace(temporary.as_ref(), original.as_ref());
+            if let Some(hint) = &mut coded.hint {
+                *hint = hint.replace(temporary.as_ref(), original.as_ref());
+            }
+            if coded.detail.contains_key("database") {
+                coded
+                    .detail
+                    .insert("database".into(), original.as_ref().into());
+            }
+        }
+        error
+    })
+}
+
 /// The caller must have no SQLite connections to the source: POSIX record locks
 /// are process-wide, and closing any descriptor for an inode releases its locks.
 /// Locks are nonblocking and released by closing these files after the copy.

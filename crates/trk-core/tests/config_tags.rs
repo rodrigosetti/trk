@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use trk_core::config::{ConfigDir, UserConfig};
 use trk_core::config_v2::Manifest;
 use trk_core::config_v2::effective_settings::EffectiveSettings;
 use trk_core::config_v2::graph::ImportGraph;
@@ -11,9 +10,7 @@ const TAGS: &str =
     "[tags]\nz9 = 'last'\nmeasure-first = '''\n Measure first.\n{{ literal }}\n'''\na = 'first'\n";
 
 #[test]
-fn tag_descriptions_roundtrip_without_normalization_in_both_grammars() {
-    let legacy: UserConfig = toml::from_str(TAGS).unwrap();
-    let legacy_roundtrip: UserConfig = toml::from_str(&toml::to_string(&legacy).unwrap()).unwrap();
+fn tag_descriptions_roundtrip_without_normalization() {
     let schema2 =
         Manifest::parse(Path::new("config.toml"), &format!("schema = 2\n{TAGS}")).unwrap();
     let schema2_roundtrip = Manifest::parse(
@@ -21,40 +18,13 @@ fn tag_descriptions_roundtrip_without_normalization_in_both_grammars() {
         &toml::to_string(&schema2).unwrap(),
     )
     .unwrap();
-    for tags in [
-        legacy.tags,
-        legacy_roundtrip.tags,
-        schema2.tags,
-        schema2_roundtrip.tags,
-    ] {
+    for tags in [schema2.tags, schema2_roundtrip.tags] {
         assert_eq!(
             tags.keys().map(String::as_str).collect::<Vec<_>>(),
             ["a", "measure-first", "z9"]
         );
         assert_eq!(tags["measure-first"], " Measure first.\n{{ literal }}\n");
     }
-}
-
-#[test]
-fn legacy_tags_are_project_only_even_when_user_catalog_is_present() {
-    let dir = tempfile::tempdir().unwrap();
-    let user = dir.path().join("user");
-    std::fs::create_dir(&user).unwrap();
-    std::fs::write(
-        user.join("config.toml"),
-        "[tags]\nuser-only = 'User'\na = 'User override'\n",
-    )
-    .unwrap();
-    let config = ConfigDir::with_user_dir(dir.path().join("project"), Some(user));
-    assert!(config.parse_user_config("").unwrap().tags.is_empty());
-    assert_eq!(config.parse_user_config(TAGS).unwrap().tags["a"], "first");
-    assert!(
-        !config
-            .parse_user_config(TAGS)
-            .unwrap()
-            .tags
-            .contains_key("user-only")
-    );
 }
 
 #[test]

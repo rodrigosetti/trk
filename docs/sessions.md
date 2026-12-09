@@ -132,16 +132,14 @@ or an `error`. Any failed attempt makes the command exit nonzero using the first
 failure's exit code; all outcomes remain available in `error.results` (or in pretty
 output). With a limit of one, the existing single-session output is unchanged.
 
-The agent for a run is `--agent` (a one-off override), else the issue type's `agent` mapping.
-The seed types are `change` (default) and `bug` → `implementer`, `research` →
-`researcher`, `ops` → `operator`, and `trk_config` → its dedicated `trk_config` agent
-for [project configuration changes](configuration.md#type-guidance).
-Use `trk create ... --type ops`, `trk edit <ID> --type research`, and `trk list 'type=ops'`.
-Each `types/<name>.toml`, discovered project-first then user by filename, may set
-`worktree = true` (the default when omitted) or `worktree = false`.
-This is a type-only setting, not an agent or harness setting;
-`--agent` does not override it. The `change` and `bug` seeds set it to `true`,
-while research, ops and trk_config set it to `false`. Inside Git, `true` creates or reuses
+The agent for a run is `--agent` (a one-off override), else the catalog route's agent.
+Both standard compositions activate eleven types; repository changes use
+`implementer`, research and plan their own roles, ops `operator`, and trk_config
+its dedicated [project configuration role](configuration.md#type-guidance).
+The route's workflow selects worktree policy; resources come from explicit
+manifests, not `types/*.toml` discovery. `--agent` does not override that policy.
+Repository-change workflows use issue worktrees; notes, service-operation and
+project-configuration workflows do not. Inside Git, issue-worktree policy creates or reuses
 `.trk/worktrees/<ID>` on a branch named after the issue. New issue branches start at
 the resolved `[run] base`; existing issue branches are reused, so a later session
 on the same issue finds the earlier work. The worktree contains the whole repository;
@@ -149,12 +147,12 @@ the session starts at the project's relative path inside it (for example,
 `<worktree>/services/api` for a project at `repo/services/api`). Claims record the
 worktree root, not that nested launch directory.
 
-Outside Git, `worktree = true` instead starts in `.trk/sessions/<uuid>` and creates
-neither a branch nor a Git worktree; the claim has no worktree path.
-With `false`, the session runs in the primary project root, creates neither branch
+Outside Git, issue-worktree policy instead starts in `.trk/sessions/<uuid>` and
+creates neither a branch nor a Git worktree; the claim has no worktree path.
+Primary-project policy runs in the primary project root, creates neither branch
 nor worktree, and records no worktree path in its claim.
 `trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree`
-boolean; `true` expresses the type's setting, not a guarantee of a Git worktree.
+boolean; `true` expresses workflow policy, not a guarantee of a Git worktree.
 
 Condition cwd is separate from launch cwd: it uses the recorded worktree root,
 falling back to the primary checkout root when no worktree is recorded, or the
@@ -350,7 +348,7 @@ acknowledge inbox delivery. Inspect tracker state and durable delivery receipts.
 ### Native Rex boundary
 
 Explicit Rex profiles support only native `omp`, `claude`, `codex` and `pi`
-invocations, using the matching standard harness or legacy configuration.
+invocations, using a matching native harness resource in the compiled configuration.
 The compiled command retains model, reasoning, environment, instruction-file
 and briefing arguments. Arbitrary commands and shell wrappers are refused.
 Later requests use terminal delivery at the run's pinned endpoint and registered

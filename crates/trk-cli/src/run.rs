@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use trk_agent::harness::{self, LaunchInput};
+use trk_agent::harness;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{ActorId, Claim, State};
 use trk_core::ops::ClaimOpts;
@@ -570,11 +570,11 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         }
         issues
     };
-    drop(store);
 
     if limit == 1 {
         return run_one(
             env,
+            &store,
             &a,
             issues.into_iter().next().expect("selected issue"),
             None,
@@ -597,6 +597,7 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
         let id = issue.id.clone();
         match run_one(
             env,
+            &store,
             &a,
             issue,
             None,
@@ -628,26 +629,22 @@ pub fn run(env: &Env, a: RunArgs) -> Result<Out> {
 
 pub(crate) fn run_one(
     env: &Env,
+    store: &trk_core::Store,
     a: &RunArgs,
     issue: IssueView,
     worker: Option<(&str, usize, bool)>,
     selection_query: Option<&str>,
 ) -> Result<Out> {
-    let human = env.actor()?.to_string();
-    if env.schema2.is_none() {
-        trk_agent::prompt::validate_assigned_tags(&serde_json::to_value(&issue)?, &env.user.tags)?;
-    }
     let IssueView {
         id,
         title,
         state,
         claim,
         derived,
-        issue_type,
         ..
     } = issue;
 
-    // 1. Ready, agent and harness.
+    // Revalidate the selected issue before compiling its launch plan.
     if !derived.ready {
         if let Some(c) = &claim {
             return Err(Error::new(
@@ -672,465 +669,7 @@ pub(crate) fn run_one(
         }
         return Err(e);
     }
-    if env.schema2.is_some() {
-        return schema2::run(env, a, &id, &title, worker, selection_query);
-    }
-    let (_snapshot, mut store) = if a.dry_run {
-        let (snapshot, store) = env.snapshot_store()?;
-        (Some(snapshot), store)
-    } else {
-        (None, launch_store(env)?)
-    };
-    let routing_config = trk_agent::routing::RoutingConfig::new(&env.config);
-    let routing = routing_config.resolve(&issue_type, a.agent.as_deref())?;
-    let resolved = routing_config.load(&routing)?;
-    let agent = resolved.agent;
-    let agent_name = agent.name.clone();
-    let profiles = harness::profiles(&env.user)?;
-    let hname = harness::choose(&agent, &profiles, a.harness.as_deref())?;
-    let profile = profiles[&hname].clone();
-    profile.builtin_args(&agent.harness.builtin_tools, &hname)?;
-
-    // 2. Worktree.
-    let checkout = env.checkout();
-    let base = env.base();
-    let worktree = checkout
-        .as_ref()
-        .filter(|_| routing.worktree)
-        .map(|_| env.worktrees_dir().join(&id));
-    let worktree_plan = checkout
-        .as_ref()
-        .zip(worktree.as_ref())
-        .map(|(checkout, path)| select_worktree(checkout, path, &id))
-        .transpose()?;
-    let selected = if a.foreground || a.print || a.dry_run {
-        None
-    } else {
-        Some(launcher::choose(env)?)
-    };
-    if !a.dry_run && !a.print {
-        qualify_launch(&hname, selected.as_ref())?;
-    }
-
-    // 3. Actor.
-    let uuid = uuid::Uuid::new_v4().to_string();
-    let actor = format!("agent:{hname}:{uuid}");
-    let project = env.root.file_name().unwrap_or_default().to_string_lossy();
-    let default_naming = Launcher::default();
-    let naming = selected.as_ref().unwrap_or(&default_naming);
-    let mut terminal = naming.terminal_name(&[
-        ("id", &id),
-        ("prefix", &env.user.issues.prefix),
-        ("project", &project),
-        ("agent", &agent_name),
-        ("type", &routing.issue_type),
-    ]);
-    let session_dir = env.sessions_dir().join(&uuid);
-    let cwd = if let (Some(wt), Some(project)) = (&worktree, &env.project_git) {
-        let root = std::fs::canonicalize(&env.root)?;
-        let relative = root.strip_prefix(&project.toplevel).map_err(|e| {
-            Error::new(
-                Code::Internal,
-                format!("project is outside its checkout: {e}"),
-            )
-        })?;
-        if relative.as_os_str().is_empty() {
-            wt.clone()
-        } else {
-            wt.join(relative)
-        }
-    } else if routing.worktree {
-        session_dir.clone()
-    } else {
-        env.root.clone()
-    };
-
-    let mut warnings: Vec<String> = vec![];
-
-    // 4. Claim.
-    let wt_str = worktree.as_ref().map(|w| w.to_string_lossy().to_string());
-    let claim_opts = ClaimOpts {
-        lease: None,
-        worktree: wt_str.clone(),
-        host: hostname().map(str::to_owned),
-        agent: Some(agent_name.clone()),
-        terminal: selected
-            .as_ref()
-            .filter(|l| !l.is_rex())
-            .map(|_| terminal.clone()),
-        launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
-        force: false,
-        on_behalf_of: Some(human.clone()),
-    };
-    let mut attempt = None;
-    let mut run = None;
-    let show = |c: &trk_core::Ctx<'_>| {
-        c.show(
-            &id,
-            With {
-                deps: true,
-                notes: true,
-                ..Default::default()
-            },
-        )
-    };
-    let issue_now = if a.dry_run {
-        let mut issue = store.read(Some(&actor), show)?;
-        issue["state"] = json!("claimed");
-        issue["claim"] = json!({
-            "actor": actor, "agent": agent_name, "worktree": wt_str,
-            "host": claim_opts.host, "terminal": claim_opts.terminal,
-            "launcher": claim_opts.launcher,
-        });
-        issue["derived"]["ready"] = json!(false);
-        issue
-    } else {
-        store.write(&actor, false, |c| {
-            crate::query::revalidate(c, &id, selection_query)?;
-            if let Some((name, slots, supervised)) = worker {
-                let reservation = if supervised {
-                    c.reserve_enabled_worker(name, slots, &id, claim_opts)?
-                } else {
-                    c.reserve_worker(name, slots, &id, claim_opts)?
-                };
-                attempt = Some(reservation.ok_or_else(|| {
-                    Error::new(
-                        Code::Busy,
-                        format!("worker {name} is disabled or has no free slots"),
-                    )
-                    .with_detail("worker_full", true)
-                })?);
-            } else {
-                c.claim(&id, claim_opts)?;
-            }
-            let claim = c.active_claim(&id)?.expect("new claim");
-            run = Some(c.prepare_run(
-                claim.id,
-                RunOpts {
-                    branch: worktree.as_ref().map(|_| id.clone()),
-                    launch_intent: Some(uuid::Uuid::new_v4().to_string()),
-                },
-            )?);
-            show(c)
-        })?
-    };
-
-    let undo = |store: &mut trk_core::Store, why: &str| {
-        if !a.dry_run {
-            let _ = store.write(&actor, false, |c| {
-                if let Some(run) = &run {
-                    c.run_launch_failed(&run.id, why)?;
-                }
-                c.release_claim(&id, false, Some(why))
-            });
-        }
-    };
-
-    // 5. Render the launch spec and write the files the harness reads.
-    let cwd_s = cwd.to_string_lossy().to_string();
-    let (spec, spec_json) = (|| -> Result<_> {
-        if !a.dry_run {
-            if let (Some(co), Some(wt)) = (&checkout, &worktree) {
-                // The branch is always the issue id: a later session finds the same one.
-                ensure_worktree(
-                    co,
-                    wt,
-                    &id,
-                    &base,
-                    worktree_plan.expect("validated worktree"),
-                )?;
-                std::fs::create_dir_all(&cwd)?;
-            }
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&session_dir)?;
-            let installed = crate::skill::install(&cwd, checkout.is_some(), &env.user.skill)?;
-            for warning in installed.warnings {
-                eprintln!("warning: {warning}");
-                warnings.push(warning);
-            }
-        }
-        let epics = store.read(Some(&actor), |c| c.epics(false))?;
-        let input = trk_agent::prompt::PromptInput {
-            issue: &issue_now,
-            epics: &epics,
-            project_root: &env.root,
-            config: &env.user,
-            issue_type: &routing.issue_type,
-            type_description: &routing.description,
-            type_guidance: routing.guidance.as_deref(),
-            agent: &agent,
-            worktree: wt_str.as_deref(),
-            actor: &actor,
-            harness: Some(&hname),
-            base: &base,
-            verify: &env.user.run.verify,
-        };
-        let prompts = trk_agent::prompt::render_prompts(&resolved.config, &input, true)?;
-        let mut trk_env = BTreeMap::new();
-        trk_env.insert("TRK_DIR".to_string(), env.dir_env());
-        if let Some(run) = &run {
-            trk_env.insert("TRK_RUN_ID".to_string(), run.id.clone());
-        }
-        if let Some(user_dir) = &env.config.user_path {
-            trk_env.insert(
-                "TRK_USER_DIR".to_string(),
-                user_dir.to_string_lossy().into_owned(),
-            );
-        }
-        let mut briefing = prompts.briefing;
-        if let Some(note) = a.note.as_deref() {
-            briefing.push_str(&format!("\n\n## One-time prompt note\n\n{note}"));
-        }
-        let spec = harness::build(LaunchInput {
-            issue: &id,
-            agent: &agent,
-            harness: &hname,
-            profile: &profile,
-            model: a.model.as_deref(),
-            actor: &actor,
-            on_behalf_of: Some(&human),
-            terminal: &terminal,
-            cwd: &cwd_s,
-            worktree: wt_str.as_deref(),
-            session_dir: &session_dir.to_string_lossy(),
-            trk_bin: &trk_bin(),
-            trk_env,
-            briefing,
-            instructions: prompts.instructions,
-        })?;
-        let mut spec_json = serde_json::to_value(&spec)?;
-        if let Some(run) = &run {
-            spec_json["run_id"] = json!(run.id);
-        }
-        spec_json["type"] = json!(routing.issue_type);
-        spec_json["routing"] = json!(routing);
-        spec_json["templates"] = serde_json::to_value(prompts.sources)?;
-        if let Some(guidance) = prompts.guidance {
-            spec_json["guidance"] = json!(guidance);
-        }
-        if !a.dry_run {
-            for (path, content) in &spec.files {
-                let p = PathBuf::from(path);
-                if let Some(d) = p.parent() {
-                    std::fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(d)?;
-                }
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .mode(0o600)
-                    .open(&p)?;
-                // Restrict existing files before replacing their contents.
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                file.set_len(0)?;
-                file.write_all(content.as_bytes())?;
-                if checkout.is_some()
-                    && let Ok(rel) = p.strip_prefix(&cwd)
-                {
-                    crate::env::git_exclude(&cwd, &format!("/{}", rel.to_string_lossy()))?;
-                }
-            }
-        }
-        Ok((spec, spec_json))
-    })()
-    .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
-    if a.dry_run || a.print {
-        return Ok(Out::Data(spec_json));
-    }
-
-    // 6. Start.
-    if a.foreground {
-        let run = run.as_ref().expect("prepared run");
-        store.write(&actor, false, |c| c.run_phase(&run.id, "launching"))?;
-        let st = foreground_status(&spec.shell_command)
-            .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
-        let released = store.write(&actor, false, |c| {
-            c.run_session_ended()?;
-            if c.active_claim(&id)?
-                .is_some_and(|claim| claim.actor == actor)
-            {
-                c.release_claim(
-                    &id,
-                    false,
-                    Some(&format!("foreground session exited ({st})")),
-                )?;
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        })?;
-        let message = if released {
-            "Its claim ended."
-        } else {
-            "No active claim belonging to this session remains."
-        };
-        return Ok(Out::Text(
-            format!("{hname} exited ({st}). {message}"),
-            json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": st.code()}),
-        ));
-    }
-    let l = selected.expect("background launch selects a profile");
-    let mut vars = BTreeMap::new();
-    vars.insert("name", terminal.clone());
-    vars.insert("cwd", cwd_s.clone());
-    vars.insert("shell_command", spec.shell_command.clone());
-    let title = title.as_str();
-    vars.insert("title", title.to_owned());
-    // This committed boundary precedes every external start. A crash after it is
-    // ambiguous even when the launcher returned no address; never retry blindly.
-    let run = run.as_ref().expect("prepared run");
-    if !store.write(&actor, false, |c| {
-        if let Some((name, _, true)) = worker
-            && !c.worker_setting(name)?.enabled
-        {
-            c.release_claim(&id, false, Some("worker stopped before launch"))?;
-            return Ok(false);
-        }
-        if let Some(attempt) = &attempt {
-            c.worker_phase(&attempt.id, "launching")
-        } else {
-            c.run_phase(&run.id, "launching")
-        }
-    })? {
-        return Err(
-            Error::new(Code::InvalidState, "worker attempt ended before launch").with_issue(&id),
-        );
-    }
-    let (output, placement) = if l.is_rex() {
-        terminal = rex_start(
-            env,
-            &mut store,
-            run,
-            &l,
-            &cwd,
-            RexInput {
-                argv: &spec.argv,
-                environment: &spec.env,
-            },
-        )?;
-        vars.insert("name", terminal.clone());
-        (String::new(), None)
-    } else if l.is_herdr() {
-        let (address, placement) = match crate::herdr::start(
-            title,
-            &cwd_s,
-            &spec.shell_command,
-            !routing.worktree,
-            &session_dir,
-        ) {
-            Ok(launched) => launched,
-            Err(failure) => return Err(herdr_launch_error(&mut store, &actor, run, failure)?),
-        };
-        store.write(&actor, false, |c| {
-            if c.active_claim(&id)?
-                .is_some_and(|claim| claim.actor == actor)
-            {
-                c.bind_terminal(&id, &address)?;
-            }
-            Ok(())
-        })?;
-        terminal = address;
-        vars.insert("name", terminal.clone());
-        (String::new(), Some(placement))
-    } else {
-        let start = l.start.as_deref().expect("validated launcher start");
-        let out = match launcher::capture(start, &vars) {
-            Ok(out) if out.success => out,
-            result => {
-                let reason = match result {
-                    Ok(out) => out.text,
-                    Err(error) => error.to_string(),
-                };
-                if attempt.is_none() {
-                    undo(&mut store, &format!("launch failed: {reason}"));
-                } else {
-                    let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &reason));
-                }
-                return Err(
-                    Error::new(Code::Internal, format!("launcher start failed: {reason}"))
-                        .with_issue(&id)
-                        .with_hint(if attempt.is_some() {
-                            "worker slot and claim retained: launch ownership is uncertain; inspect the launcher, then release the claim only after confirming no session started"
-                        } else {
-                            "inspect the launcher configuration before trying again"
-                        }),
-                );
-            }
-        };
-        let address = l.start_address(&out.stdout).map_err(|error| {
-            let _ = store.write(&actor, false, |c| c.run_launch_failed(&run.id, &error.to_string()));
-            error.with_issue(&id).with_hint(
-                "claim retained to avoid a duplicate launch; inspect the launcher before releasing the claim",
-            )
-        })?;
-        if let Some(address) = address {
-            store.write(&actor, false, |c| {
-                if c.active_claim(&id)?
-                    .is_some_and(|claim| claim.actor == actor)
-                {
-                    c.bind_terminal(&id, &address)?;
-                }
-                Ok(())
-            })?;
-            terminal = address;
-            vars.insert("name", terminal.clone());
-        }
-        (out.text, None)
-    };
-    if !l.is_rex() {
-        store.write(&actor, false, |c| {
-            if let Some(attempt) = &attempt {
-                c.worker_phase(&attempt.id, "started")
-            } else {
-                c.run_phase(&run.id, "started")
-            }
-        })?;
-    }
-    if let Some(warning) = placement.as_ref().and_then(|p| p.warning()) {
-        eprintln!("warning: {warning}");
-        warnings.push(warning);
-    }
-    let mut sent = false;
-    if l.is_rex() && spec.send_briefing {
-        std::thread::sleep(std::time::Duration::from_secs(l.send_delay.unwrap_or(5)));
-        let record = store
-            .read(None, |c| c.rex_run(&run.id))?
-            .expect("started Rex run");
-        match crate::rex::send(&record, &delivery("briefing", env.actor()?, &spec.briefing)) {
-            Ok(()) => sent = true,
-            Err(error) => eprintln!("warning: sending the briefing failed: {error}"),
-        }
-    }
-    if !l.is_rex()
-        && spec.send_briefing
-        && let Some(send) = &l.send
-    {
-        std::thread::sleep(std::time::Duration::from_secs(l.send_delay.unwrap_or(5)));
-        vars.insert("text", delivery("briefing", env.actor()?, &spec.briefing));
-        let (ok, out) = send_with_retry(send, &vars, l.send_retries, l.send_retry_delay)?;
-        if !ok {
-            eprintln!("warning: sending the briefing failed: {out}");
-        }
-        sent = ok;
-    }
-    let mut text = format!(
-        "Started {agent_name} ({hname}) on {id} in terminal {terminal}\n  actor    {actor}\n  cwd      {cwd_s}\n  attach   trk attach {id}\n  steer    trk send {id} \"…\"",
-    );
-    if let Some(placement) = &placement {
-        text.push_str(&format!("\n  ui       {}", placement.description()));
-    }
-    Ok(Out::Text(
-        text,
-        json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": hname, "actor": actor, "terminal": terminal,
-               "worktree": wt_str, "session_dir": spec.session_dir, "launcher": l.name, "launcher_output": output, "briefing_sent": sent,
-               "placement": placement, "type": routing.issue_type, "routing": routing,
-               "warnings": warnings}),
-    ))
+    schema2::run(env, store, a, &id, &title, worker, selection_query)
 }
 
 /// Session liveness comes from a known local terminal.
@@ -1557,7 +1096,7 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
         let instructions = format!(
             "Human-authorized resume for {id}. Your original session's claim has been restored with a fresh lease. \
              Continue using the issue's notes and these human instructions. End this turn with close, wait, or release as appropriate. \
-             This manual resume does not consume or reset the automatic failed-condition wake budget. \
+             This manual resume does not consume or reset the automatic failed-gate wake budget. \
              {pass_policy}\n\n{message}"
         );
         let claim = store.write(&actor, false, |c| {
@@ -1909,7 +1448,7 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
         && let Some(session) = live_waiting_session(env, &claim, launcher)
     {
-        session.send("condition-notification", env.actor()?, text)?;
+        session.send("gate-notification", env.actor()?, text)?;
     }
     Ok(())
 }

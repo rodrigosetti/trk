@@ -10,11 +10,24 @@ impl Herdr {
         use std::os::unix::fs::PermissionsExt;
 
         let e = Env::named();
-        e.set_config("use = [\"herdr\", \"hc\"]", "use = [\"herdr\"]");
-        e.set_config("command = \"omp\"", "command = \"sh\"");
-        e.set_config("send_delay = 5", "send_delay = 0");
-        e.set_config("send_retries = 10", "send_retries = 1");
-        e.set_config("send_retry_delay = 3", "send_retry_delay = 0");
+        e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(["herdr"]).unwrap();
+            config["launcher"]["send_delay"] = 0.into();
+            config["launcher"]["send_retries"] = 1.into();
+            config["launcher"]["send_retry_delay"] = 0.into();
+            config["harnesses"]["omp"]
+                .as_table_mut()
+                .unwrap()
+                .insert("command".into(), "sh".into());
+            config["workflows"]["fixture"] = toml::Value::try_from(json!({
+                "workspace": "project_root", "deliverable": "notes"
+            }))
+            .unwrap();
+            config["bindings"]["landing"]
+                .as_table_mut()
+                .unwrap()
+                .remove("workflows.fixture");
+        });
         let bin = e.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         std::fs::create_dir(e.dir.path().join("spaces")).unwrap();
@@ -255,50 +268,8 @@ esac
         self.e.create(&[title, "--type", "research"])
     }
 
-    fn schema2(&self) {
-        std::fs::write(
-            self.e.trk_dir().join("config.toml"),
-            r#"
-schema = 2
-[issues]
-prefix = "orch"
-default_type = "research"
-[types.research]
-fields = []
-[routes.research]
-agent = "agents.worker"
-workflow = "workflows.work"
-[agents.worker]
-instructions = ["prompts.role"]
-tools = { mode = "unrestricted" }
-[prompts.role]
-source = "inline"
-text = "Research the issue."
-[workflows.work]
-workspace = "project_root"
-deliverable = "notes"
-[compute]
-default = "compute.normal"
-[compute.profiles.normal]
-harness = "harnesses.omp"
-[harnesses.omp]
-command = "sh"
-args = ["-c", "exit 0", "{{ instructions }}", "{{ briefing }}"]
-tool_policy = { unrestricted = [] }
-briefing = "arg"
-[launcher]
-use = ["herdr"]
-send_delay = 0
-[launcher.profiles.herdr]
-driver = "herdr"
-send = ["hc", "send-text", "--name", "{{name}}", "{{text}}"]
-"#,
-        )
-        .unwrap();
-    }
-
     fn launch(&self, id: &str) -> Value {
-        self.ok(&["run", id, "--harness", "omp"])
+        self.ok(&["run", id, "--harness", "harnesses.omp"])
     }
 
     fn calls(&self, program: &str) -> Vec<Vec<String>> {
@@ -399,7 +370,7 @@ fn herdr_shared_launches_use_exact_local_primary_folder_not_focus_or_name() {
     );
     let mut command = ui.cmd();
     command.current_dir(linked);
-    let other = resume::success(command, &["run", &second, "--harness", "omp"]);
+    let other = resume::success(command, &["run", &second, "--harness", "harnesses.omp"]);
     assert_eq!(launched["placement"]["status"], "visible");
     assert_eq!(other["placement"]["status"], "visible");
     assert_eq!(launched["placement"]["space"], "project");
@@ -478,19 +449,9 @@ fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
             .env("TRK_HERDR_SPACE", "created-space-1");
         resume::success(command, args)
     };
-    let source = ui.e.legacy_source();
     for project in [&api, &web] {
         std::fs::create_dir_all(project.join("src")).unwrap();
-        run(
-            project,
-            &[
-                "--dir",
-                ".trk",
-                "install",
-                "--from",
-                source.to_str().unwrap(),
-            ],
-        );
+        run(project, &["--dir", ".trk", "install", "--minimal"]);
         std::fs::copy(
             ui.e.trk_dir().join("config.toml"),
             project.join(".trk/config.toml"),
@@ -511,7 +472,7 @@ fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
     {
         let issue = run(project, &["create", title, "--type", "research"]);
         let id = issue["id"].as_str().unwrap();
-        let launched = run(project, &["run", id, "--harness", "omp"]);
+        let launched = run(project, &["run", id, "--harness", "harnesses.omp"]);
         assert_eq!(launched["placement"]["status"], "visible");
         assert_eq!(launched["placement"]["space"], space);
         let shown = run(project, &["show", id]);
@@ -544,7 +505,7 @@ fn herdr_matching_dashboard_origin_disambiguates_exact_local_spaces() {
     let id = ui.issue("Dashboard review");
     let mut command = ui.cmd();
     command.env("TRK_HERDR_SPACE", "origin");
-    let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+    let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
     assert_eq!(launched["placement"]["space"], "origin");
     let calls = ui.creations();
     assert_eq!(calls.len(), 1);
@@ -586,7 +547,7 @@ fn herdr_swapped_creation_folders_use_live_project_and_exact_dashboard_origin() 
         let mut command = ui.cmd();
         if let Some(origin) = origin {
             command.env("TRK_HERDR_SPACE", origin);
-            let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+            let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
             assert_eq!(launched["placement"]["status"], "visible");
             assert_eq!(launched["placement"]["space"], origin);
             let calls = ui.creations();
@@ -595,7 +556,7 @@ fn herdr_swapped_creation_folders_use_live_project_and_exact_dashboard_origin() 
             assert_eq!(option(&calls[0], "--space"), origin);
         } else {
             let output = command
-                .args(["--json", "run", &id, "--harness", "omp"])
+                .args(["--json", "run", &id, "--harness", "harnesses.omp"])
                 .output()
                 .unwrap();
             assert!(!output.status.success());
@@ -635,7 +596,7 @@ fn herdr_live_unqualified_project_never_falls_back_to_creation_folder() {
         let id = ui.issue("Review current project");
         let mut command = ui.cmd();
         command.env("TRK_HERDR_SPACE", "stale");
-        let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+        let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
         assert_eq!(launched["placement"]["status"], "visible");
         let calls = ui.creations();
         assert_eq!(calls.len(), 1);
@@ -658,7 +619,7 @@ fn herdr_mismatched_dashboard_origins_fall_back_to_exact_local_folder() {
         let id = ui.issue("Review correct checkout");
         let mut command = ui.cmd();
         command.env("TRK_HERDR_SPACE", origin);
-        let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+        let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
         assert_eq!(launched["placement"]["space"], "project", "{origin}");
         let calls = ui.creations();
         assert_eq!(calls.len(), 1);
@@ -679,7 +640,7 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
             command.env("TRK_HERDR_SPACE", origin);
         }
         let output = command
-            .args(["--json", "run", &id, "--harness", "omp"])
+            .args(["--json", "run", &id, "--harness", "harnesses.omp"])
             .output()
             .unwrap();
         assert!(!output.status.success());
@@ -693,102 +654,92 @@ fn herdr_ambiguous_local_project_spaces_fail_without_launching() {
 
 #[test]
 fn herdr_failure_evidence_releases_only_proven_preflight_admissions() {
-    for schema2 in [false, true] {
-        for worker in [false, true] {
-            for uncertain in [false, true] {
-                let ui = Herdr::new();
-                if schema2 {
-                    ui.schema2();
-                }
-                if worker {
-                    let config = ui.e.trk_dir().join("config.toml");
-                    let mut file = std::fs::OpenOptions::new()
-                        .append(true)
-                        .open(config)
-                        .unwrap();
-                    writeln!(
-                        file,
-                        "\n[workers.research]\nquery = 'type=research'\nslots = 1"
-                    )
+    for worker in [false, true] {
+        for uncertain in [false, true] {
+            let ui = Herdr::new();
+            if worker {
+                let config = ui.e.trk_dir().join("config.toml");
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(config)
                     .unwrap();
+                writeln!(
+                    file,
+                    "\n[workers.research]\nquery = 'type=research'\nslots = 1"
+                )
+                .unwrap();
+            }
+            ui.space("first", "First", &ui.root(), None);
+            ui.space("second", "Second", &ui.root(), None);
+            let id = ui.issue("Launch failure evidence");
+            let mut command = ui.cmd();
+            if uncertain {
+                command.env("TRK_HERDR_SPACE", "first");
+                std::fs::write(ui.e.dir.path().join("lose-creation-response"), "").unwrap();
+            }
+            let args = if worker {
+                vec!["worker", "tick", "research"]
+            } else {
+                vec!["run", id.as_str(), "--harness", "harnesses.omp"]
+            };
+            let output = command.args(["--json"]).args(&args).output().unwrap();
+            assert!(
+                !output.status.success(),
+                "worker={worker} uncertain={uncertain}: {output:?}"
+            );
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+            let run = &issue["runs"][0];
+            let log = ui.e.ok(&["log", &id]);
+            assert!(
+                log.to_string().contains("launch_failure"),
+                "{response:#}\n{log:#}"
+            );
+            assert_eq!(ui.creations().len(), usize::from(uncertain));
+            assert_eq!(
+                issue["state"],
+                if uncertain { "claimed" } else { "open" },
+                "{response:#}\n{issue:#}"
+            );
+            assert_eq!(run["phase"], if uncertain { "launching" } else { "ended" });
+            assert_eq!(issue["claim"].is_null(), !uncertain);
+            assert_eq!(issue["claims"][0]["released_at"].is_string(), !uncertain);
+            let response_text = response.to_string();
+            assert!(
+                response_text.contains(run["id"].as_str().unwrap()),
+                "{response:#}"
+            );
+            if uncertain {
+                assert!(response_text.contains("unconfirmed"));
+                assert!(response_text.contains("trk sessions"));
+                assert!(response_text.contains("do not retry"));
+                // A second invocation must not create a duplicate.
+                let retry = ui.cmd().args(["--json"]).args(&args).output().unwrap();
+                if !worker {
+                    assert!(!retry.status.success());
                 }
-                ui.space("first", "First", &ui.root(), None);
-                ui.space("second", "Second", &ui.root(), None);
-                let id = ui.issue("Launch failure evidence");
-                let mut command = ui.cmd();
-                if uncertain {
-                    command.env("TRK_HERDR_SPACE", "first");
-                    std::fs::write(ui.e.dir.path().join("lose-creation-response"), "").unwrap();
-                }
-                let args = if worker {
-                    vec!["worker", "tick", "research"]
-                } else {
-                    vec![
-                        "run",
-                        id.as_str(),
-                        "--harness",
-                        if schema2 { "harnesses.omp" } else { "omp" },
-                    ]
-                };
-                let output = command.args(["--json"]).args(&args).output().unwrap();
-                assert!(
-                    !output.status.success(),
-                    "schema2={schema2} worker={worker} uncertain={uncertain}: {output:?}"
-                );
-                let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-                let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
-                let run = &issue["runs"][0];
-                let log = ui.e.ok(&["log", &id]);
-                assert!(
-                    log.to_string().contains("launch_failure"),
-                    "{response:#}\n{log:#}"
-                );
-                assert_eq!(ui.creations().len(), usize::from(uncertain));
-                assert_eq!(
-                    issue["state"],
-                    if uncertain { "claimed" } else { "open" },
-                    "{response:#}\n{issue:#}"
-                );
-                assert_eq!(run["phase"], if uncertain { "launching" } else { "ended" });
-                assert_eq!(issue["claim"].is_null(), !uncertain);
-                assert_eq!(issue["claims"][0]["released_at"].is_string(), !uncertain);
-                let response_text = response.to_string();
-                assert!(
-                    response_text.contains(run["id"].as_str().unwrap()),
-                    "{response:#}"
-                );
-                if uncertain {
-                    assert!(response_text.contains("unconfirmed"));
-                    assert!(response_text.contains("trk sessions"));
-                    assert!(response_text.contains("do not retry"));
-                    // A second invocation must not create a duplicate.
-                    let retry = ui.cmd().args(["--json"]).args(&args).output().unwrap();
-                    if !worker {
-                        assert!(!retry.status.success());
-                    }
-                    assert_eq!(ui.creations().len(), 1);
-                } else {
-                    assert!(response_text.contains("not launched"));
-                    assert_eq!(issue["derived"]["ready"], true);
-                }
-                if worker {
-                    let preview = ui.ok(&["worker", "tick", "research", "--dry-run"]);
-                    assert_eq!(preview["occupied"], u64::from(uncertain), "{preview:#}");
-                    if !uncertain {
-                        assert_eq!(preview["attempts"], json!([]));
-                    }
-                }
+                assert_eq!(ui.creations().len(), 1);
+            } else {
+                assert!(response_text.contains("not launched"));
+                assert_eq!(issue["derived"]["ready"], true);
+            }
+            if worker {
+                let preview = ui.ok(&["worker", "tick", "research", "--dry-run"]);
+                assert_eq!(preview["occupied"], u64::from(uncertain), "{preview:#}");
                 if !uncertain {
-                    // Fix only the dashboard origin: retry needs no manual release or reap.
-                    let mut retry = ui.cmd();
-                    retry.env("TRK_HERDR_SPACE", "first");
-                    let launched = resume::success(retry, &args);
-                    assert_eq!(ui.creations().len(), 1, "{launched:#}");
-                    let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
-                    assert_eq!(issue["state"], "claimed");
-                    assert_eq!(issue["runs"][1]["phase"], "started");
-                    ui.assert_claim(&id, "worker/terminal-1");
+                    assert_eq!(preview["attempts"], json!([]));
                 }
+            }
+            if !uncertain {
+                // Fix only the dashboard origin: retry needs no manual release or reap.
+                let mut retry = ui.cmd();
+                retry.env("TRK_HERDR_SPACE", "first");
+                let launched = resume::success(retry, &args);
+                assert_eq!(ui.creations().len(), 1, "{launched:#}");
+                let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+                assert_eq!(issue["state"], "claimed");
+                assert_eq!(issue["runs"][1]["phase"], "started");
+                ui.assert_claim(&id, "worker/terminal-1");
             }
         }
     }
@@ -796,93 +747,95 @@ fn herdr_failure_evidence_releases_only_proven_preflight_admissions() {
 
 #[test]
 fn herdr_preflight_failure_preserves_newer_claims_even_for_same_actor() {
-    for schema2 in [false, true] {
-        for same_actor in [false, true] {
-            let ui = Herdr::new();
-            if schema2 {
-                ui.schema2();
+    for same_actor in [false, true] {
+        let ui = Herdr::new();
+        ui.space("first", "First", &ui.root(), None);
+        ui.space("second", "Second", &ui.root(), None);
+        let id = ui.issue("Concurrent launch authority");
+        std::fs::write(ui.e.dir.path().join("pause-preflight"), "").unwrap();
+        let mut command = ui.cmd();
+        command.args(["--json", "run", &id, "--harness", "harnesses.omp"]);
+        let launch = std::thread::spawn(move || command.output().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ui.e.dir.path().join("preflight-ready").exists() {
+            if std::time::Instant::now() >= deadline {
+                panic!("preflight did not pause: {:?}", launch.join().unwrap());
             }
-            ui.space("first", "First", &ui.root(), None);
-            ui.space("second", "Second", &ui.root(), None);
-            let id = ui.issue("Concurrent launch authority");
-            std::fs::write(ui.e.dir.path().join("pause-preflight"), "").unwrap();
-            let mut command = ui.cmd();
-            command.args([
-                "--json",
-                "run",
-                &id,
-                "--harness",
-                if schema2 { "harnesses.omp" } else { "omp" },
-            ]);
-            let launch = std::thread::spawn(move || command.output().unwrap());
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !ui.e.dir.path().join("preflight-ready").exists() {
-                if std::time::Instant::now() >= deadline {
-                    panic!("preflight did not pause: {:?}", launch.join().unwrap());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            let original = ui.e.ok(&["show", &id]);
-            let actor = original["claim"]["actor"].as_str().unwrap();
-            if same_actor {
-                let mut wait = ui.e.cmd();
-                wait.env("TRK_ACTOR", actor);
-                resume::success(wait, &["wait", &id, "--reason", "Test newer generation"]);
-                let mut resume = ui.e.cmd();
-                resume.env("TRK_ACTOR", actor);
-                resume::success(
-                    resume,
-                    &[
-                        "resume",
-                        &id,
-                        "--chat-reply",
-                        "--message",
-                        "Continue the test",
-                    ],
-                );
-            } else {
-                let mut release = ui.e.cmd();
-                release.env("TRK_ACTOR", actor);
-                resume::success(release, &["release", &id]);
-                let mut claim = ui.e.cmd();
-                claim.env("TRK_ACTOR", "agent:omp:newer-session");
-                resume::success(claim, &["claim", &id]);
-            }
-            let before = ui.e.ok(&["show", &id])["claim"].clone();
-            std::fs::write(ui.e.dir.path().join("preflight-continue"), "").unwrap();
-            let output = launch.join().unwrap();
-            assert!(!output.status.success());
-            let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
-            assert_eq!(issue["state"], "claimed");
-            assert_eq!(issue["claim"], before);
-            assert_eq!(
-                issue["runs"][0]["phase"],
-                if same_actor { "started" } else { "ended" }
-            );
-            if same_actor {
-                assert_eq!(issue["claim"]["authority_generation"], 2);
-            }
-            assert!(ui.creations().is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let original = ui.e.ok(&["show", &id]);
+        let actor = original["claim"]["actor"].as_str().unwrap();
+        if same_actor {
+            let mut wait = ui.e.cmd();
+            wait.env("TRK_ACTOR", actor);
+            resume::success(wait, &["wait", &id, "--reason", "Test newer generation"]);
+            let mut resume = ui.e.cmd();
+            resume.env("TRK_ACTOR", actor);
+            resume::success(
+                resume,
+                &[
+                    "resume",
+                    &id,
+                    "--chat-reply",
+                    "--message",
+                    "Continue the test",
+                ],
+            );
+        } else {
+            let mut release = ui.e.cmd();
+            release.env("TRK_ACTOR", actor);
+            resume::success(release, &["release", &id]);
+            let mut claim = ui.e.cmd();
+            claim.env("TRK_ACTOR", "agent:omp:newer-session");
+            resume::success(claim, &["claim", &id]);
+        }
+        let before = ui.e.ok(&["show", &id])["claim"].clone();
+        std::fs::write(ui.e.dir.path().join("preflight-continue"), "").unwrap();
+        let output = launch.join().unwrap();
+        assert!(!output.status.success());
+        let issue = ui.e.ok(&["show", &id, "--with", "runs,claims"]);
+        assert_eq!(issue["state"], "claimed");
+        assert_eq!(issue["claim"], before);
+        assert_eq!(
+            issue["runs"][0]["phase"],
+            if same_actor { "started" } else { "ended" }
+        );
+        if same_actor {
+            assert_eq!(issue["claim"]["authority_generation"], 2);
+        }
+        assert!(ui.creations().is_empty());
     }
 }
 
 #[test]
 fn herdr_dedicated_worktree_launch_still_creates_issue_named_space() {
     let ui = Herdr::new();
+    ui.e.configure(|config| {
+        config["workflows"]["fixture"] = toml::Value::try_from(json!({
+            "extends": "std.workflows.repository_change"
+        }))
+        .unwrap();
+        config["bindings"]["landing"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "workflows.fixture".into(),
+                "std.landings.local_merge".into(),
+            );
+    });
     ui.space("project", "Project", &ui.root(), None);
     let id = ui.e.create(&["Implement isolated change"]);
     let mut command = ui.cmd();
     command.env("TRK_HERDR_SPACE", "project");
-    let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+    let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
     assert_eq!(launched["placement"]["status"], "visible");
     let calls = ui.creations();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0][1], "space.new");
     assert_eq!(option(&calls[0], "--name"), "Implement isolated change");
     assert_eq!(
-        option(&calls[0], "--folder"),
-        launched["worktree"].as_str().unwrap()
+        Path::new(option(&calls[0], "--folder")),
+        Path::new(launched["plan"]["workspace"]["worktree"].as_str().unwrap())
     );
     assert!(
         !calls[0]
@@ -903,7 +856,7 @@ fn herdr_shared_visibility_requires_named_tab_and_direct_returned_terminal() {
         let id = ui.issue("Visible review");
         let mut command = ui.cmd();
         command.env("TRK_TEST_VISIBILITY", failure);
-        let launched = resume::success(command, &["run", &id, "--harness", "omp"]);
+        let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
         assert_eq!(
             launched["placement"]["status"], "failed",
             "{failure}: {launched:#}"
@@ -1051,6 +1004,7 @@ fn herdr_agent_cli_close_marks_only_its_shared_issue_tab() {
     let launched = ui.launch(&first);
     ui.launch(&second);
     let actor = launched["actor"].as_str().unwrap();
+    let claim = ui.e.ok(&["show", &first])["claim"].clone();
     let path = std::env::join_paths(
         std::iter::once(ui.bin.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -1064,6 +1018,11 @@ fn herdr_agent_cli_close_marks_only_its_shared_issue_tab() {
         .env("TRK_USER_DIR", ui.e.user_dir())
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
         .env("TRK_ACTOR", actor)
+        .env("TRK_RUN_ID", claim["run_id"].as_str().unwrap())
+        .env(
+            "TRK_AUTHORITY_GENERATION",
+            claim["authority_generation"].to_string(),
+        )
         .env_remove("TRK_DIR")
         .env_remove("HC_TERMINAL_ID")
         .args(["--json", "close", &first, "--message", "Review finished"])

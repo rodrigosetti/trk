@@ -72,110 +72,15 @@ pub(crate) fn from_schema2(
 pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
     name.filter(|name| !name.is_empty())
         .map(|name| {
-            if let Some(schema2) = &env.schema2 {
-                let launcher = &schema2.catalog.settings.launcher;
-                let (_, profile) = launcher
-                    .profiles
-                    .iter()
-                    .find(|(key, _)| key.as_str() == name)
-                    .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
-                from_schema2(name, profile, launcher)
-            } else {
-                profile(env, name)
-            }
+            let launcher = &env.schema2.catalog.settings.launcher;
+            let (_, profile) = launcher
+                .profiles
+                .iter()
+                .find(|(key, _)| key.as_str() == name)
+                .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
+            from_schema2(name, profile, launcher)
         })
         .transpose()
-}
-
-fn profile(env: &Env, name: &str) -> Result<Launcher> {
-    if name.is_empty() {
-        return Err(invalid("launcher profile name must not be empty"));
-    }
-    let root = env
-        .user
-        .launcher
-        .as_ref()
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| invalid("launcher must be a table of named profiles"))?;
-    for (key, value) in root {
-        if !matches!(
-            key.as_str(),
-            "use" | "send_delay" | "send_retries" | "send_retry_delay"
-        ) && !value.is_table()
-        {
-            return Err(invalid(format!(
-                "launcher.{key} must be a named profile table"
-            )));
-        }
-    }
-    let key = format!("launcher.{name}");
-    let value = root
-        .get(name)
-        .ok_or_else(|| invalid(format!("missing {key}")))?;
-    let mut profile: Launcher = value
-        .clone()
-        .try_into()
-        .map_err(|error| invalid(format!("{key}: {error}")))?;
-    profile.name = Some(name.to_owned());
-    for (setting, target) in [
-        ("send_delay", &mut profile.send_delay),
-        ("send_retries", &mut profile.send_retries),
-        ("send_retry_delay", &mut profile.send_retry_delay),
-    ] {
-        if let Some(value) = root.get(setting) {
-            let default = value
-                .clone()
-                .try_into()
-                .map_err(|error| invalid(format!("launcher.{setting}: {error}")))?;
-            target.get_or_insert(default);
-        }
-    }
-    if profile
-        .driver
-        .as_deref()
-        .is_some_and(|driver| !matches!(driver, "herdr" | "rex"))
-    {
-        return Err(invalid(format!("{key}.driver: unknown launcher driver")));
-    }
-    Ok(profile)
-}
-
-/// Select only at launch. Later operations never re-run availability selection.
-pub fn choose(env: &Env) -> Result<Launcher> {
-    let names = env
-        .user
-        .launcher
-        .as_ref()
-        .and_then(|value| value.get("use"))
-        .ok_or_else(|| invalid("missing launcher.use"))?;
-    let names: Vec<String> = names
-        .clone()
-        .try_into()
-        .map_err(|error| invalid(format!("launcher.use: {error}")))?;
-    for name in &names {
-        let profile = profile(env, name)?;
-        // Rex is an explicit opt-in, not an availability fallback. Its external
-        // preflight runs only after durable admission has reserved capacity.
-        if profile.is_rex() {
-            return Ok(profile);
-        }
-        if profile.is_available() {
-            if !profile.is_herdr() && profile.start.as_ref().is_none_or(|start| start.is_empty()) {
-                return Err(invalid(format!(
-                    "launcher.{name}.start: missing nonempty start template"
-                )));
-            }
-            return Ok(profile);
-        }
-    }
-    Err(invalid("launcher.use: no available launcher").with_hint(format!(
-        "profiles tried: {}; install one of these launchers (Herdr, hc, or tmux), edit [launcher] use in config.toml, or run `trk run --foreground`",
-        if names.is_empty() {
-            "(none; [launcher] use is empty)".to_owned()
-        } else {
-            names.join(", ")
-        }
-    )))
 }
 
 impl Launcher {

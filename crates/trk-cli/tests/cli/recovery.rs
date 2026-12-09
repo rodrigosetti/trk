@@ -41,31 +41,20 @@ while [ ! -f continue ]; do sleep 0.02; done
             ),
         )
         .unwrap();
-        std::fs::write(
-            env.trk_dir().join("config.toml"),
-            format!(
-                r#"
-[issues]
-prefix = "orch"
-[claims]
-agent_lease = "2s"
-[launcher]
-use = ["controlled"]
-send_delay = 0
-[launcher.controlled]
-start = ["sh", "-c", "printf '%s' \"$1\" > '{}'", "launch", "{{shell_command}}"]
-exists = ["true"]
-send = ["sh", "-c", "printf '%s\\n%s\\n' \"$1\" \"$2\" >> '{}'", "send", "{{name}}", "{{text}}"]
-[harness.idle]
-command = "sh"
-args = ["{}"]
-"#,
-                output.join("shell").display(),
-                output.join("delivery").display(),
-                harness.display()
-            ),
-        )
-        .unwrap();
+        env.configure(|config| {
+            config["claims"]["agent_lease"] = "2s".into();
+            config["launcher"]["use"] = toml::Value::try_from(vec!["controlled"]).unwrap();
+            config["launcher"]["send_delay"] = 0.into();
+            config["launcher"]["profiles"].as_table_mut().unwrap().insert("controlled".into(), toml::Value::try_from(json!({
+                "start": ["sh", "-c", format!("printf '%s' \"$1\" > '{}'", output.join("shell").display()), "launch", "{shell_command}"],
+                "exists": ["true"],
+                "send": ["sh", "-c", format!("printf '%s\\n%s\\n' \"$1\" \"$2\" >> '{}'", output.join("delivery").display()), "send", "{name}", "{text}"],
+            })).unwrap());
+            config["harnesses"].as_table_mut().unwrap().insert("idle".into(), toml::Value::try_from(json!({
+                "extends": "std.harnesses.omp", "command": "sh",
+                "args": [harness.to_str().unwrap()],
+            })).unwrap());
+        });
         let id = env.create(&["Recover original execution"]);
         live(&env, &["run", &id, "--harness", "idle"]);
         let shell = std::fs::read_to_string(output.join("shell")).unwrap();

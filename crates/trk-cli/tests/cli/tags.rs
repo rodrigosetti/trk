@@ -9,17 +9,9 @@ fn tag_catalog_defaults_empty_and_ignores_user_tags() {
     for e in projects() {
         assert_eq!(e.ok(&["tag", "list"]), json!([]));
         std::fs::create_dir_all(e.user_dir()).unwrap();
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap())
-                .unwrap();
-        let schema = if config.get("schema").is_some() {
-            "schema = 2\n"
-        } else {
-            ""
-        };
         std::fs::write(
             e.user_dir().join("config.toml"),
-            format!("{schema}[tags]\nuser-only = 'Not project approved'\n"),
+            "schema = 2\n[tags]\nuser-only = 'Not project approved'\n",
         )
         .unwrap();
         assert_eq!(e.ok(&["tag", "list"]), json!([]));
@@ -261,11 +253,7 @@ fn tag_section(briefing: &Value) -> &str {
 #[test]
 fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launch() {
     for (index, e) in projects().into_iter().enumerate() {
-        let agent = if index == 0 {
-            "implementer"
-        } else {
-            "std.agents.implementer"
-        };
+        let agent = "std.agents.implementer";
         let created = e.ok(&membership_create(index == 1, "Tag briefing"));
         let id = created["id"].as_str().unwrap();
         let before = e.ok(&["agent", "preview", agent, "--issue", id]);
@@ -313,14 +301,7 @@ fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launc
             tag_section(&next["briefing"])
         );
         let capture = e.dir.path().join("launched-briefing.md");
-        let adapter = if index == 0 {
-            json!({"harness": {"capture": {
-                "command": "/bin/sh",
-                "args": ["-c", "cp \"$1\" \"$2\"", "capture", "{{ briefing_file }}", capture],
-                "builtin_tools": {"read-only": []}
-            }}})
-        } else {
-            json!({"harnesses": {"capture": {
+        let adapter = json!({"harnesses": {"capture": {
                 "extends": "std.harnesses.omp",
                 "command": "/bin/sh",
                 "args": [],
@@ -330,19 +311,14 @@ fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launc
                 "env": {},
                 "files": {"{{ briefing_file }}": "{{ briefing }}"},
                 "briefing": "arg"
-            }}})
-        };
+        }}});
         let config = std::fs::read_to_string(&path).unwrap();
         std::fs::write(
             &path,
             format!("{config}\n{}", toml::to_string(&adapter).unwrap()),
         )
         .unwrap();
-        let harness = if index == 0 {
-            "capture"
-        } else {
-            "harnesses.capture"
-        };
+        let harness = "harnesses.capture";
         let launched = e.ok(&[
             "run",
             next_issue["id"].as_str().unwrap(),
@@ -362,11 +338,7 @@ fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launc
 #[test]
 fn missing_assigned_tag_fails_before_claim_or_session_preparation() {
     for (index, e) in projects().into_iter().enumerate() {
-        let agent = if index == 0 {
-            "implementer"
-        } else {
-            "std.agents.implementer"
-        };
+        let agent = "std.agents.implementer";
         configure_membership_tags(&e);
         let mut args = membership_create(index == 1, "Missing definition");
         args.extend(["--tag", "alpha", "--tag", "zulu"]);

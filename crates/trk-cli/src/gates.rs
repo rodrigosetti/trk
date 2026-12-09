@@ -34,12 +34,7 @@ pub(crate) fn run(env: &Env, id: &str) -> Result<Out> {
 /// A new launch explicitly selects current policy; a live session does not.
 pub(crate) fn current(env: &Env, issue: &Value, worktree: Option<&Path>) -> Result<GateDiscovery> {
     let id = issue["id"].as_str().unwrap_or_default();
-    let Some(schema) = &env.schema2 else {
-        return Ok(GateDiscovery::manual_only(
-            id,
-            "Named gates require schema-2 configuration",
-        ));
-    };
+    let schema = &env.schema2;
     let (active, _) = schema
         .catalog
         .select_type(issue["type"].as_str())
@@ -105,12 +100,7 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
         }
         return current(env, &issue, worktree.map(Path::new));
     };
-    let Some(schema) = &env.schema2 else {
-        return Ok(GateDiscovery::manual_only(
-            id,
-            "The selected session plan is unavailable in current configuration",
-        ));
-    };
+    let schema = &env.schema2;
     let selected = &plan["workflow"]["reference"]["identity"];
     let workflow = schema
         .catalog
@@ -212,10 +202,7 @@ pub(crate) fn accept(
 ) -> Result<GatedWait> {
     let discovery = for_issue(env, id)?;
     let selected = discovery.select(name).map_err(admission_error)?;
-    let schema = env
-        .schema2
-        .as_ref()
-        .ok_or_else(|| admission_error("named gates require schema-2 configuration"))?;
+    let schema = &env.schema2;
     let requested_on_pass = on_pass.map(|value| match value {
         "wake" => GateOnPass::Wake,
         "close" => GateOnPass::Close,
@@ -723,10 +710,7 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
 /// Never use the queue process's cached configuration as revocation authority.
 pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
     let schema2 = crate::schema2::Schema2::load(&env.config)?;
-    let user = match &schema2 {
-        Some(schema) => schema.user_config()?,
-        None => env.config.user_config()?,
-    };
+    let user = schema2.user_config()?;
     let fresh = Env {
         root: env.root.clone(),
         dir: env.dir.clone(),
@@ -746,13 +730,7 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
         ));
     }
     let identity = &selected.origins.last().expect("gate origin").identity;
-    let definition = &fresh
-        .schema2
-        .as_ref()
-        .expect("eligible schema-2 gate")
-        .catalog
-        .resources
-        .gates[identity];
+    let definition = &fresh.schema2.catalog.resources.gates[identity];
     if pin_handler(definition, selected, &env.checks_dir().join("artifacts"))? != gate.handler {
         return Err(admission_error(
             "accepted gate executable or execution policy changed",

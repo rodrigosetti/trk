@@ -42,21 +42,14 @@ fn project_workflow(relative: &str, external: bool) {
         ],
     );
     // Explicit installation allows a project below an existing root project.
-    let source = e.legacy_source();
     success(
         e.cmd(),
         &project,
-        &[
-            "--dir",
-            ".trk",
-            "install",
-            "--from",
-            source.to_str().unwrap(),
-        ],
+        &["--dir", ".trk", "install", "--minimal"],
     );
     let trk = project.join(".trk");
     let config = trk.join("config.toml");
-    let mut text = std::fs::read_to_string(&config).unwrap();
+    let mut text = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap();
     text = text.replace("links = []", "links = [\".claude/skills/trk\"]");
     if external {
         let outside = e
@@ -71,9 +64,8 @@ fn project_workflow(relative: &str, external: bool) {
         );
     }
     text.push_str(
-        "\n[harness.cwd-proof]\ncommand = 'sh'\n\
-         args = ['-c', 'pwd > \"{{session_dir}}/observed-cwd\"']\n\
-         files = { '.omp/mcp.json' = '{{ mcp_servers | tojson }}' }\n",
+        "\n[harnesses.cwd-proof]\nextends = 'std.harnesses.omp'\ncommand = 'sh'\n\
+         args = ['-c', 'pwd > \"{{session_dir}}/observed-cwd\"']\n",
     );
     std::fs::write(config, text).unwrap();
     success(e.cmd(), &project, &["--dir", ".trk", "install"]);
@@ -87,19 +79,28 @@ fn project_workflow(relative: &str, external: bool) {
     let preview = success(
         e.cmd(),
         &project,
-        &["run", id, "--harness", "cwd-proof", "--dry-run"],
+        &["run", id, "--harness", "harnesses.cwd-proof", "--dry-run"],
     );
-    let worktree = PathBuf::from(preview["worktree"].as_str().unwrap());
+    let worktree = PathBuf::from(preview["workspace"]["worktree"].as_str().unwrap());
     let cwd = if relative.is_empty() {
         worktree.clone()
     } else {
         worktree.join(relative)
     };
-    assert_eq!(preview["cwd"], json!(cwd));
+    assert_eq!(
+        Path::new(preview["workspace"]["cwd"].as_str().unwrap()),
+        cwd.as_path()
+    );
     let launched = success(
         e.cmd(),
         &project,
-        &["run", id, "--harness", "cwd-proof", "--foreground"],
+        &[
+            "run",
+            id,
+            "--harness",
+            "harnesses.cwd-proof",
+            "--foreground",
+        ],
     );
     assert_eq!(launched["exit_code"], 0);
     assert!(worktree.join(".git").is_file());

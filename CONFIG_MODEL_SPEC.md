@@ -234,7 +234,7 @@ That existing settings rule is not permission to deep-merge imported typed
 resources. Namespaced imports do not gain authority by appearing in a higher
 settings layer. Authority-bearing fields and argv must have explicit replacement
 provenance; a partial map must not broaden a tool policy through recursive merge.
-Legacy mode retains its existing settings and resource lookup rules (section 7).
+Only explicitly versioned schema-2 project configuration is supported (section 7).
 
 ## 4. Illustrative configurations
 
@@ -443,7 +443,7 @@ changing the default affects new issues only. No automatic issue-type rewrite.
 
 Use one resolver for dry-run, `trk agent check`, and real launch. Resolve in stages:
 
-1. Parse strict manifests; identify the config grammar and legacy/v2 mode.
+1. Parse strict manifests; require explicit `schema = 2` without legacy fallback.
 2. Load explicitly named imports; collect typed public names and origins. Diagnose
    cycles by manifest identity and preserve the import chain.
 3. Resolve single-parent extension and ordered guidance, including whole-list
@@ -530,47 +530,29 @@ by path and review updates explicitly, including dependencies that still referen
 builtins. A path alone is not an immutable content pin. See the
 [upgrade/migration procedure](docs/install-upgrade.md#upgrading-existing-projects).
 
-## 7. Legacy installs and explicit migration
+## 7. Supported configuration and historical data
 
-An unversioned installed configuration stays in legacy mode. Do not add `schema`,
-a standard `use`, new template scoping, or bundle import behavior during an ordinary
-upgrade. Preserve settings precedence, whole-file project-over-user agent/type
-shadowing, and legacy project-first template include semantics. Preserve custom
-files; removed or invalid configuration requires explicit migration, not fallback.
+Every project configuration must explicitly declare `schema = 2`. Unversioned
+or unsupported configuration is refused without writes. There is no legacy
+runtime resolver, planner, prompt loader or preview mode. Explicitly author a
+supported configuration before using the project; never reinterpret legacy keys
+as defaults or substitute routes silently.
 
-Explicit migration needs a non-mutating preview of the old and proposed effective
-plans, not just a textual diff of config files. Compare all routed and persisted
-types: meaning and guidance, rendered instructions/prompt inputs, tools and MCP
-configuration, harness/model/reasoning and argv, workspace/worktree behavior,
-deliverable, landing policy and provenance. Surface any unresolved mapping, missing
-definition, policy weakening or changed behavior before applying anything.
+New installation selects built-in local/GitHub composition or an explicit
+`--from FILE.toml` manifest. Directory seeds and recursive copying are refused.
+`--minimal` writes schema 2 and ordinary identity/base settings without implicitly
+activating standard or copying local agent/type/prompt resources.
 
-Apply only an explicitly accepted migration. Type strings persisted on issues are
-not renamed or dropped. Existing unresolved legacy type names must be diagnosed
-and mapped deliberately, not hidden by rewriting history. Do not rewrite active
-sessions or retune their plans as part of configuration migration.
+Configuration cutover does not rewrite persisted issue type strings, saved answer
+order, descriptions or history. Existing descriptions remain verbatim historical
+content, not inferred named answers. Conversion requires author-supplied valid
+answers. Retained sessions keep their pinned plans and routing; today's launcher
+preference must never redirect a historical attempt. Supported launcher backends
+remain selectable for new runs.
 
-Legacy-mode creation remains unchanged. After an explicit schema-2 migration, new
-issues require all named text answers, but existing descriptions remain verbatim
-legacy content, visible in readers and prompt context without validation against
-new field lists. Preview must show those lists/default, changed creation inputs
-and template consumption, and any explicit content conversion separately.
-Migration must not invent reproduction instructions, criteria or other answers;
-conversion occurs only when an author supplies valid answers and accepts it.
-Preserve the original description in history on conversion.
-
-Seed-copy cleanup is part of that explicit migration only. Remove a seeded copy
-only when **known unchanged provenance** identifies its original seed and confirms
-it is unchanged. Filename resemblance, resemblance to the current seed, or today's
-installer defaults are not sufficient proof. Preserve modified or unknown-origin
-files, report them, and require explicit resolution of collisions. Retaining a
-file must not silently preserve behavior in the preview but drop it on apply.
-
-Preserve `--minimal`: it remains a shared-config installation without project-local
-agent/type/prompt copies, and must not force a standard composition over the user's
-shared configuration. Existing minimal projects remain in legacy mode until they
-explicitly migrate; v2 shared configurations may explicitly import/activate bundles.
-Do not delete existing project resources on minimal install or ordinary upgrade.
+Ordinary installation preserves supported configuration and custom files.
+`--force` is destructive reseeding, not migration. Preserve unknown-origin or
+modified resources; filename resemblance is not proof that deletion is safe.
 
 ## 8. Delivery sequence and non-goals
 

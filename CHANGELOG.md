@@ -6,6 +6,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
+- Project configuration now requires explicit `schema = 2`; unsupported and unversioned configs are refused without writes. Preview and launch use one compiler. Install accepts built-in local/GitHub bundles or explicit manifest files, not directory seeds; minimal installs also use schema 2. Historical issues and pinned routing are preserved, and supported launcher backends remain available.
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
 - Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
 - Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides. Final bundle activation is separate; legacy seeds are unchanged.

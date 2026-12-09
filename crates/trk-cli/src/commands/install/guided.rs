@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
-use trk_core::config::{ConfigDir, Level, UserConfig};
+use trk_core::config::{ConfigDir, UserConfig};
 use trk_core::error::{Result, bad_args};
 
 use super::{DetectedProfiles, InstallFiles};
@@ -53,47 +53,82 @@ fn choose(label: &str, choices: &[String]) -> Result<Option<usize>> {
     }
 }
 
-fn available(user: &UserConfig) -> Result<DetectedProfiles> {
-    let profiles = trk_agent::harness::profiles(user)?;
-    let mut harnesses = Vec::new();
-    // Retain configured preference order, then include other installed profiles.
-    if let Some(prefer) = user.harness.get("prefer").and_then(toml::Value::as_array) {
-        for name in prefer.iter().filter_map(toml::Value::as_str) {
-            if profiles
-                .get(name)
-                .is_some_and(|p| trk_agent::harness::installed(&p.command))
-            {
-                harnesses.push(name.to_owned());
-            }
-        }
+fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<DetectedProfiles> {
+    use trk_agent::plan::{CompileInput, Overrides, SessionContext};
+    let issue_type = schema
+        .catalog
+        .default_type
+        .as_ref()
+        .expect("selected default")
+        .value
+        .as_str();
+    let issue = serde_json::json!({
+        "id": "setup-preview", "title": "Setup preview", "type": issue_type,
+        "priority": "P2", "difficulty": null, "description": "",
+        "content": {"kind": "fields", "fields": [], "answers": {}},
+        "state": "open", "claim": null, "tags": [], "notes": [],
+        "deps": {"blocked_by": [], "blocks": []}
+    });
+    let directory = root.join(".trk/sessions/setup-preview");
+    let checkout = env::git_info(root);
+    let worktree = root
+        .join(env::expand_tilde(
+            schema
+                .catalog
+                .settings
+                .run
+                .worktrees
+                .as_deref()
+                .unwrap_or(".trk/worktrees"),
+        ))
+        .join("setup-preview");
+    let binary = std::env::current_exe()?;
+    let environment = std::collections::BTreeMap::new();
+    let plan = schema.compiler().compile(CompileInput {
+        issue: &issue,
+        epics: &[],
+        note: None,
+        overrides: Overrides::default(),
+        session: SessionContext {
+            project_root: root,
+            checkout_root: checkout.as_ref().map(|git| git.toplevel.as_path()),
+            issue_worktree: checkout.as_ref().map(|_| worktree.as_path()),
+            session_dir: &directory,
+            is_git: checkout.is_some(),
+            base: schema
+                .catalog
+                .settings
+                .run
+                .base
+                .as_deref()
+                .unwrap_or("main"),
+            actor: "agent:preview:setup",
+            terminal: "setup-preview",
+            trk_bin: &binary,
+            trk_env: &environment,
+            gate_discovery: None,
+        },
+    })?;
+    if !trk_agent::harness::installed(&plan.execution.argv[0]) {
+        return Err(bad_args("the shared default harness is not installed"));
     }
-    for (name, profile) in profiles {
-        if !harnesses.contains(&name) && trk_agent::harness::installed(&profile.command) {
-            harnesses.push(name);
-        }
-    }
+    let harnesses = vec![plan.harness.reference.identity.name.as_str().to_owned()];
+    let settings = &schema.catalog.settings.launcher;
     let mut launchers = Vec::new();
-    if let Some(root) = &user.launcher
-        && let Some(names) = root.get("use").and_then(toml::Value::as_array)
-    {
-        for name in names.iter().filter_map(toml::Value::as_str) {
-            if let Some(value) = root.get(name) {
-                let profile: launcher::Launcher = value
-                    .clone()
-                    .try_into()
-                    .map_err(|e| bad_args(format!("invalid launcher profile {name}: {e}")))?;
-                let available = if profile.is_rex() {
-                    profile
-                        .server
-                        .as_deref()
-                        .is_some_and(|server| crate::rex::qualify_local(server).is_ok())
-                } else {
-                    (profile.is_herdr() || profile.start.as_ref().is_some_and(|v| !v.is_empty()))
-                        && profile.is_available()
-                };
-                if available {
-                    launchers.push(name.to_owned());
-                }
+    for name in settings.use_profiles.iter().flatten() {
+        if let Some(profile) = settings.profiles.get(name) {
+            let profile = launcher::from_schema2(name.as_str(), profile, settings)?;
+            let available = if profile.is_rex() {
+                profile
+                    .server
+                    .as_deref()
+                    .is_some_and(|server| crate::rex::qualify_local(server).is_ok())
+            } else {
+                (profile.is_herdr() || profile.start.as_ref().is_some_and(|v| !v.is_empty()))
+                    && profile.is_available()
+            };
+            if available {
+                launchers.push(name.as_str().to_owned());
             }
         }
     }
@@ -104,7 +139,7 @@ fn available(user: &UserConfig) -> Result<DetectedProfiles> {
     })
 }
 
-fn shared() -> Result<Option<DetectedProfiles>> {
+fn shared(root: &Path) -> Result<Option<DetectedProfiles>> {
     let Some(path) = trk_core::config::user_dir() else {
         return Ok(None);
     };
@@ -112,24 +147,17 @@ fn shared() -> Result<Option<DetectedProfiles>> {
     if !cfg.exists() {
         return Ok(None);
     }
+    let text = std::fs::read_to_string(cfg.path.join("config.toml"))?;
+    if toml::from_str::<toml::Table>(&text).is_ok_and(|table| table.is_empty()) {
+        return Ok(None);
+    }
     // Invalid shared settings would also break the final layered install. Fail
     // before any project writes instead of silently ignoring that layer.
-    let user = cfg.user_config()?;
-    if cfg.files_in("agents", "toml").is_empty()
-        || trk_agent::check::check_agents(&cfg, &user)
-            .iter()
-            .any(|d| d.level == Level::Error)
-    {
+    let schema = crate::schema2::Schema2::load(&cfg)?;
+    if schema.catalog.select_type(None).is_err() {
         return Ok(None);
     }
-    let routing = trk_agent::routing::RoutingConfig::new(&cfg);
-    let route = routing.resolve(&user.issues.default_type, None)?;
-    let agent = routing.load(&route)?;
-    let profiles = trk_agent::harness::profiles(&user)?;
-    if trk_agent::harness::choose(&agent.agent, &profiles, None).is_err() {
-        return Ok(None);
-    }
-    Ok(available(&user).ok())
+    Ok(available(&schema, root).ok())
 }
 
 pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
@@ -190,11 +218,11 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         );
         println!(
             "Landing: {}; verification: {}",
-            env.user.run.landing,
+            super::landing_mode(&env.schema2),
             verification(&env.user.run.verify)
         );
     } else if agents {
-        let inherited = shared()?;
+        let inherited = shared(&loc.root)?;
         if inherited.is_some() {
             let Some(source) = choose(
                 "Resource source",
@@ -210,21 +238,20 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         } else {
             println!("No usable shared agent resources; selecting the built-in bundle.");
         }
-        let prefer_rex = !setup.minimal
-            && super::shared_launcher()?
-                .as_ref()
-                .is_none_or(|launcher| !super::has_launcher_choice(launcher));
-        let mut detected = if setup.minimal {
-            inherited.expect("shared choice requires usable resources")
-        } else {
-            let files = trk_core::seed::preset("local").expect("local preset exists");
-            let mut source = std::str::from_utf8(files["config.toml"])
-                .expect("seed is UTF-8")
-                .replace("{{EMAIL_LINE}}", "# email not set")
-                .replace("{{BASE}}", "\"main\"")
-                .replace("{{LANDING}}", "\"merge\"");
-            super::detect_seed_profiles(&mut source, false)
-        };
+        if setup.minimal {
+            // Shared composition owns compute and landing policy; do not replace
+            // custom resources with similarly named standard bundle exports.
+            return super::install(g, false, prefix, setup.preset, None, true, Some(&setup));
+        }
+        let prefer_rex = super::shared_launcher()?
+            .as_ref()
+            .is_none_or(|launcher| !super::has_launcher_choice(launcher));
+        let mut source = trk_core::seed::BUNDLE_CONFIG
+            .replace("{{COMPOSITION}}", "local")
+            .replace("{{EMAIL_LINE}}", "# email not set")
+            .replace("{{PREFIX}}", "trk")
+            .replace("{{BASE}}", "\"main\"");
+        let mut detected = super::detect_bundle_profiles(&mut source, false);
         if detected.harnesses.is_empty() {
             println!(
                 "No harness detected. Install omp, claude, codex, opencode or pi, then rerun guided setup."
@@ -259,24 +286,6 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         else {
             return Ok(cancelled());
         };
-        if setup.minimal {
-            // Both landing choices must be real inherited resources, not an
-            // invitation to install a project whose selected template is absent.
-            let cfg = ConfigDir::with_user_dir(
-                trk_core::config::user_dir().expect("shared directory"),
-                None,
-            );
-            let name = if landing == 0 { "merge" } else { "pr" };
-            if !cfg
-                .resolve(format!("prompts/_landing.{name}.md.j2"))
-                .is_file()
-            {
-                println!(
-                    "Shared resources do not supply the {name} landing template. Choose the built-in bundle instead."
-                );
-                return Ok(cancelled());
-            }
-        }
         setup.preset = if landing == 0 { "local" } else { "github" };
         if landing == 1 && !trk_agent::harness::installed("gh") {
             println!(
@@ -346,9 +355,8 @@ pub(super) fn cancelled() -> Out {
 
 impl Setup {
     pub(super) fn apply(&self, config: &mut String) {
-        let schema2 = config.starts_with("# Explicit bundle");
         for (section, key, value) in &self.settings {
-            if schema2 && *section == "harness" && *key == "prefer" {
+            if *section == "harness" && *key == "prefer" {
                 if let Some(harness) = value
                     .as_array()
                     .and_then(|names| names.first())
@@ -356,12 +364,12 @@ impl Setup {
                 {
                     super::select_compute(config, harness);
                 }
-            } else if !(schema2 && *section == "run" && *key == "landing") {
+            } else if !(*section == "run" && *key == "landing") {
                 set(config, section, key, value);
             }
         }
         if let Some(server) = &self.rex_server {
-            super::set_rex_profile(config, server, schema2);
+            super::set_rex_profile(config, server);
         }
     }
 
@@ -370,6 +378,7 @@ impl Setup {
         dir: &Path,
         files: &InstallFiles,
         user: &UserConfig,
+        schema: &crate::schema2::Schema2,
         root: &Path,
     ) -> Result<bool> {
         println!("\nSetup preview");
@@ -393,7 +402,7 @@ impl Setup {
         );
         println!(
             "Landing: {}; verification: {}",
-            user.run.landing,
+            super::landing_mode(schema),
             verification(&user.run.verify)
         );
         if self.agents {
@@ -403,13 +412,24 @@ impl Setup {
                     .iter()
                     .find(|(section, key, _)| *section == "harness" && *key == "prefer")
                     .map(|(_, _, value)| value)
-                    .or_else(|| user.harness.get("prefer"))
                     .map_or_else(|| "(composition default)".into(), ToString::to_string)
             );
-            let launchers = user.launcher.as_ref().and_then(|v| v.get("use"));
+            let launchers = schema
+                .catalog
+                .settings
+                .launcher
+                .use_profiles
+                .as_ref()
+                .map(|names| {
+                    names
+                        .iter()
+                        .map(|name| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" > ")
+                });
             println!(
                 "Launcher preferences: {} (empty means use trk run --foreground)",
-                launchers.map_or_else(|| "(automatic)".into(), ToString::to_string)
+                launchers.as_deref().unwrap_or("(none)")
             );
         }
         for rel in files.keys() {

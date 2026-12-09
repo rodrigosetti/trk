@@ -167,27 +167,4 @@ workflow = "std.workflows.repository_change"
             "root cause" in override["instructions"].lower(), "agent override lost type evidence")
     require(override["landing_kind"] == "github_pr", "agent override changed delivery")
 
-    # Legacy -> current is an explicit reviewed migration, not implicit reseeding.
-    seed = root / "legacy-seed"
-    shutil.copytree(sources / "seed", seed)
-    shutil.copytree(seed / "presets/local", seed, dirs_exist_ok=True)
-    shutil.rmtree(seed / "presets")
-    for name in ("bundle-config.toml", "default_type.txt", "landing.txt"):
-        (seed / name).unlink(missing_ok=True)
-    repo = project("legacy", "--from", str(seed))
-    legacy = cli(repo, "create", "Historical issue", "-d", literal)["id"]
-    customized = repo / ".trk/prompts/custom-only.j2"
-    customized.write_text("User-owned {{ literal }}\n")
-    before = snapshot(repo / ".trk")
-    report = envelope(repo, "upgrade", "--bundle", "local")
-    require(snapshot(repo / ".trk") == before, "upgrade preview wrote project state")
-    review = root / "reviewed-upgrade.json"
-    review.write_text(json.dumps(report))
-    digest = report["data"]["semantic_migration"]["identities"]["artifact_sha256"]
-    applied = cli(repo, "upgrade", "--apply", str(review), "--accept", digest,
-                  "--accept-retained-resources")
-    require(applied["applied"], applied)
-    require(cli(repo, "show", legacy)["description"] == literal, "legacy description lost")
-    require(customized.read_text() == "User-owned {{ literal }}\n", "custom resource lost")
-    require(plan(repo, legacy)["landing_kind"] == "local_merge", "migrated legacy issue cannot launch")
-    print("PASS packaged bundle: local/github, path/vendor, custom/no-use, review, hard incident/override, legacy preview/apply")
+    print("PASS packaged bundle: local/github, path/vendor, custom/no-use, review, hard incident/override")

@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use trk_agent::agent::{AgentDef, McpServer};
-use trk_agent::harness::{self, HarnessProfile, LaunchInput, LaunchSpec};
+use trk_agent::harness;
+use trk_agent::plan_harness::{LowerInput, LoweredHarness, lower};
 use trk_core::config_v2::{
-    Briefing, ComputeProfile, Harness, IntegrationTransport, Manifest, Name, Reasoning, ToolMode,
+    ComputeProfile, Harness, Integration, IntegrationTransport, Manifest, Name, Reasoning,
+    ToolMode, ToolPolicy,
 };
 use trk_core::error::Code;
 
@@ -33,73 +34,35 @@ fn compute(manifest: &Manifest, name: &str) -> ComputeProfile {
     resolved
 }
 
-fn render(adapter: &Harness, compute: &ComputeProfile, servers: Vec<McpServer>) -> LaunchSpec {
-    harness::validate_binding(
+fn render(
+    adapter: &Harness,
+    compute: &ComputeProfile,
+    servers: BTreeMap<Name, Integration>,
+) -> LoweredHarness {
+    let context = json!({
+        "issue": "proj-abc",
+        "agent": "implementer",
+        "harness": compute.harness.as_ref().unwrap().name(),
+        "actor": "agent:omp:session",
+        "terminal": "session",
+        "cwd": "/work/issue",
+        "worktree": "/work/issue",
+        "session_dir": "/state/session",
+        "trk_command": "/bin/trk",
+        "briefing_file": "/state/session/briefing.md",
+        "instructions_file": "/state/session/instructions.md",
+        "mcp_json_file": "/state/session/mcp.json",
+        "trk_env": {"TRK_DIR": "/project/.trk"},
+        "briefing": BRIEFING,
+        "instructions": "Selected role and task evidence remain intact.",
+    });
+    lower(LowerInput {
         adapter,
-        compute.model.as_deref(),
-        compute.reasoning,
-        ToolMode::Unrestricted,
-        if servers.is_empty() {
-            &[]
-        } else {
-            &[IntegrationTransport::Stdio]
-        },
-    )
-    .unwrap();
-    // Exercise real legacy template rendering with the resolved reasoning group.
-    // The schema-2 compiler will lower this group alongside model/tool arguments.
-    let reasoning_args = compute
-        .reasoning
-        .map(|level| &adapter.reasoning_args.as_ref().unwrap()[&level]);
-    let args = adapter
-        .args
-        .as_ref()
-        .unwrap()
-        .iter()
-        .flat_map(|arg| {
-            if arg == "{reasoning_args}" {
-                reasoning_args.map(Vec::as_slice).unwrap_or_default()
-            } else {
-                std::slice::from_ref(arg)
-            }
-        })
-        .cloned()
-        .collect();
-    let profile = HarnessProfile {
-        command: adapter.command.clone().unwrap(),
-        args,
-        args_json: adapter.args_json.clone(),
-        model: compute.model.clone(),
-        model_args: adapter.model_args.clone().unwrap(),
-        env: adapter.env.clone().unwrap_or_default(),
-        files: adapter.files.clone().unwrap_or_default(),
-        builtin_tools: BTreeMap::new(),
-        briefing: Some(
-            match adapter.briefing.unwrap() {
-                Briefing::Arg => "arg",
-                Briefing::Send => "send",
-            }
-            .into(),
-        ),
-    };
-    let mut agent: AgentDef = toml::from_str("name = 'implementer'").unwrap();
-    agent.mcp = servers;
-    harness::build(LaunchInput {
-        issue: "proj-abc",
-        agent: &agent,
-        harness: compute.harness.as_ref().unwrap().name(),
-        profile: &profile,
-        model: None,
-        actor: "agent:omp:session",
-        on_behalf_of: None,
-        terminal: "session",
-        cwd: "/work/issue",
-        worktree: Some("/work/issue"),
-        session_dir: "/state/session",
-        trk_bin: "/bin/trk",
-        trk_env: BTreeMap::from([("TRK_DIR".into(), "/project/.trk".into())]),
-        briefing: BRIEFING.into(),
-        instructions: "Selected role and task evidence remain intact.".into(),
+        tools: &ToolPolicy::Unrestricted {},
+        integrations: &servers,
+        model: compute.model.as_deref(),
+        reasoning: compute.reasoning,
+        context: &context,
     })
     .unwrap()
 }
@@ -146,7 +109,11 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             .zip(models)
         {
             let compute = compute(&manifest, &format!("{tier}{suffix}"));
-            let actual = render(named(&manifest.harnesses, adapter_name), &compute, vec![]);
+            let actual = render(
+                named(&manifest.harnesses, adapter_name),
+                &compute,
+                BTreeMap::new(),
+            );
             let mut expected: Vec<String> = match adapter_name {
                 "omp" => vec!["omp", "--plugin-dir", "/state/session/trk"],
                 "codex" => vec!["codex", "--add-dir", "/project/.trk"],
@@ -180,8 +147,6 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             assert_eq!(actual.argv, expected, "{tier}{suffix}");
             assert!(!actual.send_briefing);
             assert_eq!(actual.files["/state/session/briefing.md"], BRIEFING);
-            assert_eq!(actual.env["TRK_ACTOR"], "agent:omp:session");
-            assert_eq!(actual.env["TRK_DIR"], "/project/.trk");
             assert!(!actual.env.contains_key("PI_CODING_AGENT_DIR"));
         }
     }
@@ -193,9 +158,14 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             default.harness.as_ref().unwrap().name(),
         ),
         &default,
-        vec![],
+        BTreeMap::new(),
     );
-    assert_eq!(actual.model.as_deref(), Some("openai-codex/gpt-6.1-sol"));
+    assert!(
+        actual
+            .argv
+            .windows(2)
+            .any(|pair| pair == ["--model", "openai-codex/gpt-6.1-sol"])
+    );
     assert!(
         actual
             .argv
@@ -204,14 +174,18 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
     );
 }
 
-fn servers() -> Vec<McpServer> {
+fn servers() -> BTreeMap<Name, Integration> {
     ["docs", "other-server"]
         .into_iter()
-        .map(|name| McpServer {
-            name: name.into(),
-            command: "server".into(),
-            args: vec!["quoted \"arg\"\n{{ literal }}".into()],
-            env: BTreeMap::from([("TOKEN".into(), "literal <&> ' \" \\".into())]),
+        .map(|name| {
+            (
+                serde_json::from_value(json!(name)).unwrap(),
+                Integration::Stdio {
+                    command: "server".into(),
+                    args: vec!["quoted \"arg\"\n{{ literal }}".into()],
+                    env: BTreeMap::from([("TOKEN".into(), "literal <&> ' \" \\".into())]),
+                },
+            )
         })
         .collect()
 }
@@ -299,7 +273,7 @@ fn integrations_reach_each_harness_without_changing_briefing_delivery() {
             }
             _ => unreachable!(),
         }
-        assert_eq!(actual.briefing, BRIEFING);
+        assert_eq!(actual.files["/state/session/briefing.md"], BRIEFING);
     }
 }
 
@@ -442,7 +416,11 @@ fn unsupported_overrides_fail_instead_of_erasing_reasoning_or_broadening_tools()
     let mut supported = compute(&manifest, "normal_codex");
     supported.model = Some("gpt-6-astra".into());
     supported.reasoning = Some(Reasoning::Xhigh);
-    let actual = render(named(&manifest.harnesses, "codex"), &supported, vec![]);
+    let actual = render(
+        named(&manifest.harnesses, "codex"),
+        &supported,
+        BTreeMap::new(),
+    );
     assert!(
         actual
             .argv

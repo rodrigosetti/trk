@@ -550,6 +550,28 @@ impl<'g, 'p> Compiler<'g, 'p> {
             issue["title"].as_str().unwrap_or(""),
             prompt::issue_text(&issue)
         );
+        if let Some(epic) = issue["epic"].as_str() {
+            briefing.push_str("\nEpic: `");
+            briefing.push_str(epic);
+            briefing.push_str("`\n");
+        }
+        if !input.epics.is_empty() {
+            briefing.push_str("\n## Active epics\n\n");
+            for epic in input.epics {
+                briefing.push_str("- ");
+                briefing.push_str(&epic.name);
+                let mut words = epic.description.split_whitespace();
+                if let Some(first) = words.next() {
+                    briefing.push_str(": ");
+                    briefing.push_str(first);
+                    for word in words {
+                        briefing.push(' ');
+                        briefing.push_str(word);
+                    }
+                }
+                briefing.push('\n');
+            }
+        }
         if let Some(notes) = issue["notes"].as_array().filter(|notes| !notes.is_empty()) {
             briefing.push_str("\n## Notes\n");
             for note in notes {

@@ -266,7 +266,7 @@ fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() 
                 // Detect the command without starting an agent or needing credentials.
                 executable(&bin, command, "exit 91");
             }
-            let result = install(&e, &bin, &["install", "--preset", preset]);
+            let result = install(&e, &bin, &["install", "--bundle", preset]);
             assert_eq!(result["detected"]["launchers"], json!(launchers));
             assert_eq!(result["detected"]["harnesses"], json!(harnesses));
             let config: toml::Value =
@@ -369,7 +369,7 @@ fn install_pretty_output_reports_missing_commands_and_recovery() {
 #[test]
 fn install_landing_warnings_follow_effective_config_and_available_gh() {
     let (e, bin) = isolated();
-    let local = install(&e, &bin, &["install", "--preset", "local"]);
+    let local = install(&e, &bin, &["install", "--bundle", "local"]);
     let warnings = local["warnings"].to_string();
     assert!(warnings.contains("skip verification"), "{warnings}");
     e.set_config("verify = \"\"", "verify = \"true\"");
@@ -382,13 +382,13 @@ fn install_landing_warnings_follow_effective_config_and_available_gh() {
     e.set_config("verify = \"true\"", "verify = \"   \"");
     let blank = install(&e, &bin, &["install"]);
     assert!(blank["warnings"].to_string().contains("skip verification"));
-    let github = install(&e, &bin, &["install", "--preset", "github", "--force"]);
+    let github = install(&e, &bin, &["install", "--bundle", "github", "--force"]);
     let warnings = github["warnings"].to_string();
     assert!(warnings.contains("gh auth login"), "{warnings}");
     assert!(warnings.contains("not on PATH"), "{warnings}");
     assert!(!warnings.contains("skip verification"), "{warnings}");
     executable(&bin, "gh", "exit 91");
-    let present = install(&e, &bin, &["install", "--preset", "github"]);
+    let present = install(&e, &bin, &["install", "--bundle", "github"]);
     let warnings = present["warnings"].to_string();
     assert!(warnings.contains("gh auth login"), "{warnings}");
     assert!(!warnings.contains("not on PATH"), "{warnings}");

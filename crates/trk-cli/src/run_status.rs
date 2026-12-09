@@ -214,13 +214,12 @@ mod tests {
                 path: dir.path().into(),
                 user_path: None,
             },
-            user: UserConfig {
-                launcher: Some(
-                    toml::from_str(&format!("[recorded]\nexists = [\"{probe}\"]\n")).unwrap(),
-                ),
-                ..Default::default()
-            },
-            schema2: None,
+            user: UserConfig::default(),
+            schema2: crate::schema2::Schema2::from_text(
+                &ConfigDir::with_user_dir(dir.path(), None),
+                &format!("schema = 2\n[launcher.profiles.recorded]\nexists = [\"{probe}\"]\n"),
+            )
+            .unwrap(),
             actor: Some(HUMAN.into()),
             git: None,
             project_git: None,
@@ -420,7 +419,7 @@ mod tests {
         assert_eq!(status.terminal_presence, None);
         assert_eq!(status.harness_ready, None);
         assert_eq!(status.claim_authority, "claimed");
-        env.user.launcher = None;
+        env.schema2.catalog.settings.launcher.profiles.clear();
         let status = store
             .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
             .unwrap();

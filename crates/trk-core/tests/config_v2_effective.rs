@@ -1016,10 +1016,18 @@ fn every_resource_kind_rejects_a_same_kind_inheritance_cycle() {
             ""
         };
         let text = format!(
-            "schema = 2\n[{table}.a]\n{source}extends = \"{namespace}.b\"\n[{table}.b]\n{source}extends = \"{namespace}.a\"\n"
+            "schema = 2\n[exports.{namespace}]\ncycle = \"{namespace}.a\"\n[{table}.a]\n{source}extends = \"{namespace}.b\"\n[{table}.b]\n{source}extends = \"{namespace}.a\"\n"
         );
         let path = fixture.write("cycle.toml", &text);
         let graph = ImportGraph::load(&path, &()).unwrap();
+        let inspections = graph.inspect_exports();
+        let inspection_error = inspections[0].as_ref().unwrap_err();
+        assert!(
+            inspection_error
+                .message
+                .contains("resource inheritance cycle")
+        );
+        assert_eq!(inspection_error.origin.as_ref().unwrap().bundle, graph.root);
         let resolver = Resolver::new(&graph);
         let reference = selected(&graph, kind, &format!("{namespace}.a"));
         let result = match kind {

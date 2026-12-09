@@ -19,6 +19,8 @@ fn commands_require_an_installed_project() {
             .arg("--dir")
             .arg(bare.join(".trk"))
             .env_remove("TRK_DIR")
+            .env_remove("TRK_RUN_ID")
+            .env_remove("TRK_AUTHORITY_GENERATION")
             .env_remove("TRK_FORMAT")
             .arg("--json")
             .args(args)
@@ -85,31 +87,20 @@ fn commands_require_an_installed_project() {
 
 #[test]
 fn install_writes_the_project_directory_and_the_skill() {
-    let e = Env::named();
+    let e = Env::with_install(false);
     let repo = e.repo();
     let dir = e.trk_dir();
     // Everything is in .trk/, written explicitly, and ignored by git.
-    for f in [
-        ".gitignore",
-        "trk.db",
-        "config.toml",
-        "types/change.toml",
-        "agents/implementer.toml",
-        "prompts/briefing.md.j2",
-    ] {
+    for f in [".gitignore", "trk.db", "config.toml"] {
         assert!(dir.join(f).is_file(), "{f}");
     }
     let config = std::fs::read_to_string(dir.join("config.toml")).unwrap();
-    for setting in [
-        "prefix = \"orch\"",
-        "email = \"alice@example.com\"",
-        "agent_lease = \"30m\"",
-        "interval = \"5m\"",
-        "timeout  = \"10m\"",
-        "worktrees = \".trk/worktrees\"",
-    ] {
-        assert!(config.contains(setting), "config.toml lacks {setting}");
-    }
+    let parsed: toml::Value = toml::from_str(&config).unwrap();
+    assert_eq!(parsed["schema"].as_integer(), Some(2));
+    assert_eq!(parsed["issues"]["prefix"].as_str(), Some("orch"));
+    assert_eq!(parsed["user"]["email"].as_str(), Some("alice@example.com"));
+    assert_eq!(parsed["claims"]["agent_lease"].as_str(), Some("30m"));
+    assert_eq!(parsed["run"]["worktrees"].as_str(), Some(".trk/worktrees"));
     // The skill comes from the binary and is kept out of git.
     let skill = repo.join(".agents/skills/trk");
     let installed = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
@@ -122,16 +113,22 @@ fn install_writes_the_project_directory_and_the_skill() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&status.stdout), "");
-
+    let id = e.create(&[
+        "Survives a second install",
+        "--field",
+        "scope=Preserve",
+        "--field",
+        "acceptance_criteria=Still readable",
+    ]);
     // Again: config is kept, edits are reported, the skill is refreshed.
-    let id = e.create(&["Survives a second install"]);
-    std::fs::write(skill.join("SKILL.md"), "stale").unwrap();
+    std::fs::create_dir_all(dir.join("prompts")).unwrap();
     std::fs::write(dir.join("prompts/briefing.md.j2"), "mine").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "stale").unwrap();
     assert_eq!(e.ok(&["whoami"])["skill"], "outdated");
     let v = e.ok(&["install"]);
     assert_eq!(v["db_created"], false);
     assert_eq!(v["written"], json!([]));
-    assert_eq!(v["differ"], json!(["prompts/briefing.md.j2"]));
+    assert_eq!(v["differ"], json!([]));
     assert_eq!(v["skill"]["state"], "current");
     assert_eq!(e.ok(&["show", &id])["id"], json!(id));
     assert_eq!(
@@ -150,9 +147,22 @@ fn install_writes_the_project_directory_and_the_skill() {
         v["written"]
             .as_array()
             .unwrap()
-            .contains(&json!("prompts/briefing.md.j2"))
+            .contains(&json!("config.toml"))
     );
-    assert!(e.create(&["New prefix"]).starts_with("other-"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
+        "mine"
+    );
+    assert!(
+        e.create(&[
+            "New prefix",
+            "--field",
+            "scope=New",
+            "--field",
+            "acceptance_criteria=Prefix"
+        ])
+        .starts_with("other-")
+    );
     assert_eq!(e.ok(&["show", &id])["id"], json!(id), "old ids remain");
 
     // Harness installation does not change explicitly configured skill links.
@@ -160,72 +170,6 @@ fn install_writes_the_project_directory_and_the_skill() {
     let v = e.ok(&["install"]);
     assert_eq!(v["skill"]["links"], json!([]));
     assert!(!repo.join(".claude/skills/trk").exists());
-}
-
-#[test]
-fn install_reports_outdated_codex_profile_without_overwriting_config() {
-    let e = Env::named();
-    let path = e.trk_dir().join("config.toml");
-    let seed = std::fs::read_to_string(&path).unwrap();
-    // Project identity and formatting alone are not profile drift.
-    let customized = format!(
-        "# project settings\n{}",
-        seed.replace("prefix = \"orch\"", "prefix = \"custom\"")
-    );
-    std::fs::write(&path, &customized).unwrap();
-    assert_eq!(e.ok(&["install"])["differ"], json!([]));
-    let mut config: toml::Table = toml::from_str(&customized).unwrap();
-    config["harness"]["codex"]["command"] = toml::Value::String("custom-codex".into());
-    let outdated = toml::to_string(&config).unwrap();
-    std::fs::write(&path, &outdated).unwrap();
-    let result = e.ok(&["install"]);
-    assert_eq!(result["differ"], json!(["config.toml"]));
-    assert!(
-        result["kept"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("config.toml"))
-    );
-    assert!(
-        !result["written"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("config.toml"))
-    );
-    assert_eq!(std::fs::read_to_string(path).unwrap(), outdated);
-}
-
-#[test]
-fn install_refreshes_only_unchanged_legacy_prompts() {
-    let e = Env::named();
-    let dir = e.trk_dir();
-    let config = std::fs::read(dir.join("config.toml")).unwrap();
-    let legacy =
-        include_str!("../../../trk-agent/tests/fixtures/researcher.instructions.legacy.j2");
-    std::fs::write(dir.join("prompts/researcher.instructions.md.j2"), legacy).unwrap();
-    let custom = "Custom legacy workflow: use get_task and add_note.";
-    std::fs::write(dir.join("prompts/operator.instructions.md.j2"), custom).unwrap();
-    let result = e.ok(&["install"]);
-    assert!(
-        result["written"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("prompts/researcher.instructions.md.j2"))
-    );
-    let refreshed =
-        std::fs::read_to_string(dir.join("prompts/researcher.instructions.md.j2")).unwrap();
-    assert!(refreshed.contains("trk close {{ issue.id }} --json"));
-    assert_eq!(
-        std::fs::read_to_string(dir.join("prompts/operator.instructions.md.j2")).unwrap(),
-        custom
-    );
-    assert_eq!(std::fs::read(dir.join("config.toml")).unwrap(), config);
-    assert!(
-        result["differ"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("prompts/operator.instructions.md.j2"))
-    );
 }
 
 #[test]
@@ -278,7 +222,8 @@ fn the_project_is_found_from_subdirectories_worktrees_and_trk_dir() {
     let out = e
         .cmd()
         .current_dir(e.dir.path())
-        .args(["--json", "show", &id])
+        .env("GIT_CEILING_DIRECTORIES", e.dir.path())
+        .args(["--json", "--dir", ".trk", "show", &id])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));

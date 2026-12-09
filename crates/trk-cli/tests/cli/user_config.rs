@@ -7,59 +7,53 @@ fn write_file(root: &Path, relative: &str, content: &str) {
 }
 
 fn shared_config(user: &Path) {
-    for (path, content) in [
-        (
-            "config.toml",
-            r#"
+    write_file(
+        user,
+        "config.toml",
+        r#"
+schema = 2
 [user]
 email = "shared@example.com"
 [claims]
 agent_lease = "2h"
-[harness]
-prefer = ["test"]
-[harness.test]
+[issues]
+default_type = "change"
+[types.change]
+fields = []
+[agents.shared]
+instructions = ["prompts.instructions"]
+tools = { mode = "unrestricted" }
+integrations = {}
+[prompts.instructions]
+source = "file"
+path = "prompts/instructions.md.j2"
+[workflows.notes]
+workspace = "project_root"
+deliverable = "notes"
+[routes.change]
+type = "types.change"
+agent = "agents.shared"
+workflow = "workflows.notes"
+[harnesses.test]
 command = "echo"
 args = ["{{ briefing }}"]
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+[compute]
+default = "compute.test"
+[compute.profiles.test]
+harness = "harnesses.test"
 [views.shared]
 query = "state=open"
 "#,
-        ),
-        (
-            "agents/shared.toml",
-            r#"
-name = "shared"
-description = "Shared agent"
-instructions = "prompts/instructions.md.j2"
-briefing = "prompts/briefing.md.j2"
-[harness]
-builtin_tools = "default"
-"#,
-        ),
-        (
-            "types/change.toml",
-            r#"
-name = "change"
-agent = "shared"
-description = "Shared type"
-worktree = false
-"#,
-        ),
-        (
-            "prompts/instructions.md.j2",
-            "USER INSTRUCTIONS {% include \"prompts/rules.md.j2\" %} base={{ base }}",
-        ),
-        (
-            "prompts/briefing.md.j2",
-            "USER BRIEFING {{ issue.id }} {% include \"prompts/rules.md.j2\" %}",
-        ),
-        ("prompts/rules.md.j2", "USER RULES"),
-        (
-            "prompts/_landing.merge.md.j2",
-            include_str!("../../../../seed/prompts/_landing.merge.md.j2"),
-        ),
-    ] {
-        write_file(user, path, content);
-    }
+    );
+    write_file(
+        user,
+        "prompts/instructions.md.j2",
+        "USER INSTRUCTIONS {% include \"prompts/rules.md.j2\" %} base={{ base }}",
+    );
+    write_file(user, "prompts/rules.md.j2", "USER RULES");
 }
 
 fn command_data(mut command: Command, args: &[&str]) -> Value {
@@ -91,7 +85,7 @@ fn minimal_install_writes_only_project_settings_and_keeps_existing_files() {
     let config_path = e.trk_dir().join("config.toml");
     let text = std::fs::read_to_string(&config_path).unwrap();
     let config: toml::Table = toml::from_str(&text).unwrap();
-    assert_eq!(config.len(), 3, "{text}");
+    assert_eq!(config["schema"].as_integer(), Some(2));
     assert_eq!(config["user"]["email"].as_str(), Some("alice@example.com"));
     assert_eq!(config["issues"]["prefix"].as_str(), Some("orch"));
     assert_eq!(config["run"]["base"].as_str(), Some("main"));
@@ -117,12 +111,16 @@ fn minimal_install_writes_only_project_settings_and_keeps_existing_files() {
     // The ordinary install remains complete and usable without a user layer.
     std::fs::remove_dir_all(e.user_dir()).unwrap();
     e.ok(&["install", "--force"]);
-    for directory in ["agents", "types", "prompts"] {
-        assert!(e.trk_dir().join(directory).is_dir());
+    for directory in ["types", "prompts"] {
+        assert!(!e.trk_dir().join(directory).exists());
     }
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
-    assert!(config["harness"]["omp"].is_table());
+    assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
+    assert_eq!(
+        config["imports"]["std"].as_str(),
+        Some("builtin:standard@1")
+    );
 }
 
 #[test]
@@ -139,7 +137,7 @@ fn discovery_prefers_explicit_then_xdg_then_home_without_touching_process_enviro
         write_file(
             &user,
             "config.toml",
-            &format!("[views.{view}]\nquery = \"state=open\"\n"),
+            &format!("schema = 2\n[views.{view}]\nquery = \"state=open\"\n"),
         );
     }
     let mut command = e.cmd();
@@ -205,85 +203,81 @@ fn discovery_prefers_explicit_then_xdg_then_home_without_touching_process_enviro
 fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     let e = Env::with_install(true);
     shared_config(&e.user_dir());
+    // Includes remain local to the root declaring the prompt.
     write_file(&e.trk_dir(), "prompts/rules.md.j2", "PROJECT RULES");
     let who = e.ok(&["whoami"]);
     assert_eq!(who["user_dir"], json!(e.user_dir()));
     assert!(pretty(&e, &["whoami"]).contains(&e.user_dir().display().to_string()));
+    let id = e.create(&["Use shared resources"]);
     let agents = e.ok(&["agent", "list"]);
     assert_eq!(agents.as_array().unwrap().len(), 1);
-    let agent = &agents[0];
-    assert_eq!(
-        agent["source"],
-        json!(e.user_dir().join("agents/shared.toml"))
-    );
-    assert_eq!(agent["source_layer"], "user");
-    assert_eq!(agent["harness"], json!(["test"]));
-    assert_eq!(agent["types"][0]["type_layer"], "user");
-    assert_eq!(
-        agent["templates"]["prompts/instructions.md.j2"]["layer"],
-        "user"
-    );
-    assert_eq!(
-        agent["templates"]["prompts/rules.md.j2"]["layer"],
-        "project"
-    );
-    let id = e.create(&["Use shared resources"]);
-    let spec = e.ok(&["run", &id, "--dry-run"]);
-    assert_eq!(spec["harness"], "test");
-    assert_eq!(spec["routing"]["agent_layer"], "user");
-    assert_eq!(spec["routing"]["type_layer"], "user");
-    assert_eq!(spec["templates"], agent["templates"]);
+    let plan = e.ok(&["run", &id, "--dry-run"]);
+    assert_eq!(plan["harness"]["reference"]["identity"]["name"], "test");
     assert!(
-        spec["instructions"]
+        plan["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("USER RULES")
+    );
+    assert!(
+        !plan["instructions"]
             .as_str()
             .unwrap()
             .contains("PROJECT RULES")
     );
-    assert!(spec["briefing"].as_str().unwrap().contains("PROJECT RULES"));
+    assert!(
+        plan.to_string()
+            .contains(&e.user_dir().join("config.toml").display().to_string())
+    );
     assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
-    let checked = e.ok(&["agent", "check"]);
-    assert_eq!(checked["resources"]["agents"][0]["source_layer"], "user");
-    assert_eq!(checked["resources"]["types"][0]["source_layer"], "user");
-    assert_eq!(checked["resources"]["templates"], agent["templates"]);
+    e.ok(&["agent", "check"]);
     for args in [
         vec!["agent", "list"],
         vec!["agent", "check"],
-        vec!["run", &id, "--harness", "test", "--dry-run"],
+        vec!["run", &id, "--dry-run"],
     ] {
         let output = pretty(&e, &args);
-        for resource in [
-            e.user_dir().join("agents/shared.toml"),
-            e.user_dir().join("types/change.toml"),
-            e.trk_dir().join("prompts/rules.md.j2"),
-        ] {
-            assert!(
-                output.contains(&resource.display().to_string()),
-                "{args:?}: {output}"
-            );
-        }
         assert!(
-            output.contains("user") && output.contains("project"),
+            output.contains(&e.user_dir().join("config.toml").display().to_string()),
             "{output}"
         );
     }
-
-    // Named resources are replaced whole; inherited templates remain per-file.
+    e.configure(|config| {
+        config.insert("agents".into(), toml::from_str(
+            "[shared]\ninstructions = ['prompts.instructions']\ntools = { mode = 'unrestricted' }\nintegrations = {}\n"
+        ).unwrap());
+        config.insert("prompts".into(), toml::from_str(
+            "[instructions]\nsource = 'file'\npath = 'prompts/instructions.md.j2'\n"
+        ).unwrap());
+        config.insert("types".into(), toml::from_str("[change]\nfields = []\n").unwrap());
+        config.insert("workflows".into(), toml::from_str(
+            "[notes]\nworkspace = 'project_root'\ndeliverable = 'notes'\n"
+        ).unwrap());
+        config.insert("routes".into(), toml::from_str(
+            "[change]\ntype = 'types.change'\nagent = 'agents.shared'\nworkflow = 'workflows.notes'\n"
+        ).unwrap());
+    });
     write_file(
         &e.trk_dir(),
-        "agents/shared.toml",
-        "name = \"shared\"\ndescription = \"Project agent\"\ninstructions = \"prompts/instructions.md.j2\"\nbriefing = \"prompts/briefing.md.j2\"\n",
+        "prompts/instructions.md.j2",
+        "PROJECT INSTRUCTIONS {% include 'prompts/rules.md.j2' %}",
     );
-    write_file(
-        &e.trk_dir(),
-        "types/change.toml",
-        "agent = \"shared\"\ndescription = \"Project type\"\nworktree = false\n",
+    let plan = e.ok(&["run", &id, "--dry-run"]);
+    assert!(
+        plan["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("PROJECT RULES")
     );
-    let spec = e.ok(&["run", &id, "--harness", "test", "--dry-run"]);
-    assert_eq!(spec["routing"]["agent_layer"], "project");
-    assert_eq!(spec["routing"]["type_layer"], "project");
-    assert_eq!(
-        spec["templates"]["prompts/instructions.md.j2"]["layer"],
-        "user"
+    assert!(
+        !plan["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("USER RULES")
+    );
+    assert!(
+        plan.to_string()
+            .contains(&e.trk_dir().join("config.toml").display().to_string())
     );
 }
 
@@ -291,15 +285,12 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
 fn minimal_install_accepts_user_only_types_on_create_and_edit() {
     let e = Env::with_install(true);
     shared_config(&e.user_dir());
-    write_file(
-        &e.user_dir(),
-        "types/personal.toml",
-        "description = \"Personal task\"\nagent = \"shared\"\nworktree = false\n",
-    );
+    let path = e.user_dir().join("config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str("\n[types.personal]\nfields = []\n[routes.personal]\ntype = 'types.personal'\nagent = 'agents.shared'\nworkflow = 'workflows.notes'\n");
+    std::fs::write(path, config).unwrap();
     let id = e.create(&["User-only type", "--type", "personal"]);
-    let shown = e.ok(&["show", &id, "--verbose"]);
-    assert_eq!(shown["type"], "personal");
-    assert_eq!(shown["routing"]["type_layer"], "user");
+    assert_eq!(e.ok(&["show", &id, "--verbose"])["type"], "personal");
     let default = e.create(&["Shared default"]);
     e.ok(&["edit", &default, "--type", "personal"]);
     assert_eq!(e.ok(&["show", &default])["type"], "personal");
@@ -309,8 +300,6 @@ fn minimal_install_accepts_user_only_types_on_create_and_edit() {
         "invalid_field",
     );
     assert_eq!(error["allowed"], json!(["change", "personal"]));
-    let hint = error["hint"].as_str().unwrap();
-    assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
     e.ok(&["agent", "check"]);
     assert!(!e.trk_dir().join("types").exists());
 }
@@ -326,7 +315,6 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
             xdg.join("trk")
         };
         shared_config(&user);
-        write_file(&e.trk_dir(), "prompts/rules.md.j2", "PROJECT RULES");
         let cli = || {
             let mut command = e.cmd();
             command.env("XDG_CONFIG_HOME", &xdg);
@@ -339,64 +327,71 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
             .as_str()
             .unwrap()
             .to_owned();
-        let spec = command_data(cli(), &["run", &id, "--harness", "test", "--print"]);
-        let actor = spec["actor"].as_str().unwrap();
-        assert_eq!(
-            spec["env"]["TRK_DIR"],
-            json!(e.trk_dir().canonicalize().unwrap())
+        let captured = e.dir.path().join("launched-show.json");
+        let captured_env = e.dir.path().join("launched-env");
+        let script = format!(
+            "printf '%s\\n' \"$TRK_DIR\" \"$TRK_USER_DIR\" > '{}'; '{}' --json show '{}' --with claims > '{}'",
+            captured_env.display(),
+            assert_cmd::cargo::cargo_bin("trk").display(),
+            id,
+            captured.display()
         );
-        assert_eq!(spec["env"]["TRK_USER_DIR"], json!(user));
-        let mut command = e.cmd();
-        command.current_dir(spec["cwd"].as_str().unwrap());
-        for (key, value) in spec["env"].as_object().unwrap() {
-            command.env(key, value.as_str().unwrap());
-        }
-        let task = command_data(command, &["show", &id, "--verbose"]);
-        let shown = command_data(cli(), &["show", &id, "--verbose"]);
-        for field in [
-            "type",
-            "agent",
-            "type_source",
-            "agent_source",
-            "type_layer",
-            "agent_layer",
-        ] {
-            assert_eq!(task["routing"][field], spec["routing"][field], "{field}");
-            assert_eq!(shown["routing"][field], task["routing"][field], "{field}");
-        }
-        assert_eq!(task["claim"]["actor"], actor);
-        assert_eq!(shown["claim"]["lease_until"], "2026-11-20T12:00:00Z");
+        let path = user.join("config.toml");
+        let mut config: toml::Table =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["harnesses"]["test"]["command"] = "sh".into();
+        config["harnesses"]["test"]["args"] =
+            toml::Value::try_from(vec!["-c".to_owned(), script]).unwrap();
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        let result = command_data(cli(), &["run", &id, "--foreground"]);
+        assert_eq!(result["exit_code"], 0);
+        let task: Value = serde_json::from_slice(&std::fs::read(captured).unwrap()).unwrap();
+        assert_eq!(task["ok"], true, "{task:#}");
+        let task = &task["data"];
+        let shown = command_data(cli(), &["show", &id, "--with", "claims"]);
+        assert!(task["routing"].is_object(), "{task:#}");
+        assert_eq!(task["routing"], shown["routing"]);
+        assert_eq!(task["claim"]["actor"], result["actor"]);
+        assert_eq!(task["claim"]["lease_until"], "2026-11-20T12:00:00Z");
+        let environment = std::fs::read_to_string(captured_env).unwrap();
+        assert_eq!(
+            environment,
+            format!(
+                "{}\n{}\n",
+                e.trk_dir().canonicalize().unwrap().display(),
+                user.display()
+            )
+        );
     }
 }
 
 #[test]
-fn dry_run_reports_templates_loaded_with_session_instructions() {
+fn dry_run_reports_only_templates_loaded_by_the_selected_prompt() {
     let e = Env::with_install(true);
     shared_config(&e.user_dir());
     write_file(
         &e.user_dir(),
-        "prompts/briefing.md.j2",
-        "{% if fold_instructions %}{% include \"prompts/folded.md.j2\" %}{% else %}{% include \"prompts/separate.md.j2\" %}{% endif %}",
+        "prompts/instructions.md.j2",
+        "{% if issue.title == 'Selected' %}{% include 'prompts/selected.j2' %}{% else %}{% include 'prompts/unused.j2' %}{% endif %}",
     );
-    write_file(&e.user_dir(), "prompts/separate.md.j2", "SEPARATE");
-    write_file(
-        &e.trk_dir(),
-        "prompts/folded.md.j2",
-        "FOLDED {{ instructions }}",
-    );
-    let id = e.create(&["Report actual conditional templates"]);
-    let folded = e.ok(&["run", &id, "--dry-run"]);
+    write_file(&e.user_dir(), "prompts/selected.j2", "SELECTED USER RULES");
+    write_file(&e.user_dir(), "prompts/unused.j2", "UNUSED RULES");
+    let id = e.create(&["Selected"]);
+    let plan = e.ok(&["run", &id, "--dry-run"]);
     assert!(
-        folded["briefing"]
+        plan["instructions"]
             .as_str()
             .unwrap()
-            .contains("FOLDED USER INSTRUCTIONS")
+            .contains("SELECTED USER RULES")
     );
-    assert_eq!(
-        folded["templates"]["prompts/folded.md.j2"]["layer"],
-        "project"
+    assert!(
+        !plan["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("UNUSED RULES")
     );
-    assert!(folded["templates"].get("prompts/separate.md.j2").is_none());
+    assert!(plan["fragments"].to_string().contains("selected.j2"));
+    assert!(!plan["fragments"].to_string().contains("unused.j2"));
 }
 
 #[test]
@@ -408,7 +403,7 @@ fn minimal_install_inherits_skill_settings_and_normal_install_writes_seed_settin
         write_file(
             &e.user_dir(),
             "config.toml",
-            &format!("[skill]\npath = \"{path}\"\nlinks = []\n"),
+            &format!("schema = 2\n[skill]\npath = \"{path}\"\nlinks = []\n"),
         );
         let installed = e.ok(&["install", "--minimal"]);
         assert_eq!(installed["skill"]["path"], json!(repo.join(path)));

@@ -17,7 +17,6 @@ Use these terms consistently in commands, prompts and discussion:
 | **Verify** | The opaque shell command configured as `[run] verify`, also exposed as `TRK_VERIFY`. An empty command skips verification, not the local landing merge. |
 | **Bundle** | A schema-2 manifest and its explicitly imported resources. `builtin:standard@1` identifies a public bundle API version, independent of the `schema = 2` grammar version. |
 | **Composition** | An explicitly selected type catalog, routes and bindings. Imports expose names; `use` activates a composition. |
-| **Preset** | Legacy installation terminology; `--preset` and `--list-presets` are compatibility aliases for `--bundle` and `--list-bundles`. |
 | **Turn** | One period of agent work ending in a tracker action such as close, wait or release. |
 
 Wake and resume continue an existing live session; neither starts a new one.

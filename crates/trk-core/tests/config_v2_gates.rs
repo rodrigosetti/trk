@@ -260,6 +260,8 @@ fn gate_exports_inheritance_and_references_keep_defining_origins() {
 schema = 2
 [imports]
 lib = "facade.toml"
+[exports.gates]
+inherited = "gates.custom"
 [gates.custom]
 extends = "lib.gates.forwarded"
 permissions = []
@@ -281,6 +283,27 @@ extends = "landings.base"
         .resolve(&graph.root, ResourceKind::Gate, "gates.custom", &[])
         .unwrap();
     let gate = resolver.gate(&reference).unwrap();
+    let exports = graph
+        .inspect_exports()
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let inherited = exports
+        .iter()
+        .find(|export| export.name == "inherited")
+        .unwrap();
+    assert_eq!(inherited.reference.origin.bundle, graph.root);
+    assert_eq!(
+        inherited.reference.origin.field,
+        ["exports", "gates", "inherited"]
+    );
+    assert_eq!(inherited.lineage.len(), 2);
+    assert_eq!(inherited.lineage[0].identity, gate.lineage[0].identity);
+    assert_eq!(inherited.lineage[0].exports, gate.lineage[0].exports);
+    assert_eq!(
+        inherited.lineage[0].import_chain,
+        gate.lineage[0].import_chain
+    );
     assert_eq!(gate.lineage.len(), 2);
     assert_eq!(gate.lineage[0].exports.len(), 2);
     assert!(

@@ -27,7 +27,6 @@ pub(in crate::commands) fn apply(
     g: &Global,
     report_path: &Path,
     accept: Option<&str>,
-    accept_retained: bool,
 ) -> Result<Out> {
     let report: Value = serde_json::from_slice(&fs::read(report_path)?)?;
     let mut artifact = report["data"]["semantic_migration"].clone();
@@ -50,6 +49,8 @@ pub(in crate::commands) fn apply(
         ));
     }
     let loc = Location::find(g);
+    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.dir))?;
+    super::super::show_snapshot::check_upgrade(&loc.db())?;
     if report["data"]["dir"] != json!(loc.dir) || report["data"]["root"] != json!(loc.root) {
         return Err(bad_args("preview belongs to another project"));
     }
@@ -76,11 +77,6 @@ pub(in crate::commands) fn apply(
     {
         return Err(bad_args(
             "unresolved migration diagnostics or mappings; provide an explicit candidate and review a fresh preview",
-        ));
-    }
-    if artifact["cleanup"].as_array().is_none_or(|r| !r.is_empty()) && !accept_retained {
-        return Err(bad_args(
-            "review retained legacy resource collisions and pass --accept-retained-resources",
         ));
     }
     let after = artifact["candidate"]["config_toml"]
@@ -143,11 +139,8 @@ pub(in crate::commands) fn apply(
             "stale preview: reviewed inputs changed; generate and review a fresh preview",
         ));
     }
-    if report["data"]["database"]["status"] == "newer" {
-        return Err(bad_args("database is newer than this binary"));
-    }
-    // No seed has original per-file receipts. Retain every unknown/custom copy;
-    // approval acknowledges changed resolution, never authorizes guessed deletion.
+    super::super::show_snapshot::check_upgrade(&loc.db())?;
+    // Configuration publication never removes or rewrites custom resources.
     if !prepared {
         fs::create_dir_all(&recovery)?;
         File::open(loc.dir.join("migrations"))?.sync_all()?;

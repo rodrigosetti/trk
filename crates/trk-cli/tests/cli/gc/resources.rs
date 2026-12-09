@@ -630,7 +630,7 @@ fn gc_worktreeless_run_never_collects_a_coincidentally_named_branch() {
     let id = fixture.e.create(&["Run in the project checkout"]);
     fixture
         .cmd()
-        .args(["run", &id, "--harness", "omp", "--print"])
+        .args(["run", &id, "--harness", "harnesses.omp", "--print"])
         .assert()
         .success();
     let claim = fixture.e.ok(&["show", &id])["claim"].clone();
@@ -686,7 +686,7 @@ fn gc_collects_historical_worktrees_after_the_type_opts_out() {
     fixture.type_worktree(false);
     fixture
         .cmd()
-        .args(["run", &id, "--harness", "omp", "--print"])
+        .args(["run", &id, "--harness", "harnesses.omp", "--print"])
         .assert()
         .success();
     let claim = fixture.e.ok(&["show", &id])["claim"].clone();

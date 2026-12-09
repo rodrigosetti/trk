@@ -1,25 +1,30 @@
 use super::*;
 
 fn configure(e: &Env, views: &str) {
-    std::fs::write(
-        e.trk_dir().join("config.toml"),
-        format!(
-            r#"
-[issues]
-prefix = "orch"
-[launcher]
-use = ["shell"]
-[launcher.shell]
-start = ["sh", "-c", "printf '%s\\n' \"$1\" >> launches", "trk-launch", "{{name}}"]
-[harness.omp]
-command = "sh"
-args = ["-c", "exit 0"]
-builtin_tools = {{ read-only = [] }}
-{views}
-"#
-        ),
-    )
-    .unwrap();
+    e.configure(|config| {
+        config.insert("launcher".into(), toml::Value::try_from(json!({
+            "use": ["shell"],
+            "profiles": {"shell": {
+                "start": ["sh", "-c", "printf '%s\\n' \"$1\" >> launches", "trk-launch", "{name}"]
+            }}
+        })).unwrap());
+        config["harnesses"].as_table_mut().unwrap().insert(
+            "omp".into(),
+            toml::Value::try_from(json!({
+                "command": "sh", "args": ["-c", "exit 0"],
+                "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
+            }))
+            .unwrap(),
+        );
+        config.insert(
+            "compute".into(),
+            toml::Value::try_from(json!({
+                "default": "compute.test", "profiles": {"test": {"harness": "harnesses.omp"}}
+            }))
+            .unwrap(),
+        );
+        config.extend(toml::from_str::<toml::Table>(views).unwrap());
+    });
 }
 
 #[test]
@@ -56,16 +61,23 @@ fn run_query_filters_and_orders_like_ready_and_starts_only_one_session() {
             newer["id"].clone()
         ]
     );
-    let preview = e.ok(&["run", "--query", query, "--harness", "omp", "--dry-run"]);
-    assert_eq!(preview["issue"], urgent["id"]);
+    let preview = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+    ]);
+    assert_eq!(preview["issue"]["id"], urgent["id"]);
     let id = urgent["id"].as_str().unwrap();
     assert_eq!(e.ok(&["show", id, "--with", "claims"])["claims"], json!([]));
-    assert!(!Path::new(preview["worktree"].as_str().unwrap()).exists());
-    assert!(!Path::new(preview["session_dir"].as_str().unwrap()).exists());
+    assert!(!Path::new(preview["workspace"]["worktree"].as_str().unwrap()).exists());
+    assert!(!Path::new(preview["identity"]["session_dir"].as_str().unwrap()).exists());
     assert!(!e.repo().join("launches").exists());
 
-    let launched = e.ok(&["run", "--query", query, "--harness", "omp"]);
-    assert_eq!(launched["issue"], preview["issue"]);
+    let launched = e.ok(&["run", "--query", query, "--harness", "harnesses.omp"]);
+    assert_eq!(launched["issue"], preview["issue"]["id"]);
     assert_eq!(e.ok(&["show", id])["state"], "claimed");
     assert_eq!(e.ok(&["sessions"]).as_array().unwrap().len(), 1);
     assert_eq!(
@@ -74,7 +86,14 @@ fn run_query_filters_and_orders_like_ready_and_starts_only_one_session() {
     );
     assert_eq!(e.ok(&["show", &unrelated])["state"], "open");
     assert_eq!(
-        e.ok(&["run", "--query", query, "--harness", "omp", "--dry-run"])["issue"],
+        e.ok(&[
+            "run",
+            "--query",
+            query,
+            "--harness",
+            "harnesses.omp",
+            "--dry-run"
+        ])["issue"]["id"],
         tied[0]
     );
 }
@@ -115,11 +134,28 @@ limit = 20
     let query = "@bugs priority<=P1";
     let ready = e.ok(&["ready", query, "--fields", "id"]);
     assert_eq!(ready[0]["id"], newest["id"]);
-    let preview = e.ok(&["run", "--query", query, "--harness", "omp", "--dry-run"]);
-    assert_eq!(preview["issue"], ready[0]["id"]);
-    assert_eq!(preview["agent"], "implementer");
-    let launched = e.ok(&["run", "--query", query, "--harness", "omp", "--print"]);
-    assert_eq!(launched["issue"], preview["issue"]);
+    let preview = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+    ]);
+    assert_eq!(preview["issue"]["id"], ready[0]["id"]);
+    assert_eq!(
+        preview["agent"]["reference"]["identity"]["name"],
+        "implementer"
+    );
+    let launched = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--harness",
+        "harnesses.omp",
+        "--print",
+    ]);
+    assert_eq!(launched["issue"]["id"], preview["issue"]["id"]);
     assert_eq!(e.ok(&["sessions"]).as_array().unwrap().len(), 1);
 }
 
@@ -146,7 +182,7 @@ fn run_query_cannot_override_readiness() {
     ] {
         for mode in ["--dry-run", "--print"] {
             e.err(
-                &["run", "--query", query, "--harness", "omp", mode],
+                &["run", "--query", query, "--harness", "harnesses.omp", mode],
                 3,
                 "not_found",
             );
@@ -190,7 +226,7 @@ limit = 0
     ] {
         for mode in ["--dry-run", "--print"] {
             e.err(
-                &["run", "--query", query, "--harness", "omp", mode],
+                &["run", "--query", query, "--harness", "harnesses.omp", mode],
                 exit,
                 code,
             );
@@ -220,22 +256,25 @@ fn run_query_losing_a_competing_claim_does_not_launch_or_fall_back() {
     // Claim in that separate CLI process to exercise contention deterministically.
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["launcher"]["shell"].as_table_mut().unwrap().insert(
-        "available".into(),
-        toml::Value::try_from(vec![
-            assert_cmd::cargo::cargo_bin("trk")
-                .to_string_lossy()
-                .into_owned(),
-            "claim".into(),
-            selected.clone(),
-            "--json".into(),
-        ])
-        .unwrap(),
-    );
+    config["launcher"]["profiles"]["shell"]
+        .as_table_mut()
+        .unwrap()
+        .insert(
+            "available".into(),
+            toml::Value::try_from(vec![
+                assert_cmd::cargo::cargo_bin("trk")
+                    .to_string_lossy()
+                    .into_owned(),
+                "claim".into(),
+                selected.clone(),
+                "--json".into(),
+            ])
+            .unwrap(),
+        );
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
 
     let error = e.err(
-        &["run", "--query", "type=bug", "--harness", "omp"],
+        &["run", "--query", "type=bug", "--harness", "harnesses.omp"],
         5,
         "claimed_by_other",
     );
@@ -254,7 +293,7 @@ fn run_query_losing_a_competing_claim_does_not_launch_or_fall_back() {
 fn set_launcher_argv(e: &Env, key: &str, argv: Vec<String>) {
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["launcher"]["shell"]
+    config["launcher"]["profiles"]["shell"]
         .as_table_mut()
         .unwrap()
         .insert(key.into(), toml::Value::try_from(argv).unwrap());
@@ -274,7 +313,14 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     );
     let ready = e.ok(&["ready"]);
     let before = e.ok(&["log"]);
-    let preview = e.ok(&["run", "--limit", "3", "--harness", "omp", "--dry-run"]);
+    let preview = e.ok(&[
+        "run",
+        "--limit",
+        "3",
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+    ]);
     assert_eq!(preview["limit"], 3);
     assert_eq!(preview["dry_run"], true);
     for (result, issue) in preview["results"]
@@ -285,8 +331,8 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     {
         assert_eq!(result["issue"], issue["id"]);
         assert_eq!(result["status"], "preview");
-        assert!(!Path::new(result["data"]["worktree"].as_str().unwrap()).exists());
-        assert!(!Path::new(result["data"]["session_dir"].as_str().unwrap()).exists());
+        assert!(!Path::new(result["data"]["workspace"]["worktree"].as_str().unwrap()).exists());
+        assert!(!Path::new(result["data"]["identity"]["session_dir"].as_str().unwrap()).exists());
     }
     assert_eq!(preview["results"].as_array().unwrap().len(), 3);
     assert_eq!(e.ok(&["log"]), before);
@@ -294,7 +340,7 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     assert!(!e.trk_dir().join("sessions").exists());
     assert!(!e.repo().join("launches").exists());
 
-    let launched = e.ok(&["run", "--limit", "3", "--harness", "omp"]);
+    let launched = e.ok(&["run", "--limit", "3", "--harness", "harnesses.omp"]);
     let results = launched["results"].as_array().unwrap();
     assert_eq!(results.len(), 3);
     let mut actors = std::collections::HashSet::new();
@@ -321,12 +367,16 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
         json!([])
     );
     // This is a one-shot bound, not a cap on existing sessions.
-    let partial = e.ok(&["run", "--limit", "3", "--harness", "omp"]);
+    let partial = e.ok(&["run", "--limit", "3", "--harness", "harnesses.omp"]);
     assert_eq!(partial["results"].as_array().unwrap().len(), 1);
     assert_eq!(partial["results"][0]["issue"], remaining);
     assert_eq!(partial["results"][0]["status"], "started");
     assert_eq!(e.ok(&["sessions"]).as_array().unwrap().len(), 4);
-    e.err(&["run", "--limit", "3", "--harness", "omp"], 3, "not_found");
+    e.err(
+        &["run", "--limit", "3", "--harness", "harnesses.omp"],
+        3,
+        "not_found",
+    );
 }
 
 #[test]
@@ -365,7 +415,7 @@ limit = 2
         "--limit",
         "5",
         "--harness",
-        "omp",
+        "harnesses.omp",
         "--dry-run",
     ]);
     assert_eq!(preview["results"].as_array().unwrap().len(), 2);
@@ -378,7 +428,7 @@ limit = 2
         "--limit",
         "5",
         "--harness",
-        "omp",
+        "harnesses.omp",
     ]);
     assert_eq!(launched["results"].as_array().unwrap().len(), 2);
     assert_eq!(launched["results"][0]["issue"], newer["id"]);
@@ -396,7 +446,7 @@ limit = 2
         "--limit",
         "2",
         "--harness",
-        "omp",
+        "harnesses.omp",
         "--print",
     ]);
     assert_eq!(prepared["results"].as_array().unwrap().len(), 1);
@@ -451,7 +501,14 @@ fn run_batch_rejects_invalid_limits_and_single_target_conflicts_before_side_effe
     assert!(!e.trk_dir().join("worktrees").exists());
     assert!(!e.trk_dir().join("sessions").exists());
     assert!(!e.repo().join("launches").exists());
-    let single = e.ok(&["run", "--limit", "1", "--foreground", "--harness", "omp"]);
+    let single = e.ok(&[
+        "run",
+        "--limit",
+        "1",
+        "--foreground",
+        "--harness",
+        "harnesses.omp",
+    ]);
     assert_eq!(single["issue"], id);
     assert_eq!(single["exit_code"], 0);
     assert_eq!(e.ok(&["show", &id])["state"], "open");
@@ -473,7 +530,11 @@ fn run_batch_revalidates_later_readiness_without_claiming_the_whole_batch() {
         first.clone(), blocked.clone(), third.clone(),
     ]);
 
-    let error = e.err(&["run", "--limit", "3", "--harness", "omp"], 5, "blocked");
+    let error = e.err(
+        &["run", "--limit", "3", "--harness", "harnesses.omp"],
+        5,
+        "blocked",
+    );
     assert_eq!(error["results"][0]["issue"], first);
     assert_eq!(error["results"][0]["status"], "started");
     assert_eq!(error["results"][1]["issue"], blocked);
@@ -518,7 +579,7 @@ fn run_batch_reports_partial_launch_failure_and_keeps_successes_in_json_and_pret
             command.args(["--format", "pretty"]);
         }
         let output = command
-            .args(["run", "--limit", "3", "--harness", "omp"])
+            .args(["run", "--limit", "3", "--harness", "harnesses.omp"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
@@ -555,7 +616,7 @@ fn run_batch_reports_partial_launch_failure_and_keeps_successes_in_json_and_pret
         }
         assert_eq!(e.ok(&["show", &first])["state"], "claimed");
         assert_eq!(e.ok(&["show", &third])["state"], "claimed");
-        assert_eq!(e.ok(&["show", &failed])["state"], "open");
+        assert_eq!(e.ok(&["show", &failed])["state"], "claimed");
         assert_eq!(
             std::fs::read_to_string(e.repo().join("launches")).unwrap(),
             format!("trk-{first}\ntrk-{third}\n")
@@ -579,7 +640,14 @@ fn run_batch_competing_callers_launch_each_selected_issue_at_most_once() {
     let a = e
         .std_cmd()
         .env("BATCH_CALLER", "a")
-        .args(["--json", "run", "--limit", "2", "--harness", "omp"])
+        .args([
+            "--json",
+            "run",
+            "--limit",
+            "2",
+            "--harness",
+            "harnesses.omp",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -587,7 +655,14 @@ fn run_batch_competing_callers_launch_each_selected_issue_at_most_once() {
     let b = e
         .std_cmd()
         .env("BATCH_CALLER", "b")
-        .args(["--json", "run", "--limit", "2", "--harness", "omp"])
+        .args([
+            "--json",
+            "run",
+            "--limit",
+            "2",
+            "--harness",
+            "harnesses.omp",
+        ])
         .output()
         .unwrap();
     let a = a.wait_with_output().unwrap();
@@ -719,7 +794,7 @@ limit = 2
         "--limit",
         "3",
         "--harness",
-        "omp",
+        "harnesses.omp",
         "--dry-run",
     ]);
     assert_eq!(preview["results"].as_array().unwrap().len(), 2);
@@ -731,7 +806,15 @@ limit = 2
     {
         assert_eq!(result["issue"], issue["id"]);
     }
-    let launched = e.ok(&["run", "--query", query, "--limit", "3", "--harness", "omp"]);
+    let launched = e.ok(&[
+        "run",
+        "--query",
+        query,
+        "--limit",
+        "3",
+        "--harness",
+        "harnesses.omp",
+    ]);
     assert_eq!(launched["results"].as_array().unwrap().len(), 2);
     for (result, issue) in launched["results"]
         .as_array()
@@ -774,7 +857,7 @@ fn run_tag_query_revalidates_each_admission_without_replacing_lost_matches() {
             "--limit",
             "3",
             "--harness",
-            "omp",
+            "harnesses.omp",
         ],
         4,
         "invalid_state",
