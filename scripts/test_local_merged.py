@@ -299,6 +299,48 @@ runpy.run_path(handler, run_name='__main__')
         self.assertEqual((self.issue / "untracked").read_text(), "user changes\n")
         self.assertEqual(self.oid(self.primary), self.initial)
 
+    def assert_ignored_collision_blocked(self, fast_forward=False):
+        if fast_forward:
+            self.git(self.primary, "merge", "--ff-only", "issue")
+        base = self.commit(self.primary, "local-settings.json", "incoming tracked bytes\n")
+        (self.primary / ".git/info/exclude").write_text("local-settings.json\n")
+        local = self.issue / "local-settings.json"
+        original = b"private local bytes\n"
+        local.write_bytes(original)
+        self.assertEqual(self.git(self.issue, "check-ignore", "local-settings.json"), "local-settings.json")
+        self.verify_counter()
+
+        self.assert_blocked(self.invoke())
+
+        self.assertEqual(local.read_bytes(), original)
+        self.assertEqual(self.oid(self.primary, "refs/heads/main"), base)
+        self.assertEqual(self.oid(self.issue, "refs/heads/issue"), self.accepted)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.ledger()["stage"], "accepted")
+        self.assertNotIn("verification_result", self.ledger())
+        self.assertNotIn("published_oid", self.ledger())
+        self.assertEqual(self.git(self.issue, "status", "--porcelain"), "")
+
+    def test_ignored_collision_blocks_diverged_integration(self):
+        self.assert_ignored_collision_blocked()
+
+    def test_ignored_collision_blocks_fast_forward_integration(self):
+        self.assert_ignored_collision_blocked(fast_forward=True)
+
+    def test_noncolliding_ignored_file_survives_landing(self):
+        self.commit(self.primary, "base-only", "incoming base bytes\n")
+        (self.primary / ".git/info/exclude").write_text("local-settings.json\n")
+        local = self.issue / "local-settings.json"
+        original = b"private local bytes\n"
+        local.write_bytes(original)
+        self.verify_counter()
+
+        self.assert_landed(self.invoke())
+
+        self.assertEqual(local.read_bytes(), original)
+        self.assertEqual(self.marker.read_text(), "x")
+        self.assertEqual((self.primary / "base-only").read_text(), "incoming base bytes\n")
+
     def test_wrong_primary_branch_is_not_switched(self):
         self.git(self.primary, "switch", "-c", "other")
         self.assert_blocked(self.invoke())

@@ -176,6 +176,14 @@ fn schema2_diagnostics_are_pure_redacted_and_use_only_active_types() {
     let checked = fixture.ok(&["agent", "check"]);
     let listed = fixture.ok(&["agent", "list"]);
     let preview = fixture.ok(&["agent", "preview", "agents.worker"]);
+    let output = fixture
+        .command()
+        .args(["--format", "pretty", "agent", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("plans per active issue type"), "{text}");
     assert_eq!(preview["issue_type"], "change");
     assert_eq!(preview["issue"]["content"]["kind"], "fields");
     assert!(

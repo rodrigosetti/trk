@@ -282,27 +282,46 @@ fn final_overrides_cannot_erase_reasoning_or_broaden_tool_authority() {
 }
 
 #[test]
-fn wrong_kind_override_references_are_diagnosed_at_the_flag() {
-    for overrides in [
-        Overrides {
-            agent: Some("types.bug".into()),
-            ..Overrides::default()
-        },
-        Overrides {
-            harness: Some("agents.worker".into()),
-            ..Overrides::default()
-        },
-        Overrides {
-            compute: Some("harnesses.native".into()),
-            ..Overrides::default()
-        },
+fn wrong_kind_override_references_are_diagnosed_at_the_selection() {
+    for (overrides, selection) in [
+        (
+            Overrides {
+                agent: Some("types.bug".into()),
+                ..Overrides::default()
+            },
+            "--agent",
+        ),
+        (
+            Overrides {
+                harness: Some("agents.worker".into()),
+                ..Overrides::default()
+            },
+            "--harness",
+        ),
+        (
+            Overrides {
+                compute: Some("harnesses.native".into()),
+                ..Overrides::default()
+            },
+            "compute override",
+        ),
     ] {
         let message = compile(CONFIG, &issue("bug"), overrides, true, None)
             .unwrap_err()
             .to_string();
-        assert!(message.contains("--"), "{message}");
+        assert!(message.contains(selection), "{message}");
         assert!(message.contains("expected"), "{message}");
     }
+}
+
+#[test]
+fn missing_compute_default_recommends_configuration_not_a_cli_flag() {
+    let config = CONFIG.replace("default = \"compute.normal\"", "");
+    let message = compile(&config, &issue("bug"), Overrides::default(), true, None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("set [compute] default"), "{message}");
+    assert!(!message.contains("--compute"), "{message}");
 }
 
 #[test]

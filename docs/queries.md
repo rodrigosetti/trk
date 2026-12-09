@@ -66,8 +66,8 @@ SQLite `LIKE` with `%` added at both ends. In this nonglob form, `%` matches
 zero or more characters and `_` matches one character; they are not escaped,
 even inside quoted values. For example, `title~"release_1%"` also matches
 `release-12`. For `text`, use `text~"feature flag"` for a full-text phrase.
-Blocker fields resolve issue IDs, including unique suffixes, rather than
-matching arbitrary strings.
+Blocker fields resolve full issue IDs or unique prefixes of either full IDs or
+suffixes, rather than matching arbitrary strings.
 
 Tag predicates support `=`, `!=`, and `in`, matching literal stored names, not
 descriptions, substrings, globs, or the actor alias `me`. `tag=a tag=b` requires
