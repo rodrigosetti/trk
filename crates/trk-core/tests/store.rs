@@ -112,6 +112,41 @@ fn ops_of(s: &Store, id: &str) -> Vec<String> {
 }
 
 #[test]
+fn read_snapshot_allows_another_writable_store_to_commit() {
+    let (dir, mut reader) = setup();
+    let id = create(&mut reader, "Original");
+    let mut writer = Store::open(&dir.path().join("trk.db"), reader.opts.clone()).unwrap();
+    for store in [&reader, &writer] {
+        store
+            .conn()
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+    }
+
+    reader
+        .read(None, |c| {
+            assert_eq!(c.issue(&id)?.title, "Original");
+            writer.write(HUMAN, false, |c| {
+                c.edit(
+                    &id,
+                    Edit {
+                        title: Some("Updated".into()),
+                        ..Default::default()
+                    },
+                )
+            })?;
+            assert_eq!(c.issue(&id)?.title, "Original");
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        reader.read(None, |c| c.issue(&id)).unwrap().title,
+        "Updated"
+    );
+}
+
+#[test]
 fn difficulty_create_values_and_attributed_history() {
     let (_d, mut s) = setup();
     for difficulty in [None, Some("small"), Some("standard"), Some("hard")] {
