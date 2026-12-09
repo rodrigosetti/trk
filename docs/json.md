@@ -632,7 +632,7 @@ every failure supplies a hint or issue ID.
 | Exit | Meaning | Error codes |
 | --- | --- | --- |
 | 0 | Successful command/result | No error code. |
-| 1 | Internal or compatibility error | `internal`, `db_corrupt`, `newer_database` |
+| 1 | Internal or compatibility error | `internal`, `db_corrupt`, `newer_database`, `unsupported_database` |
 | 2 | Usage error | `bad_args`, `bad_query`; parser failures have no envelope or error code. |
 | 3 | Not found | `not_found`, `ambiguous_id`, `not_installed` |
 | 4 | Validation failure | `invalid_field`, `invalid_state`, `cycle`, `config_invalid` |

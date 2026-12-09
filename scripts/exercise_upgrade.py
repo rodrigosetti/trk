@@ -81,15 +81,25 @@ def exercise(previous, current):
         require('interval = "5m"' in original, "fixture needs the queue interval setting")
         config.write_text(original.replace('interval = "5m"', 'interval = "17m"')
                           + "\n# Preserve this project's customized upgrade fixture.\n")
-        custom = state / "prompts/upgrade-trial.txt"
+        custom = state / "upgrade-trial.txt"
         custom.write_text("Project-owned prompt, not an embedded default.\n")
         expected_config = config.read_bytes()
         expected_custom = custom.read_bytes()
-        created, _ = cli("create", "Preserve this issue", "--description",
-                         "Created by the previous binary", "--priority", "P1")
+        old_schema = schema(state / "trk.db")
+        require(old_schema == 26, "previous binary must create supported SQLite baseline 26")
+        require("schema = 2" in original, "previous binary must create config grammar 2")
+
+        def create(title):
+            contract, _ = cli("fields", "--type", "change")
+            args = ["create", title, "--type", "change", "--priority", "P1"]
+            for field in contract["fields"]:
+                args.extend(["--field", f"{field}=Preserve this supported upgrade fixture."])
+            return cli(*args)
+
+        created, _ = create("Preserve this issue")
         issue_id = created["id"]
         expected, _ = cli("show", issue_id)
-        fields = ("id", "title", "description", "state", "priority", "type", "created_by")
+        fields = ("id", "title", "description", "content", "state", "priority", "type", "created_by")
 
         def preserved():
             actual, _ = cli("show", issue_id)
@@ -102,7 +112,6 @@ def exercise(previous, current):
         status, _ = cli("queue", "status")
         require(not status["enabled"] and status["runner"] is None
                 and status["supervisor"] is None, "fixture queue is not stopped")
-        old_schema = schema(state / "trk.db")
         backup = root / "before-upgrade.tar.gz"
         checked("tar", "-C", str(project), "-czf", str(backup), ".trk")
         retained = root / "trk-before-upgrade"
@@ -145,7 +154,7 @@ def exercise(previous, current):
         print("PASS previous binary rejects newer_database without losing the issue")
 
         # Distinguish rollback from simply reopening the upgraded state.
-        cli("create", "Post-upgrade issue, absent from the backup")
+        create("Post-upgrade issue, absent from the backup")
         config.write_bytes(expected_config.replace(b'interval = "17m"', b'interval = "19m"'))
         cli("queue", "stop")
         state.rename(project / ".trk.after-upgrade")
@@ -174,7 +183,7 @@ def exercise(previous, current):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, required=True,
-                        help="previous native trk binary, with an older SQLite schema")
+                        help="previous native trk binary creating config 2 and SQLite 26")
     parser.add_argument("--current", type=Path, required=True, help="current native trk binary")
     args = parser.parse_args()
     exercise(args.previous.resolve(strict=True), args.current.resolve(strict=True))

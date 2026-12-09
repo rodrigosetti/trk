@@ -45,7 +45,7 @@ CREATE TABLE epic (
 
 -- open    : nobody is working on it
 -- claimed : exactly one active claim (enforced in core, both directions)
--- waiting : the session ended; `waiting_check` decides what happens next
+-- waiting : an accepted manual wait or named gate decides what happens next
 -- closed  : done or abandoned
 CREATE TABLE issue (
   id               TEXT PRIMARY KEY,      -- '<prefix>-<base32>': 'orch-4kq'
@@ -64,12 +64,10 @@ CREATE TABLE issue (
   blocker_mode     TEXT NOT NULL DEFAULT 'all' CHECK (blocker_mode IN ('all', 'any')),
   -- waiting
   waiting_reason   TEXT,
-  waiting_check    TEXT,                  -- sh command; NULL = waits on a human
   waiting_on_pass  TEXT NOT NULL DEFAULT 'close' CHECK (waiting_on_pass IN ('close', 'wake')),
   check_interval   INTEGER,               -- seconds between checks
   next_check_at    TEXT,
   last_check_at    TEXT,
-  last_check_exit  INTEGER,
   wait_cwd         TEXT,                  -- where the check runs: the claim's worktree
   -- system
   created_by       TEXT NOT NULL REFERENCES actor(id),
@@ -81,7 +79,7 @@ CREATE TABLE issue (
   gc_collected_at  TEXT,
   CHECK ((state = 'closed') = (close_reason IS NOT NULL)),
   CHECK ((state = 'closed') = (closed_at IS NOT NULL)),
-  CHECK (state = 'waiting' OR (waiting_check IS NULL AND waiting_reason IS NULL AND next_check_at IS NULL))
+  CHECK (state = 'waiting' OR (waiting_reason IS NULL AND next_check_at IS NULL))
 );
 CREATE INDEX issue_state         ON issue(state);
 CREATE INDEX issue_updated       ON issue(updated_at);
@@ -578,9 +576,4 @@ CREATE TABLE wait_delivery (
   cause TEXT NOT NULL CHECK (json_valid(cause)),
   status TEXT NOT NULL,
   detail TEXT NOT NULL
-);
-CREATE TABLE legacy_wait_result (
-  result_id TEXT PRIMARY KEY,
-  wait_id TEXT NOT NULL REFERENCES accepted_wait(wait_id),
-  snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
 );

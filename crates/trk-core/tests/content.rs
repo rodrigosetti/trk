@@ -525,9 +525,9 @@ fn existing_legacy_database_reads_without_converting_descriptions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("../src/schema_v1.sql"))
+    conn.execute_batch(include_str!("fixtures/schema_v26.sql"))
         .unwrap();
-    conn.pragma_update(None, "user_version", 1).unwrap();
+    conn.pragma_update(None, "user_version", 26).unwrap();
     conn.execute(
         "INSERT INTO actor(id, kind, first_seen) VALUES (?1, 'human', '2026-11-20T10:00:00Z')",
         [HUMAN],

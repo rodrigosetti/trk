@@ -259,22 +259,23 @@ Launched sessions and conditions receive `TRK_DIR` to preserve project identity.
   interrupted attempt. Observation replay is not unconditional permission to
   repeat side effects; handlers must follow their declared replay contract.
 
-Normal read/write opens apply migrations using SQLite `user_version`; a database
-newer than the executable is refused, not downgraded or reset.
-`trk dashboard --json --wait-change ETAG` opens read-only, requires the current
-schema and never migrates it; use `trk list` or `trk install` to migrate first.
-Use a compatible CLI after an upgrade; preserve active session work before restarting.
-Backups use `VACUUM INTO` for a consistent copy.
+Normal read/write opens admit supported SQLite `user_version` identities before
+applying ordered migrations. Storage versions below 26 or above 27 are refused,
+not imported, downgraded or reset. The 26→27 upgrade also refuses historical shell
+wait evidence and session/queue ownership. Config grammar 2 is independent.
+`trk dashboard --json --wait-change ETAG` opens read-only and requires current
+storage. Finish sessions, stop observers and supervisors, and preserve a full
+tracker backup before upgrading. Migration backups use `VACUUM INTO`.
 
 ### Data model
 
-The migration baseline is
-[`schema_v1.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema_v1.sql);
-it and the ordered migrations in
-[`store.rs`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/store.rs)
-define the current database.
 [`schema.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
-is a current-schema snapshot for reference, not the migration baseline:
+initializes fresh databases directly at the current storage identity.
+The frozen supported baseline is
+[`schema_v26.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql).
+Ordered forward steps and version admission live in
+[`store.rs`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/store.rs);
+retired version numbers are never reused:
 
 | Table | Purpose |
 | --- | --- |

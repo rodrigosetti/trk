@@ -112,11 +112,11 @@ trk install --list-bundles              # local and github; no writes
 trk install --bundle local              # implicit default: verified local merge
 trk install --bundle github             # GitHub PR delivery
 trk install --from /path/to/bundle.toml  # custom.compositions.local
-trk install --minimal                   # schema 2; identity/base; shared settings
+trk install --minimal                   # explicit schema 2; shared-user inheritance
 ```
 
-`--preset` and `--list-presets` remain compatibility aliases. Source options are
-mutually exclusive; listing cannot be combined with install modifiers.
+Source options are mutually exclusive; `--list-bundles` cannot be combined with
+install modifiers.
 New normal installs write full ordinary project and machine settings together
 with `schema = 2`, `use = "std.compositions.local"` (or `.github`), and
 `[imports] std = "builtin:standard@1"`. No standard agents, types, prompts or
@@ -127,8 +127,8 @@ Detection persists available `[launcher] use` and profiles, and selects
 `[compute] default` for the first detected harness (`std.compute.normal`,
 `normal_claude`, `normal_codex`, or `normal_pi`; OpenCode uses a local profile
 without reasoning). With no detected harness, the composition default remains
-and installation warns to edit `[compute] default`. Minimal inherits shared
-ordinary settings without implicitly activating standard.
+and installation warns to edit `[compute] default`. Minimal installs inherit
+shared schema-2 settings without implicitly activating standard.
 
 For a fresh built-in install with a detected native default harness and no shared
 launcher choice, setup can discover an already-running local Rex without
@@ -146,10 +146,10 @@ Capability detection is not harness authentication or permission approval.
 Changing selection affects new runs, not historical sessions. See
 [launcher profiles](launchers.md).
 
-Every project config must explicitly declare `schema = 2`. Unsupported or
-unversioned project configuration is refused without writes, not converted or
-treated as defaults. Resolve incompatible shared configuration explicitly before
-setup; minimal is not a legacy runtime escape hatch.
+Project and shared user configuration must use `schema = 2`. Unversioned and
+other grammar versions are unsupported, including with `--minimal`. Convert
+configuration deliberately before using this binary; setup never imports or
+converts unsupported configuration.
 
 Both compositions activate eleven types: `change` (default), `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
@@ -191,11 +191,14 @@ the vendored directory. In an existing schema-2 configuration, replace the
 same exported composition selection. Relative imports remain anchored at each
 declaring manifest, not the invocation directory.
 
-`--from DIR` is refused. Supply an explicit TOML bundle manifest; no recursive
-directory copy or implicit manifest discovery occurs.
-`--minimal` writes schema 2, identity, prefix and base settings without project
-agents, types or prompts. It neither deletes existing resources nor implicitly
-activates standard. Configure explicit catalog resources before managed launches.
+`--from` requires an explicit TOML bundle manifest, not a directory seed. No
+recursive directory copy or implicit manifest discovery occurs. Copied legacy
+agents, types and prompts are not a compatibility runtime: declare resources
+explicitly in schema-2 configuration or imported manifests.
+`--minimal` writes explicit `schema = 2`, identity, prefix and base settings
+without project agents, types or prompts. It neither deletes existing resources
+nor implicitly activates standard. Configure explicit catalog resources before
+managed launches.
 
 After successful setup, `.trk/install-source.json` records provenance separately
 from user-owned configuration. New built-in provenance has `kind = "bundle"`,
@@ -216,7 +219,7 @@ trk install --guided
 
 Both stdin and stdout must be terminals. Guided setup rejects `--json`,
 `--format json` / `jsonl`, and those values of `TRK_FORMAT`; it cannot be combined
-with `--force`, `--bundle` (or `--preset`), `--from`, `--minimal`, or either listing alias.
+with `--force`, `--bundle`, `--from`, `--minimal`, or `--list-bundles`.
 `--prefix` is supported for a new configuration. Ordinary `trk install`, including
 scripted and JSON installs, is unchanged and never asks setup questions, even in a terminal.
 
@@ -268,19 +271,20 @@ trk upgrade --bundle github --candidate /path/to/proposed.toml --json > review.j
 Without an override, preview uses `.trk/install-source.json`. Unknown or unavailable
 sources produce an incomplete-resource report and require explicit selection; they
 never fall back to standard. Overrides affect this preview only, not provenance.
-`--preset` aliases `--bundle`; source options are mutually exclusive.
+Source options are mutually exclusive.
 
-The report distinguishes database upgrade requirements from configuration and
-resource review. Sources must be built-in bundles, explicit manifests or minimal;
-directory seed copying is not supported. Ordinary installation preserves supported
+The report separates SQLite readiness and automatic-backup implications from
+configuration and resource review. Sources must be built-in bundles, explicit
+manifests or minimal; directory seed copying is not supported. Minimal mode does
+not seed standard resources. Ordinary installation preserves supported
 configuration, identity, data and custom resources. Unversioned or unsupported
-project configs are refused without writes; `--force` is not schema migration.
+configuration is refused without writes; `--force` is destructive reseeding,
+not schema migration or an upgrade.
 
-When skipping releases, review the intervening release notes and configuration
-migrations as well as the current preview. A database migration alone does not
-validate launcher compatibility, preserved custom profiles or authority contracts.
-Check both the immediately previous release and a retained older starting point
-that skips intervening releases when qualifying an upgrade; see the
+When skipping releases, review the intervening release notes and the current
+preview. Only starting points inside the supported database and configuration
+floors qualify for upgrade. A database migration alone does not validate launcher
+compatibility, preserved custom profiles or authority contracts. See the
 [development compatibility checks](development.md#upgrade-recovery-and-uninstall-trial).
 
 Preserved configuration can still require explicit repair after a bundle or
@@ -298,7 +302,7 @@ automatic answer conversion or invented evidence repairs a changed contract.
 
 Preview inspects a locked private copy of the database and WAL/journal. It does not
 use migrate-on-open, create/prune backups, refresh skills or Herdr, or change project
-files. It works before migrating legacy `[check]` configuration. JSON includes
+files. Unsupported configuration remains unsupported. JSON includes
 `database`, `install_source`, `selected_source`, `resources`, `semantic_migration`,
 `apply`, and `warnings`; an incomplete source comparison is reported separately
 from database readiness.
@@ -307,34 +311,29 @@ an instruction to execute automatically. Review configuration errors before appl
 Finish sessions, stop writers, retain the old binary, back up the entire tracker
 directory and restart processes as described below; preview does none of these.
 
-The same preview includes a **schema-2 migration artifact**:
-candidate TOML, effective default and required text fields, and old/new plans for
-the union of configured, proposed and persisted types. It shows instructions,
-template origins, static harness alternatives/argv/models, tool and MCP changes,
-workspace, deliverable and landing differences. Legacy deliverable intent and
-custom tool-level equivalence cannot be inferred from their names; unresolved
-mappings and possible authority broadening require explicit review. In particular,
-project-first template shadowing no longer overrides imported bundle templates.
-Opt-in `review` proposes the reviewer/notes route, not implementer authority.
+The same preview includes a **schema-2 migration artifact** for reviewing a
+current-version configuration change, not importing a legacy grammar. Review
+candidate TOML, effective defaults, required text fields and proposed plans,
+including instructions, templates, harnesses, tools, workspace, deliverable and
+landing. Unresolved references and possible authority broadening require explicit
+review. Imported templates resolve through their declaring manifests.
 
 New schema-2 issues use repeated `--field name=text` answers, discoverable with
 `trk fields`; default selection has the same requirements as explicit selection.
-The artifact preserves existing descriptions verbatim and separates conversion:
-only an author's explicit, complete valid answers may convert content. Historical
-issues need not satisfy new filing fields merely to be read or worked.
+Configuration review does not convert issue content or invent named answers.
+Historical issues need not satisfy new filing fields merely to be read or worked.
 
 `semantic_migration.artifact_version` remains `1`; `apply.supported` indicates
-semantic apply support. Source manifests, config/resources, database snapshot,
+semantic apply support. Config, graph and template source identities, database snapshot,
 candidate input and binary identities bind the report to its inputs.
 
 For custom mappings or edits, supply `--candidate FILE`: a **complete proposed TOML
 configuration**, not a patch. It is rendered with `.trk/config.toml` as its anchor,
 not the candidate file's directory. Preview the candidate, edit it if necessary,
-then **rerun preview after every edit before approving**. Missing old per-type
-plans require an explicit candidate mapping and an available proposed plan.
-Candidate diagnostics or unavailable proposed per-type plans prevent apply.
-`--minimal` preserves shared-user inheritance without implicitly activating standard;
-unknown-source and directory-seed projects also never acquire implicit standard.
+then **rerun preview after every edit before approving**. Candidate diagnostics or
+unavailable proposed per-type plans prevent apply.
+`--minimal` preserves schema-2 shared-user inheritance without implicitly activating
+standard; unknown provenance also never acquires implicit standard.
 Choose an explicit bundle or manifest when that activation is intended.
 
 Save the **whole JSON envelope** from preview, review every displayed type,
@@ -343,15 +342,13 @@ workflow and authority change, then apply that exact report:
 ```sh
 trk upgrade --bundle local --candidate /path/to/proposed.toml --json > review.json
 # Read review.json and copy semantic_migration.identities.artifact_sha256.
-trk upgrade --apply review.json --accept SHA256 --accept-retained-resources
+trk upgrade --apply review.json --accept SHA256
 ```
 
 Replace `SHA256` with the exact artifact hash. `--accept` explicitly approves
 **all displayed type, workflow and authority changes**, not merely the TOML bytes.
-`--accept-retained-resources` acknowledges all retained legacy files whose collisions
-are now ignored by bundle resolution. Every resource file is kept: no original
-per-file seed receipts exist to authorize cleanup. Matching today's seed or having
-install-source metadata does not prove that a file is safe to remove.
+Custom files remain untouched. Reviewing a schema-2 configuration change does
+not authorize cleanup of retained resources or change fallback lookup rules.
 
 Apply infers the selected source and candidate path from the saved artifact;
 source flags (`--bundle`, `--from`, `--minimal`) cannot accompany `--apply`.
@@ -400,16 +397,13 @@ recovery; preview and review the current state instead.
 4. Replace the binary using its [installation channel](#installation). Confirm
    `command -v trk` and `trk --version` before opening any project.
 
-**Before reinstalling or running project commands**, migrate any legacy `[check]`
-table in both `.trk/config.toml` and the shared user `config.toml`, if present.
-The user directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
-`~/.config/trk`. Move `interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace` to
-`[queue]`, move `verify` to `[run]`, and remove `[check]` entirely. Merge into any
-existing destination tables rather than adding duplicate table headers; preserve
-user/project precedence. A project override does not hide a user-layer `[check]`.
-See [waiting-settings migration](configuration.md#migration-waiting-settings).
-`trk install` loads configuration before opening the database, so an unmigrated
-`[check]` fails with `config_invalid` before database migrations can run.
+**Before reinstalling or running project commands**, ensure both project and
+shared configuration explicitly use `schema = 2` and its current keys. The user
+directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
+`~/.config/trk`. There is no unsupported-grammar importer: retain the old binary
+and backups while deliberately rewriting unsupported configuration and reviewing
+its effective routes, resources and authority. `--minimal` does not bypass this
+requirement, and database migration does not convert configuration.
 
 Then reinstall in each project, retaining its source where applicable:
 
@@ -418,21 +412,18 @@ trk install --bundle local
 trk install --bundle github
 trk install --minimal
 trk install --from /path/to/bundle.toml
-trk install --from /path/to/team-seed
 ```
 
-These are alternatives, not a sequence. Ordinary install preserves existing
-unversioned configuration as legacy, custom data and resources; it does not migrate
-to schema 2 or drop old agents, types or prompts. Source selection alone does not
-authorize rewriting existing config; use the reviewed semantic apply above for that.
-Do not switch minimal/custom projects to standard just to upgrade. Database schema
-migrations are separate from configuration grammar and semantic apply.
+These are alternatives, not a sequence. Ordinary install preserves supported
+configuration, custom data and resources. Source selection alone does not authorize
+rewriting existing config. Do not switch minimal/custom projects to standard just
+to upgrade. SQLite schema migration is separate from configuration grammar and
+semantic apply.
 
 Installation refreshes the skill and installed Herdr mods and preserves existing
-configuration. Legacy directory copying can add missing source files.
-**Do not use `--force` for an ordinary upgrade**: it is destructive, explicit
-reseeding of supplied configuration, not a migration of legacy issues or resources.
-Back up first and plan any configuration/type conversion explicitly.
+configuration. **Do not use `--force` for an ordinary upgrade**: it is destructive
+reseeding, not migration of issues or resources. Back up first and plan any
+configuration/type conversion explicitly.
 
 Before restarting automation, check a mixed-launcher project deliberately:
 
@@ -458,6 +449,24 @@ Before restarting automation, check a mixed-launcher project deliberately:
 Check an existing issue with `trk show ID`, review configuration drift, then restart
 harness sessions with the new CLI and migrated profiles below. As the human,
 restart the queue with `trk queue start` only when ready for conditions to run.
+
+#### Supported SQLite baseline
+
+Configuration grammar **2**, SQLite schema versions, the JSON envelope version
+and bundle API versions are independent. New databases are created directly at
+SQLite schema **27**. The supported upgrade floor is **26**, with one migration:
+**26 → 27**. Older databases are rejected before modification; newer databases
+are rejected with `newer_database`. This binary has no importer for unsupported
+database versions. Keep using a matching binary or restore a matching backup;
+do not reset the tracker or edit its version number to bypass the floor.
+
+The 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
+`legacy_wait_result`. It refuses a database containing any populated legacy check
+or exit value, any legacy result row, or an accepted wait with a `legacy_shell` or
+`legacy_record` definition. Resolve that state deliberately with the compatible
+old binary before upgrading; migration does not discard it or invent replacement
+evidence. Live ownership and queue activity also block migration. Finish sessions
+and stop the queue, writers and observers before retrying.
 
 Commands that open the database for normal read/write access, including `trk list`
 and `trk install`, apply pending schema migrations. In contrast,
@@ -489,22 +498,12 @@ files. To inspect an old snapshot without migrating it, use SQLite directly, not
 migrate it first, so it is not a substitute for a pre-upgrade full-directory copy
 made with the old binary stopped.
 
-The blocker-mode migration gives every existing issue `blocker_mode = "all"`,
-matching the default for new issues. **Readiness changes:** only blockers closed
-as `done` now count; previously satisfied abandoned blockers may make open issues
-no longer ready. Review those relationships with `trk show ID`. Remove a blocker
-only if it is no longer a requirement, or select `trk edit ID --blocker-mode any`
-when one completed blocker is sufficient. Abandoned blockers never satisfy
-either mode; no blockers leaves either mode unblocked.
-
-Adopting schema 2 is a separate, explicit configuration change, not an upgrade
-side effect. Plan the active catalog, required filing fields, routes, compute and
-landing before changing `config.toml`; see [schema 2](config-schema-2.md).
-Keep a backup of the old configuration and retain legacy definitions/resources
-until their issues and consumers have been accounted for. Installation does not
-rename issue types, satisfy old review obligations or remove blocker relationships.
-Do not treat `--force` as a conversion tool: reseeding does not migrate authored
-issues or custom definitions.
+Configuration must already use grammar 2; adopting it is a deliberate prerequisite,
+not an upgrade side effect. Review the active catalog, required filing fields,
+routes, compute and landing; see [schema 2](config-schema-2.md). Keep backups and
+account for old resources and their consumers. Installation does not rename issue
+types, satisfy old review obligations or remove blocker relationships. Reseeding
+does not convert authored issues or custom definitions.
 
 This repository's own `.trk/` is existing, untracked project state; do not edit
 it as part of a source upgrade.
@@ -524,25 +523,22 @@ project and shared configuration before updating. `trk install` refreshes the sk
 and adds missing files, but preserves existing config and prompt overrides. Do not
 use `--force` on customized configuration just to adopt this change.
 
-Loading configuration automatically ignores retired agent `[trk_tools]` and profile
-`server_instructions` fields and normalizes recognized old shipped integrations:
-omp's skill-hiding overlay and trk-tool-based read-only level, Claude's old strict
-MCP isolation and exact trk-tool approval suffix, and Pi's session-directory
-override. Models, custom settings and unrelated MCP servers remain intact. Exact,
-byte-for-byte old shipped prompts upgrade on load in either configuration layer
-and refresh during installation. Customized legacy prompts are preserved and
-receive actionable migration errors, not silently rewritten.
+There is no copied-resource compatibility runtime or automatic rewriting of old
+prompts and profiles. Review retained custom resources explicitly and declare
+their replacements in schema-2 configuration or imported manifests. Preserve
+models, custom settings and unrelated MCP servers while making those changes.
 
 Custom read-only/sandbox policies are preserved, not relaxed automatically.
 Selecting an incompatible profile fails with guidance to allow shell execution
 and writes to the selected `TRK_DIR`. Review customized profiles and prompts using
-the steps below; automatic normalization is not permission to delete unrelated MCP.
+the steps below; an upgrade is not permission to delete unrelated MCP settings.
 Managed agents keep inherited identity. Unmanaged agents must establish a stable
 `agent:<harness>:<session-id>` using `TRK_ACTOR` or `--as`, rather than accepting the
 configured human default; verify it with `trk whoami --json`.
 
 1. Compare project and user harness profiles with the current
-   [seed config](https://github.com/rodrigosetti/trk/blob/main/seed/config.toml).
+   [bundle config seed](https://github.com/rodrigosetti/trk/blob/main/seed/bundle-config.toml)
+   and [standard bundle](https://github.com/rodrigosetti/trk/tree/main/bundles/standard).
    Remove trk-only `trk mcp` registrations, tool-name allowlists, `trk_args` and
    `trk_tools` template references, `server_instructions`, and any overlay hiding
    the trk skill (`skills.ignoredSkills: [trk]`). Remove legacy agent `[trk_tools]`
@@ -601,6 +597,9 @@ launched identity or impersonate a human to recover an expired claim.
 Prefer fixing forward with a compatible binary when project data must retain
 post-upgrade changes. `newer_database` means the executable is too old, not that
 the database needs resetting. Never edit `PRAGMA user_version` to force a downgrade.
+An unsupported older database likewise requires a compatible binary, not a reset.
+Recovery is an explicit operator action; trk never restores a snapshot, deletes
+legacy state or destructively rebuilds the tracker automatically.
 
 To return to a pre-upgrade state, use the **matching old binary and full backup
 together**. Restoring discards subsequent tracker changes from the active copy;

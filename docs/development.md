@@ -57,8 +57,8 @@ cargo test --locked -p trk-cli --test named_gates --test branch_gates --test pro
 cargo test --locked -p trk-cli --test cli filing::
 ```
 
-The core contracts cover definitions, eligibility, explicit manual/legacy
-migration and durable exact-result restoration. CLI gate tests cover arbitrary
+The core contracts cover definitions, eligibility, explicit manual waits
+and durable exact-result restoration. CLI gate tests cover arbitrary
 project/imported handlers, pending/satisfied/attention results, protocol failures,
 revoked or changed definitions, restart and stale-result handling, local/PR
 completion evidence, and opt-in isolated production observation with receipt-only
@@ -158,8 +158,8 @@ It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
 - A hard incident type inherits bug fields/evidence, appends guidance, and selects
   explicit project role/compute overrides; `--agent` retains type evidence and PR
   delivery.
-- Explicit legacy migration preview/apply preserves the historical description
-  and a custom prompt, then produces an inspectable current plan.
+- Supported schema-2 configuration review/apply preserves historical descriptions
+  and custom resources, then produces an inspectable current plan.
 
 These consumer scenarios run offline with discovery-only command stubs: no real
 harness or GitHub request executes. Plans are dry-run; branch merging and PR
@@ -219,32 +219,19 @@ Finally it removes the archive-installed executable, checks every project data f
 and the generated skill remain unchanged, and reinstalls to reopen the issue.
 It does not start agent harnesses or exercise live session migration or Herdr UI.
 
-The previous binary must have an older database schema; the trial fails rather than
-silently skipping migration coverage when both schemas match. For the first release,
-there is no earlier published tag. Use the pre-blocker-mode revision
-`040563742b4a5c0eb99b62c41f7b09359480b098` as the previous-build fixture. Both builds
-are labeled `0.1.0`, so retain their commit identities:
-
-```sh
-cargo build --locked --package trk-cli --bin trk
-cp target/debug/trk target/trk-upgrade-current
-git worktree add --detach target/upgrade-previous 040563742b4a5c0eb99b62c41f7b09359480b098
-cargo build --locked --package trk-cli --bin trk \
-  --manifest-path target/upgrade-previous/Cargo.toml --target-dir "$PWD/target/upgrade-previous-build"
-cp target/upgrade-previous-build/debug/trk target/trk-upgrade-previous
-python3 scripts/exercise_upgrade.py \
-  --previous target/trk-upgrade-previous --current target/trk-upgrade-current
-git worktree remove target/upgrade-previous
-```
-
-Keep these build outputs inside the issue worktree. For later release candidates,
-use retained previous-release archives and the candidate's actual unpacked archive
-instead of rebuilding; the same trial works on either supported native system.
+The previous binary must create SQLite schema **26** and supported schema-2
+configuration; the current binary creates schema **27**. Retain both binaries'
+exact build identities. An older pre-baseline revision is not an upgrade fixture:
+it must be rejected without modification, not silently imported. The trial fails
+rather than skipping migration coverage when both database schemas match.
+Use retained native binaries from the supported baseline and the candidate's
+actual unpacked archive. Keep build outputs and disposable fixtures inside the
+issue worktree, with `TMPDIR` under its `target/` directory.
 
 Launcher compatibility needs separate checks; the database-only trial above is
 not evidence of a live launcher's wake, restore or cleanup behavior. For launcher
-changes, exercise both a previous-release upgrade and a skipped-release starting
-point with mixed named Rex, tmux, hc, Herdr and custom profiles:
+changes, exercise supported previous-release and skipped-release starting
+points with mixed named Rex, tmux, hc, Herdr and custom profiles:
 
 - Preserve configuration/order, unrelated resources, history and original-profile
   provenance across upgrade and restart; changing defaults affects new runs only.
@@ -260,6 +247,46 @@ Use isolated launcher fixtures for deterministic compatibility coverage and scop
 real-launcher qualification for the behavior being claimed. A passing fixture is
 not proof of a live harness's unattended readiness; no launcher retirement or
 forced migration is part of these checks.
+
+### Adding a SQLite migration
+
+Configuration grammar **2** is a separate contract from SQLite: the supported
+database floor is **26**, current is **27**, and new installations execute the
+current schema directly rather than replaying historical migrations. There is
+no importer for databases below the floor or unsupported configuration grammars.
+
+For each future database change:
+
+1. Assign a new, monotonically increasing SQLite version. Released version
+   identities and migration steps are immutable: never renumber, repurpose or
+   edit an existing step to mean a different schema.
+2. Append the new SQL step to the ordered migration sequence and update the
+   current schema used by fresh installations. Apply pending steps in order
+   inside the migration transaction; advance the version only with successful
+   schema/data changes. Do not reintroduce historical replay for new databases.
+3. Preserve preflight ordering: reject unsupported old/new versions, unsupported
+   retained state and live ownership/queue activity before database modification
+   or migration-backup changes. The 26 → 27 step rejects populated
+   `waiting_check`/`last_check_exit`, any `legacy_wait_result` row and accepted-wait
+   JSON containing `legacy_shell` or `legacy_record` definitions before removing
+   the obsolete columns and table. Never erase evidence to make a migration pass.
+4. Retain consistent pre-migration snapshots, transactional rollback, pending
+   failure snapshots and successful-backup retention. Snapshot creation failure
+   must prevent migration. Recovery remains operator-controlled; never reset,
+   downgrade or restore automatically.
+5. Add isolated fixtures for every supported starting version and compare their
+   migrated schema with a fresh database, including indexes and constraints.
+   Assert user data preservation and current-version reopen behavior. Exercise
+   failure after a partial step, rollback and version preservation, backup
+   failure/retention, unsupported-version and legacy-state no-write rejection,
+   plus live ownership and queue guards. Include unsupported states regardless
+   of issue status; a closed issue is not permission to discard legacy evidence.
+
+Run scoped migration tests and their affected callers on disposable databases.
+Never point fixtures at the repository's real `.trk/`, change `user_version` to
+pretend a current schema is historical, or qualify recovery using only a fake
+version number. Keep genuine baseline fixtures and the native-binary operator
+trial above: neither substitutes for the other.
 
 ### Why a small Actions workflow
 
