@@ -1521,8 +1521,7 @@ fn lifecycle_missing_project_ends_supervisor() {
 pub(super) struct DashboardTerminal {
     master: Option<std::fs::File>,
     child: std::process::Child,
-    output: String,
-    transcript: String,
+    output: DashboardOutput,
 }
 
 impl DashboardTerminal {
@@ -1577,8 +1576,7 @@ impl DashboardTerminal {
         Self {
             master: Some(master),
             child: command.spawn().unwrap(),
-            output: String::new(),
-            transcript: String::new(),
+            output: DashboardOutput::new(width, height),
         }
     }
 
@@ -1605,6 +1603,8 @@ impl DashboardTerminal {
                 0
             );
         }
+        self.output.parser.set_size(height, width);
+        self.output.clear();
     }
 
     pub(super) fn send(&mut self, keys: &[u8]) {
@@ -1624,32 +1624,30 @@ impl DashboardTerminal {
         use std::io::Read;
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut answered = 0;
+        let mut buffer = [0; 8192];
         loop {
-            let mut buffer = [0; 8192];
             match self.master.as_mut().unwrap().read(&mut buffer) {
                 Ok(n) => {
-                    let text = String::from_utf8_lossy(&buffer[..n]);
-                    self.output.push_str(&text);
-                    self.transcript.push_str(&text);
+                    let queries = self.output.process(&buffer[..n]);
+                    // Behave like a terminal when ratatui queries the cursor on resume.
+                    for _ in 0..queries {
+                        self.master
+                            .as_mut()
+                            .unwrap()
+                            .write_all(b"\x1b[1;1R")
+                            .unwrap();
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                other => panic!("reading dashboard: {other:?}; {:?}", self.output),
-            }
-            // Behave like a terminal when ratatui queries the cursor on resume.
-            while let Some(position) = self.output[answered..].find("\x1b[6n") {
-                answered += position + 4;
-                self.master
-                    .as_mut()
-                    .unwrap()
-                    .write_all(b"\x1b[1;1R")
-                    .unwrap();
+                other => panic!(
+                    "reading dashboard: {other:?}; {:?}",
+                    String::from_utf8_lossy(&self.output.bytes)
+                ),
             }
             let found = if frame {
-                dashboard_screen(&self.transcript).contains(text)
-                    && self.output.contains("\x1b[?25l")
+                self.output.contains_frame(text)
             } else {
-                self.output.contains(text)
+                self.output.contains(text.as_bytes())
             };
             if found {
                 return;
@@ -1657,86 +1655,138 @@ impl DashboardTerminal {
             assert!(
                 self.child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline,
                 "missing {text:?} in terminal: {:?}",
-                self.output
+                String::from_utf8_lossy(&self.output.bytes)
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }
 
-// Ratatui emits cell deltas, not complete strings. Interpret its cursor/erase
-// commands so PTY assertions describe the visible surface after any repaint.
-fn dashboard_screen(transcript: &str) -> String {
-    use unicode_width::UnicodeWidthChar;
-    let mut rows: Vec<Vec<char>> = Vec::new();
-    let (mut row, mut col) = (0usize, 0usize);
-    let mut chars = transcript.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            if chars.next() != Some('[') {
-                continue;
-            }
-            let mut params = String::new();
-            let command = loop {
-                let Some(ch) = chars.next() else {
-                    return rows
-                        .into_iter()
-                        .map(|r| r.into_iter().collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                };
-                if ('@'..='~').contains(&ch) {
-                    break ch;
-                }
-                params.push(ch);
-            };
-            let values: Vec<usize> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
-            let first = values[0];
-            match command {
-                'H' | 'f' => {
-                    row = first.max(1) - 1;
-                    col = values.get(1).copied().unwrap_or(1).max(1) - 1;
-                }
-                'A' => row = row.saturating_sub(first.max(1)),
-                'B' => row += first.max(1),
-                'C' => col += first.max(1),
-                'D' => col = col.saturating_sub(first.max(1)),
-                'G' => col = first.max(1) - 1,
-                'J' if first == 2 || first == 3 => rows.clear(),
-                'K' if row < rows.len() => match first {
-                    0 => rows[row].truncate(col),
-                    1 => {
-                        let end = (col + 1).min(rows[row].len());
-                        rows[row][..end].fill(' ');
-                    }
-                    2 => rows[row].clear(),
-                    _ => {}
-                },
-                _ => {}
-            }
-            continue;
-        }
-        match ch {
-            '\r' => col = 0,
-            '\n' => row += 1,
-            ch if !ch.is_control() => {
-                let width = ch.width().unwrap_or(0);
-                if width == 0 {
-                    continue;
-                }
-                rows.resize_with(rows.len().max(row + 1), Vec::new);
-                let cells = &mut rows[row];
-                cells.resize(cells.len().max(col + width), ' ');
-                cells[col] = ch;
-                col += width;
-            }
-            _ => {}
+/// Screen state survives reads and input; raw output is scoped to the latest input.
+struct DashboardOutput {
+    parser: vt100::Parser,
+    bytes: Vec<u8>,
+    query_prefix: usize,
+    fresh_frame: bool,
+}
+
+impl DashboardOutput {
+    fn new(width: u16, height: u16) -> Self {
+        Self {
+            parser: vt100::Parser::new(height, width, 0),
+            bytes: Vec::new(),
+            query_prefix: 0,
+            fresh_frame: false,
         }
     }
-    rows.into_iter()
-        .map(|r| r.into_iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n")
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.fresh_frame = false;
+    }
+
+    /// Consume each PTY byte once, retaining partial UTF-8, CSI and cursor queries.
+    fn process(&mut self, bytes: &[u8]) -> usize {
+        self.parser.process(bytes);
+        let previous_len = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        // Ratatui ends a draw with HideCursor, even if the cursor was already hidden.
+        const FRAME_END: &[u8] = b"\x1b[?25l";
+        self.fresh_frame |= self.bytes[previous_len.saturating_sub(FRAME_END.len() - 1)..]
+            .windows(FRAME_END.len())
+            .any(|window| window == FRAME_END);
+
+        let mut queries = 0;
+        const QUERY: &[u8] = b"\x1b[6n";
+        for &byte in bytes {
+            self.query_prefix = if byte == QUERY[self.query_prefix] {
+                self.query_prefix + 1
+            } else {
+                usize::from(byte == QUERY[0])
+            };
+            if self.query_prefix == QUERY.len() {
+                queries += 1;
+                self.query_prefix = 0;
+            }
+        }
+        queries
+    }
+
+    fn contains(&self, text: &[u8]) -> bool {
+        text.is_empty() || self.bytes.windows(text.len()).any(|window| window == text)
+    }
+
+    fn contains_frame(&self, text: &str) -> bool {
+        self.fresh_frame && self.parser.screen().contents().contains(text)
+    }
+}
+
+#[test]
+fn dashboard_parser_preserves_split_utf8_sequences_and_frame_boundaries() {
+    let frame = "\x1b[?1049h\x1b[2J\x1b[Hcafé 界 e\u{301}\x1b[?25l".as_bytes();
+    for split in 0..=frame.len() {
+        let mut output = DashboardOutput::new(40, 10);
+        assert_eq!(output.process(&frame[..split]), 0);
+        if split < frame.len() {
+            assert!(!output.contains_frame("café 界 e\u{301}"));
+        }
+        assert_eq!(output.process(&frame[split..]), 0);
+        assert!(output.contains_frame("café 界 e\u{301}"), "split {split}");
+    }
+
+    let mut output = DashboardOutput::new(40, 10);
+    for byte in frame {
+        output.process(std::slice::from_ref(byte));
+    }
+    assert!(output.contains_frame("café 界 e\u{301}"));
+    output.clear();
+    // A hidden cursor from the previous frame is not a fresh-frame signal.
+    assert!(!output.contains_frame(""));
+    output.process(b"\x1b[Hnew\x1b[K");
+    assert!(!output.contains_frame("new"));
+    output.process(b"\x1b[?25");
+    assert!(!output.contains_frame("new"));
+    output.process(b"l");
+    assert!(output.contains_frame("new"));
+    assert!(!output.contains_frame("café"));
+}
+
+#[test]
+fn dashboard_parser_redraws_resizes_and_restores_the_main_screen() {
+    let mut output = DashboardOutput::new(20, 4);
+    output.process(b"main\x1b[?1049h\x1b[Hstale\x1b[4;1Hbottom\x1b[?25l");
+    assert!(output.contains_frame("bottom"));
+    output.parser.set_size(2, 8);
+    output.clear();
+    output.process(b"\x1b[2J\x1b[Hsmall\x1b[?25l");
+    assert!(output.contains_frame("small"));
+    assert!(!output.contains_frame("stale"));
+    assert!(!output.contains_frame("bottom"));
+    output.parser.set_size(4, 20);
+    output.clear();
+    output.process(b"\x1b[4;1Hexpanded\x1b[?25l");
+    assert!(output.contains_frame("small"));
+    assert!(output.contains_frame("expanded"));
+    output.clear();
+    output.process(b"\x1b[?1049l\x1b[?25l");
+    assert!(output.contains_frame("main"));
+    assert!(!output.contains_frame("expanded"));
+}
+
+#[test]
+fn dashboard_parser_answers_split_queries_once_across_waits_and_input() {
+    for split in 0..=4 {
+        let mut output = DashboardOutput::new(40, 10);
+        let query = b"\x1b[6n";
+        let mut replies = output.process(&query[..split]);
+        // Input resets diagnostics/frame synchronization, not pending queries.
+        output.clear();
+        replies += output.process(&query[split..]);
+        assert_eq!(replies, 1, "split {split}");
+        assert_eq!(output.process(b""), 0);
+        assert_eq!(output.process(b"next read"), 0);
+        assert_eq!(output.process(b"\x1b[6n\x1b[6n"), 2);
+    }
 }
 
 impl Drop for DashboardTerminal {
@@ -1765,7 +1815,7 @@ fn dashboard_queue_keys_are_scoped_to_automation_waiting_checks() {
 
     terminal.send(b"?");
     terminal.expect_frame("w Automation");
-    let help = dashboard_screen(&terminal.transcript);
+    let help = terminal.output.parser.screen().contents();
     assert!(!help.contains("start the queue in the background"));
     assert!(!help.contains("stop the queue (confirm)"));
     assert!(!help.contains("queue log: follow"));
