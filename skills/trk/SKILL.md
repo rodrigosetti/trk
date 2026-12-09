@@ -128,9 +128,10 @@ path promises unattended attach/wake/resume. Tracking workflows need no launcher
 See the optional [first managed run](https://rodrigosetti.github.io/trk/first-managed-run.html)
 for authentication, headless PATH/endpoint, qualified versions and local landing.
 
-New `trk install` uses `--bundle local` implicitly; `--bundle github` selects PR
-delivery and requires authenticated `gh`. `--list-bundles` lists choices without
-writes. Removed preset flags have no aliases; use the bundle flags.
+New `trk install` selects the `local` composition of `builtin:standard@1`
+implicitly; `--bundle github` selects its GitHub PR composition and requires
+authenticated `gh`. `--list-bundles` lists compositions without writes.
+Removed `--preset` and `--list-presets` have no aliases; use the bundle flags.
 Normal installs write full project/machine settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`
 `std = "builtin:standard@1"`, without copying agents, types or prompts.
@@ -159,6 +160,22 @@ landing or bundle version silently. Saved issues, answers/order, legacy text,
 history and custom resources remain intact; do not invent answers or rewrite
 historical content to repair configuration. Vendor a reviewed complete bundle
 when exact contents are needed.
+
+The generated `.agents/skills/trk/SKILL.md` can lag the embedded
+`skills/trk/SKILL.md` in a checkout. `whoami`'s `skill: current` compares against
+the invoked binary, not checkout source. Check `command -v trk` and `trk --version`;
+use the intended version-matched binary to refresh with ordinary `trk install`
+after backup and upgrade review. Never hand-edit generated guidance, use `--force`
+just to refresh it, or mutate an active primary installation to repair a checkout
+copy. Installation can migrate SQLite and refresh installed Herdr mods too.
+Managed launches refresh their launch-directory skill; configured symlinks are
+left alone and disabled skill paths stay disabled.
+Correct stale custom instructions separately: replace `wait --condition` / `-c`
+with eligible named gates discovered by `trk gates --issue ID --json`, or a manual
+wait for a human decision; replace preset flags with bundle flags and directory
+imports with explicit reviewed TOML manifests. Do not rewrite retained wait
+evidence or change workflow authority to accommodate obsolete instructions.
+See the [refresh procedure](https://rodrigosetti.github.io/trk/install-upgrade.html#refreshing-stale-generated-guidance).
 
 ## Configuration
 

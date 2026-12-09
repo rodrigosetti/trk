@@ -28,15 +28,16 @@ An ordinary successful `--json` command writes one JSON document to stdout:
   "ok": true,
   "schema_version": 9,
   "data": [
-    {"id": "orch-4kq", "state": "open", "type": "code-change"}
+    {"id": "orch-4kq", "state": "open", "type": "change"}
   ]
 }
 ```
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**8**, independent of the installed binary's version or the SQLite migration
-version. Within an output schema version, keys are only added; removing or
+**9**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+independent of the installed binary's version or SQLite migration version. Within
+an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
 field with required `type`; version 4 removed issue `project` and `repo` because a
 database contains one project. Version 5 simplifies note objects to the fields
@@ -57,13 +58,18 @@ Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
 schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
 
-`whoami` and `install` also expose `install_source` within schema **6**.
-Its `status` is `unknown` without recorded provenance, `available` with a `source`,
-or `unavailable` with a nullable `source` and a diagnostic `reason`.
-Source objects have `kind: "preset"` with `name`, `kind: "custom"` with an absolute
-`path`, or `kind: "shared"` for `--minimal`. Availability describes access to the
-recorded source, not whether installed files match it; a missing custom source is
-not replaced by a built-in preset. Failed setup does not publish a new record.
+`whoami` and `install` also expose `install_source`. Its `status` is `unknown`
+when `.trk/install-source.json` is missing, `available` with a `source`, or
+`unavailable` with a nullable `source` and a diagnostic `reason`.
+Source objects have `kind: "bundle"` with `name: "builtin:standard@1"` and
+`composition: "local"` or `"github"`; `kind: "manifest"` with an absolute `path`
+and `composition`; or `kind: "shared"` for `--minimal`.
+Availability describes access to the recorded source, not whether installed
+files match it. A missing manifest is not replaced by the standard bundle.
+Unreadable or invalid metadata (including old source kinds) is unavailable with
+a null source; an unsupported metadata version retains its parsed source.
+Reads neither infer provenance from configuration nor migrate metadata.
+Failed setup does not publish a new record.
 
 The type of `data` depends on the command:
 
@@ -613,7 +619,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 7,
+  "schema_version": 9,
   "error": {
     "code": "blocked",
     "message": "orch-9xa is blocked by orch-4kq",

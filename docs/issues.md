@@ -4,7 +4,7 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Rex, Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
+An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (selected by the effective configuration default unless explicitly supplied), an optional epic, a blocker mode (`all` by default), and one of four states:
 
 ```
 open → claimed → closed
@@ -17,6 +17,11 @@ A turn ends by closing the issue, releasing it back to **open** for another sess
 or leaving it **waiting**: the work is done once something outside the session happens
 (a merge, a review, a decision). Choose a manual wait for a human decision or an
 eligible named gate. `trk queue run` executes due gates; manual waits never execute.
+
+The standard `local` and `github` compositions select `change` by default;
+`[issues] default_type` can override that selection. A custom configuration with
+no effective default requires an explicit `--type`; importing standard alone
+does not establish a global catalog default.
 
 ## Quick start
 
@@ -66,7 +71,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 7`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 9`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use
