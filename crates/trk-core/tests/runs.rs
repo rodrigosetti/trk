@@ -241,6 +241,33 @@ fn manual_claims_have_no_runs_and_manual_launches_have_no_worker_slot() {
         .unwrap();
     assert_eq!(claim.run_id, None);
     assert_eq!(claim.authority_generation, None);
+    let meta = serde_json::json!({"historical": {"session": "retained"}});
+    store
+        .conn()
+        .execute(
+            "UPDATE actor SET meta = ?1 WHERE id = ?2",
+            rusqlite::params![meta.to_string(), OWNER],
+        )
+        .unwrap();
+    let shown = store
+        .read(None, |c| c.show(&issue, With::parse("claims")))
+        .unwrap();
+    let sessions = store.read(None, |c| c.runs()).unwrap();
+    let session = serde_json::to_value(&sessions[0]).unwrap();
+    assert_eq!(session["meta"], meta);
+    for value in [&shown["claim"], &shown["claims"][0], &session] {
+        assert_eq!(value["actor"], OWNER);
+        assert_eq!(value.get("on_behalf_of"), Some(&serde_json::Value::Null));
+        for key in [
+            "launcher",
+            "run_id",
+            "authority_generation",
+            "cause",
+            "result",
+        ] {
+            assert!(value.get(key).is_none(), "{key}: {value}");
+        }
+    }
     assert!(
         store
             .read(None, |c| c.run_history(&issue))
@@ -322,6 +349,8 @@ fn offline_history_retains_routing_and_run_outcome_after_terminal_loss() {
     assert!(shown["runs"][0]["outcome"].is_string());
     assert!(shown["runs"][0].get("rex").is_none());
     assert_eq!(shown["claims"][0]["run_id"], run.id);
+    assert_eq!(shown["claims"][0]["authority_generation"], 1);
+    assert_eq!(shown["runs"][0]["authority_generation"], 1);
     assert_eq!(shown["state"], "waiting");
 }
 
