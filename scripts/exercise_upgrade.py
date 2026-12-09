@@ -40,6 +40,7 @@ def exercise(previous, current):
                if not key.startswith(("TRK_", "GIT_", "XDG_", "HERDR_"))}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_DATA_HOME=str(home / ".local/share"), NO_COLOR="1",
+                   TRK_DIR=str(project / ".trk"), GIT_CEILING_DIRECTORIES=str(root),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
         def run(*args):
@@ -82,7 +83,7 @@ def exercise(previous, current):
         config.write_text(original.replace('interval = "5m"', 'interval = "17m"')
                           + "\n# Preserve this project's customized upgrade fixture.\n")
         custom = state / "upgrade-trial.txt"
-        custom.write_text("Project-owned prompt, not an embedded default.\n")
+        custom.write_text("Project-owned file, not an embedded default.\n")
         expected_config = config.read_bytes()
         expected_custom = custom.read_bytes()
         old_schema = schema(state / "trk.db")
@@ -106,7 +107,7 @@ def exercise(previous, current):
             require({key: actual[key] for key in fields}
                     == {key: expected[key] for key in fields}, "issue changed")
             require(config.read_bytes() == expected_config, "custom config changed")
-            require(custom.read_bytes() == expected_custom, "custom prompt changed")
+            require(custom.read_bytes() == expected_custom, "custom project file changed")
 
         cli("queue", "stop")
         status, _ = cli("queue", "status")
@@ -138,7 +139,7 @@ def exercise(previous, current):
         require(list((state / "backups").glob("trk.db.migration-*.db")) == snapshots,
                 "restart created another migration snapshot")
         preserved()
-        print("PASS upgrade, ordinary install and fresh-process restart preserve issue/config/prompt")
+        print("PASS upgrade, ordinary install and fresh-process restart preserve issue/config/custom file")
 
         rejected = run(str(retained), "--json", "list")
         payload = json.loads(rejected.stdout)

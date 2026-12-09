@@ -1,13 +1,15 @@
-//! Snapshot a foreign tracker without SQLite creating or changing its sidecars.
+//! Admit or snapshot a tracker without SQLite changing its source sidecars.
 //!
-//! This is deliberately separate from Store::open_read_only: SQLite read-only
-//! connections can still create WAL/SHM files in the source directory.
+//! SQLite read-only connections can still create WAL/SHM files. Admission uses
+//! guarded read-only modes when possible, and a disposable snapshot otherwise.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
+use rusqlite::{Connection, OpenFlags};
+use trk_core::Store;
 use trk_core::error::{Code, Error, Result};
 
 // SQLite's Unix VFS database lock range, including PENDING and RESERVED:
@@ -53,38 +55,60 @@ fn lock(
     Ok(())
 }
 
+struct SourceGuard {
+    database: File,
+    shm: Option<File>,
+    _exclusive: Option<File>,
+}
+
+impl SourceGuard {
+    fn acquire(source: &Path, freeze_wal: bool) -> Result<Self> {
+        let database = File::open(source)?;
+        // Prevent last-connection cleanup, journal-mode changes and rollback writes.
+        lock(&database, LOCK_START, LOCK_LEN, false, source)?;
+        let shm = match File::open(sidecar(source, "-shm")) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let exclusive;
+        if let Some(shm) = &shm {
+            if freeze_wal {
+                // Copies must freeze writers, checkpoints, recovery and DMS
+                // initialization. SQLite readers instead use their own WAL locks.
+                lock(shm, 0, 0, false, source)?;
+            }
+            exclusive = None;
+        } else if freeze_wal {
+            // No WAL index yet: block SQLite connections before they can create it.
+            // F_WRLCK requires a writable descriptor, but never writes file bytes.
+            let file = OpenOptions::new().read(true).write(true).open(source)
+                .map_err(|error| Error::new(
+                    Code::NotPermitted,
+                    format!("cannot open {} for snapshot locking: {error}", source.display()),
+                ).with_hint("grant read/write access to the database for locking; no target bytes are written"))?;
+            lock(&file, LOCK_START, LOCK_LEN, true, source)?;
+            exclusive = Some(file);
+        } else {
+            exclusive = None;
+        }
+        Ok(Self {
+            database,
+            shm,
+            _exclusive: exclusive,
+        })
+    }
+}
+
 /// The caller must have no SQLite connections to the source: POSIX record locks
 /// are process-wide, and closing any descriptor for an inode releases its locks.
 /// Locks are nonblocking and released by closing these files after the copy.
 /// Only the private destination is ever written, including during WAL recovery.
 pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
-    let mut database = File::open(source)?;
-    // Prevent last-connection cleanup, journal-mode changes and rollback writes.
-    lock(&database, LOCK_START, LOCK_LEN, false, source)?;
-    let shm = match File::open(sidecar(source, "-shm")) {
-        Ok(file) => Some(file),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let exclusive;
-    if let Some(shm) = &shm {
-        // Shared locks across the WAL index block writers, checkpoints and
-        // recovery, while allowing other readers. A zero length means to EOF,
-        // including future growth, and covers SQLite's DMS initialization lock.
-        lock(shm, 0, 0, false, source)?;
-        exclusive = None;
-    } else {
-        // No WAL index yet: block SQLite connections before they can create it.
-        // F_WRLCK requires a writable descriptor, but never writes file bytes.
-        let file = OpenOptions::new().read(true).write(true).open(source)
-            .map_err(|error| Error::new(
-                Code::NotPermitted,
-                format!("cannot open {} for snapshot locking: {error}", source.display()),
-            ).with_hint("grant read/write access to the database for locking; no target bytes are written"))?;
-        lock(&file, LOCK_START, LOCK_LEN, true, source)?;
-        exclusive = Some(file);
-    }
-    io::copy(&mut database, &mut File::create(destination)?)?;
+    let physical = std::fs::canonicalize(source)?;
+    let source = physical.as_path();
+    let mut guard = SourceGuard::acquire(source, true)?;
+    io::copy(&mut guard.database, &mut File::create(destination)?)?;
     for suffix in ["-wal", "-journal"] {
         match File::open(sidecar(source, suffix)) {
             Ok(mut file) => {
@@ -94,9 +118,81 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
-    // Keep every descriptor alive until both the database and WAL are copied.
-    drop(exclusive);
-    drop(shm);
-    drop(database);
     Ok(())
+}
+
+fn read_only_uri(source: &Path, parameter: &str) -> String {
+    let bytes = source.as_os_str().as_encoded_bytes();
+    let mut uri = String::with_capacity(bytes.len() + parameter.len() + 6);
+    uri.push_str("file:");
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push('%');
+            uri.push(char::from(HEX[usize::from(byte >> 4)]));
+            uri.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    uri.push('?');
+    uri.push_str(parameter);
+    uri
+}
+
+/// Run before opening any source SQLite connections, including read-only ones.
+/// Existing writable connections in this process can bypass readonly_shm by
+/// sharing their WAL index; closing probe descriptors also releases their locks.
+pub(crate) fn check_upgrade(source: &Path) -> Result<()> {
+    // Even read-only SQLite opens can adjust WAL/SHM ownership when run as root.
+    // SAFETY: geteuid has no arguments or memory-safety preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        let physical = std::fs::canonicalize(source)?;
+        {
+            let guard = SourceGuard::acquire(&physical, false)?;
+            let wal = sidecar(&physical, "-wal").try_exists()?;
+            let journal = sidecar(&physical, "-journal").try_exists()?;
+            let parameter = match (wal, guard.shm.is_some(), journal) {
+                // Recheck absence while the shared database lock prevents cleanup.
+                (false, false, false) => Some("immutable=1"),
+                // The database lock prevents cleanup between this check and open.
+                // readonly_shm alone would still create a missing WAL.
+                (true, true, false) => Some("readonly_shm=1"),
+                _ => None,
+            };
+            if let Some(parameter) = parameter {
+                let conn = Connection::open_with_flags(
+                    read_only_uri(&physical, parameter),
+                    OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | OpenFlags::SQLITE_OPEN_URI
+                        | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+                let result = Store::validate_upgrade(&conn, source);
+                let changed = parameter == "immutable=1"
+                    && (sidecar(&physical, "-wal").try_exists()?
+                        || sidecar(&physical, "-shm").try_exists()?
+                        || sidecar(&physical, "-journal").try_exists()?);
+                if !changed {
+                    match &result {
+                        // A read-only WAL index may require recovery or lack a usable
+                        // read mark. Only the disposable copy may perform recovery.
+                        Err(Error::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                            if matches!(
+                                error.code,
+                                rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen
+                            ) => {}
+                        _ => return result,
+                    }
+                }
+            }
+            // Drop SQLite before the guard, and both before reacquiring locks:
+            // closing SQLite descriptors can release this process's record locks.
+        }
+    }
+    let snapshot = tempfile::tempdir()?;
+    let database = snapshot.path().join(crate::env::DB_NAME);
+    copy(source, &database)?;
+    let conn = Connection::open(&database)?;
+    Store::validate_upgrade(&conn, source)
 }
