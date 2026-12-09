@@ -4,7 +4,7 @@ A local issue tracker and agent launcher in one Rust binary. Each project has it
 database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
 an agent session on one issue through a named launcher profile (Rex, Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (from `[issues] default_type`, initially `change`), an optional epic, a blocker mode (`all` by default), and one of four states:
+An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (selected by the effective configuration default unless explicitly supplied), an optional epic, a blocker mode (`all` by default), and one of four states:
 
 ```
 open → claimed → closed
@@ -17,6 +17,11 @@ A turn ends by closing the issue, releasing it back to **open** for another sess
 or leaving it **waiting**: the work is done once something outside the session happens
 (a merge, a review, a decision). Choose a manual wait for a human decision or an
 eligible named gate. `trk queue run` executes due gates; manual waits never execute.
+
+The standard `local` and `github` compositions select `change` by default;
+`[issues] default_type` can override that selection. A custom configuration with
+no effective default requires an explicit `--type`; importing standard alone
+does not establish a global catalog default.
 
 ## Quick start
 
@@ -66,13 +71,15 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 7`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 9`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use
 `trk show ID --verbose --json` for detailed content origins, routing provenance
 and frozen launch plans. Ordinary routing decisions remain in the default view;
 `--with events` still returns the unchanged event timeline.
+`--with runs` selects durable run and claim history, as do `--with claims` and
+`--with all`. `trk runs ID` also reports run history, including runtime status.
 
 Pretty output colors priorities consistently (P0 red, P1 yellow, P2 cyan, P3 dim) and states
 (open green, claimed yellow, waiting cyan, closed dim green). Full issue details (`trk show` and
@@ -117,6 +124,10 @@ their descriptions on reads and unrelated edits; passing a complete `--field`
 set explicitly converts one to named answers. Unversioned project configuration
 is not supported.
 
+Issue selectors accept a full ID or a unique prefix of either the full ID or its
+suffix: `orch-4kq`, `orch-4k`, `4kq`, or `4k` when unique. Ambiguous matches fail;
+use more characters. The same rule applies inside `path:ID` references.
+
 ## Showing issues in another local project
 
 `trk show path:issue-id` reads an issue from the tracker installed at an explicit
@@ -136,8 +147,8 @@ are relative to the current project root. Absolute paths are also accepted.
 `.` explicitly selects the current project, including a subdirectory project.
 Paths into linked worktrees use the corresponding project in their primary checkout.
 
-Bare IDs and unique suffixes still refer only to the current tracker. Qualified
-paths select exactly that project; trk does not search other repositories or fall
+Bare IDs and unique prefixes of full IDs or suffixes refer only to the current tracker.
+Qualified paths select exactly that project; trk does not search other repositories or fall
 back to an ancestor tracker, and there are no project aliases. Quote the whole
 reference when its path contains spaces.
 
@@ -205,6 +216,12 @@ blocker in `any` mode does not close, abandon or otherwise change its siblings.
 One done blocker and one abandoned blocker satisfy `any`, but not `all`; all
 abandoned blockers leave either mode blocked. `trk show` explains the mode even
 when there are no blockers and labels abandoned edges as not satisfied.
+
+Dashboard `blocks N` counts outgoing blocker edges, not issues guaranteed to become
+ready on completion. Other incoming blockers, the target's mode and its state still
+govern readiness. JSON retains `derived.unblocks_higher_priority` for outgoing
+edges to non-closed higher-priority issues. `derived.progress.closed` is a done
+count, excluding abandoned blockers; its historical key is unchanged.
 
 ## Epics
 

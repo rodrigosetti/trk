@@ -514,7 +514,7 @@ impl Ctx<'_> {
         let title = new.title.trim().to_string();
         if title.is_empty() {
             return Err(Error::new(Code::InvalidField, "an issue needs a title")
-                .with_hint("trk create -t TITLE [-d DESCRIPTION]"));
+                .with_hint("pass a title with trk create TITLE; discover required answers with trk fields --type TYPE --json"));
         }
         let priority = check_priority(new.priority.as_deref().unwrap_or(DEFAULT_PRIORITY))?;
         if let Some(difficulty) = &new.difficulty {

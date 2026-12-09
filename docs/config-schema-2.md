@@ -108,6 +108,9 @@ for example `use = "compositions.review"`.
 ### Packaged standard compositions
 
 `std.compositions.local` and `std.compositions.github` select `change` by default.
+This is a composition default, not a global catalog fallback: importing standard
+without activation does not select a default type. Explicit `[issues] default_type`
+can override the selected composition.
 Both activate `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`,
 `cleanup`, `research`, `plan`, `ops`, and `trk_config`. The first seven route to
 `implementer` with the `repository_change` issue-worktree/branch workflow.
@@ -161,6 +164,7 @@ root-bundle exports.
 | `harnesses` | `omp`, `claude-code`, `codex`, `opencode`, `pi` |
 | `workflows` | `repository_change`, `notes`, `service_operation`, `project_configuration` |
 | `landings` | `local_merge`, `github_pr` |
+| `gates` | `pr-merged`, `local-merged`, `timer`, `production-check` |
 | `prompts` | `change_contract`, `feature_contract`, `bug_contract`, `refactor_contract`, `optimization_contract`, `performance_contract`, `cleanup_contract`, `research_contract`, `plan_contract`, `ops_contract`, `trk_config_contract`, `review_contract`, `tracker_rules`, `implementer_role`, `researcher_role`, `planner_role`, `operator_role`, `trk_config_role`, `reviewer_role`, `repository_change_workflow`, `notes_workflow`, `service_operation_workflow`, `project_configuration_workflow`, `local_merge_landing`, `github_pr_landing` |
 
 Each type's ordered filing fields are required nonblank **plain text**, not typed

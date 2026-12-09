@@ -22,10 +22,13 @@ trk send orch-4kq "Wrap up and finish" # native Rex/legacy terminal delivery
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
 trk run orch-4kq --dry-run       # print the launch spec; claims nothing
 trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
-trk agent preview implementer --issue orch-4kq --json # instructions, briefing, rendered instructions and briefing
+trk agent preview std.agents.implementer --issue orch-4kq --json # rendered instructions and briefing
 ```
 
 Agent preview shows rendered instructions and briefing; it does not expose a tracker tool catalog.
+`std.agents.implementer` assumes `[imports] std = "builtin:standard@1"`.
+`trk agent list` shows a prospective plan per active issue type, not every exported
+agent; `trk agent check` also validates declared exports.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
 A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
@@ -147,12 +150,16 @@ the session starts at the project's relative path inside it (for example,
 `<worktree>/services/api` for a project at `repo/services/api`). Claims record the
 worktree root, not that nested launch directory.
 
-Outside Git, issue-worktree policy instead starts in `.trk/sessions/<uuid>` and
-creates neither a branch nor a Git worktree; the claim has no worktree path.
+Branch deliverables require Git: outside Git, preview and launch reject them.
+Select an explicit non-branch workflow using `session_directory` or `project_root`
+instead. Session-directory policy runs in `.trk/sessions/<uuid>` and creates
+neither a branch nor a Git worktree.
 Primary-project policy runs in the primary project root, creates neither branch
 nor worktree, and records no worktree path in its claim.
-`trk show --json` routing and `trk run --dry-run --json` expose the resolved `worktree`
-boolean; `true` expresses workflow policy, not a guarantee of a Git worktree.
+In plan previews (`trk agent preview` and `trk run --dry-run --json`),
+`workspace.kind` expresses policy; `workspace.cwd` is the prospective launch
+directory and `workspace.worktree` is a prospective Git worktree path or null,
+not a policy boolean or proof that a worktree has been created.
 
 Gate execution context is separate from launch cwd. Executable handlers use their
 pinned declaring directory and trusted accepted context, not a shell command in
@@ -181,10 +188,13 @@ approval does not use trk `wait`. Repository code/config fixes are filed as
 follow-up `change` issues instead of edited. The operator closes with the outcome
 and evidence; its instructions include shared tracker rules but no landing recipe.
 
-The harness is `--harness`, else the first installed harness the agent prefers (see Configuration).
-The seed config prefers `omp` running `openai-codex/gpt-6-luna`.
-Model precedence is `--model`, then the agent's model for the selected harness, then
-the profile's `model`. With none set, the harness chooses its own default.
+Compute selection comes from `[compute.by_difficulty]`, falling back to
+`[compute] default` for an unset or unmapped difficulty. The compute profile
+selects the harness adapter, model and reasoning; agents define role instructions,
+tools and integrations, not model defaults. `--harness` overrides only the adapter,
+and `--model` overrides only the model for this run. Model IDs are not translated
+between adapters. With no model selected, the harness chooses its own default.
+See [standard compute](standard-compute.md) for profiles and capability checks.
 
 `trk run <ID> --foreground` runs the harness in the current terminal. When it exits,
 trk ends any active claim still held by that session and records a note with
@@ -200,10 +210,29 @@ Foreground is an attended alternative, not a promise of durable launcher-based
 attach, send, resume or automatic wake support after the harness exits.
 
 Managed and unmanaged sessions use the same [trk skill](#agent-skill) and CLI.
-The briefing carries the issue description, notes, epic membership and active epic
-menu. Prompt templates receive `issue.epic` and `epics`. Read current state with
-`trk show ID --json`, record findings with `trk note ID "finding" --json`, and file
-follow-ups with `trk create "title" -d "description" --json` under the session actor.
+The briefing carries the issue's named filing answers (or historical description),
+notes, epic membership and active epic menu. Prompt templates receive
+`issue.content.kind`, `issue.content.answers` and saved `issue.content.fields` for
+named content, or `issue.content.text` for legacy content; `issue.description` is
+available only for legacy content. Membership and the menu are `issue.epic` and `epics`.
+Read current state with `trk show ID --json` and record findings with
+`trk note ID "finding" --json`.
+
+Before filing follow-ups, inspect existing issues and `trk epic list --json` to
+reuse matches and select an epic only when relevant. Discover the selected type's
+required fields with `trk fields --type change --json` (omit `--type` to inspect
+the project default). Supply the title separately and repeat `--field NAME=TEXT`
+for every required answer, under the session actor. For the standard composition:
+
+```sh
+trk create "Add claim expiry coverage" --type change \
+  --field scope="Cover expired claim handling in the CLI." \
+  --field acceptance_criteria="Expired claims become available; live claims remain owned." \
+  --json
+```
+
+`-d` does not substitute for named answers. Historical descriptions remain
+readable with `trk show` and editable with `trk edit ID -d "text" --json`.
 An assigned issue is a responsibility, not a permissions boundary: agents can inspect
 and maintain related work without switching identities or stealing claims.
 
