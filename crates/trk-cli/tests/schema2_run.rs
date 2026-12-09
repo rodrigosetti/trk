@@ -1030,3 +1030,163 @@ fn tag_query_is_revalidated_at_schema2_admission_for_manual_and_worker_dispatch(
         assert!(!f.temp.path().join("actual").exists());
     }
 }
+
+#[test]
+fn final_run_command_is_qualified_before_admission_is_committed() {
+    for worker in [false, true] {
+        let f = Fixture::new();
+        f.replace(
+            "command = \"/bin/sh\"\nargs = [",
+            "command = \"{% if trk_env.TRK_RUN_ID is defined %}/missing-final-harness{% else %}/bin/sh{% endif %}\"\nargs = [",
+        );
+        let (success, result) = if worker {
+            f.replace(
+                "[issues]",
+                "[workers.check]\nquery = 'state=open'\nslots = 1\n[issues]",
+            );
+            f.invoke(&["worker", "tick", "check"])
+        } else {
+            f.invoke(&["run", &f.id])
+        };
+        assert!(!success, "{result:#}");
+        assert!(result.to_string().contains("config_invalid"), "{result:#}");
+        assert!(
+            result.to_string().contains("/missing-final-harness"),
+            "{result:#}"
+        );
+        let shown = f.ok(&["show", &f.id, "--verbose", "--with", "claims,events"]);
+        assert_eq!(shown["state"], "open");
+        assert_eq!(shown["claims"], json!([]));
+        assert_eq!(shown["runs"], json!([]));
+        assert!(shown["launches"].as_array().is_none_or(Vec::is_empty));
+        assert!(!f.root.join(".trk/sessions").exists());
+        assert!(!f.temp.path().join("actual").exists());
+        if worker {
+            assert_eq!(
+                f.ok(&["worker", "tick", "check", "--dry-run"])["occupied"],
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn final_command_and_arguments_are_dispatched_and_snapshotted_together() {
+    let f = Fixture::new();
+    f.replace(
+        "command = \"/bin/sh\"\nargs = [",
+        "command = \"{% if trk_env.TRK_RUN_ID is defined %}/bin/sh{% else %}/missing-prospective-harness{% endif %}\"\nargs = [",
+    );
+    f.replace(
+        "{{ model }}",
+        "{{ model }}:{{ trk_env.TRK_RUN_ID | default('prospective') }}",
+    );
+    let launched = f.ok(&["run", &f.id]);
+    let plan = &launched["plan"];
+    let final_arg = format!("original-model:{}", launched["run_id"].as_str().unwrap());
+    assert_eq!(plan["execution"]["argv"][0], "/bin/sh");
+    assert_eq!(
+        plan["execution"]["argv"].as_array().unwrap().last(),
+        Some(&json!("original-model:[redacted]"))
+    );
+    assert_eq!(plan["availability"][0]["availability"], "available");
+    assert!(
+        std::fs::read_to_string(f.temp.path().join("actual"))
+            .unwrap()
+            .ends_with(&format!("{final_arg}\n"))
+    );
+    let shown = f.ok(&["show", &f.id, "--verbose", "--with", "claims,events"]);
+    assert_eq!(shown["launches"][0]["plan"], *plan);
+    assert!(!shown.to_string().contains("launch-secret-value"));
+}
+
+#[test]
+fn final_executable_lookup_uses_launch_path_and_cwd() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let executable = f.root.join("final-harness");
+    std::fs::write(&executable, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    f.replace(
+        "command = \"/bin/sh\"\nargs = [",
+        "command = \"{% if trk_env.TRK_RUN_ID is defined %}final-harness{% else %}/missing-prospective-harness{% endif %}\"\nargs = [",
+    );
+    let output = f
+        .command()
+        .env("PATH", format!(".:{}", std::env::var("PATH").unwrap()))
+        .args(["--json", "run", &f.id])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result:#}");
+    assert_eq!(result["data"]["plan"]["workspace"]["cwd"], json!(f.root));
+    assert_eq!(
+        result["data"]["plan"]["execution"]["argv"][0],
+        "final-harness"
+    );
+    assert_eq!(
+        result["data"]["plan"]["availability"][0]["availability"],
+        "available"
+    );
+    assert!(
+        std::fs::read_to_string(f.temp.path().join("actual"))
+            .unwrap()
+            .contains(&format!("\n{}\n", f.root.display()))
+    );
+}
+
+#[test]
+fn identity_dependent_missing_commands_are_probe_free_in_preview_and_print() {
+    let f = Fixture::new();
+    f.replace(
+        "command = \"/bin/sh\"\nargs = [",
+        "command = \"{% if trk_env.TRK_RUN_ID is defined %}/missing-final-harness{% else %}/missing-prospective-harness{% endif %}\"\nargs = [",
+    );
+    let before = files(&f.root.join(".trk"));
+    let preview = f.ok(&["run", &f.id, "--dry-run"]);
+    assert_eq!(
+        preview["execution"]["argv"][0],
+        "/missing-prospective-harness"
+    );
+    assert_eq!(before, files(&f.root.join(".trk")));
+    let prepared = f.ok(&["run", &f.id, "--print"]);
+    assert_eq!(prepared["execution"]["argv"][0], "/missing-final-harness");
+    for plan in [&preview, &prepared] {
+        assert!(
+            plan["availability"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["availability"] == "unresolved")
+        );
+    }
+    assert!(!f.temp.path().join("probes").exists());
+    assert!(!f.temp.path().join("actual").exists());
+    let shown = f.ok(&["show", &f.id, "--verbose", "--with", "claims,events"]);
+    assert_eq!(shown["launches"][0]["plan"], prepared);
+}
+
+#[test]
+fn final_render_failure_rolls_back_claim_run_and_snapshot() {
+    let f = Fixture::new();
+    f.replace(
+        "[harnesses.controlled]",
+        "[harnesses.controlled]\nargs_json = \"{% if trk_env.TRK_RUN_ID is defined %}invalid-json{% else %}[]{% endif %}\"",
+    );
+    let (success, error) = f.invoke(&["run", &f.id]);
+    assert!(!success);
+    assert_eq!(error["error"]["code"], "config_invalid");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("args_json")
+    );
+    let shown = f.ok(&["show", &f.id, "--verbose", "--with", "claims,events"]);
+    assert_eq!(shown["state"], "open");
+    assert_eq!(shown["claims"], json!([]));
+    assert_eq!(shown["runs"], json!([]));
+    assert!(shown["launches"].as_array().is_none_or(Vec::is_empty));
+    assert!(!f.root.join(".trk/sessions").exists());
+    assert!(!f.temp.path().join("actual").exists());
+}

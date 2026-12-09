@@ -176,9 +176,11 @@ pub(super) fn run(
         model: args.model.clone(),
         ..Default::default()
     };
-    let compile =
+    let compiler = config.compiler();
+    let mut selection = None;
+    let mut compile =
         |issue: &Value, actor: &str, terminal: &str, trk_env: &BTreeMap<String, String>| {
-            config.compiler().compile(CompileInput {
+            let input = CompileInput {
                 issue,
                 epics: &epics,
                 note: args.note.as_deref(),
@@ -196,10 +198,13 @@ pub(super) fn run(
                     trk_env,
                     gate_discovery: Some(crate::gates::current(env, issue, worktree.as_deref())?),
                 },
-            })
+            };
+            if selection.is_none() {
+                selection = Some(compiler.select(&input)?);
+            }
+            compiler.render(selection.as_ref().expect("selected resources"), input)
         };
-    // A pure first pass determines identity and launcher candidates. Final rendering uses
-    // the same immutable catalog, with the actual prospective actor and terminal.
+    // Resolve stable resources once; only session rendering changes after admission.
     let preliminary = compile(
         &issue,
         "agent:preview:prospective",
@@ -228,34 +233,17 @@ pub(super) fn run(
     issue["state"] = json!("claimed");
     issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref())});
     let mut plan = compile(&issue, &actor, &terminal, &trk_env)?;
-    plan.availability = decisions.availability;
+    // Only launcher availability is reusable across identity-dependent renderings.
+    for (target, source) in plan.availability.iter_mut().zip(&decisions.availability) {
+        if matches!(target.kind, AvailabilityKind::Launcher) {
+            target.availability = source.availability.clone();
+        }
+    }
     for (target, source) in plan.launchers.iter_mut().zip(decisions.launchers) {
         target.availability = source.availability;
     }
     if !args.dry_run && !args.print {
         qualify_launch(&harness_name, selected.as_ref())?;
-    }
-    if !args.dry_run && !args.print {
-        let available = harness::executable(
-            &plan.execution.argv[0],
-            plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
-            &plan.workspace.cwd,
-        );
-        plan.availability[0].availability = if available {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        };
-        if !available {
-            return Err(Error::new(
-                Code::ConfigInvalid,
-                format!(
-                    "harness command {:?} is not executable on the launch PATH",
-                    plan.execution.argv[0]
-                ),
-            )
-            .with_detail("plan", plan.inspection()));
-        }
     }
     if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
         select_worktree(checkout, worktree, id)?;
@@ -316,11 +304,38 @@ pub(super) fn run(
         issue["claim"]["authority_generation"] = json!(run.authority_generation);
         trk_env.insert("TRK_RUN_ID".into(), run.id.clone());
         let mut prepared = compile(&issue, &actor, &terminal, &trk_env)?;
-        prepared.availability = std::mem::take(&mut plan.availability);
+        // Launcher probes qualify stable profile selection, never the harness argv.
+        for (target, source) in prepared.availability.iter_mut().zip(&plan.availability) {
+            if matches!(target.kind, AvailabilityKind::Launcher) {
+                target.availability = source.availability.clone();
+            }
+        }
         for (target, source) in prepared.launchers.iter_mut().zip(&plan.launchers) {
             target.availability = source.availability.clone();
         }
         plan = prepared;
+        if !args.print {
+            let available = harness::executable(
+                &plan.execution.argv[0],
+                plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
+                &plan.workspace.cwd,
+            );
+            plan.availability[0].availability = if available {
+                Availability::Available
+            } else {
+                Availability::Unavailable
+            };
+            if !available {
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    format!(
+                        "harness command {:?} is not executable on the launch PATH",
+                        plan.execution.argv[0]
+                    ),
+                )
+                .with_detail("plan", plan.inspection()));
+            }
+        }
         let identity = snapshot["identity"].take();
         snapshot = plan.inspection();
         snapshot["identity"] = identity;

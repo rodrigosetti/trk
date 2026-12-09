@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
-use trk_core::config_v2::catalog::Catalog;
-use trk_core::config_v2::effective::{Field, Resolver};
+use trk_core::config_v2::catalog::{ActiveType, Catalog};
+use trk_core::config_v2::effective::{
+    EffectiveAgent, EffectiveComputeProfile, EffectiveHarness, EffectiveIssueType,
+    EffectiveLanding, EffectiveLandingBinding, EffectiveWorkflow, Field, Resolver,
+};
 use trk_core::config_v2::effective_settings::SettingOrigin;
 use trk_core::config_v2::gate_discovery::{self, GateDiscovery, GateWorkspace};
 use trk_core::config_v2::graph::{
@@ -239,6 +242,35 @@ macro_rules! selection {
     }};
 }
 
+/// Stable resource/workspace selection, independent of actor, terminal and run identity.
+/// Render this selection again only when those session facts become final.
+pub struct RunSelection<'g> {
+    issue_type: String,
+    difficulty: Option<Difficulty>,
+    active: &'g ActiveType,
+    issue_type_def: &'g EffectiveIssueType,
+    agent_ref: ResolvedReference,
+    agent_def: EffectiveAgent,
+    tools: ToolPolicy,
+    integrations: BTreeMap<trk_core::config_v2::Name, Integration>,
+    workflow_ref: &'g ResolvedReference,
+    workflow: &'g EffectiveWorkflow,
+    workspace: Workspace,
+    workspace_plan: WorkspacePlan,
+    binding: Option<&'g Field<EffectiveLandingBinding>>,
+    landing: Option<(&'g ResolvedReference, &'g EffectiveLanding)>,
+    landing_kind: Option<LandingKind>,
+    gates: GateDiscovery,
+    compute_selection: Option<&'g Field<ResolvedReference>>,
+    compute_ref: ResolvedReference,
+    compute_def: EffectiveComputeProfile,
+    harness_ref: ResolvedReference,
+    harness_def: EffectiveHarness,
+    model: Option<String>,
+    reasoning: Option<Reasoning>,
+    adapter: Harness,
+}
+
 fn graph_error(error: GraphError) -> Error {
     Error::new(Code::ConfigInvalid, error.to_string())
 }
@@ -284,6 +316,12 @@ impl<'g, 'p> Compiler<'g, 'p> {
     }
 
     pub fn compile(&self, input: CompileInput<'_>) -> Result<RunPlan> {
+        let selection = self.select(&input)?;
+        self.render(&selection, input)
+    }
+
+    /// Resolve stable bindings without interpreting identity-dependent templates.
+    pub fn select(&self, input: &CompileInput<'_>) -> Result<RunSelection<'g>> {
         let session = &input.session;
         for path in [session.project_root, session.session_dir, session.trk_bin]
             .into_iter()
@@ -499,6 +537,64 @@ impl<'g, 'p> Compiler<'g, 'p> {
             briefing: harness_def.briefing.as_ref().map(|field| field.value),
             ..Harness::default()
         };
+        Ok(RunSelection {
+            issue_type: issue_type.into(),
+            difficulty,
+            active,
+            issue_type_def,
+            agent_ref,
+            agent_def,
+            tools,
+            integrations,
+            workflow_ref,
+            workflow,
+            workspace,
+            workspace_plan,
+            binding,
+            landing,
+            landing_kind,
+            gates,
+            compute_selection,
+            compute_ref,
+            compute_def,
+            harness_ref,
+            harness_def,
+            model,
+            reasoning,
+            adapter,
+        })
+    }
+
+    /// Lower only the selected resources with the supplied session identity.
+    pub fn render(&self, selection: &RunSelection<'g>, input: CompileInput<'_>) -> Result<RunPlan> {
+        let RunSelection {
+            issue_type,
+            difficulty,
+            active,
+            issue_type_def,
+            agent_ref,
+            agent_def,
+            tools,
+            integrations,
+            workflow_ref,
+            workflow,
+            workspace,
+            workspace_plan,
+            binding,
+            landing,
+            landing_kind,
+            gates,
+            compute_selection,
+            compute_ref,
+            compute_def,
+            harness_ref,
+            harness_def,
+            model,
+            reasoning,
+            adapter,
+        } = selection;
+        let gates = input.session.gate_discovery.as_ref().unwrap_or(gates);
+        let deliverable = workspace_plan.deliverable;
         let settings = &self.catalog.settings;
         let session = &input.session;
         let mut context = prompt::rendering_context(
@@ -621,7 +717,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             tools: &tools,
             integrations: &integrations,
             model: model.as_deref(),
-            reasoning,
+            reasoning: *reasoning,
             context: &context,
         })
         .map_err(|error| {
@@ -701,8 +797,8 @@ impl<'g, 'p> Compiler<'g, 'p> {
             });
         }
         Ok(RunPlan {
-            issue_type: issue_type.into(),
-            difficulty,
+            issue_type: issue_type.clone(),
+            difficulty: *difficulty,
             issue,
             type_resource: selection!(
                 &active.selection.value,
@@ -712,7 +808,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 guidance
             ),
             agent: selection!(
-                &agent_ref,
+                agent_ref,
                 agent_def,
                 description,
                 instructions,
@@ -721,7 +817,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 integrations
             ),
             workflow: selection!(
-                workflow_ref,
+                *workflow_ref,
                 workflow,
                 description,
                 workspace,
@@ -732,9 +828,9 @@ impl<'g, 'p> Compiler<'g, 'p> {
             landing: landing.map(|(reference, resource)| {
                 selection!(reference, resource, description, kind, guidance, gate)
             }),
-            landing_kind,
+            landing_kind: *landing_kind,
             compute: selection!(
-                &compute_ref,
+                compute_ref,
                 compute_def,
                 description,
                 harness,
@@ -742,7 +838,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 reasoning
             ),
             harness: selection!(
-                &harness_ref,
+                harness_ref,
                 harness_def,
                 description,
                 command,
@@ -757,13 +853,13 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 integrations,
                 briefing
             ),
-            model,
-            reasoning,
-            tools,
-            integrations,
-            workspace: workspace_plan,
+            model: model.clone(),
+            reasoning: *reasoning,
+            tools: tools.clone(),
+            integrations: integrations.clone(),
+            workspace: workspace_plan.clone(),
             base: session.base.into(),
-            gates,
+            gates: gates.clone(),
             instructions,
             briefing,
             fragments,
