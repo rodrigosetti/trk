@@ -6,14 +6,14 @@ use trk_agent::plan::{
 };
 use trk_core::config_v2::Workspace;
 
-fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Result<Launcher> {
+fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Launcher {
     let defaults = &env.schema2.catalog.settings.launcher;
     launcher::from_schema2(&candidate.name, &candidate.profile, defaults)
 }
 
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     for index in 0..plan.launchers.len() {
-        let profile = launcher_profile(&plan.launchers[index], env)?;
+        let profile = launcher_profile(&plan.launchers[index], env);
         // Rex preflight must follow the durable run/worker reservation.
         let available = profile.is_rex() || profile.is_available();
         let decision = if available {
@@ -32,7 +32,11 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
         if available {
             if !profile.is_herdr()
                 && !profile.is_rex()
-                && profile.start.as_ref().is_none_or(|argv| argv.is_empty())
+                && profile
+                    .profile
+                    .start
+                    .as_ref()
+                    .is_none_or(|argv| argv.is_empty())
             {
                 return Err(Error::new(
                     Code::ConfigInvalid,
@@ -434,7 +438,7 @@ pub(super) fn run(
         (String::new(), Some(placement))
     } else {
         let output = match launcher::capture(
-            launcher.start.as_deref().expect("validated start"),
+            launcher.profile.start.as_deref().expect("validated start"),
             &vars,
         ) {
             Ok(output) if output.success => output,
@@ -495,7 +499,7 @@ pub(super) fn run(
     }
     if !launcher.is_rex()
         && plan.execution.send_briefing
-        && let Some(send) = &launcher.send
+        && let Some(send) = &launcher.profile.send
     {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
         vars.insert("text", delivery("briefing", human, &plan.briefing));

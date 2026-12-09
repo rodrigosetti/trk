@@ -11,35 +11,11 @@ use trk_core::model::Claim;
 
 use crate::env::Env;
 
-#[derive(Debug, Clone, Copy, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum StartOutput {
-    #[default]
-    Line,
-    Json,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct Launcher {
-    #[serde(skip)]
+    /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
-    #[serde(rename = "name")]
-    pub name_template: Option<String>,
-    pub name_max: Option<usize>,
-    pub name_chars: Option<String>,
-    pub driver: Option<String>,
-    pub server: Option<String>,
-    pub available: Option<Vec<String>>,
-    pub start: Option<Vec<String>>,
-    #[serde(default)]
-    pub start_output: StartOutput,
-    pub attach: Option<Vec<String>>,
-    pub send: Option<Vec<String>>,
-    pub exists: Option<Vec<String>>,
-    pub focus: Option<Vec<String>>,
-    pub close: Option<Vec<String>>,
-    pub rename: Option<Vec<String>>,
+    pub profile: settings::LauncherProfile,
     pub send_delay: Option<u64>,
     pub send_retries: Option<u64>,
     pub send_retry_delay: Option<u64>,
@@ -58,14 +34,14 @@ pub(crate) fn from_schema2(
     name: &str,
     profile: &settings::LauncherProfile,
     defaults: &settings::Launcher,
-) -> Result<Launcher> {
-    let mut launcher: Launcher =
-        serde_json::from_value(serde_json::to_value(profile).map_err(invalid)?).map_err(invalid)?;
-    launcher.name = Some(name.to_owned());
-    launcher.send_delay = launcher.send_delay.or(defaults.send_delay);
-    launcher.send_retries = launcher.send_retries.or(defaults.send_retries);
-    launcher.send_retry_delay = launcher.send_retry_delay.or(defaults.send_retry_delay);
-    Ok(launcher)
+) -> Launcher {
+    Launcher {
+        name: Some(name.to_owned()),
+        profile: profile.clone(),
+        send_delay: profile.send_delay.or(defaults.send_delay),
+        send_retries: profile.send_retries.or(defaults.send_retries),
+        send_retry_delay: profile.send_retry_delay.or(defaults.send_retry_delay),
+    }
 }
 
 /// An unnamed claim has no known launcher ownership, not a default profile.
@@ -78,14 +54,14 @@ pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
                 .iter()
                 .find(|(key, _)| key.as_str() == name)
                 .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
-            from_schema2(name, profile, launcher)
+            Ok(from_schema2(name, profile, launcher))
         })
         .transpose()
 }
 
 impl Launcher {
     pub fn is_available(&self) -> bool {
-        if let Some(probe) = &self.available {
+        if let Some(probe) = &self.profile.available {
             self.operation(Some(probe), "", None, false)
                 .is_ok_and(|out| out.is_some_and(|out| out.0))
         } else if self.is_herdr() {
@@ -96,9 +72,9 @@ impl Launcher {
     }
 
     pub fn terminal_name(&self, vars: &[(&str, &str)]) -> String {
-        let template = self.name_template.as_deref().unwrap_or("trk-{id}");
-        let allowed = self.name_chars.as_deref().unwrap_or("a-z0-9_-");
-        let max = self.name_max.unwrap_or(32);
+        let template = self.profile.name.as_deref().unwrap_or("trk-{id}");
+        let allowed = self.profile.name_chars.as_deref().unwrap_or("a-z0-9_-");
+        let max = self.profile.name_max.unwrap_or(32);
         let mut name = String::with_capacity(max.min(32));
         let mut count = 0;
         // Expand once, streaming directly into the sanitized, bounded name.
@@ -129,22 +105,26 @@ impl Launcher {
     }
 
     pub fn is_herdr(&self) -> bool {
-        self.driver.as_deref() == Some("herdr")
+        matches!(self.profile.driver, Some(settings::LauncherDriver::Herdr))
     }
 
     pub fn is_rex(&self) -> bool {
-        self.driver.as_deref() == Some("rex")
+        matches!(self.profile.driver, Some(settings::LauncherDriver::Rex))
     }
 
     pub fn start_address(&self, stdout: &str) -> Result<Option<String>> {
-        match self.start_output {
-            StartOutput::Line => Ok(stdout
+        match self
+            .profile
+            .start_output
+            .unwrap_or(settings::StartOutput::Line)
+        {
+            settings::StartOutput::Line => Ok(stdout
                 .lines()
                 .next()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .map(str::to_owned)),
-            StartOutput::Json => {
+            settings::StartOutput::Json => {
                 #[derive(Deserialize)]
                 struct Address {
                     address: String,
@@ -185,7 +165,7 @@ impl Launcher {
     }
 
     pub fn exists(&self, name: &str) -> Option<bool> {
-        if let Some(template) = &self.exists {
+        if let Some(template) = &self.profile.exists {
             let (program, args) = template.split_first()?;
             let vars = BTreeMap::from([("name", name.to_owned())]);
             let status = Command::new(subst(program, &vars))
@@ -202,9 +182,9 @@ impl Launcher {
     }
 
     pub fn focus(&self, name: &str) -> Result<bool> {
-        if self.focus.is_some() {
+        if self.profile.focus.is_some() {
             return self
-                .operation(self.focus.as_deref(), name, None, false)
+                .operation(self.profile.focus.as_deref(), name, None, false)
                 .map(|result| result.is_some_and(|out| out.0));
         }
         if self.is_herdr() {
@@ -214,7 +194,9 @@ impl Launcher {
     }
 
     pub fn rename(&self, env: &Env, claim: &Claim, name: &str, title: &str) -> Result<()> {
-        if let Some((ok, out)) = self.operation(self.rename.as_deref(), name, Some(title), false)? {
+        if let Some((ok, out)) =
+            self.operation(self.profile.rename.as_deref(), name, Some(title), false)?
+        {
             if !ok {
                 return Err(Error::new(
                     Code::Internal,
@@ -321,7 +303,7 @@ mod tests {
 
     #[test]
     fn terminal_name_limits_characters_and_honors_custom_ranges_and_literals() {
-        let launcher: Launcher = toml::from_str(
+        let profile = toml::from_str(
             r#"
 name = "{project}.{id}_!"
 name_max = 9
@@ -329,6 +311,8 @@ name_chars = "a-c0-2._é-"
 "#,
         )
         .unwrap();
+        let launcher = from_schema2("selected", &profile, &settings::Launcher::default());
+        assert_eq!(launcher.name.as_deref(), Some("selected"));
         assert_eq!(
             launcher.terminal_name(&[("project", "AéD"), ("id", "0123XYZ")]),
             "aé-.012--"
@@ -337,16 +321,65 @@ name_chars = "a-c0-2._é-"
 
     #[test]
     fn terminal_name_does_not_expand_substituted_values() {
-        let launcher: Launcher = toml::from_str(
+        let profile = toml::from_str(
             r#"
 name = "{project}-{id}"
 name_chars = "a-z0-9_{}-"
 "#,
         )
         .unwrap();
+        let launcher = from_schema2("selected", &profile, &settings::Launcher::default());
         assert_eq!(
             launcher.terminal_name(&[("project", "{id}"), ("id", "abc")]),
             "{id}-abc"
         );
+    }
+
+    #[test]
+    fn typed_profile_output_modes_and_retry_overrides() {
+        let defaults = settings::Launcher {
+            send_delay: Some(5),
+            send_retries: Some(10),
+            send_retry_delay: Some(2),
+            ..Default::default()
+        };
+        for overrides in [
+            "",
+            "send_delay = 0\nsend_retries = 1\nsend_retry_delay = 0\n",
+        ] {
+            let profile = toml::from_str(overrides).unwrap();
+            let launcher = from_schema2("retained", &profile, &defaults);
+            assert_eq!(
+                (
+                    launcher.send_delay,
+                    launcher.send_retries,
+                    launcher.send_retry_delay
+                ),
+                if overrides.is_empty() {
+                    (Some(5), Some(10), Some(2))
+                } else {
+                    (Some(0), Some(1), Some(0))
+                }
+            );
+            assert_eq!(
+                launcher.start_address("  terminal-1  \nignored\n").unwrap(),
+                Some("terminal-1".into())
+            );
+            assert_eq!(launcher.start_address("\nignored").unwrap(), None);
+        }
+        let profile = toml::from_str("start_output = 'json'").unwrap();
+        let launcher = from_schema2("retained", &profile, &defaults);
+        assert_eq!(
+            launcher
+                .start_address(r#"{"address":"worker/t147"}"#)
+                .unwrap(),
+            Some("worker/t147".into())
+        );
+        for output in ["not json", r#"{"address":" "}"#] {
+            assert_eq!(
+                launcher.start_address(output).unwrap_err().code(),
+                Code::Internal
+            );
+        }
     }
 }

@@ -752,8 +752,8 @@ kit = "bundle.toml"
         let launcher = crate::launcher::for_claim(&env, Some("terminal"))
             .unwrap()
             .unwrap();
-        assert_eq!(launcher.send.unwrap(), ["new-send", "{name}"]);
-        assert!(launcher.attach.is_none());
+        assert_eq!(launcher.profile.send.unwrap(), ["new-send", "{name}"]);
+        assert!(launcher.profile.attach.is_none());
         assert_eq!(launcher.send_delay, Some(0));
         assert_eq!(
             env.store_opts().unwrap().routable_launchers.unwrap(),
@@ -850,13 +850,45 @@ kit = "bundle.toml"
                 .unwrap();
             assert_eq!(launcher.name.as_deref(), Some(name));
             assert_eq!(
-                launcher.send.unwrap(),
+                launcher.profile.send.unwrap(),
                 [format!("send-{name}"), "{name}".into()]
             );
             assert_eq!(launcher.send_delay, Some(0));
             assert_eq!(
                 env.store_opts().unwrap().routable_launchers.unwrap(),
                 [name]
+            );
+        }
+    }
+
+    #[test]
+    fn retained_profile_lookup_never_uses_current_selection_or_terminal_template() {
+        let f = Fixture::new();
+        f.project(
+            "schema = 2\n[launcher]\nuse = ['current']\nsend_retries = 9\n\
+             [launcher.profiles.current]\nsend = ['wrong-send']\n\
+             [launcher.profiles.retained]\nname = 'terminal-{id}'\n\
+             available = ['not-executed']\nsend = ['retained-send', '{name}']\n\
+             send_retries = 1\n",
+        );
+        let env = f.env().unwrap();
+        let launcher = crate::launcher::for_claim(&env, Some("retained"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(launcher.name.as_deref(), Some("retained"));
+        assert_eq!(launcher.terminal_name(&[("id", "ABC")]), "terminal-abc");
+        assert_eq!(launcher.profile.send.unwrap(), ["retained-send", "{name}"]);
+        assert_eq!(launcher.send_retries, Some(1));
+        for name in [None, Some("")] {
+            assert!(crate::launcher::for_claim(&env, name).unwrap().is_none());
+        }
+        for name in ["missing", "terminal-{id}"] {
+            let error = crate::launcher::for_claim(&env, Some(name)).unwrap_err();
+            assert_eq!(error.code(), Code::ConfigInvalid);
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("missing launcher.profiles.{name}"))
             );
         }
     }

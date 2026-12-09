@@ -191,7 +191,12 @@ fn session(
     if launcher.is_herdr() {
         return herdr::close_session(env, claim, protected, dry_run, closed_spaces);
     }
-    let Some(close) = launcher.close.as_deref().filter(|close| !close.is_empty()) else {
+    let Some(close) = launcher
+        .profile
+        .close
+        .as_deref()
+        .filter(|close| !close.is_empty())
+    else {
         return Ok(Resource::new(
             "skipped",
             "launcher does not support closing terminals",

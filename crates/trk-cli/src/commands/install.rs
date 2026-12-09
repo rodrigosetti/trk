@@ -176,9 +176,15 @@ fn detect_bundle_profiles(
                     .clone()
                     .into_value()
                     .expect("builtin launcher table");
-                let profile = launcher::Launcher::deserialize(profile.into_deserializer())
-                    .expect("builtin launcher");
-                profile.is_available().then(|| name.to_owned())
+                let profile = trk_core::config_v2::settings::LauncherProfile::deserialize(
+                    profile.into_deserializer(),
+                )
+                .expect("builtin launcher");
+                let launcher = launcher::Launcher {
+                    profile,
+                    ..Default::default()
+                };
+                launcher.is_available().then(|| name.to_owned())
             })
             .collect(),
         harnesses: [

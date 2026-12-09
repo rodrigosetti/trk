@@ -122,7 +122,7 @@ fn rex_start(
         env,
         store,
         run,
-        launcher.server.as_deref().unwrap_or_default(),
+        launcher.profile.server.as_deref().unwrap_or_default(),
         cwd,
         &bootstrap,
         input.environment,
@@ -1005,7 +1005,7 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
         ));
     }
     if !l.focus(name)?
-        && let Some((false, _)) = l.operation(l.attach.as_deref(), name, None, true)?
+        && let Some((false, _)) = l.operation(l.profile.attach.as_deref(), name, None, true)?
     {
         return Err(Error::new(Code::Internal, format!("attach to {name} failed")).with_issue(&id));
     }
@@ -1027,7 +1027,7 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
         return Err(unsupported_rex_harness());
     }
     let name = claim.terminal.expect("filtered terminal");
-    let Some(tmpl) = l.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
+    let Some(tmpl) = l.profile.send.as_deref().filter(|tmpl| !tmpl.is_empty()) else {
         return Ok(Out::Silent(
             json!({"issue": id, "terminal": name, "supported": false}),
         ));
@@ -1151,7 +1151,11 @@ impl WaitingSession {
         vars.insert("name", self.terminal.clone());
         vars.insert("text", delivery(source, actor, text));
         let (ok, out) = send_with_retry(
-            self.launcher.send.as_deref().expect("validated send route"),
+            self.launcher
+                .profile
+                .send
+                .as_deref()
+                .expect("validated send route"),
             &vars,
             self.launcher.send_retries,
             self.launcher.send_retry_delay,
@@ -1301,7 +1305,10 @@ fn session_launcher(env: &Env, claim: &Claim) -> Result<Option<Launcher>> {
     if pinned_rex.is_some() {
         return Ok(Some(Launcher {
             name: claim.launcher.clone(),
-            driver: Some("rex".into()),
+            profile: trk_core::config_v2::settings::LauncherProfile {
+                driver: Some(trk_core::config_v2::settings::LauncherDriver::Rex),
+                ..Default::default()
+            },
             ..Default::default()
         }));
     }
@@ -1350,7 +1357,12 @@ fn routed_session(
             unsupported_rex_harness().to_string(),
         ));
     }
-    if launcher.send.as_ref().is_none_or(|send| send.is_empty()) {
+    if launcher
+        .profile
+        .send
+        .as_ref()
+        .is_none_or(|send| send.is_empty())
+    {
         return Err(wake_problem(
             issue,
             WakeStatus::SendUnavailable,

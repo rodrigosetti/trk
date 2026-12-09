@@ -117,14 +117,20 @@ fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<DetectedPr
     let mut launchers = Vec::new();
     for name in settings.use_profiles.iter().flatten() {
         if let Some(profile) = settings.profiles.get(name) {
-            let profile = launcher::from_schema2(name.as_str(), profile, settings)?;
+            let profile = launcher::from_schema2(name.as_str(), profile, settings);
             let available = if profile.is_rex() {
                 profile
+                    .profile
                     .server
                     .as_deref()
                     .is_some_and(|server| crate::rex::qualify_local(server).is_ok())
             } else {
-                (profile.is_herdr() || profile.start.as_ref().is_some_and(|v| !v.is_empty()))
+                (profile.is_herdr()
+                    || profile
+                        .profile
+                        .start
+                        .as_ref()
+                        .is_some_and(|v| !v.is_empty()))
                     && profile.is_available()
             };
             if available {
