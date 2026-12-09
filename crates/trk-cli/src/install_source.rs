@@ -38,9 +38,11 @@ pub enum Status {
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bundle { name, composition } => write!(f, "bundle {name} ({composition})"),
+            Self::Bundle { name, composition } => {
+                write!(f, "bundle {name} (composition {composition})")
+            }
             Self::Manifest { path, composition } => {
-                write!(f, "bundle {} ({composition})", path.display())
+                write!(f, "manifest {} (composition {composition})", path.display())
             }
             Self::Shared => f.write_str("shared (--minimal)"),
         }

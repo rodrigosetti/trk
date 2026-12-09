@@ -312,8 +312,10 @@ pub(super) fn source_files(
         ])
     } else {
         if !seed::PRESETS.contains(&preset) {
-            return Err(bad_args(format!("unknown install bundle {preset:?}"))
-                .with_hint("run `trk install --list-bundles` to see available compositions"));
+            return Err(
+                bad_args(format!("unknown standard bundle composition {preset:?}"))
+                    .with_hint("run `trk install --list-bundles` to see available compositions"),
+            );
         }
         BTreeMap::from([
             (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),

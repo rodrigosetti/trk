@@ -105,7 +105,8 @@ add agent execution, follow [Your first managed run](first-managed-run.md) for
 the qualified local Rex/native harness path, human onboarding and an inspected,
 verified local landing. This is optional; installation alone starts no agent.
 
-Choose explicit bundle activation for a new project:
+Choose a composition of `builtin:standard@1` for a new project (`--bundle` selects
+the composition, not a separate bundle):
 
 ```sh
 trk install --list-bundles              # local and github; no writes
@@ -203,11 +204,15 @@ managed launches.
 After successful setup, `.trk/install-source.json` records provenance separately
 from user-owned configuration. New built-in provenance has `kind = "bundle"`,
 `name = "builtin:standard@1"` and `composition = "local"` or `"github"`.
-Old preset provenance remains readable. Custom paths and shared minimal mode
-are also recorded. `trk whoami` and install results expose `install_source` with
-`available`, `unknown`, or `unavailable` status; missing sources never fall back
-to local. Ordinary reinstalls preserve the record. Projects without metadata
-remain unknown; only successful explicit `--force` reseeding replaces provenance.
+Custom manifest provenance has `kind = "manifest"`, an absolute `path` and
+`composition = "local"`; minimal mode records `kind = "shared"`.
+Old `preset`/`custom` metadata is not a supported provenance format: it reports
+`unavailable`, not a converted bundle/manifest source. Missing metadata reports
+`unknown`; malformed or unsupported metadata reports `unavailable`.
+`trk whoami` and install results expose this `install_source` status. Missing
+sources never fall back to local. Ordinary reinstalls preserve the record,
+including unsupported old metadata; only successful explicit `--force` reseeding
+replaces provenance. An explicit upgrade preview source does not rewrite it.
 
 ### Guided project setup
 
@@ -524,6 +529,46 @@ Finish active sessions, preserve uncommitted work and handoff notes, and back up
 project and shared configuration before updating. `trk install` refreshes the skill
 and adds missing files, but preserves existing config and prompt overrides. Do not
 use `--force` on customized configuration just to adopt this change.
+
+#### Refreshing stale generated guidance
+
+`skills/trk/SKILL.md` is the embedded source in a source checkout;
+`.agents/skills/trk/SKILL.md` is normally an ignored generated copy installed by
+a binary. A checkout can therefore contain new source and old generated guidance.
+`trk whoami --json` reports `skill` relative to the **invoked binary's** embedded
+files: `current` does not prove a match to today's checkout. Check `command -v trk`
+and `trk --version`; select the release/build matching the intended source revision
+before refreshing. Do not hand-edit the generated copy or copy a newer skill onto
+an older binary.
+
+After the backup and supported-upgrade checks above, ordinary `trk install`
+refreshes the configured skill path and links without `--force`, preserving existing
+configuration and provenance. It can also migrate the database and refresh installed
+Herdr mods; it is not a skill-only operation. Never run it against an active primary
+installation merely to fix checkout guidance. Managed launches also install the
+version-matched skill at their launch working directory. A configured skill symlink
+is left alone (`linked`); review its source separately. An empty `[skill] path`
+disables installation.
+
+Review stale custom instructions as well as the generated copy:
+
+- Replace obsolete `wait --condition` / `-c` shell checks with an eligible named
+  gate discovered through `trk gates --issue ID --json` and its input definitions,
+  or a manual `trk wait ID --reason "decision needed" --json` for a human
+  decision. There is no arbitrary shell-condition replacement flag. Preserve
+  historical wait evidence and follow upgrade refusals; never rewrite it to pass.
+- Replace `install --preset NAME` and `--list-presets` with `--bundle NAME` and
+  `--list-bundles`; retired flags are not aliases.
+- Replace `install --from DIR` with an explicit reviewed TOML manifest exporting
+  `compositions.local`, passed as `--from FILE.toml`. Directory copying and implicit
+  manifest discovery are unsupported; retain custom resources and declare them
+  explicitly rather than assuming a directory import converts them.
+
+Then inspect `trk agent check --json`, agent previews and issue dry-runs before
+restarting automation. Refreshing guidance does not restore a claim, change a
+workflow's authority or satisfy its landing gate.
+
+#### Reviewing retained custom instructions
 
 There is no copied-resource compatibility runtime or automatic rewriting of old
 prompts and profiles. Review retained custom resources explicitly and declare

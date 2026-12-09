@@ -92,6 +92,11 @@ fn blocker_mode_edits_and_reopened_foundations_update_every_consumer() {
     assert_eligibility(&e, &any, true);
     let shown = e.ok(&["show", &all]);
     assert_eq!(shown["derived"]["progress"]["closed"], 1);
+    assert_eq!(shown["derived"]["progress"]["total"], 2);
+    assert_eq!(
+        e.ok(&["show", &any])["derived"]["progress"],
+        shown["derived"]["progress"]
+    );
     let out = e
         .cmd()
         .args(["--format", "pretty", "show", &all, &any])
@@ -110,6 +115,10 @@ fn blocker_mode_edits_and_reopened_foundations_update_every_consumer() {
     assert_eligibility(&e, &all, false);
     assert_eligibility(&e, &any, false);
     assert_eq!(e.ok(&["show", &any])["derived"]["progress"]["closed"], 0);
+    assert_eq!(
+        e.ok(&["show", &all])["derived"]["progress"],
+        json!({"total": 2, "closed": 0})
+    );
 }
 
 #[test]

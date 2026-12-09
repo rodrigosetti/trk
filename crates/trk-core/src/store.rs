@@ -607,7 +607,7 @@ impl<'a> Ctx<'a> {
                 self.event(
                     Some(issue_id),
                     "note",
-                    json!({"body": Self::restoration_note(issue_id, cause, "the resumed session's lease expired")}),
+                    json!({"body": Self::restoration_note(issue_id, cause, "the restored claim's lease expired")}),
                 )?;
             }
             self.event(

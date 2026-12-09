@@ -407,12 +407,13 @@ impl Setup {
         );
         if self.agents {
             println!(
-                "Harness preferences: {}",
-                self.settings
-                    .iter()
-                    .find(|(section, key, _)| *section == "harness" && *key == "prefer")
-                    .map(|(_, _, value)| value)
-                    .map_or_else(|| "(composition default)".into(), ToString::to_string)
+                "Compute default ([compute] default), resolved profile: {}",
+                schema
+                    .catalog
+                    .compute
+                    .default
+                    .as_ref()
+                    .map_or("(none)", |field| field.value.identity.name.as_str())
             );
             let launchers = schema
                 .catalog

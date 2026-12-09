@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_and_disconnected_remain_independent_across_read_models() {
+    fn waiting_and_terminal_absence_remain_independent_across_read_models() {
         let (_dir, mut store, env, run) = fixture("false");
         store
             .write(AGENT, false, |c| {

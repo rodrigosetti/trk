@@ -12,11 +12,11 @@ fn sorted_paths(value: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn install_bundles_share_embedded_routes_with_distinct_landings() {
-    for bundle in ["local", "github"] {
+fn install_compositions_share_embedded_routes_with_distinct_landings() {
+    for composition in ["local", "github"] {
         let e = Env::new();
         std::fs::remove_dir_all(e.trk_dir()).unwrap();
-        let result = e.ok(&["install", "--bundle", bundle, "--prefix", "orch"]);
+        let result = e.ok(&["install", "--bundle", composition, "--prefix", "orch"]);
         assert_eq!(
             sorted_paths(&result["written"]),
             [".gitignore", "config.toml"]
@@ -30,7 +30,7 @@ fn install_bundles_share_embedded_routes_with_distinct_landings() {
         assert_eq!(config["schema"].as_integer(), Some(2));
         assert_eq!(
             config["use"].as_str(),
-            Some(format!("std.compositions.{bundle}").as_str())
+            Some(format!("std.compositions.{composition}").as_str())
         );
         assert_eq!(
             config["imports"]["std"].as_str(),
@@ -42,11 +42,11 @@ fn install_bundles_share_embedded_routes_with_distinct_landings() {
         assert_eq!(
             result["install_source"]["source"],
             json!({
-                "kind": "bundle", "name": "builtin:standard@1", "composition": bundle
+                "kind": "bundle", "name": "builtin:standard@1", "composition": composition
             })
         );
         e.ok(&["agent", "check"]);
-        let again = e.ok(&["install", "--bundle", bundle]);
+        let again = e.ok(&["install", "--bundle", composition]);
         assert_eq!(again["written"], json!([]));
         assert_eq!(sorted_paths(&again["kept"]), [".gitignore", "config.toml"]);
         assert_eq!(again["differ"], json!([]));
@@ -54,7 +54,7 @@ fn install_bundles_share_embedded_routes_with_distinct_landings() {
 }
 
 #[test]
-fn install_lists_presets_outside_a_project_without_writing() {
+fn install_lists_compositions_outside_a_project_without_writing() {
     let e = Env {
         dir: tempfile::tempdir().unwrap(),
     };
@@ -68,13 +68,20 @@ fn install_lists_presets_outside_a_project_without_writing() {
 }
 
 #[test]
-fn install_rejects_unknown_sources_presets_and_conflicting_options() {
+fn install_rejects_unknown_compositions_and_conflicting_options() {
     let e = Env::new();
+    for command in ["install", "upgrade"] {
+        let error = e.err(&[command, "--bundle", "unknown"], 2, "bad_args");
+        assert_eq!(
+            error["message"],
+            "unknown standard bundle composition \"unknown\""
+        );
+    }
     std::fs::remove_dir_all(e.trk_dir()).unwrap();
     let missing = e.dir.path().join("missing-seed");
-    let file = e.dir.path().join("not-a-directory");
-    std::fs::write(&file, "not a seed directory").unwrap();
-    let empty = e.dir.path().join("empty-seed");
+    let file = e.dir.path().join("invalid.toml");
+    std::fs::write(&file, "not a bundle manifest").unwrap();
+    let empty = e.dir.path().join("directory-seed");
     std::fs::create_dir(&empty).unwrap();
     for args in [
         vec!["install", "--bundle", "unknown"],
@@ -102,6 +109,8 @@ fn install_rejects_unknown_sources_presets_and_conflicting_options() {
             "local",
         ],
         vec!["install", "--list-bundles", "--force"],
+        vec!["install", "--preset", "local"],
+        vec!["install", "--list-presets"],
         vec!["install", "--list-bundles", "--prefix", "orch"],
         vec!["install", "--list-bundles", "--bundle", "github"],
         vec![

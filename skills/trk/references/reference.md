@@ -253,7 +253,19 @@ Discover standard or custom project gates with `trk gates --issue ID --json`.
 Their typed parameters cannot override trusted context or execution metadata.
 Custom executable handlers use the same pinned `gate-v1` protocol; imported
 resources must be activated by the selected workflow to become eligible.
-Manual waits never execute. `--every` is allowed only by repeating gates.
+Manual waits have no executing handler, schedule or result: `--all` excludes them,
+and an explicit queue ID cannot execute them. `--every` is allowed only by repeating gates.
+
+Trusted handlers receive repository, worktree, branch and base through JSON
+`context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers inherit
+the runner environment except managed actor/run/authority variables and are not
+sandboxed. Isolated script transports and result handlers instead receive only
+a fixed system PATH; operator credentials must remain outside the guest.
+
+Explicit queue IDs and `--all` allow early timer observations, which remain pending
+at the accepted deadline. They cannot bypass isolated production-script retry
+schedules. Interrupted isolated attempts query the same attempt's durable receipt
+without resubmitting code; completed evidence is reused for delivery, not replayed.
 
 `local-merged` binds the actual worktree and accepted revision, verifies the
 combined tree using trusted `[run] verify`, then guards publication and records
@@ -358,7 +370,7 @@ Restoration requires the original session confirmed live on its known local host
 with its pinned launcher send operation. Unknown or remote liveness cannot
 authorize restoration.
 
-`[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic waking. The cap check and persistent `wake_count` increment happen transactionally with automatic claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
+`[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic failure wakes, not successful continuations under their separate one-shot allowance. The cap check and persistent `wake_count` increment happen transactionally with failure claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
 
 After each non-ID pass, including a pass with no due conditions, `trk queue run` cleans up all eligible
 closed-as-done issues, including manual closes; abandoned issues are excluded. `[queue] gc`

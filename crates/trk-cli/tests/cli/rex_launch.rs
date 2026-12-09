@@ -813,6 +813,48 @@ fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losin
         assert_eq!(rex.ok(&["runs", &id])[0]["terminal_presence"], true);
     }
 }
+#[test]
+fn rex_pretty_presence_is_not_restoration_readiness_or_authority() {
+    for (mode, presence) in [
+        ("", "present"),
+        ("missing-block", "absent"),
+        ("unavailable", "unknown"),
+    ] {
+        let rex = Rex::new(false, false);
+        let id = rex.launch_claim(false, "started");
+        let before = rex.history(&id);
+        if mode == "missing-block" {
+            let mut state = rex.state();
+            state["blocks"] = json!([]);
+            rex.save_state(&state);
+        } else {
+            rex.mode(mode);
+        }
+        for args in [vec!["sessions"], vec!["runs", &id]] {
+            let output = rex
+                .cmd()
+                .args(["--format", "pretty"])
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mode}: {output:?}");
+            let table = String::from_utf8(output.stdout).unwrap();
+            let row = table
+                .lines()
+                .find(|line| line.contains(before["runs"][0]["id"].as_str().unwrap()))
+                .unwrap();
+            let words: Vec<_> = row.split_whitespace().collect();
+            assert!(words.contains(&presence), "{mode}: {table}");
+            assert!(words.contains(&"claimed"), "{mode}: {table}");
+            assert!(row.contains("not ready"), "{mode}: {table}");
+            assert!(
+                !row.contains("restored") && !row.contains("disconnected"),
+                "{mode}: {table}"
+            );
+        }
+        assert_eq!(rex.history(&id), before);
+    }
+}
 
 // Durable admission component checks complement native process acceptance.
 #[test]
@@ -1193,6 +1235,20 @@ fn rex_manual_and_queued_gc_dry_runs_preserve_database_history_and_every_block()
         let shown = rex.history(&id);
         let blocks = rex.state()["blocks"].clone();
         let database = rex.project.join(".trk/trk.db");
+        if !automatic {
+            let output = rex
+                .cmd()
+                .args(["--format", "pretty", "gc", &id, "--dry-run"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                text.contains("terminal: removed — would remove Rex block "),
+                "{text}"
+            );
+            assert!(!text.contains("  session:"), "{text}");
+        }
         let bytes = std::fs::read(&database).unwrap();
 
         let data = rex.collect(&id, automatic, true);
