@@ -397,49 +397,7 @@ test("working rows prefix the title once and omit empty metadata without losing 
   }
 });
 
-test("release history renders the cause without confusing cancelled reservations with ended sessions", async () => {
-  const { view } = await dashboard(spaceState());
-  const issue = { ...sortIssues()[0], session: null };
-  view.data = { issues: [issue] };
-  for (const [payload, phrase] of [
-    [{ reason: "waiting" }, "claim ended, waiting"],
-    [{ reason: "closed" }, "claim ended (closed)"],
-    [{ reason: "expired" }, "lease expired, open again"],
-    [{ reason: "stolen" }, "claim taken over"],
-    [{ reaped: true }, "session ended, open again"],
-    [{ reaped: true, worker_attempt: "attempt-1" }, "reservation cancelled before launch, open again"],
-    [{ worker_attempt: "attempt-1" }, "released, open again"],
-    [{ reaped: true, worker_attempt: null }, "session ended, open again"],
-    [{ reason: "unclaimed" }, "released, open again"],
-    [{}, "released, open again"],
-  ]) {
-    view.detail = { id: issue.id, events: [{ op: "release", payload, actor: "human:test", at: issue.updated_at }] };
-    const text = content(view.detailView({}, issue, Date.now()));
-    assert.ok(text.includes(phrase), JSON.stringify(payload));
-    assert.equal(text.includes("released (waiting)"), false);
-    if (payload.reaped === true && typeof payload.worker_attempt === "string") {
-      assert.equal(text.some((s) => s.includes("session ended")), false);
-    }
-  }
-});
-
-test("Release confirms the claimant action before dispatching release", async () => {
-  const { view } = await dashboard(spaceState());
-  const issue = { ...sortIssues()[0], state: "claimed", session: null };
-  view.data = { issues: [issue] };
-  const dispatched = [];
-  view.act = (_cx, _label, args) => dispatched.push(args);
-  const cx = { ...sortContext };
-  const action = () => findElement(view.actions({}, issue), `release-${issue.id}`);
-  assert.deepEqual(content(action()), ["Release"]);
-  action().click({}, cx);
-  assert.deepEqual(content(action()), ["Release?"]);
-  assert.deepEqual(dispatched, []);
-  action().click({}, cx);
-  assert.deepEqual(dispatched, [["release", issue.id]]);
-});
-
-test("release failures show the CLI recovery hint in the dashboard status", async () => {
+test("unclaim failures show the CLI recovery hint in the dashboard status", async () => {
   const state = spaceState();
   const message = "orch-123 is claimed by agent:omp:s1; only the claimant may release it";
   const hint = "run `trk release orch-123 --force` to override (recorded)";
@@ -2443,4 +2401,46 @@ test("restored session evidence stays tied to its immediate cause, independent o
   assert.ok(restored.includes("human_resume · manual-wait · 42"));
   assert.ok(restored.includes("Inspect the report"));
   assert.ok(!restored.includes("Restored session evidence"), "manual authorization must not synthesize a gate result");
+});
+
+test("release history renders the cause without confusing cancelled reservations with ended sessions", async () => {
+  const { view } = await dashboard(spaceState());
+  const issue = { ...sortIssues()[0], session: null };
+  view.data = { issues: [issue] };
+  for (const [payload, phrase] of [
+    [{ reason: "waiting" }, "claim ended, waiting"],
+    [{ reason: "closed" }, "claim ended (closed)"],
+    [{ reason: "expired" }, "lease expired, open again"],
+    [{ reason: "stolen" }, "claim taken over"],
+    [{ reaped: true }, "session ended, open again"],
+    [{ reaped: true, worker_attempt: "attempt-1" }, "reservation cancelled before launch, open again"],
+    [{ worker_attempt: "attempt-1" }, "released, open again"],
+    [{ reaped: true, worker_attempt: null }, "session ended, open again"],
+    [{ reason: "unclaimed" }, "released, open again"],
+    [{}, "released, open again"],
+  ]) {
+    view.detail = { id: issue.id, events: [{ op: "release", payload, actor: "human:test", at: issue.updated_at }] };
+    const text = content(view.detailView({}, issue, Date.now()));
+    assert.ok(text.includes(phrase), JSON.stringify(payload));
+    assert.equal(text.includes("released (waiting)"), false);
+    if (payload.reaped === true && typeof payload.worker_attempt === "string") {
+      assert.equal(text.some((s) => s.includes("session ended")), false);
+    }
+  }
+});
+
+test("Release confirms the claimant action before dispatching release", async () => {
+  const { view } = await dashboard(spaceState());
+  const issue = { ...sortIssues()[0], state: "claimed", session: null };
+  view.data = { issues: [issue] };
+  const dispatched = [];
+  view.act = (_cx, _label, args) => dispatched.push(args);
+  const cx = { ...sortContext };
+  const action = () => findElement(view.actions({}, issue), `release-${issue.id}`);
+  assert.deepEqual(content(action()), ["Release"]);
+  action().click({}, cx);
+  assert.deepEqual(content(action()), ["Release?"]);
+  assert.deepEqual(dispatched, []);
+  action().click({}, cx);
+  assert.deepEqual(dispatched, [["release", issue.id]]);
 });
