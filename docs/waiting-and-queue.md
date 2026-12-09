@@ -401,7 +401,10 @@ trk queue unlock              # human-only: verified stale-lock recovery
 issue worktree, then guards publication to the primary checkout. Its journal
 and receipt bind the delivered revision; interrupted publication is reconciled
 rather than blindly repeated. Empty `[run] verify` skips verification, not landing.
-The gate requires an actual issue branch/worktree.
+The gate requires an actual issue branch/worktree. Primary-checkout writers must
+honor the queue lock or stay idle throughout landing; the
+[publication contract](config-schema-2.md#gate-contracts-and-issue-discovery)
+does not protect against noncooperating Git writers.
 
 `pr-merged` observes the bound repository, base, head and PR. It does not merge a
 PR or resolve review threads. Unknown CI or thread facts stay unknown, not

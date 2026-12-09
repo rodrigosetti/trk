@@ -6,25 +6,6 @@ use trk_agent::plan::{
 };
 use trk_core::config_v2::Workspace;
 
-fn executable(command: &str, plan: &RunPlan) -> bool {
-    let usable = |path: PathBuf| {
-        std::fs::metadata(path)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    };
-    if command.contains('/') {
-        let path = Path::new(command);
-        return usable(if path.is_absolute() {
-            path.to_owned()
-        } else {
-            plan.workspace.cwd.join(path)
-        });
-    }
-    plan.execution
-        .env
-        .get("PATH")
-        .is_some_and(|path| std::env::split_paths(path).any(|dir| usable(dir.join(command))))
-}
-
 fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Result<Launcher> {
     let defaults = &env.schema2.catalog.settings.launcher;
     launcher::from_schema2(&candidate.name, &candidate.profile, defaults)
@@ -255,7 +236,11 @@ pub(super) fn run(
         qualify_launch(&harness_name, selected.as_ref())?;
     }
     if !args.dry_run && !args.print {
-        let available = executable(&plan.execution.argv[0], &plan);
+        let available = harness::executable(
+            &plan.execution.argv[0],
+            plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
+            &plan.workspace.cwd,
+        );
         plan.availability[0].availability = if available {
             Availability::Available
         } else {

@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import select
 import subprocess
 import sys
 import tempfile
@@ -190,25 +189,6 @@ def successful(request, ledger):
                           "identity": ledger["identity"], "verification_result": ledger["verification_result"]}}
 
 
-def lock_identity(path):
-    metadata = path.lstat()
-    return {"path": str(path), "device": metadata.st_dev, "inode": metadata.st_ino}
-
-
-def remove_owned_locks(primary, locks):
-    allowed = {text(primary, "rev-parse", "--path-format=absolute", "--git-path", name) + ".lock"
-               for name in ("HEAD", "index")}
-    for recorded in reversed(locks):
-        if not isinstance(recorded, dict) or recorded.get("path") not in allowed:
-            continue
-        path = Path(recorded["path"])
-        try:
-            if lock_identity(path) == recorded:
-                path.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def publish(context, directory, ledger):
     primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
     clean(primary)
@@ -217,101 +197,26 @@ def publish(context, directory, ledger):
         raise Attention("Base moved since integration; refusing stale verification")
     if not ancestor(primary, old, new):
         raise Attention("Verified result is not a fast-forward of the observed base")
-    index = Path(text(primary, "rev-parse", "--path-format=absolute", "--git-path", "index"))
-    head = Path(text(primary, "rev-parse", "--path-format=absolute", "--git-path", "HEAD"))
-    locks = []
-    transaction = None
-    committed = False
-    try:
-        # Keep primary HEAD and index identity reserved through publication.
-        # Run the ref transaction from the issue worktree: update-ref itself
-        # locks its current worktree's HEAD, so using primary here would
-        # conflict with our deliberately longer-lived primary HEAD lock.
-        for path in (Path(str(head) + ".lock"), Path(str(index) + ".lock")):
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            locks.append(lock_identity(path))
-            with os.fdopen(descriptor, "wb") as stream:
-                if path == Path(str(index) + ".lock") and index.exists():
-                    stream.write(index.read_bytes())
-                stream.flush()
-                os.fsync(stream.fileno())
-        index_lock = Path(str(index) + ".lock")
-        transaction = subprocess.Popen(["git", "-C", context["worktree"], "update-ref", "--stdin"],
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       env=git_environment())
-
-        def command(value, expected):
-            transaction.stdin.write((value + "\n").encode())
-            transaction.stdin.flush()
-            if not select.select([transaction.stdout], [], [], 10)[0]:
-                raise Attention("Timed out acquiring Git reference transaction")
-            if transaction.stdout.readline().decode().strip() != expected:
-                raise Attention("Git reference transaction refused publication")
-
-        command("start", "start: ok")
-        transaction.stdin.write(("update refs/heads/" + context["base"] + " " + new + " " + old + "\n").encode())
-        transaction.stdin.write(("verify refs/heads/" + context["head"] + " " + new + "\n").encode())
-        command("prepare", "prepare: ok")
-        check_workspace(primary, context["repository"], context["base"])
-        clean(primary)
-        if oid(primary, "HEAD") != old:
-            raise Attention("Base moved before publication")
-        issue = check_workspace(context["worktree"], context["repository"], context["head"])
-        clean(issue)
-        if oid(issue, "HEAD") != new:
-            raise Attention("Issue branch changed after verification")
-        record(directory, ledger, "publishing", owned_locks=locks)
-        environment = {"GIT_INDEX_FILE": str(index_lock)}
-        git(primary, "read-tree", "-u", "-m", old, new, env=environment)
-        # read-tree atomically replaces its index file; durably bind that new
-        # inode before the ref can commit, rather than retaining the old inode.
-        locks[-1] = lock_identity(index_lock)
-        record(directory, ledger, "publishing", owned_locks=locks)
-        # Keep the checkout locks through the ref commit, and refuse concurrent
-        # working-file changes rather than discarding or stashing them.
-        if (git(primary, "diff-files", "--quiet", check=False, env=environment).returncode or
-                git(primary, "diff-index", "--cached", "--quiet", new, "--", check=False, env=environment).returncode or
-                git(primary, "ls-files", "--others", "--exclude-standard", env=environment).stdout):
-            raise Attention("Primary checkout changed during publication")
-        check_workspace(primary, context["repository"], context["base"])
-        descriptor = os.open(index_lock, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        # Install the new index without dropping index.lock. The alias makes
-        # replacement atomic while retaining Git's cooperating-writer lock.
-        alias = Path(str(index_lock) + ".publish")
-        os.link(index_lock, alias)
-        try:
-            os.replace(alias, index)
-        finally:
-            if alias.exists():
-                alias.unlink()
-        command("commit", "commit: ok")
-        committed = True
-        descriptor = os.open(index.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    finally:
-        if transaction is not None:
-            if not committed and transaction.poll() is None:
-                try:
-                    transaction.stdin.write(b"abort\n")
-                    transaction.stdin.flush()
-                except BrokenPipeError:
-                    pass
-            transaction.stdin.close()
-            transaction.wait()
-            transaction.stdout.close()
-            transaction.stderr.close()
-        remove_owned_locks(primary, locks)
+    protect_ignored(primary, new)
+    issue = check_workspace(context["worktree"], context["repository"], context["head"])
+    clean(issue)
+    if oid(issue, "HEAD") != new:
+        raise Attention("Issue branch changed after verification")
+    record(directory, ledger, "publishing")
+    # The caller holds the queue lock. All checkout writers must cooperate:
+    # merge --ff-only has no expected-old-OID parameter, so a noncooperating
+    # writer advancing to another ancestor after this check is undetectable.
+    check_workspace(primary, context["repository"], context["base"])
+    clean(primary)
+    if oid(primary, "HEAD") != old or oid(primary, "refs/heads/" + context["base"]) != old:
+        raise Attention("Base moved before publication; refusing stale verification")
+    git(primary, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only",
+        "--no-overwrite-ignore", new)
+    check_workspace(primary, context["repository"], context["base"])
     clean(primary)
     published = oid(primary, "refs/heads/" + context["base"])
-    if not ancestor(primary, new, published):
-        raise Attention("Published reference no longer contains the verified result")
+    if published != new or oid(primary, "HEAD") != new:
+        raise Attention("Published reference is not exactly the verified result")
     record(directory, ledger, "published", published_oid=published)
 
 
@@ -329,10 +234,9 @@ def reconcile_locked(request, context, directory, identity, ledger):
             raise Attention("Operation ledger identity or policy changed")
         if ledger.get("verified_oid") and ledger.get("verification_result") == 0 and ledger.get("verification_valid") is True:
             current_base = oid(issue, "refs/heads/" + context["base"])
-            if ancestor(issue, ledger["verified_oid"], current_base):
+            if current_base == ledger["verified_oid"]:
                 primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
                 clean(primary)
-                remove_owned_locks(primary, ledger.get("owned_locks", []))
                 record(directory, ledger, "published", published_oid=current_base)
                 return successful(request, ledger)
         if ledger["stage"] == "failed":
