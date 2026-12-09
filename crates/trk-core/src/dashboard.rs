@@ -719,6 +719,25 @@ impl Ctx<'_> {
     /// The snapshot. The caller probes terminal liveness from the pinned
     /// launcher, host and terminal.
     pub fn dashboard(&self, activity: usize, alive: &TerminalAlive<'_>) -> Result<Dashboard> {
+        self.dashboard_with_sessions(activity, &|session| {
+            if session.actor.starts_with("agent:") && session.run_id.is_none() {
+                session.alive = alive(
+                    session.launcher.as_deref(),
+                    session.host.as_deref(),
+                    session.terminal.as_deref(),
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// Apply session observations before deriving attention, groups, counts and
+    /// the content token. Managed runs must be inspected by their recorded identity.
+    pub fn dashboard_with_sessions(
+        &self,
+        activity: usize,
+        observe: &dyn Fn(&mut Session) -> Result<()>,
+    ) -> Result<Dashboard> {
         let now = self.ts();
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state != 'closed'
@@ -741,37 +760,26 @@ impl Ctx<'_> {
         })?;
         for row in rows {
             let (c, harness) = row?;
-            let is_agent = c.actor.starts_with("agent:");
-            let cause = self.restoration_cause(&c.issue_id, c.id)?;
-            let result = self.restoration_result(cause.as_ref())?;
-            sessions.insert(
-                c.issue_id.clone(),
-                Session {
-                    cause,
-                    result,
-                    alive: if is_agent && c.run_id.is_none() {
-                        alive(
-                            c.launcher.as_deref(),
-                            c.host.as_deref(),
-                            c.terminal.as_deref(),
-                        )
-                    } else {
-                        None
-                    },
-                    actor: c.actor,
-                    agent: c.agent,
-                    harness,
-                    terminal: c.terminal,
-                    launcher: c.launcher,
-                    worktree: c.worktree,
-                    host: c.host,
-                    claimed_at: c.claimed_at,
-                    lease_until: c.lease_until,
-                    active: c.released_at.is_none(),
-                    run_id: c.run_id,
-                    diagnostics: None,
-                },
-            );
+            let mut session = Session {
+                cause: self.restoration_cause(&c.issue_id, c.id)?,
+                result: None,
+                alive: None,
+                actor: c.actor,
+                agent: c.agent,
+                harness,
+                terminal: c.terminal,
+                launcher: c.launcher,
+                worktree: c.worktree,
+                host: c.host,
+                claimed_at: c.claimed_at,
+                lease_until: c.lease_until,
+                active: c.released_at.is_none(),
+                run_id: c.run_id,
+                diagnostics: None,
+            };
+            session.result = self.restoration_result(session.cause.as_ref())?;
+            observe(&mut session)?;
+            sessions.insert(c.issue_id, session);
         }
         drop(st);
 
@@ -901,7 +909,14 @@ impl Ctx<'_> {
                 State::Claimed => {
                     if let Some(s) = &session {
                         if s.alive == Some(false) {
-                            attention.push("session ended; reap to release".into());
+                            attention.push(
+                                if s.run_id.is_some() {
+                                    "session ended; inspect recorded run before recovery"
+                                } else {
+                                    "session ended; reap to release"
+                                }
+                                .into(),
+                            );
                         }
                         if s.lease_until.as_deref().is_some_and(|t| t < now.as_str()) {
                             attention.push("lease expired".into());
