@@ -88,8 +88,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
   - `trk claim --steal` becomes `trk claim --force`; forcing an owned claim creates a fresh claim and resets `wake_count`, while an unforced owned claim remains idempotent.
   - `trk run --fg` becomes `trk run --foreground`. Help consistently uses canonical verbs and names.
 
-- **Breaking (JSON schema 6):** waiting `check` becomes `condition`; `next_check_at`, `last_check_at`, and `last_check_exit` become `next_run_at`, `last_run_at`, and `last_exit`. Whoami exposes `queue_running`; dashboard exposes `queue_runner` and `condition_runs`. Execution result names are unchanged. Sort/query uses `next-run` and `condition`.
-- Public waiting commands are now `trk wait --condition/-c` and `trk queue [list|schedule|start|stop|status|log|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with a `view: "queue"` prop.
+- Queue management uses `trk queue [list|schedule|start|stop|status|log|run|unlock]`; no subcommand lists the queue. Run accepts `[ID]`, `--all`, `--watch [PAUSE]`, `--dry-run`, and `--no-gc`. Herdr's tab is **Waiting Queue**, with a `view: "queue"` prop.
 - Waiting execution settings move to `[queue] interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`; verification moves to `[run] verify`.
 - Only blockers closed as `done` satisfy readiness; abandoned blockers no longer count. Existing issues migrate to `all`, so open issues previously unblocked by abandonment may no longer be ready. Mode changes and reopening blockers recompute readiness without changing sibling blockers.
 

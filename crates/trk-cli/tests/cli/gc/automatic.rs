@@ -214,10 +214,7 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
         fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
         unnamed.push(id);
     }
-    fixture.e.waiting(
-        "Watch heartbeat",
-        "echo pass >> \"$TRK_REPO/watch-passes\"; exit 75",
-    );
+    let heartbeat = fixture.e.waiting("Watch heartbeat", "exit 75");
     let output_path = fixture.e.dir.path().join("watch-output");
     let stderr_path = fixture.e.dir.path().join("watch-stderr");
     let path = std::env::join_paths(
@@ -261,10 +258,13 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
         "a later watch pass to collect a manually closed issue",
         || !second_path.exists(),
     );
+    // A handler-side marker precedes its durable result. Interrupt only after
+    // the queue reports completion, not during the next attempt's reservation.
     let passes = || {
-        std::fs::read_to_string(fixture.e.repo().join("watch-passes"))
+        std::fs::read_to_string(&output_path)
             .unwrap_or_default()
             .lines()
+            .filter(|line| line.contains(&heartbeat))
             .count()
     };
     let before = passes();
@@ -280,6 +280,7 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
     check_wait_until("two restarted watch passes", || passes() >= before + 2);
     runner.signal("-INT");
     runner.wait();
+    assert_eq!(fixture.e.ok(&["show", &heartbeat])["state"], "waiting");
 
     let output = std::fs::read_to_string(output_path).unwrap();
     assert_eq!(output.matches(&first).count(), 1, "{output}");
