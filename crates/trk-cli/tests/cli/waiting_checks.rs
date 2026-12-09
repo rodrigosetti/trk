@@ -289,7 +289,10 @@ fn failed_and_retrying_waiting_checks_do_not_mark_tabs_closed() {
             assert!(messages.starts_with("exact-origin\n"), "{messages}");
             assert!(messages.contains("wake 1 of 5"), "{messages}");
             assert!(messages.contains("failure evidence"), "{messages}");
-            assert!(messages.contains("needs attention"), "{messages}");
+            assert!(
+                messages.contains("Gate observation: needs_attention"),
+                "{messages}"
+            );
             let issue = ui.e.ok(&["show", &id, "--with", "events,claims,notes"]);
             assert_eq!(issue["claim"]["terminal"], "exact-origin");
             let claims = issue["claims"].as_array().unwrap();
