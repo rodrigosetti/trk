@@ -58,29 +58,14 @@ fn open_url(url: &str) -> std::io::Result<()> {
 
 pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
     store.read(None, |c| {
-        let config_error = std::cell::RefCell::new(None);
-        let mut dashboard = c.dashboard(ACTIVITY, &|profile, host, terminal| {
-            terminal.filter(|terminal| !terminal.trim().is_empty())?;
-            match crate::launcher::for_claim(env, profile) {
-                Ok(Some(launcher)) => run::session_alive(&launcher, host, terminal),
-                Ok(None) => None,
-                Err(error) => {
-                    *config_error.borrow_mut() = Some(error);
-                    None
-                }
-            }
-        })?;
-        dashboard.workers = crate::worker::snapshot(env, c, &dashboard.queue)?;
-        let worker_runs: std::collections::HashMap<_, _> = dashboard
-            .workers
+        let workers = crate::worker::snapshot(env, c, &c.queue()?)?;
+        let worker_runs: std::collections::HashMap<_, _> = workers
             .iter()
             .flat_map(|worker| &worker.attempts)
             .filter_map(|attempt| Some((attempt["run_id"].as_str()?, &attempt["diagnostics"])))
             .collect();
-        for issue in &mut dashboard.issues {
-            if let Some(session) = &mut issue.session
-                && let Some(run_id) = &session.run_id
-            {
+        let mut dashboard = c.dashboard_with_sessions(ACTIVITY, &|session| {
+            if let Some(run_id) = &session.run_id {
                 let status = match worker_runs.get(run_id.as_str()) {
                     Some(status) => (*status).clone(),
                     None => serde_json::to_value(crate::run_status::inspect(
@@ -91,13 +76,22 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
                 };
                 session.alive = status["terminal_presence"].as_bool();
                 session.diagnostics = Some(status);
+            } else if session.actor.starts_with("agent:")
+                && let Some(terminal) = session
+                    .terminal
+                    .as_deref()
+                    .filter(|terminal| !terminal.trim().is_empty())
+                && let Some(launcher) =
+                    crate::launcher::for_claim(env, session.launcher.as_deref())?
+            {
+                session.alive =
+                    run::session_alive(&launcher, session.host.as_deref(), Some(terminal));
             }
-        }
+            Ok(())
+        })?;
+        dashboard.workers = workers;
         dashboard.etag = dashboard.content_etag()?;
-        match config_error.into_inner() {
-            Some(error) => Err(error),
-            None => Ok(dashboard),
-        }
+        Ok(dashboard)
     })
 }
 

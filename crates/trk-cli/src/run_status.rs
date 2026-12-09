@@ -315,6 +315,171 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_classifies_managed_sessions_after_terminal_observations() {
+        use trk_core::dashboard::Group;
+
+        for (probe, presence) in [
+            ("false", Some(false)),
+            ("true", Some(true)),
+            ("trk-nonexistent-diagnostic-probe", None),
+        ] {
+            let (_dir, mut store, mut env, worker) = fixture(probe);
+            let (ordinary, runless) = store
+                .write(AGENT, false, |c| {
+                    let attempt = c.worker_attempts("pool")?.remove(0);
+                    c.worker_phase(&attempt.id, "launching")?;
+                    c.worker_phase(&attempt.id, "started")?;
+                    let ordinary = c.create(NewIssue {
+                        title: "Ordinary managed run".into(),
+                        priority: Some("P1".into()),
+                        ..Default::default()
+                    })?;
+                    let claim = c.claim(
+                        &ordinary,
+                        ClaimOpts {
+                            host: hostname().map(str::to_owned),
+                            launcher: Some("recorded".into()),
+                            terminal: Some("ordinary-terminal".into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    let run = c.prepare_run(claim.id, Default::default())?;
+                    c.run_phase(&run.id, "launching")?;
+                    c.run_phase(&run.id, "started")?;
+                    let runless = c.create(NewIssue {
+                        title: "Runless session".into(),
+                        priority: Some("P0".into()),
+                        ..Default::default()
+                    })?;
+                    c.claim(&runless, Default::default())?;
+                    Ok((ordinary, runless))
+                })
+                .unwrap();
+            let before = store.read(None, |c| c.events(&worker.issue_id)).unwrap();
+            let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+            for id in [&worker.issue_id, &ordinary] {
+                let issue = dashboard
+                    .issues
+                    .iter()
+                    .find(|issue| &issue.id == id)
+                    .unwrap();
+                let session = issue.session.as_ref().unwrap();
+                assert_eq!(session.alive, presence);
+                assert_eq!(
+                    session.diagnostics.as_ref().unwrap()["terminal_presence"],
+                    json!(presence)
+                );
+                assert_eq!(
+                    issue.group,
+                    if presence == Some(false) {
+                        Group::Attention
+                    } else {
+                        Group::Running
+                    },
+                    "{probe}: {id}"
+                );
+                assert_eq!(issue.attention.is_empty(), presence != Some(false));
+                assert!(
+                    issue
+                        .attention
+                        .iter()
+                        .all(|reason| !reason.contains("reap"))
+                );
+            }
+            let absent = presence == Some(false);
+            assert_eq!(dashboard.counts.attention, if absent { 2 } else { 0 });
+            assert_eq!(dashboard.counts.running, if absent { 1 } else { 3 });
+            let order: Vec<_> = dashboard.issues.iter().map(|issue| &issue.id).collect();
+            assert_eq!(
+                order,
+                if absent {
+                    vec![&ordinary, &worker.issue_id, &runless]
+                } else {
+                    vec![&runless, &ordinary, &worker.issue_id]
+                }
+            );
+            let runless = dashboard
+                .issues
+                .iter()
+                .find(|issue| issue.id == runless)
+                .unwrap();
+            assert_eq!(runless.group, Group::Running);
+            assert!(runless.session.as_ref().unwrap().run_id.is_none());
+            assert_eq!(dashboard.etag, dashboard.content_etag().unwrap());
+            assert_eq!(
+                dashboard.etag,
+                crate::dashboard::snapshot(&store, &env).unwrap().etag
+            );
+            assert_eq!(
+                store.read(None, |c| c.events(&worker.issue_id)).unwrap(),
+                before
+            );
+            assert_eq!(dashboard.workers[0].occupied, 1);
+            env.schema2 = crate::schema2::Schema2::from_text(
+                &ConfigDir::with_user_dir(&env.dir, None),
+                &format!(
+                    "schema = 2\n[launcher.profiles.recorded]\nexists = [\"{}\"]\n",
+                    if absent { "true" } else { "false" }
+                ),
+            )
+            .unwrap();
+            let changed = crate::dashboard::snapshot(&store, &env).unwrap();
+            assert_ne!(dashboard.etag, changed.etag);
+            assert_eq!(changed.etag, changed.content_etag().unwrap());
+            assert_eq!(changed.counts.attention, if absent { 0 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn dashboard_does_not_suggest_reaping_uncertain_admissions() {
+        use trk_core::dashboard::Group;
+
+        for phase in ["reserved", "launching"] {
+            for probe in ["false", "true", "trk-nonexistent-diagnostic-probe"] {
+                let (_dir, mut store, env, run) = fixture(probe);
+                if phase == "launching" {
+                    store
+                        .write(AGENT, false, |c| {
+                            let attempt = c.worker_attempts("pool")?.remove(0);
+                            c.worker_phase(&attempt.id, "launching")
+                        })
+                        .unwrap();
+                }
+                let before = store.read(None, |c| c.run_record(&run.id)).unwrap();
+                let dashboard = crate::dashboard::snapshot(&store, &env).unwrap();
+                let issue = &dashboard.issues[0];
+                assert_eq!(
+                    issue.group,
+                    if probe == "false" {
+                        Group::Attention
+                    } else {
+                        Group::Running
+                    }
+                );
+                assert!(
+                    issue
+                        .attention
+                        .iter()
+                        .all(|reason| !reason.contains("reap"))
+                );
+                assert_eq!(dashboard.workers[0].occupied, 1);
+                assert!(
+                    dashboard.workers[0]
+                        .next_action
+                        .contains("uncertain launch")
+                );
+                assert_eq!(store.read(None, |c| c.run_record(&run.id)).unwrap(), before);
+                assert!(
+                    store
+                        .read(None, |c| c.active_claim(&run.issue_id))
+                        .unwrap()
+                        .is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn terminal_presence_never_verifies_harness_or_restores_expired_authority() {
         for probe in ["true", "false", "trk-nonexistent-diagnostic-probe"] {
             let (_dir, mut store, env, _) = fixture(probe);
