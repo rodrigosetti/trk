@@ -53,33 +53,6 @@ fn rank(priority: &str) -> i64 {
 }
 
 impl Ctx<'_> {
-    pub fn claim_json(&self, c: &Claim) -> Result<Value> {
-        let mut value = json!({
-            "actor": c.actor,
-            "on_behalf_of": c.on_behalf_of,
-            "claimed_at": c.claimed_at,
-            "lease_until": c.lease_until,
-            "worktree": c.worktree,
-            "host": c.host,
-            "agent": c.agent,
-            "terminal": c.terminal,
-        });
-        if let Some(launcher) = &c.launcher {
-            value["launcher"] = json!(launcher);
-        }
-        if let Some(run_id) = &c.run_id {
-            value["run_id"] = json!(run_id);
-            value["authority_generation"] = json!(c.authority_generation);
-        }
-        if let Some(cause) = self.restoration_cause(&c.issue_id, c.id)? {
-            if let Some(result) = self.restoration_result(Some(&cause))? {
-                value["result"] = serde_json::to_value(result)?;
-            }
-            value["cause"] = cause;
-        }
-        Ok(value)
-    }
-
     fn claim_view(&self, claim: Claim) -> Result<ClaimView> {
         let cause = self.restoration_cause(&claim.issue_id, claim.id)?;
         let result = self.restoration_result(cause.as_ref())?;

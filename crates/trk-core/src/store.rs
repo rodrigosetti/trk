@@ -918,30 +918,6 @@ impl crate::query::QueryCtx for Ctx<'_> {
     }
 }
 
-// ----------------------------------------------------------------------
-// Actors
-// ----------------------------------------------------------------------
-
-impl Ctx<'_> {
-    pub fn actor_meta(&self, id: &str) -> Result<Value> {
-        let m: Option<String> = self
-            .conn
-            .query_row("SELECT meta FROM actor WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?;
-        Ok(m.map(|m| serde_json::from_str(&m).unwrap_or(json!({})))
-            .unwrap_or(json!({})))
-    }
-
-    /// Merge keys into `actor.meta` (registry data, not history).
-    pub fn patch_actor_meta(&self, id: &str, patch: Value) -> Result<()> {
-        self.conn.execute(
-            "UPDATE actor SET meta = json_patch(meta, ?2) WHERE id = ?1",
-            params![id, patch.to_string()],
-        )?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1074,6 +1050,11 @@ mod tests {
 
     fn seed_supported_records(conn: &Connection) {
         seed_legacy_database(conn);
+        conn.execute_batch(
+            "UPDATE actor SET meta = '{\"historical\":{\"session\":\"retained\"}}'
+             WHERE id = 'human:alice@example.com';",
+        )
+        .unwrap();
         conn.execute_batch(
             "INSERT INTO epic(name, created_by, created_at)
              VALUES ('baseline', 'human:alice@example.com', '2026-11-20T10:00:00Z');

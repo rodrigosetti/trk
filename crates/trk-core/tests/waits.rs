@@ -383,6 +383,16 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
             "repair B"
         );
         let original_cause = shown["claim"]["cause"].clone();
+        let history = store
+            .read(None, |c| c.show(&id, With::parse("claims")))
+            .unwrap();
+        let sessions = store.read(None, |c| c.runs()).unwrap();
+        let session = serde_json::to_value(&sessions[0]).unwrap();
+        for value in [&history["claims"][2], &session] {
+            assert_eq!(value["cause"], shown["claim"]["cause"]);
+            assert_eq!(value["result"], shown["claim"]["result"]);
+        }
+        assert_eq!(history["claims"][1]["cause"]["result_id"], a);
         let a_cause = store
             .read(None, |c| c.restoration_cause(&id, a_claim))
             .unwrap()
