@@ -1636,7 +1636,7 @@ impl Ctx<'_> {
         } else {
             let mut body = if cause["result"] == "failed" {
                 format!(
-                    "The failed waiting condition could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
+                    "The waiting follow-up could not be delivered or completed: {why}; the issue is open again. Follow-up work is still pending.\n"
                 )
             } else {
                 format!(
@@ -1647,11 +1647,20 @@ impl Ctx<'_> {
                 body.push_str(&format!("\nPending wait reason: {reason}\n"));
             }
             if cause["kind"] == "gate_result" {
-                body.push_str(&format!(
-                    "\nGate observation: {}\n\n{}\n",
-                    cause["outcome"],
-                    cause["summary"].as_str().unwrap_or("runner error")
-                ));
+                if cause["outcome"].is_null() {
+                    body.push_str(&format!(
+                        "\nGate runner error:\n\n{}\n",
+                        cause["summary"]
+                            .as_str()
+                            .unwrap_or("inspect the exact durable result")
+                    ));
+                } else {
+                    body.push_str(&format!(
+                        "\nGate observation: {}\n\n{}\n",
+                        cause["outcome"],
+                        cause["summary"].as_str().unwrap_or_default()
+                    ));
+                }
             }
             if let Some(message) = cause["message"].as_str() {
                 body.push_str(&format!("\nResume instructions:\n\n{message}\n"));
@@ -2336,12 +2345,14 @@ impl Ctx<'_> {
         let WaitPayload::Gated { gate } = &accepted.payload else {
             return Ok(CheckResult::Skipped);
         };
+        let runner_summary;
         let (outcome, summary) = match &record.evidence {
             GateEvidence::Observation { observation } => {
                 (Some(observation.outcome), observation.summary.as_str())
             }
-            GateEvidence::RunnerError { .. } => {
-                (None, "gate runner failed; inspect the exact durable result")
+            GateEvidence::RunnerError { error } => {
+                runner_summary = format!("{}: {}", error.code, error.diagnostic.text);
+                (None, runner_summary.as_str())
             }
         };
         let mut issue = self.issue(id)?;

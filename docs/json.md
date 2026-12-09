@@ -559,8 +559,12 @@ code, queue disposition or delivery status.
 
 Normal results include `issue`, `title`, `result`, `exit`, `timed_out`,
 `duration_ms`, `state` and `next_run_at`. Compatibility-shaped `exit` values
-are not handler evidence: consult the exact structured gate result.
-`failed` and `woken` include diagnostic `output`. State and schedule are read
+are `75` for pending, `1` for needs attention, `0` for satisfied and `null`
+for runner errors. These are not process exit codes or handler evidence:
+consult the exact structured gate result. Actual nonzero handler exits,
+including 75, are runner errors, never pending observations.
+`failed` and `woken` include a bounded observation summary or runner-error
+diagnostic in `output`. State and schedule are read
 after processing, not a promise that another actor cannot change them.
 
 `--dry-run` returns entries with `result: "would_run"`, `issue`, `title`, `gate`,
@@ -579,18 +583,22 @@ invalid explicit issue/condition request still use the error protocol below.
 append-only issue activity. It contains the latest 100 completed executions across
 the project, ordered by descending `seq`, including retries and skipped/stale runs.
 Every entry has `seq`, `issue_id`, `result`, `at` (completion timestamp, RFC 3339 UTC),
-`duration_ms` (command execution time), `exit` (nullable), `timed_out`, `output`
-(combined stdout/stderr, including success/retry output), and `output_truncated`.
+`duration_ms` (command execution time), `exit` (nullable compatibility value),
+`timed_out`, `output` (bounded observation summary or runner-error diagnostic),
+and `output_truncated`. This is not combined handler stdout/stderr.
 The journal retains at most 100 records, each with a 4096-byte UTF-8 output tail.
 Truncation is explicit; empty output is `""`. Dry runs and busy queue responses
-do not create records. Runs from before this journal was installed are not backfilled.
+do not create records. Historical entries are unchanged; runs from before this
+journal was installed are not backfilled.
 
 Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
-Successful pass wakes map to `woken` with exit 0; successful conditions that
-reopen for an unavailable pass wake map to `passed`. Failed wakes use `woken` with
-a nonzero/null exit or `timed_out: true`. One-pass `queue run` results retain their
-more specific `pass_woken` / `pass_reopened` values above. The journal reflects the
-final delivery/recovery outcome, not just the initial lifecycle transition.
+Satisfied continuation wakes map to `woken`; satisfied gates that reopen for
+an unavailable continuation map to `passed`. Attention and runner-error repair
+wakes also use `woken`. These are queue dispositions, not evidence outcomes.
+The compatibility `exit` mapping above is not an actual handler process exit;
+read the exact structured gate result for evidence. One-pass `queue run` results
+retain their more specific `pass_woken` / `pass_reopened` values above. The journal
+reflects the final delivery/recovery outcome, not just the initial lifecycle transition.
 
 Condition results may also include `wake`; recorded executions always expose nullable
 `wake` (older records are null). It is independent of `result` and contains `status`,

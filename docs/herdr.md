@@ -22,8 +22,10 @@ The same schedule phases appear on waiting issue rows and in their details, rath
 treating every due condition as immediately runnable. Human-decision waits are not queued.
 
 Below Upcoming, **Completed** lists the latest 100 executions, newest first: UTC timestamp,
-copyable issue ID, result, and duration in milliseconds. **Output** expands the captured
-combined stdout/stderr as literal text, including successful conditions and retries.
+copyable issue ID, queue disposition, and duration in milliseconds. **Output** expands
+the bounded observation summary or runner-error diagnostic as literal text, not
+combined handler stdout/stderr. Queue dispositions describe lifecycle/delivery,
+not observation evidence; consult the issue's exact structured gate result.
 Truncated output is marked. Click a queue or history row to open issue details, including
 closed issues; ID and Output clicks do not select the issue. **Failed only** filters history,
 including failed runs and failure wakes, but not successful wakes, retries, or stale/skipped
@@ -35,8 +37,9 @@ and remote spaces. Polling pauses while the window is hidden; buttons and `trk.r
 still load immediately. Older trk versions without this flag use a 10-second timer instead.
 ETAs are estimates based on retained per-issue run durations,
 with a 30-second default for conditions without history; earlier conditions can change their timing.
-Runs survive panel/watcher restarts. Only executions by an updated binary are recorded;
-earlier lifecycle events are not backfilled. The store retains 100 runs globally per project,
+Runs survive panel/watcher restarts. Historical entries are unchanged; only executions
+by an updated binary are recorded, and earlier lifecycle events are not backfilled.
+The store retains 100 runs globally per project,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
 memory; set `"view": "queue"` in mod props to start on Automation.
 

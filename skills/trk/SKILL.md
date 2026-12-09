@@ -393,19 +393,26 @@ trk queue run --dry-run --json    # preview conditions and eligible cleanup with
 trk queue run --no-gc --json      # run conditions without automatic cleanup
 ```
 
-Each normal result distinguishes condition success from issue completion:
+Queue dispositions describe lifecycle and delivery, separately from the exact
+gate result's observation or runner-error evidence:
 
 | Result | Outcome |
 | --- | --- |
-| `passed` | Condition passed; issue closed as done. |
-| `pass_woken` | Condition passed; original session's claim restored and wake delivered. Issue remains claimed for pending work, not closed. |
-| `pass_reopened` | Condition passed, but wake restoration or delivery was unavailable; issue reopened with the pending wait reason in a note. Work remains. |
-| `retry` | Issue remains waiting. |
-| `woken` | Condition failed; original session's claim restored and repair prompt delivered. |
-| `failed` | Condition failed; issue reopened, including when wake delivery failed. |
+| `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `pass_woken` | Satisfied gate restored the original claim and delivered continuation. Issue remains claimed for pending work, not closed. |
+| `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
+| `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
+| `woken` | Needs-attention observation or runner error restored the original claim and delivered repair work. |
+| `failed` | Needs-attention observation or runner error reopened work rather than restoring its original session. |
 | `skipped` | Issue changed during the condition or wake delivery. |
 
-Both `woken` and `failed` include output. Only one `trk queue run` runs at a time (`"busy": true` means another is running), so conditions that merge never race.
+Both `woken` and `failed` include a bounded observation summary or runner-error
+diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
+are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; these
+are not process exits or substitutes for structured evidence. An actual nonzero
+handler exit, including 75, is a runner error. Historical journal entries remain
+unchanged. Only one `trk queue run` runs at a time (`"busy": true` means another
+is running), so conditions that merge never race.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing

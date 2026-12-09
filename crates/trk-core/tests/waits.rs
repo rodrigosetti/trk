@@ -310,7 +310,9 @@ fn exact_typed_observations_and_errors_remain_readable_without_provider() {
 
 #[test]
 fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
-    for delivery_failure in [false, true] {
+    for (delivery_failure, runner_error) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let (dir, mut store, id, claim) = setup();
         store
             .write(AGENT, false, |c| {
@@ -333,14 +335,36 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
             })
             .unwrap();
         let b_wait = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
-        let b = observe(
-            &mut store,
-            &id,
-            "B",
-            "needs_attention",
-            json!(2),
-            json!(false),
-        );
+        let b = if runner_error {
+            store
+                .write(HUMAN, false, |c| {
+                    c.record_gate_result(
+                        &id,
+                        &b_wait.wait_id,
+                        "B",
+                        NOW,
+                        GateEvidence::RunnerError {
+                            error: RunnerError::new(
+                                RunnerErrorKind::Execution,
+                                "nonzero_exit",
+                                "handler exited with status 7",
+                            ),
+                        },
+                    )
+                })
+                .unwrap()
+                .unwrap()
+                .result_id
+        } else {
+            observe(
+                &mut store,
+                &id,
+                "B",
+                "needs_attention",
+                json!(2),
+                json!(false),
+            )
+        };
         let b_claim = match store
             .write(HUMAN, false, |c| {
                 c.restore_gate_result(&id, &b, Some(a_claim))
@@ -358,10 +382,22 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
             shown["claim"]["result"]["accepted"]["pending_work"],
             "repair B"
         );
-        assert_eq!(
-            shown["claim"]["result"]["evidence"]["observation"]["summary"],
-            "observation B"
-        );
+        let original_cause = shown["claim"]["cause"].clone();
+        let a_cause = store
+            .read(None, |c| c.restoration_cause(&id, a_claim))
+            .unwrap()
+            .unwrap();
+        if runner_error {
+            assert_eq!(
+                shown["claim"]["result"]["evidence"]["error"]["code"],
+                "nonzero_exit"
+            );
+        } else {
+            assert_eq!(
+                shown["claim"]["result"]["evidence"]["observation"]["summary"],
+                "observation B"
+            );
+        }
         if delivery_failure {
             assert!(
                 store
@@ -388,6 +424,32 @@ fn consecutive_gate_causes_survive_restart_expiry_and_delivery_failure() {
         assert!(body.contains("repair B"), "{body}");
         assert!(body.contains(&b), "{body}");
         assert!(!body.contains("work after A"), "{body}");
+        assert!(!body.contains("failed waiting condition"), "{body}");
+        assert!(!body.contains("Gate observation: null"), "{body}");
+        if runner_error {
+            assert!(body.contains("Gate runner error:"), "{body}");
+            assert!(body.contains("nonzero_exit"), "{body}");
+            assert!(body.contains("handler exited with status 7"), "{body}");
+            assert!(!body.contains("Gate observation:"), "{body}");
+        } else {
+            assert!(
+                body.contains("Gate observation: \"needs_attention\""),
+                "{body}"
+            );
+            assert!(body.contains("observation B"), "{body}");
+        }
+        assert_eq!(
+            store
+                .read(None, |c| c.restoration_cause(&id, b_claim))
+                .unwrap(),
+            Some(original_cause)
+        );
+        assert_eq!(
+            store
+                .read(None, |c| c.restoration_cause(&id, a_claim))
+                .unwrap(),
+            Some(a_cause)
+        );
     }
 }
 

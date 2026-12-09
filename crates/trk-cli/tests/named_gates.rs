@@ -482,6 +482,68 @@ fn attention_and_invalid_or_failed_handlers_cannot_become_successful_observation
 }
 
 #[test]
+fn queue_presents_observations_and_runner_errors_without_process_exit_inference() {
+    for (mode, outcome, label, exit) in [
+        ("normal", "pending", "pending → waiting", json!(75)),
+        ("normal", "needs_attention", "needs_attention", json!(1)),
+        ("error", "satisfied", "runner error", Value::Null),
+    ] {
+        let f = Fixture::new();
+        let sender = f.dir.path().join(".trk/capture-wake");
+        f.write(
+            "capture-wake",
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"$(dirname \"$0\")/wake-message\"\n",
+        );
+        std::fs::set_permissions(&sender, std::fs::Permissions::from_mode(0o700)).unwrap();
+        f.write(
+            "config.toml",
+            &CONFIG.replace(
+                r#"send = ["/usr/bin/true", "{name}", "{text}"]"#,
+                &format!("send = {}", json!([sender, "{text}"])),
+            ),
+        );
+        f.response(outcome);
+        f.write("mode", mode);
+        f.accept();
+        let wait = f.wait_id();
+        let output = f
+            .command()
+            .args(["--format", "pretty", "queue", "run", &f.id, "--no-gc"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(label), "{mode}/{outcome}: {text}");
+        assert!(!text.contains("(exit "), "{text}");
+        let journal = f.ok(&["dashboard"])["condition_runs"][0].clone();
+        assert_eq!(journal["exit"], exit);
+        let result = f.result(&wait);
+        if mode == "error" {
+            assert_eq!(result["evidence"]["kind"], "runner_error");
+            assert_eq!(result["evidence"]["error"]["code"], "nonzero_exit");
+            assert!(journal["output"].as_str().unwrap().contains("7"));
+        } else {
+            assert_eq!(result["evidence"]["observation"]["outcome"], outcome);
+            assert_eq!(journal["output"], "Report checked");
+        }
+        if outcome != "pending" {
+            let message = std::fs::read_to_string(f.dir.path().join(".trk/wake-message")).unwrap();
+            assert!(message.contains("Summary/diagnostic:"), "{message}");
+            if mode == "error" {
+                assert!(message.contains("Runner error"), "{message}");
+                assert!(message.contains("nonzero_exit"), "{message}");
+                assert!(!message.contains("Gate observation:"), "{message}");
+            } else {
+                assert!(
+                    message.contains("Gate observation: needs_attention"),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn revoked_before_execution_and_manual_waits_never_execute() {
     for change in ["policy", "bytes"] {
         let f = Fixture::new();
