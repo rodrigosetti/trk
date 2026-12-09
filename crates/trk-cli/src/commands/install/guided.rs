@@ -4,10 +4,10 @@ use std::path::Path;
 use trk_core::config::{ConfigDir, UserConfig};
 use trk_core::error::{Result, bad_args};
 
-use super::{DetectedProfiles, InstallFiles};
+use super::InstallFiles;
+use crate::Global;
 use crate::env::{self, Env};
 use crate::render::Out;
-use crate::{Global, launcher};
 
 pub(super) struct Setup {
     pub minimal: bool,
@@ -53,7 +53,7 @@ fn choose(label: &str, choices: &[String]) -> Result<Option<usize>> {
     }
 }
 
-fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<DetectedProfiles> {
+fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<()> {
     use trk_agent::plan::{CompileInput, Overrides, SessionContext};
     let issue_type = schema
         .catalog
@@ -112,58 +112,30 @@ fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<DetectedPr
     if !trk_agent::harness::installed(&plan.execution.argv[0]) {
         return Err(bad_args("the shared default harness is not installed"));
     }
-    let harnesses = vec![plan.harness.reference.identity.name.as_str().to_owned()];
-    let settings = &schema.catalog.settings.launcher;
-    let mut launchers = Vec::new();
-    for name in settings.use_profiles.iter().flatten() {
-        if let Some(profile) = settings.profiles.get(name) {
-            let profile = launcher::from_schema2(name.as_str(), profile, settings);
-            let available = if profile.is_rex() {
-                profile
-                    .profile
-                    .server
-                    .as_deref()
-                    .is_some_and(|server| crate::rex::qualify_local(server).is_ok())
-            } else {
-                (profile.is_herdr()
-                    || profile
-                        .profile
-                        .start
-                        .as_ref()
-                        .is_some_and(|v| !v.is_empty()))
-                    && profile.is_available()
-            };
-            if available {
-                launchers.push(name.as_str().to_owned());
-            }
-        }
-    }
-    Ok(DetectedProfiles {
-        launchers,
-        harnesses,
-        rex_server: None,
-    })
+    Ok(())
 }
 
-fn shared(root: &Path) -> Result<Option<DetectedProfiles>> {
+fn shared(root: &Path) -> Result<bool> {
     let Some(path) = trk_core::config::user_dir() else {
-        return Ok(None);
+        return Ok(false);
     };
     let cfg = ConfigDir::with_user_dir(path, None);
     if !cfg.exists() {
-        return Ok(None);
+        return Ok(false);
     }
     let text = std::fs::read_to_string(cfg.path.join("config.toml"))?;
     if toml::from_str::<toml::Table>(&text).is_ok_and(|table| table.is_empty()) {
-        return Ok(None);
+        return Ok(false);
     }
     // Invalid shared settings would also break the final layered install. Fail
     // before any project writes instead of silently ignoring that layer.
     let schema = crate::schema2::Schema2::load(&cfg)?;
     if schema.catalog.select_type(None).is_err() {
-        return Ok(None);
+        return Ok(false);
     }
-    Ok(available(&schema, root).ok())
+    // Inheritance needs a usable default harness, not an available launcher.
+    // Launcher probes belong to interactive selection of a built-in profile.
+    Ok(available(&schema, root).is_ok())
 }
 
 pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
@@ -228,8 +200,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             verification(&env.user.run.verify)
         );
     } else if agents {
-        let inherited = shared(&loc.root)?;
-        if inherited.is_some() {
+        if shared(&loc.root)? {
             let Some(source) = choose(
                 "Resource source",
                 &[

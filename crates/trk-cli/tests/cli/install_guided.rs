@@ -690,6 +690,62 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
 }
 
 #[test]
+fn shared_inheritance_never_probes_launchers() {
+    for mode in [
+        "command-available",
+        "command-unavailable",
+        "qualified",
+        "unavailable",
+    ] {
+        let project = Project::fresh();
+        project.shared_seed();
+        let config_path = project.env.user_dir().join("config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let marker = project.bin.join("launcher-probes");
+        if mode.starts_with("command-") {
+            let probe = project.bin.join("launcher-probe");
+            std::fs::write(
+                &probe,
+                format!(
+                    "#!/bin/sh\nprintf 'probe\\n' >> '{}'\nexit {}\n",
+                    marker.display(),
+                    if mode == "command-available" { 0 } else { 1 }
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            config["launcher"] = toml::from_str::<toml::Value>(
+                "use = ['probe']\n[profiles.probe]\navailable = ['launcher-probe']\nstart = ['sh']\n",
+            )
+            .unwrap();
+        } else {
+            install_detection::fake_rex(&project.bin, mode);
+            config["launcher"] = toml::from_str::<toml::Value>(
+                "use = ['rex']\n[profiles.rex]\ndriver = 'rex'\nserver = 'unix:///fixture/rex.sock'\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
+        let mut session = Session::start(&project);
+        session.answer("Setup mode", "2\n");
+        let offered = session.answer("Resource source", "2\n");
+        assert!(offered.contains("Shared inheritance"), "{mode}: {offered}");
+        session.confirm("y\n");
+        let output = session.success();
+        assert!(!output.contains("\nLauncher\n"), "{mode}: {output}");
+        assert_eq!(
+            project.data(&["whoami"])["install_source"]["source"],
+            json!({"kind": "shared"})
+        );
+        for path in [marker, project.bin.join("rex-probes")] {
+            let probes = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(probes.is_empty(), "{mode}: unexpected probes:\n{probes}");
+        }
+    }
+}
+
+#[test]
 fn unusable_shared_config_does_not_offer_inheritance() {
     for problem in [
         "uninstalled harness",

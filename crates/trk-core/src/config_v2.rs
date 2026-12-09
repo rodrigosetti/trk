@@ -120,9 +120,6 @@ impl ImportSource {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-    pub fn is_builtin(&self) -> bool {
-        self.0.starts_with("builtin:")
-    }
 }
 
 impl<'de> Deserialize<'de> for ImportSource {
