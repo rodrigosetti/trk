@@ -897,6 +897,182 @@ fn script_file_freezes_exact_limit_utf8_bytes_and_executor_without_running_eithe
 
 #[cfg(unix)]
 #[test]
+fn admission_rejects_claim_replacement_and_revision_changes_during_input_read() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    for change in ["claim", "revision", "missing-workflow"] {
+        let fixture = script_fixture();
+        let fifo = fixture.root().join("submission.fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let child = fixture
+            .command()
+            .args([
+                "--json",
+                "wait",
+                &fixture.id,
+                "--gate",
+                "script",
+                "--script-file",
+                fifo.to_str().unwrap(),
+                "--reason",
+                "Observe report",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A writer connects only after discovery has finished and admission is
+        // reading its input. Hold EOF until a competing lifecycle write commits.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut writer = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+            {
+                Ok(writer) => break writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(Instant::now() < deadline, "admission never opened input");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("open FIFO: {error}"),
+            }
+        };
+        if change != "revision" {
+            fixture.ok(&["release", &fixture.id]);
+            fixture.executable_config(&script_config().replacen(
+                "workflow = \"workflows.notes\"",
+                "workflow = \"workflows.other\"",
+                1,
+            ));
+            fixture.routable_claim();
+            if change == "missing-workflow" {
+                let mut store = trk_core::Store::open(
+                    &fixture.root().join(".trk/trk.db"),
+                    trk_core::StoreOpts::default(),
+                )
+                .unwrap();
+                store
+                    .write("human:gates@example.com", false, |c| {
+                        let claim = c.active_claim(&fixture.id)?.unwrap();
+                        c.event(
+                            Some(&fixture.id),
+                            "set",
+                            serde_json::json!({
+                                "claim": claim.id,
+                                "launch_plan": {"workflow": {"reference": {"identity": "removed"}}}
+                            }),
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        } else {
+            fixture.ok(&["edit", &fixture.id, "--type", "keep"]);
+        }
+        writer.write_all(b"inspect report").unwrap();
+        drop(writer);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            !output.status.success(),
+            "stale admission succeeded: {}",
+            String::from_utf8_lossy(&output.stdout),
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+            panic!(
+                "admission panicked: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        assert_eq!(envelope["error"]["code"], "invalid_state", "{envelope:#}");
+        let issue = fixture.ok(&["show", &fixture.id]);
+        assert_eq!(issue["state"], "claimed");
+        assert!(issue["waiting"].is_null());
+        assert!(!fixture.root().join(".trk/admission-ran-handler").exists());
+        assert!(!fixture.root().join(".trk/admission-ran-executor").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_plan_matching_uses_claim_id_not_an_unrelated_latest_plan() {
+    let fixture = Fixture::new();
+    fixture.executable_config(CONFIG);
+    let mut plan = fixture.ok(&["run", &fixture.id, "--print"]);
+    let released = fixture
+        .command()
+        .env("TRK_ACTOR", plan["identity"]["actor"].as_str().unwrap())
+        .env("TRK_RUN_ID", plan["run_id"].as_str().unwrap())
+        .args(["--json", "release", &fixture.id])
+        .output()
+        .unwrap();
+    assert!(released.status.success());
+    fixture.routable_claim();
+    plan.as_object_mut().unwrap().remove("run_id");
+    plan["identity"].as_object_mut().unwrap().remove("run_id");
+    let mut store = trk_core::Store::open(
+        &fixture.root().join(".trk/trk.db"),
+        trk_core::StoreOpts::default(),
+    )
+    .unwrap();
+    store
+        .write("human:gates@example.com", false, |c| {
+            let claim = c.active_claim(&fixture.id)?.unwrap();
+            c.event(
+                Some(&fixture.id),
+                "set",
+                serde_json::json!({
+                    "claim": claim.id, "launch_plan": plan,
+                }),
+            )?;
+            c.event(
+                Some(&fixture.id),
+                "set",
+                serde_json::json!({
+                    "claim": claim.id + 1,
+                    "launch_plan": {"workflow": {"reference": {"identity": "removed"}}},
+                }),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    fixture.config(&format!(
+        "{}\n[launcher.profiles.fixture]\nsend = [\"/usr/bin/true\"]\n",
+        CONFIG.replacen(
+            "workflow = \"workflows.notes\"",
+            "workflow = \"workflows.other\"",
+            1,
+        )
+    ));
+    let accepted = fixture.ok(&[
+        "wait",
+        &fixture.id,
+        "--gate",
+        "report",
+        "--param",
+        "report=\"ready\"",
+        "--reason",
+        "Observe historical report",
+    ]);
+    assert_eq!(
+        accepted["waiting"]["context"]["workflow"],
+        "workflows.notes"
+    );
+    assert!(accepted["waiting"]["context"]["run_id"].is_null());
+    assert_eq!(accepted["waiting"]["obligations"]["selected_plan"], plan);
+}
+
+#[cfg(unix)]
+#[test]
 fn invalid_script_submissions_keep_the_claim_and_never_probe_an_executor() {
     let fixture = script_fixture();
     let path = fixture.root().join("submission.sh");
