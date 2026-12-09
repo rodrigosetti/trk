@@ -2,7 +2,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -86,12 +85,15 @@ fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
         .write(true)
         .open(env.dir.join("queue-control.lock"))?;
     loop {
-        // SAFETY: flock borrows this owned descriptor for the duration of the call.
-        let flags = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
-        if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
-            return Ok(Some(file));
-        }
-        let error = std::io::Error::last_os_error();
+        let result = if nonblocking {
+            file.try_lock().map_err(std::io::Error::from)
+        } else {
+            file.lock()
+        };
+        let error = match result {
+            Ok(()) => return Ok(Some(file)),
+            Err(error) => error,
+        };
         if nonblocking && error.kind() == std::io::ErrorKind::WouldBlock {
             return Ok(None);
         }
