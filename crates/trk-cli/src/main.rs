@@ -170,7 +170,7 @@ enum Cmd {
         #[arg(long, value_name = "ID")]
         issue: String,
     },
-    /// Create an issue; opens $EDITOR when there is no title on a TTY
+    /// Create an issue; discover required answers with `trk fields --type TYPE`
     Create {
         /// The title (same as -t)
         #[arg(value_name = "TITLE", conflicts_with = "title")]
@@ -178,10 +178,10 @@ enum Cmd {
         /// Issue title
         #[arg(short = 't', long)]
         title: Option<String>,
-        /// Description: text, @file, or @- for stdin
+        /// Legacy description: text, @file, or @- for stdin; not a substitute for named answers
         #[arg(short = 'd', long)]
         description: Option<String>,
-        /// Named text answer for schema-2 creation (repeat once per required field)
+        /// Required named text answer (repeat for every field listed by `trk fields`)
         #[arg(long = "field", value_name = "NAME=TEXT")]
         fields: Vec<String>,
         /// P0 urgent, P1 high, P2 normal (default), P3 low

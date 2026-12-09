@@ -200,10 +200,29 @@ Foreground is an attended alternative, not a promise of durable launcher-based
 attach, send, resume or automatic wake support after the harness exits.
 
 Managed and unmanaged sessions use the same [trk skill](#agent-skill) and CLI.
-The briefing carries the issue description, notes, epic membership and active epic
-menu. Prompt templates receive `issue.epic` and `epics`. Read current state with
-`trk show ID --json`, record findings with `trk note ID "finding" --json`, and file
-follow-ups with `trk create "title" -d "description" --json` under the session actor.
+The briefing carries the issue's named filing answers (or historical description),
+notes, epic membership and active epic menu. Prompt templates receive
+`issue.content.kind`, `issue.content.answers` and saved `issue.content.fields` for
+named content, or `issue.content.text` for legacy content; `issue.description` is
+available only for legacy content. Membership and the menu are `issue.epic` and `epics`.
+Read current state with `trk show ID --json` and record findings with
+`trk note ID "finding" --json`.
+
+Before filing follow-ups, inspect existing issues and `trk epic list --json` to
+reuse matches and select an epic only when relevant. Discover the selected type's
+required fields with `trk fields --type change --json` (omit `--type` to inspect
+the project default). Supply the title separately and repeat `--field NAME=TEXT`
+for every required answer, under the session actor. For the standard composition:
+
+```sh
+trk create "Add claim expiry coverage" --type change \
+  --field scope="Cover expired claim handling in the CLI." \
+  --field acceptance_criteria="Expired claims become available; live claims remain owned." \
+  --json
+```
+
+`-d` does not substitute for named answers. Historical descriptions remain
+readable with `trk show` and editable with `trk edit ID -d "text" --json`.
 An assigned issue is a responsibility, not a permissions boundary: agents can inspect
 and maintain related work without switching identities or stealing claims.
 
