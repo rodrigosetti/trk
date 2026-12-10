@@ -86,7 +86,7 @@ The type of `data` depends on the command:
 | `show <ID> <ID>...` | Array of issue objects. |
 | `fields [--type TYPE] [--verbose]` | Object with selected `type` and ordered required `fields` (possibly `[]`); `--verbose` adds full catalog `origin`. Read-only, schema-2 projects only. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
-| `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
+| `epic create`, `epic edit`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |
 | `tag list` | Array of `{name, description}` objects in stable name order, with literal description text. An empty catalog is `[]`. |
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |

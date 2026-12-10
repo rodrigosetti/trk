@@ -67,9 +67,10 @@ def plan(tag):
         + floors
         + "\n\nGit is required for the scratch-repo trial. Rust, Node.js, an agent harness, "
         "and Herdr are not required for tracker-only use.\n\n"
-        "Verify your archive against `SHA256SUMS` before extracting it; put `trk` on "
-        "your PATH and run `trk install` in your project. Finish active sessions and "
-        "follow the [upgrade procedure](https://rodrigosetti.github.io/trk/install-upgrade.html) "
+        "Use the release's `install-release.sh --version " + version + "` for a verified "
+        "per-user binary install, or verify your archive against `SHA256SUMS` before "
+        "extracting it manually. Project setup is separate: run `trk install` deliberately. "
+        "Finish active sessions and follow the [upgrade procedure](https://rodrigosetti.github.io/trk/install-upgrade.html) "
         "before upgrading. Source contributors can continue to use `./install.sh`.\n"
     )
     if os.environ.get("GITHUB_OUTPUT"):
@@ -178,6 +179,9 @@ def assemble():
         with (DIST / name).open("rb") as archive:
             digest = hashlib.file_digest(archive, "sha256").hexdigest()
         checksums.append(f"{digest}  {name}\n")
+    installer = DIST / "install-release.sh"
+    shutil.copy2(Path(__file__).with_name("install-release.sh"), installer)
+    checksums.append(f"{hashlib.sha256(installer.read_bytes()).hexdigest()}  {installer.name}\n")
     (DIST / "SHA256SUMS").write_text("".join(sorted(checksums)))
     print("Assembled both smoke-tested archives and SHA256SUMS")
 

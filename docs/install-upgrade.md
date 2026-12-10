@@ -29,7 +29,34 @@ Published archives support arm64 macOS 15+ and x86-64 Linux with glibc 2.35+
 (Ubuntu 22.04+); other systems need a source build. Projects can live outside Git;
 Rust, Herdr, and an agent harness are not needed just to track issues.
 
-In an empty download directory, select the release and target explicitly:
+The release's shell installer detects the platform and requires an explicit version
+(with or without `v`), including for a reinstall or update. Inspect it first:
+
+```sh
+version=0.1.0
+url="https://github.com/rodrigosetti/trk/releases/download/v$version"
+curl --fail --location "$url/install-release.sh" -o install-release.sh
+less install-release.sh
+sh install-release.sh --version "$version"
+```
+
+It selects the archive's exact entry in the release `SHA256SUMS`, verifies the
+download **before extraction**, then atomically replaces `~/.local/bin/trk`.
+Requires `curl`, `tar`, and `sha256sum` or `shasum`; Linux must have glibc 2.35+.
+Use `--bin-dir /absolute/per-user/bin` for another destination. It prints the
+destination, shell-only PATH guidance, and the exact binary removal command.
+It never uses sudo, edits shell rc files, executes `trk`, sets up a project,
+migrates project data, or refreshes Herdr. Failed downloads/checksums leave the
+previous binary intact. Removal deletes only the binary, not project/user data.
+
+For an update, finish active sessions and follow the backup/upgrade procedure
+below **before** repeating the installer with the new explicit version. The
+installer itself never opens your projects. Checksums share the release's trust
+boundary; they detect corruption, not an independently authenticated publisher.
+The downloaded installer is code: review it before running. There is no
+unversioned “latest” selection.
+
+Alternatively, install manually in an empty download directory:
 
 ```sh
 set -eu

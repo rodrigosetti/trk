@@ -193,6 +193,108 @@ fn epic_commands_assign_clear_cascade_archive_and_log() {
 }
 
 #[test]
+fn epic_edit_replaces_only_description_and_rejects_unknown_names() {
+    let e = Env::new();
+    e.ok(&["epic", "create", "alpha", "-d", "Original description"]);
+    e.ok(&["epic", "create", "zebra", "-d", "Leave this alone"]);
+    let active = e.create(&["Active member", "--epic", "alpha"]);
+    let closed = e.create(&["Closed member", "--epic", "alpha"]);
+    e.ok(&["close", &closed]);
+    let other = e.create(&["Other epic member", "--epic", "zebra"]);
+    let unassigned = e.create(&["No epic"]);
+    let members = e.ok(&["show", &active, &closed, &other, &unassigned]);
+    let mut expected = e.ok(&["epic", "list"]);
+    expected[0]["description"] = json!("Replacement\nwith details");
+
+    let edited = e.ok(&["epic", "edit", "alpha", "-d", "Replacement\nwith details"]);
+    assert_eq!(edited, expected[0]);
+    assert_eq!(e.ok(&["epic", "list"]), expected);
+    assert_eq!(
+        e.ok(&["show", &active, &closed, &other, &unassigned]),
+        members
+    );
+
+    expected[0]["description"] = json!("");
+    assert_eq!(
+        e.ok(&["epic", "edit", "alpha", "--description", ""]),
+        expected[0]
+    );
+    assert_eq!(e.ok(&["epic", "list"]), expected);
+    let events = e.ok(&["log"]);
+    let edit = events.as_array().unwrap().last().unwrap();
+    assert_eq!(edit["op"], "set");
+    assert_eq!(edit["issue_id"], Value::Null);
+    assert_eq!(
+        edit["payload"],
+        json!({
+            "epic": "alpha",
+            "changes": {"description": {"from": "Replacement\nwith details", "to": ""}}
+        })
+    );
+    let pretty = e
+        .cmd()
+        .args(["--format", "pretty", "--no-color", "log"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    assert!(
+        String::from_utf8(pretty.stdout)
+            .unwrap()
+            .contains("edited epic alpha description")
+    );
+    e.ok(&["epic", "edit", "alpha", "-d", ""]);
+    assert_eq!(e.ok(&["log"]), events);
+
+    let error = e.err(
+        &["epic", "edit", "missing", "-d", "Must not create"],
+        4,
+        "invalid_field",
+    );
+    assert!(error["message"].as_str().unwrap().contains("missing"));
+    assert_eq!(e.ok(&["epic", "list", "--all"]), expected);
+    assert_eq!(e.ok(&["log"]), events);
+}
+
+#[test]
+fn epic_edit_reads_file_and_stdin_and_preserves_archival() {
+    let e = Env::new();
+    e.ok(&["epic", "create", "retired", "-d", "Original"]);
+    let member = e.create(&["Existing member", "--epic", "retired"]);
+    let mut expected = e.ok(&["epic", "archive", "retired"]);
+    let path = e.repo().join("description.txt");
+    std::fs::write(&path, "File description\n").unwrap();
+    let input = format!("@{}", path.display());
+    expected["description"] = json!("File description");
+    assert_eq!(e.ok(&["epic", "edit", "retired", "-d", &input]), expected);
+    let output = e
+        .cmd()
+        .args(["--json", "epic", "edit", "retired", "--description", "@-"])
+        .write_stdin("Stdin description\n")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    expected["description"] = json!("Stdin description");
+    assert_eq!(response["data"], expected);
+    assert_eq!(e.ok(&["epic", "list"]), json!([]));
+    assert_eq!(e.ok(&["epic", "list", "--all"]), json!([expected]));
+    assert_eq!(e.ok(&["show", &member])["epic"], "retired");
+
+    let output = e
+        .cmd()
+        .args(["--json", "epic", "edit", "retired"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--description")
+    );
+}
+
+#[test]
 fn epic_assignment_errors_list_only_active_choices_and_never_create() {
     let e = Env::new();
     let error = e.err(

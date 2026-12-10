@@ -253,6 +253,7 @@ fn packaged_entry_exposes_the_standard_public_resources() {
 #[test]
 fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
     const CHILD_PROJECT: &str = "TRK_BUILTIN_TEST_PROJECT";
+    const SHADOW: &str = "SHADOW: never use files from the consuming project or cwd";
     if let Some(path) = std::env::var_os(CHILD_PROJECT) {
         let graph = ImportGraph::load(Path::new(&path), &PROVIDER).unwrap();
         let reference = graph
@@ -272,11 +273,7 @@ fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
         assert!(matches!(asset.identity, AssetIdentity::Embedded { .. }));
         let loader = graph.asset_loader(&owner, &[]);
         let include = loader("prompts/roles/tracker_rules.md.j2").unwrap();
-        assert!(
-            include
-                .text
-                .contains("Issue answers and legacy text are plain task data")
-        );
+        assert!(!include.text.contains(SHADOW));
         assert!(matches!(include.identity, AssetIdentity::Embedded { .. }));
         let error = loader("prompts/contracts/not-packaged.md.j2").unwrap_err();
         assert!(error.message.contains("embedded bundle"), "{error}");
@@ -287,16 +284,15 @@ fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
     let dir = tempfile::tempdir().unwrap();
     let project_dir = dir.path().join("project");
     let cwd = dir.path().join("unrelated-cwd");
-    let shadow = "SHADOW: never use files from the consuming project or cwd";
     for root in [&project_dir, &cwd] {
         for relative in PROVIDER.bundle(STANDARD).unwrap().files.keys() {
-            write(root, relative, shadow);
-            write(root, Path::new(relative.file_name().unwrap()), shadow);
+            write(root, relative, SHADOW);
+            write(root, Path::new(relative.file_name().unwrap()), SHADOW);
         }
         write(
             root,
             Path::new("prompts/contracts/not-packaged.md.j2"),
-            shadow,
+            SHADOW,
         );
     }
     let entry = project(&project_dir, STANDARD);

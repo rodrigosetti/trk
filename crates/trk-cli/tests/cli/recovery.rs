@@ -33,7 +33,8 @@ impl Session {
             format!(
                 r#"set -eu
 cd '{}'
-printf '%s' "$PPID" > ready
+printf '%s' "$PPID" > ready.tmp
+mv ready.tmp ready
 while [ ! -f continue ]; do sleep 0.02; done
 {tail}
 "#,
