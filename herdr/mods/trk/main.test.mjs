@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -532,32 +531,78 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
   const repo = fileURLToPath(new URL("../../../", import.meta.url));
   const target = join(repo, "target");
   execFileSync("cargo", ["build", "--locked", "-p", "trk-cli", "--target-dir", target], { cwd: repo, stdio: "pipe" });
-  const folder = await mkdtemp(join(tmpdir(), "trk-herdr-contract-"));
+  const temporary = join(target, "tmp");
+  await mkdir(temporary, { recursive: true });
+  const folder = await mkdtemp(join(temporary, "trk-herdr-contract-"));
   try {
     const home = join(folder, "home");
     await mkdir(home);
+    execFileSync("git", ["init", "-q"], { cwd: folder, stdio: "pipe" });
     const env = {
       ...process.env, HOME: home, TRK_USER_DIR: join(folder, "user"),
       TRK_ACTOR: "human:dashboard@example.com", TRK_NOW: "2026-11-20T10:00:00Z",
     };
-    delete env.TRK_DIR;
+    env.TRK_DIR = join(folder, ".trk");
     delete env.TRK_RUN_ID;
     delete env.TRK_AUTHORITY_GENERATION;
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
-    cli(["--json", "install", "--from", join(repo, "seed"), "--prefix", "test"]);
+    const manifest = join(folder, "contract.toml");
+    await writeFile(manifest, `schema = 2
+[exports.compositions]
+local = "compositions.local"
+[compositions.local]
+default_type = "task"
+types = { task = "types.task", bug = "types.bug", research = "types.research" }
+routes = { task = { agent = "agents.contract", workflow = "workflows.notes" }, bug = { agent = "agents.contract", workflow = "workflows.notes" }, research = { agent = "agents.contract", workflow = "workflows.notes" } }
+compute = { default = "compute.contract" }
+[types.task]
+fields = []
+[types.bug]
+fields = ["reproduction", "acceptance"]
+[types.research]
+fields = []
+[agents.contract]
+instructions = ["prompts.contract"]
+tools = { mode = "unrestricted" }
+integrations = {}
+[prompts.contract]
+source = "inline"
+text = "Offline dashboard contract: {{ issue.title }}"
+[workflows.notes]
+workspace = "project_root"
+deliverable = "notes"
+[compute.profiles.contract]
+harness = "harnesses.contract"
+model = "contract"
+[harnesses.contract]
+command = "/bin/sh"
+args = ["-c", "exit 0"]
+tool_policy = { unrestricted = [] }
+integrations = []
+briefing = "arg"
+`);
+    cli(["--json", "install", "--from", manifest, "--prefix", "test"]);
+    const identity = JSON.parse(cli(["--json", "whoami"])).data;
+    assert.equal(identity.db, join(folder, ".trk", "trk.db"));
+    assert.match(await readFile(join(folder, ".trk", "config.toml"), "utf8"), /^schema = 2$/m);
     const legacy = "Legacy **description**\n\nSecond paragraph.\n";
     const configPath = join(folder, ".trk", "config.toml");
     const tagConfig = '\n[tags]\nmeasure-first = "Measure before changing code.\\nKeep the baseline."\nreview-carefully = "Review every affected caller."\n';
     await writeFile(configPath, await readFile(configPath, "utf8") + tagConfig);
     cli(["--json", "epic", "create", "panel-tags", "-d", "Panel acceptance fixture"]);
-    const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue", "-d", legacy])).data;
+    const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue"])).data;
     const longAnswer = "## Evidence\n\n" + "Multiline **Markdown** answer with Unicode 尾.\n\n".repeat(120) + "Last line.\n";
-    const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--type", "bug", "-d", "Obsolete description"])).data;
-    const empty = JSON.parse(cli(["--json", "create", "Empty fields", "-d", "Do not render this"])).data;
+    const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--type", "bug",
+      "--field", `reproduction=${longAnswer}`, "--field", "acceptance=Must preserve the original field names."])).data;
+    const empty = JSON.parse(cli(["--json", "create", "Empty fields"])).data;
     cli(["--json", "edit", fields.id, "--type", "research"]);
-    // Persist filing-time snapshots independently of today's type definition.
+    // Retained content snapshots are independent of today's type definition.
+    // Current named-answer filing above still goes through the public CLI.
     const db = new DatabaseSync(join(folder, ".trk", "trk.db"));
     try {
+      db.prepare("UPDATE issue SET content = NULL, description = ? WHERE id = ?").run(legacy, issue.id);
+      db.prepare("UPDATE issue SET description = ? WHERE id = ?").run("Obsolete description", fields.id);
+      db.prepare("UPDATE issue SET description = ? WHERE id = ?").run("Do not render this", empty.id);
       const save = db.prepare("UPDATE issue SET content = ? WHERE id = ?");
       save.run(JSON.stringify({
         kind: "fields", fields: ["reproduction", "acceptance"], origin: { resource: "historical.types.bug" },
@@ -742,24 +787,18 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
     assert.equal(view.detail.claim.actor, claimed.claim.actor);
     assert.ok(findElement(view.render(), `release-${issue.id}`));
 
-    // Isolated launcher records deliveries instead of touching the user's terminals.
-    await writeFile(join(folder, ".trk", "config.toml"), `
-[issues]
-prefix = "test"
+    // Isolated schema-2 launcher records deliveries, never user terminals.
+    await writeFile(configPath, await readFile(configPath, "utf8") + `
 [launcher]
 use = ["contract"]
 send_retries = 1
-[launcher.contract]
+[launcher.profiles.contract]
 start = ["sh", "-c", "printf '%s\\\\n' resume-terminal"]
 exists = ["sh", "-c", "exit 0"]
 send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "{name}", "{text}"]
-[harness.contract]
-command = "sh"
-args = []
-builtin_tools = { read-only = [] }
 `);
     const waiting = JSON.parse(cli(["--json", "create", "Waiting dashboard session", "--type", "research"])).data;
-    cli(["--json", "run", waiting.id, "--harness", "contract"]);
+    cli(["--json", "run", waiting.id]);
     const original = JSON.parse(cli(["--json", "show", waiting.id])).data.claim;
     await writeFile(join(folder, "deliveries"), "");
     for (const message of ["Continue with option B.", "--continue with 'quoted' instructions\nand a second line"]) {
