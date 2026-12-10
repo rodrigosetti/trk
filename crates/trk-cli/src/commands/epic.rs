@@ -22,6 +22,10 @@ pub(super) fn run(env: &Env, cmd: EpicCmd, r: &Renderer) -> Result<Out> {
                 .unwrap_or_default();
             store.write(&actor, false, |c| c.create_epic(&name, &description))?
         }
+        EpicCmd::Edit { name, description } => {
+            let description = read_value(&description)?;
+            store.write(&actor, false, |c| c.edit_epic(&name, &description))?
+        }
         EpicCmd::Rename { old, new } => {
             store.write(&actor, false, |c| c.rename_epic(&old, &new))?
         }

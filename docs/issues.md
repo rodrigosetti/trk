@@ -236,6 +236,7 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 | Command | Purpose |
 | --- | --- |
 | `trk epic create <name> [-d DESCRIPTION]` | Create an epic explicitly |
+| `trk epic edit <name> -d TEXT` | Replace an existing epic's description; preserve its name, members and archival status |
 | `trk epic list [--all]` | Active epics, descriptions and total member issue counts; `--all` includes archived |
 | `trk epic rename <old> <new>` | Rename and cascade every existing issue reference |
 | `trk epic archive <name>` | Hide from the default listing and reject assignments; retain existing members |
@@ -246,7 +247,8 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 All commands support `--json`. Epic mutations return an epic object; listing returns an array.
 Each epic has `name`, `description`, `created_by`, `created_at`, `archived_at` and `issue_count`.
 Counts include member issues in every state, including closed issues.
-`-d` accepts text, `@file`, or `@-` for stdin.
+`-d` (long form `--description`) accepts text, `@file`, or `@-` for stdin.
+It is required for `epic edit`; empty text clears the description. An unknown name fails without creating an epic.
 
 Unknown or archived assignments return `invalid_field` with active names in `error.allowed`
 and a hint to pick one or omit the epic if none fits. Assignment never creates an epic.
@@ -256,7 +258,8 @@ Unrelated edits preserve membership in an archived epic. The interactive editor 
 
 `trk log [ID]` shows an issue's timeline when given an ID; without one, it shows the entire
 project timeline, including `epic_create`, `epic_rename` and `epic_archive` events with no
-issue ID. Assigning or clearing membership records an issue `set` event.
+issue ID. Epic description edits record a project `set` event with the epic name and description changes.
+Assigning or clearing membership records an issue `set` event.
 
 ## Tags
 

@@ -87,6 +87,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk create [TITLE] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create with the catalog type's required named answers; discover them with `trk fields`. |
 | `trk edit <ID> [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; type changes require an active catalog type and its complete answer set; historical descriptions remain readable. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
+| `trk epic edit <name> -d TEXT` | Replace an existing epic description without changing its name or members; also accepts `--description`, `@file` and `@-` |
 | `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
 | `trk epic archive <name>` | Reject assignments and hide by default; retain existing members |

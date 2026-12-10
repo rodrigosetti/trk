@@ -108,6 +108,27 @@ impl Ctx<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Replace the description without changing identity, archival or membership.
+    pub fn edit_epic(&self, name: &str, description: &str) -> Result<Epic> {
+        let epic = self.require_epic(name)?;
+        if epic.description == description {
+            return Ok(epic);
+        }
+        self.conn.execute(
+            "UPDATE epic SET description = ?2 WHERE name = ?1",
+            params![name, description],
+        )?;
+        self.event(
+            None,
+            "set",
+            json!({
+                "epic": name,
+                "changes": {"description": {"from": epic.description, "to": description}}
+            }),
+        )?;
+        self.require_epic(name)
+    }
+
     /// Rename the epic; its foreign key cascades membership without per-issue edits.
     pub fn rename_epic(&self, old: &str, new: &str) -> Result<Epic> {
         check_name(new)?;

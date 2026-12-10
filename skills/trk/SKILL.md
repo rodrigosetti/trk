@@ -264,6 +264,7 @@ trk edit <ID> --epic reliability --json     # assign an existing active epic
 trk edit <ID> --clear-epic --json           # remove membership
 trk epic list --all --json                   # also show archived epics
 trk epic create reliability -d "Service reliability work" --json  # only on user request
+trk epic edit reliability -d "Updated reliability scope" --json  # --description also works
 trk epic rename reliability resilience --json
 trk epic archive resilience --json         # keep existing members; reject new assignments
 ```
