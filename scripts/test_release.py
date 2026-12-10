@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import shlex
 import tarfile
 import tempfile
 import unittest
@@ -93,6 +94,37 @@ class ReleaseTests(unittest.TestCase):
         for row in rows:
             digest, name = row.split("  ")
             self.assertEqual(digest, hashlib.sha256((release.DIST / name).read_bytes()).hexdigest())
+
+
+class ScopedContractTargets(unittest.TestCase):
+    def test_release_and_runbook_test_targets_resolve(self):
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            ["cargo", "metadata", "--locked", "--offline", "--no-deps",
+             "--format-version", "1"],
+            cwd=root, check=True, capture_output=True, text=True,
+        )
+        targets = {
+            package["name"]: {
+                target["name"] for target in package["targets"]
+                if "test" in target["kind"]
+            }
+            for package in json.loads(result.stdout)["packages"]
+        }
+        for path in [".github/workflows/release.yml", "docs/development.md"]:
+            commands = [
+                shlex.split(line.strip())
+                for line in (root / path).read_text().splitlines()
+                if line.strip().startswith("cargo test --locked -p ")
+            ]
+            self.assertTrue(commands, path)
+            for command in commands:
+                package = command[command.index("-p") + 1]
+                for index, argument in enumerate(command):
+                    if argument == "--test":
+                        with self.subTest(path=path, package=package,
+                                          target=command[index + 1]):
+                            self.assertIn(command[index + 1], targets[package])
 
 
 if __name__ == "__main__":
