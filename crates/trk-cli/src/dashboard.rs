@@ -1140,7 +1140,7 @@ mod tests {
             for width in [40, 80, 120] {
                 let text = screen(&mut ui, width, 24);
                 let header = text.lines().next().unwrap();
-                assert!(header.starts_with(" ||/ trk  Harbor  "));
+                assert!(header.starts_with(" trk  Harbor  "));
                 assert!(text.lines().nth(1).unwrap().starts_with(" queue: "));
                 assert_eq!(serde_json::to_value(&ui.snap).unwrap(), snapshot);
             }
