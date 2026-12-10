@@ -290,14 +290,29 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
 #[test]
 fn qualified_show_outside_git_uses_project_root() {
     let e = Env::new();
-    let root = e.dir.path().join("plain");
+    // Deliberately enclose the plain project in a disposable Git repository.
+    // Worktree-local TMPDIR must not turn this into a Git-resolution test.
+    let ceiling = std::fs::canonicalize(e.repo()).unwrap();
+    let ok = |cwd: &Path, args: &[&str]| {
+        let out = e
+            .cmd()
+            .env("GIT_CEILING_DIRECTORIES", &ceiling)
+            .current_dir(cwd)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success(), "{args:?}: {value:#}");
+        value["data"].clone()
+    };
+    let root = e.repo().join("plain");
     let target = root.join("other");
     let nested = root.join("nested");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::create_dir(&nested).unwrap();
     let project_dir = root.join(".trk");
     ok(
-        &e,
         &root,
         &[
             "--dir",
@@ -309,10 +324,9 @@ fn qualified_show_outside_git_uses_project_root() {
         ],
     );
     copy_config(&e, &root, "plain");
-    ok(&e, &root, &["create", "Plain issue", "--id", "plain-4kq"]);
+    ok(&root, &["create", "Plain issue", "--id", "plain-4kq"]);
     let dir = target.join(".trk");
     ok(
-        &e,
         &target,
         &[
             "--dir",
@@ -324,10 +338,12 @@ fn qualified_show_outside_git_uses_project_root() {
         ],
     );
     copy_config(&e, &target, "other");
-    ok(&e, &target, &["create", "Other issue", "--id", "other-4kq"]);
-    let issues = ok(&e, &nested, &["show", "other:4kq", ".:4kq"]);
-    assert_eq!(issues[0]["id"], "other-4kq");
-    assert_eq!(issues[1]["id"], "plain-4kq");
+    ok(&target, &["create", "Other issue", "--id", "other-4kq"]);
+    for cwd in [&root, &nested] {
+        let issues = ok(cwd, &["show", "other:4kq", ".:4kq"]);
+        assert_eq!(issues[0]["id"], "other-4kq");
+        assert_eq!(issues[1]["id"], "plain-4kq");
+    }
 }
 
 #[test]
