@@ -498,7 +498,12 @@ display = {{ fields = [], link_hosts = [] }}
     );
     fixture.ok(&["agent", "list"]);
     fixture.ok(&["agent", "preview", "agents.worker", "--issue", &fixture.id]);
-    fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let receipt = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    assert_eq!(receipt["issue"], fixture.id);
+    assert_eq!(receipt["agent"], "worker");
+    assert_eq!(receipt["status"], "preview");
+    assert!(receipt.get("provenance").is_none());
+    assert!(receipt.get("instructions").is_none());
     assert_eq!(std::fs::read(database).unwrap(), before);
     assert!(!fixture.marker().exists());
     assert!(!fixture.root().join(".trk/sessions").exists());

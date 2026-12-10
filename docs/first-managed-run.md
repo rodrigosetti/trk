@@ -147,7 +147,7 @@ Use the returned issue ID instead of `orch-4kq` below. Separating creation from
 launch makes the first handoff easy to inspect:
 
 ```sh
-trk run orch-4kq --dry-run --json
+trk run orch-4kq --dry-run --full --json
 trk run orch-4kq --json
 trk sessions --json
 trk show orch-4kq --with runs,claims --json
@@ -156,7 +156,9 @@ trk show orch-4kq --with runs,claims --json
 Review the dry-run's harness, model, instructions, workspace and landing policy.
 It does not contact Rex or prove provider access. The real run claims the issue,
 creates/reuses its issue branch and worktree, and starts the compiled native
-harness. Inspect the actual session, not just the launch result:
+harness. The real run returns a compact receipt; use `--full` only when the full
+plan is needed. Briefing delivery is not harness acknowledgement or completion.
+Inspect the actual session, not just the launch result:
 
 ```sh
 trk attach orch-4kq

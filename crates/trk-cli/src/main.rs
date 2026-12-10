@@ -464,12 +464,15 @@ enum Cmd {
         /// Run the harness in this terminal
         #[arg(long)]
         foreground: bool,
-        /// Claim, write files, and print the launch spec instead of starting
+        /// Claim and write files without starting; return a preparation receipt
         #[arg(long)]
         print: bool,
-        /// Print the launch spec without claiming or writing anything
+        /// Preview a launch receipt without claiming or writing anything
         #[arg(long)]
         dry_run: bool,
+        /// Include the full redacted launch plan instead of a compact receipt
+        #[arg(long)]
+        full: bool,
     },
     /// Inspect capacity-limited project workers and manage ongoing admissions or one-off ticks
     Worker {

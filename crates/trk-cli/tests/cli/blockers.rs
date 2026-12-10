@@ -37,7 +37,14 @@ fn assert_eligibility(e: &Env, id: &str, ready: bool) {
     assert_eq!(row["blocker_mode"], shown["blocker_mode"]);
     if ready {
         assert_eq!(
-            e.ok(&["run", id, "--harness", "harnesses.omp", "--dry-run"])["issue"]["id"],
+            e.ok(&[
+                "run",
+                id,
+                "--harness",
+                "harnesses.omp",
+                "--dry-run",
+                "--full"
+            ])["issue"]["id"],
             id
         );
         e.ok(&["claim", id]);

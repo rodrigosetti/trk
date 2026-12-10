@@ -118,7 +118,7 @@ fn run_starts_at_base_and_local_gate_lands_on_that_base() {
         assert_ne!(git(&repo, &["rev-parse", "HEAD"]), base_commit);
 
         let id = e.create(&["Land on the configured base"]);
-        let spec = e.ok(&["run", &id, "--print"]);
+        let spec = e.ok(&["run", &id, "--print", "--full"]);
         let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
         assert_eq!(git(&wt, &["rev-parse", "HEAD"]), base_commit);
         commit(&wt, "issue change");

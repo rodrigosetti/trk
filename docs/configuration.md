@@ -151,7 +151,7 @@ assigns tags to issues, or applies their instructions implicitly.
 
 Assign tags with `trk create --tag NAME` or `trk edit ID --add-tag NAME`.
 Session briefings append a **Tag instructions** section containing only assigned
-names and their literal descriptions, in name order. Agent preview, `run --dry-run`
+names and their literal descriptions, in name order. Agent preview, `run --dry-run --full`
 and actual launches share this rendering. Definitions are resolved from project
 config for each launch; edits affect the next launch, not an existing session.
 A missing assigned definition prevents launch before claiming or preparing work:
@@ -202,8 +202,8 @@ launch does not release the worker slot or claim.
 
 States, close reasons (`done`, `abandoned`), priorities and the blocker relationship
 are fixed. `trk agent check` inspects declared catalog exports, including inactive
-resources. `trk agent list`, `trk agent preview` and `trk run --dry-run` expose the
-compiled configuration and its sources; there is no separate legacy preview path.
+resources. `trk agent list`, `trk agent preview` and `trk run --dry-run --full` expose
+the compiled configuration and its sources; there is no separate legacy preview path.
 
 ### Type guidance
 
@@ -241,9 +241,10 @@ default = "compute.project"
 This example assumes `[imports] std = "builtin:standard@1"` is already declared.
 
 Use `trk agent preview AGENT --issue ID --json` to inspect compiled instructions
-and briefing, and `trk run ID --dry-run --json` for the selected plan without claims,
-file preparation or launcher probes. `--print` instead claims and prepares without
-launching. Keep the original named launcher profiles for retained attempts.
+and briefing, and `trk run ID --dry-run --full --json` for the selected plan without
+claims, file preparation or launcher probes. Without `--full`, run output is a
+compact receipt. `--print` instead claims and prepares without launching.
+Keep the original named launcher profiles for retained attempts.
 
 `[wait] chat_resume = true` is the default, including when `[wait]` is omitted.
 Set `chat_resume = false` under `[wait]` in `.trk/config.toml` to require human

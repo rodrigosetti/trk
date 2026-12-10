@@ -269,11 +269,11 @@ fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launc
         assert_eq!(before["briefing"], untagged["briefing"]);
         e.ok(&["edit", id, "--add-tag", "zulu", "--add-tag", "alpha"]);
         let preview = e.ok(&["agent", "preview", agent, "--issue", id]);
-        let dry = e.ok(&["run", id, "--dry-run"]);
+        let dry = e.ok(&["run", id, "--dry-run", "--full"]);
         let expected = "\n\n### alpha\n\nMeasure first\n\n### zulu\n\nVerify {{ literal }}";
         assert_eq!(tag_section(&preview["briefing"]), expected);
         assert_eq!(tag_section(&dry["briefing"]), expected);
-        let prepared = e.ok(&["run", id, "--print"]);
+        let prepared = e.ok(&["run", id, "--print", "--full"]);
         assert_eq!(tag_section(&prepared["briefing"]), expected);
         let briefing_path = std::fs::read_dir(e.trk_dir().join("sessions"))
             .unwrap()
@@ -295,7 +295,12 @@ fn tag_briefings_share_literal_sorted_snapshot_across_preview_and_prepared_launc
         let mut args = membership_create(index == 1, "Next launch");
         args.extend(["--tag", "alpha", "--tag", "zulu"]);
         let next_issue = e.ok(&args);
-        let next_launch = e.ok(&["run", next_issue["id"].as_str().unwrap(), "--dry-run"]);
+        let next_launch = e.ok(&[
+            "run",
+            next_issue["id"].as_str().unwrap(),
+            "--dry-run",
+            "--full",
+        ]);
         assert_eq!(
             tag_section(&next_launch["briefing"]),
             tag_section(&next["briefing"])

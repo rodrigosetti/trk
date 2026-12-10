@@ -485,8 +485,14 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
             .unwrap()
             .remove("workflows.fixture");
     });
-    let preview =
-        f.e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
+    let preview = f.e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+        "--full",
+    ]);
     assert!(preview["workspace"]["worktree"].is_null());
     assert_eq!(
         preview["workspace"]["cwd"],
@@ -495,8 +501,14 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
     f.assert_unlaunched(&id);
     assert!(!f.root.exists());
 
-    let printed =
-        f.e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    let printed = f.e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.omp",
+        "--print",
+        "--full",
+    ]);
     assert!(printed["workspace"]["worktree"].is_null());
     assert_eq!(
         printed["workspace"]["cwd"],

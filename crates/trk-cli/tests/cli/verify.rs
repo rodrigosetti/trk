@@ -41,7 +41,7 @@ fn commit_file(repo: &Path, name: &str, contents: &str) {
 
 fn issue(e: &Env, title: &str) -> (String, PathBuf, String) {
     let id = e.create(&[title]);
-    let spec = e.ok(&["run", &id, "--print"]);
+    let spec = e.ok(&["run", &id, "--print", "--full"]);
     (
         id,
         PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap()),

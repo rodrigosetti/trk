@@ -226,6 +226,7 @@ pub(super) fn dispatch(
             foreground,
             print,
             dry_run,
+            full,
         } => run::run(
             &env,
             run::RunArgs {
@@ -239,6 +240,7 @@ pub(super) fn dispatch(
                 print,
                 note,
                 dry_run,
+                full,
             },
         ),
         Cmd::Worker {

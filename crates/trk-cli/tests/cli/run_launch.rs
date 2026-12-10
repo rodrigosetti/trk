@@ -61,12 +61,16 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     assert_eq!(history["claims"][0]["actor"], launched["actor"]);
     assert_eq!(history["claims"][0]["worktree"], launched["worktree"]);
     assert_eq!(history["claims"][0]["agent"], "implementer");
+    let log = e.ok(&["log", id]);
     assert!(
-        launched["launcher_output"]
-            .as_str()
-            .unwrap()
-            .contains("Check the edge cases.")
+        log.as_array().unwrap().iter().any(|event| {
+            event["payload"]["launch_delivery"]["launcher_output"]
+                .as_str()
+                .is_some_and(|output| output.contains("Check the edge cases."))
+        }),
+        "{log:#}"
     );
+    assert!(launched.get("launcher_output").is_none());
     assert_eq!(e.ok(&["show", &older])["state"], "open");
 
     e.configure(|config| {
@@ -155,16 +159,16 @@ fn run_without_id_selects_ready_work_by_priority_and_age() {
     );
     let id = older["id"].as_str().unwrap();
 
-    let preview = e.ok(&["run", "--harness", "harnesses.omp", "--dry-run"]);
+    let preview = e.ok(&["run", "--harness", "harnesses.omp", "--dry-run", "--full"]);
     assert_eq!(preview["issue"]["id"], older["id"]);
     assert_eq!(e.ok(&["show", id])["state"], "open");
     assert!(!Path::new(preview["workspace"]["worktree"].as_str().unwrap()).exists());
-    let launched = e.ok(&["run", "--harness", "harnesses.omp", "--print"]);
+    let launched = e.ok(&["run", "--harness", "harnesses.omp", "--print", "--full"]);
     assert_eq!(launched["issue"]["id"], older["id"]);
     assert_eq!(e.ok(&["show", id])["state"], "claimed");
     assert!(Path::new(launched["workspace"]["worktree"].as_str().unwrap()).exists());
     assert_eq!(
-        e.ok(&["run", "--harness", "harnesses.omp", "--dry-run"])["issue"]["id"],
+        e.ok(&["run", "--harness", "harnesses.omp", "--dry-run", "--full"])["issue"]["id"],
         newer["id"]
     );
 }
@@ -224,7 +228,7 @@ fn broken_prompt_is_rejected_before_claiming_or_preparing() {
         );
     });
     assert_eq!(
-        e.ok(&["run", "--harness", "harnesses.omp", "--print"])["issue"]["id"],
+        e.ok(&["run", "--harness", "harnesses.omp", "--print", "--full"])["issue"]["id"],
         id
     );
 }
@@ -241,7 +245,14 @@ fn agent_preview_and_run_dry_run() {
     let id = e.create(&["Fix", "--field", "report=The thing is broken."]);
     e.ok(&["note", &id, "The waiting check exited with 1"]);
     let bytes = tracker_bytes(&e.trk_dir());
-    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"]);
+    let spec = e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+        "--full",
+    ]);
     let preview = e.ok(&["agent", "preview", "std.agents.implementer", "--issue", &id]);
     assert_eq!(
         preview["agent"]["reference"]["identity"],
@@ -291,13 +302,20 @@ fn agent_preview_and_run_dry_run() {
     // The issue type selects its agent; --agent overrides that routing.
     e.ok(&["edit", &id, "--type", "bug"]);
     assert_eq!(
-        e.ok(&["run", &id, "--harness", "harnesses.omp", "--dry-run"])["agent"]["reference"]["identity"]
-            ["name"],
+        e.ok(&[
+            "run",
+            &id,
+            "--harness",
+            "harnesses.omp",
+            "--dry-run",
+            "--full"
+        ])["agent"]["reference"]["identity"]["name"],
         "implementer"
     );
     assert_eq!(
         e.ok(&[
             "run",
+            "--full",
             &id,
             "--harness",
             "harnesses.omp",
@@ -309,7 +327,14 @@ fn agent_preview_and_run_dry_run() {
     );
     // --print claims, creates the worktree on a branch named after the issue,
     // and writes the files.
-    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    let spec = e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.omp",
+        "--print",
+        "--full",
+    ]);
     let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
     let session = PathBuf::from(spec["identity"]["session_dir"].as_str().unwrap());
     assert!(session.join("instructions.md").is_file());
@@ -352,10 +377,26 @@ fn run_appends_literal_one_time_note_to_compiled_briefing() {
     let e = Env::new();
     let id = e.create(&["Briefing note"]);
     let note = "First line {{ issue.id }}\nSecond line {% include \"missing.j2\" %}";
-    let preview = e.ok(&["run", &id, note, "--harness", "harnesses.omp", "--dry-run"]);
+    let preview = e.ok(&[
+        "run",
+        &id,
+        note,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+        "--full",
+    ]);
     let expected = format!("\n\n## One-time prompt note\n\n{note}");
     assert!(preview["briefing"].as_str().unwrap().contains(&expected));
-    let printed = e.ok(&["run", &id, note, "--harness", "harnesses.omp", "--print"]);
+    let printed = e.ok(&[
+        "run",
+        &id,
+        note,
+        "--harness",
+        "harnesses.omp",
+        "--print",
+        "--full",
+    ]);
     assert!(printed["briefing"].as_str().unwrap().contains(&expected));
     assert_eq!(e.ok(&["show", &id])["notes"].as_array().unwrap().len(), 0);
 }
@@ -413,7 +454,14 @@ fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
             assert!(!e.trk_dir().join("worktrees").join(&id).exists());
         }
     }
-    let spec = e.ok(&["run", &id, "--harness", "harnesses.enforcing", "--print"]);
+    let spec = e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.enforcing",
+        "--print",
+        "--full",
+    ]);
     assert_eq!(spec["execution"]["argv"], json!(["sh", "--no-tools"]));
     assert_eq!(e.ok(&["show", &id])["state"], "claimed");
 }
@@ -466,6 +514,7 @@ fn codex_print_prepares_every_integration_without_disclosing_secrets() {
         "--harness",
         "harnesses.codex",
         "--print",
+        "--full",
     ]);
     assert!(!capture.exists());
     assert!(
@@ -595,7 +644,14 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
         assert!(exclude.contains("/.omp/mcp.json"));
 
-        let spec = e.ok(&["run", &id, "--harness", "harnesses.cwd-proof", "--print"]);
+        let spec = e.ok(&[
+            "run",
+            &id,
+            "--harness",
+            "harnesses.cwd-proof",
+            "--print",
+            "--full",
+        ]);
         let claim = e.ok(&["show", &id])["claim"].clone();
         assert!(claim["worktree"].is_null());
         let actor = spec["identity"]["actor"].as_str().unwrap();
@@ -708,7 +764,14 @@ fn run_preview_does_not_expire_claims_or_modify_tracker_bytes() {
 fn managed_run_authority_rejects_stale_identity_but_allows_new_launches() {
     let e = Env::new();
     let id = e.create(&["Managed run authority"]);
-    let spec = e.ok(&["run", &id, "--harness", "harnesses.omp", "--print"]);
+    let spec = e.ok(&[
+        "run",
+        &id,
+        "--harness",
+        "harnesses.omp",
+        "--print",
+        "--full",
+    ]);
     let actor = spec["identity"]["actor"].as_str().unwrap();
     let run_id = spec["run_id"].as_str().unwrap();
     let claim = e.ok(&["show", &id])["claim"].clone();

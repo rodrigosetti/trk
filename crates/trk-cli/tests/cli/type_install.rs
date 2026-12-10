@@ -215,6 +215,7 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
                 "--model",
                 "openai-codex/gpt-6.1-sol",
                 "--dry-run",
+                "--full",
             ],
         );
         assert_eq!(spec["harness"]["reference"]["identity"]["name"], "omp");
@@ -251,6 +252,7 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
                 "--model",
                 "openai-codex/gpt-6.1-sol",
                 "--dry-run",
+                "--full",
             ],
         );
         let bug_rendered =
@@ -380,7 +382,15 @@ compute = { default = "compute.normal" }
             "request=Use only authored resources",
         ],
     );
-    let spec = packaged(&e, &["run", created["id"].as_str().unwrap(), "--dry-run"]);
+    let spec = packaged(
+        &e,
+        &[
+            "run",
+            created["id"].as_str().unwrap(),
+            "--dry-run",
+            "--full",
+        ],
+    );
     assert!(
         spec["instructions"]
             .as_str()

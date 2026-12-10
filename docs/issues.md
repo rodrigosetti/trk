@@ -71,7 +71,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 9`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 10`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use

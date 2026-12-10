@@ -214,6 +214,7 @@ pub struct RunArgs {
     pub foreground: bool,
     pub print: bool,
     pub dry_run: bool,
+    pub full: bool,
 }
 
 #[derive(Clone, Copy)]

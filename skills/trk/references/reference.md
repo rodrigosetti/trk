@@ -111,8 +111,9 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
 | `trk log [ID]` | Issue timeline, or all project events including epic changes without an ID |
 | `trk run [ID] [--agent A] [--harness H]` | Claim and start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
-| `trk run [ID] --dry-run` | Read-only launch-spec preview; does not retain a claim, write files, or start the agent |
-| `trk run [ID] --print` | Claim, write launch files, and print the launch spec without starting the agent; not read-only |
+| `trk run [ID] --dry-run` | Read-only compact preview receipt; does not retain a claim, write files, or start the agent |
+| `trk run [ID] --print` | Claim, write launch files, and return a compact prepared receipt without starting the agent; not read-only |
+| `trk run [ID] --full` | Preserve the previous full redacted output, including with `--dry-run`, `--print` and batches |
 | `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a project `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
 | `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
@@ -246,8 +247,16 @@ If no launcher works, install one, edit `[launcher] use`, or run foreground.
 order; `--foreground` uses the current terminal. The compiled workflow selects
 workspace policy. An actual issue Git worktree is distinct from a session
 directory or primary-checkout cwd. Preview the compiled plan with
-`trk run ID --dry-run --json`; missing resources refuse rather than falling back
+`trk run ID --dry-run --full --json`; missing resources refuse rather than falling back
 to a directory-discovered type, agent or harness.
+
+Default run receipts retain identity, routing, workspace, warnings and briefing
+delivery, without prompt text, provenance, execution details or `plan`.
+`--full` returns the plan at the top level for previews/preparation and under
+`plan` for started runs. Delivery does not imply harness acknowledgement or
+completion. Retained snapshots are unchanged: inspect `payload.launch_plan` with
+`trk log ID --json` or `launches[].plan` with `trk show ID --verbose --json`;
+`trk runs ID --json` and `show ID --with runs,claims` expose run/claim history.
 
 Discover standard or custom project gates with `trk gates --issue ID --json`.
 Their typed parameters cannot override trusted context or execution metadata.

@@ -600,7 +600,7 @@ Unversioned project configuration is refused without writes; no discovery fallba
 
 ### CLI plans and retained launch choices
 
-`trk run ID --dry-run`, `trk agent check`, `trk agent list` and
+`trk run ID --dry-run --full`, `trk agent check`, `trk agent list` and
 `trk agent preview agents.NAME --issue ID` use the same catalog and compiler as
 real launch. Imported agents use qualified names, for example
 `std.agents.implementer`; `--harness` likewise accepts a harness reference.
@@ -617,6 +617,11 @@ Diagnostics expose defining bundle identity, import/re-export and inheritance
 chains, replacement origins, ordered guidance, tools, workflow, landing, compute,
 final argv and template sources. Environment values, integration secrets and
 generated file contents are redacted from plan inspection.
+
+`trk run` otherwise returns compact receipts, including previews and `--print`.
+`--full` preserves the previous full output shape: a top-level plan for preview
+and preparation, or `plan` inside a started result. Neither output choice alters
+the recorded snapshot; briefing delivery never implies agent acknowledgement.
 
 Dry-run/check/list/preview run no configured commands or availability probes and
 prepare no sessions or worktrees. `--print` claims and writes the prepared plan
@@ -771,7 +776,7 @@ different bundle version or activating standard in custom-only configuration.
 Historical issues whose type no longer has a route need an explicit reviewed
 mapping before launch; their saved type and content must not be rewritten.
 After editing, inspect `trk fields --type TYPE --json`, `trk agent check --json`,
-affected agent previews and `trk run ID --dry-run --json` before launching.
+affected agent previews and `trk run ID --dry-run --full --json` before launching.
 For legacy-to-schema-2 changes, use the explicit
 [migration preview/apply procedure](install-upgrade.md#upgrading-existing-projects),
 not `--force` reseeding.

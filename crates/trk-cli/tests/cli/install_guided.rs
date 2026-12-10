@@ -446,7 +446,12 @@ fn github_landing_and_empty_verification_keep_merging_enabled() {
     );
     assert!(!project.env.trk_dir().join("prompts").exists());
     let created = project.data(&["create", "Land through review"]);
-    let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
+    let spec = project.data(&[
+        "run",
+        created["id"].as_str().unwrap(),
+        "--dry-run",
+        "--full",
+    ]);
     assert_eq!(spec["landing_kind"], "github_pr");
     assert!(
         spec["instructions"]
@@ -613,11 +618,7 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
         }
         let preview = session.until("Apply setup? [y/N]");
         assert!(preview.to_lowercase().contains("unchanged"), "{preview}");
-        let expected_compute = if source == "2\n" {
-            "shared"
-        } else {
-            "normal"
-        };
+        let expected_compute = if source == "2\n" { "shared" } else { "normal" };
         assert!(
             preview.contains(&format!(
                 "Compute default ([compute] default), resolved profile: {expected_compute}"
@@ -658,7 +659,12 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
             );
         }
         let created = project.data(&["create", "Use selected resource source"]);
-        let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
+        let spec = project.data(&[
+            "run",
+            created["id"].as_str().unwrap(),
+            "--dry-run",
+            "--full",
+        ]);
         if source == "2\n" {
             assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
             assert!(
@@ -683,7 +689,12 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
                 .filter(|(path, _)| path.starts_with("shared"))
                 .collect();
             assert_eq!(shared_after, shared_before);
-            let spec = project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"]);
+            let spec = project.data(&[
+                "run",
+                created["id"].as_str().unwrap(),
+                "--dry-run",
+                "--full",
+            ]);
             assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
         }
     }
@@ -862,8 +873,12 @@ fn selected_launcher_is_saved_for_subsequent_runs() {
     );
     let created = project.data(&["create", "Use the selected terminal"]);
     assert_eq!(
-        project.data(&["run", created["id"].as_str().unwrap(), "--dry-run"])["harness"]["reference"]
-            ["identity"]["name"],
+        project.data(&[
+            "run",
+            created["id"].as_str().unwrap(),
+            "--dry-run",
+            "--full"
+        ])["harness"]["reference"]["identity"]["name"],
         "omp"
     );
 }

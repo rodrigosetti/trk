@@ -62,7 +62,7 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
             .remove("workflows.fixture");
         std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
         let id = e.create(&["Idle session lease"]);
-        let spec = live_data(&e, &["run", &id, "--harness", "harnesses.idle"]);
+        let spec = live_data(&e, &["run", &id, "--harness", "harnesses.idle", "--full"]);
         let session = Path::new(spec["plan"]["identity"]["session_dir"].as_str().unwrap());
         let mcp: Value =
             serde_json::from_slice(&std::fs::read(session.join("mcp.json")).unwrap()).unwrap();

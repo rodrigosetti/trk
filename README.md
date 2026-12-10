@@ -68,6 +68,12 @@ starts its agent in a dedicated worktree. Leave `trk queue run --watch` running 
 terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
 
+`trk run` returns a compact launch receipt, including for `--dry-run` previews and
+`--print` preparation. Use `trk run ID --dry-run --full --json` to inspect the full
+redacted plan; delivery status is not agent acknowledgement or completion.
+Retained plans remain available through `trk log ID --json` and
+`trk show ID --verbose --json`.
+
 For a first agent launch, follow [Your first managed run](docs/first-managed-run.md)
 before enabling a watcher. It covers local Rex prerequisites, authentication,
 configuration, and one inspected queue-driven merge. Tracking alone needs none

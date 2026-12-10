@@ -20,8 +20,8 @@ trk attach orch-4kq              # inspect the current active or eligible waitin
 trk attach orch-4kq --run <full-run-id> --json # inspect one retained attempt
 trk send orch-4kq "Wrap up and finish" # native Rex/legacy terminal delivery
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
-trk run orch-4kq --dry-run       # print the launch spec; claims nothing
-trk run orch-4kq --model provider/model --dry-run      # one-run model override and resolved argv
+trk run orch-4kq --dry-run       # preview a compact launch receipt; claims nothing
+trk run orch-4kq --model provider/model --dry-run --full --json # full plan with resolved argv
 trk agent preview std.agents.implementer --issue orch-4kq --json # rendered instructions and briefing
 ```
 
@@ -129,16 +129,33 @@ Later selected issues are still attempted. Successful launches are never undone.
 An unconfirmed launcher response can retain that issue's claim to prevent duplicates;
 inspect the per-issue error's hint before retrying.
 
-`--dry-run` previews the ordered selection and launch specs without persisting
-claims, creating worktrees, writing session files, or launching sessions.
-`--print` instead prepares and claims each issue without starting its session.
-Neither mode proves harness authentication, receipt of a briefing, or an
-unattended lifecycle; a prepared run is not a running session.
+`--dry-run` previews the ordered selection without persisting claims, creating
+worktrees, writing session files, or launching sessions. `--print` instead prepares
+and claims each issue without starting its session. Neither mode proves harness
+authentication, receipt of a briefing, or an unattended lifecycle; a prepared run
+is not a running session.
+
+By default, `trk run` returns a compact receipt: issue/run identity, actor, agent,
+harness, routing, model/reasoning, workspace, worktree, session directory, terminal,
+launcher, status, warnings and briefing delivery. Preview `run_id` is null; statuses
+are `preview`, `prepared`, `started` or `exited`. Started receipts also retain
+`briefing_sent`. Delivery describes launcher delivery, not harness acknowledgement
+or completion. Receipts omit prompt text, provenance, execution details and `plan`.
+
+Use `--full` to preserve the previous full redacted output: previews and `--print`
+return the plan at the top level; started results contain it under `plan`.
+This only changes returned output, never the persisted snapshot.
+Inspect recorded plans with `trk log ID --json` (`payload.launch_plan`) or
+`trk show ID --verbose --json` (`launches[].plan`). `trk runs ID --json` and
+`trk show ID --with runs,claims --json` inspect retained run/claim history and
+diagnostics, not a freshly compiled replacement for the recorded plan.
+
 With `--limit` greater than one, JSON returns ordered `results`, each with `issue`,
 `status` (`preview`, `prepared`, `started`, or `failed`), and either launch `data`
-or an `error`. Any failed attempt makes the command exit nonzero using the first
-failure's exit code; all outcomes remain available in `error.results` (or in pretty
-output). With a limit of one, the existing single-session output is unchanged.
+or an `error`. Each successful `data` is compact unless `--full` is supplied.
+Any failed attempt makes the command exit nonzero using the first failure's exit
+code; all outcomes remain available in `error.results` (or in pretty output).
+A limit of one returns the single receipt or full result without a batch wrapper.
 
 The agent for a run is `--agent` (a one-off override), else the catalog route's agent.
 Both standard compositions activate eleven types; repository changes use
@@ -161,7 +178,7 @@ instead. Session-directory policy runs in `.trk/sessions/<uuid>` and creates
 neither a branch nor a Git worktree.
 Primary-project policy runs in the primary project root, creates neither branch
 nor worktree, and records no worktree path in its claim.
-In plan previews (`trk agent preview` and `trk run --dry-run --json`),
+In previews (`trk agent preview` and `trk run --dry-run --json`),
 `workspace.kind` expresses policy; `workspace.cwd` is the prospective launch
 directory and `workspace.worktree` is a prospective Git worktree path or null,
 not a policy boolean or proof that a worktree has been created.

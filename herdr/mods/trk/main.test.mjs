@@ -116,7 +116,7 @@ function spaceState() {
   };
 }
 
-const reply = (data, schema_version = 8) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
+const reply = (data, schema_version = 10) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 async function pollingDashboard(overrides = {}) {
@@ -920,7 +920,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   // Exercise the real snapshot/detail refresh, not just a repaint.
   state.exec = async (_command, args) => ({
     code: 0, stderr: "", stdout: JSON.stringify({
-      ok: true, schema_version: 8,
+      ok: true, schema_version: 10,
       data: args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" },
     }),
   });
@@ -947,7 +947,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
     code: args.includes("run") ? 5 : 0, stderr: "", stdout: JSON.stringify(
       args.includes("run")
         ? { ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" } }
-        : { ok: true, schema_version: 8, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
+        : { ok: true, schema_version: 10, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
   });
   clickRun();
   clickRun();
@@ -1170,7 +1170,7 @@ test("sort stays within groups and drives navigation and agent order without los
     view.key({ key_char }, sortContext);
     assert.equal(view.selected, selected);
   }
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues: [...issues, attention].reverse() } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues: [...issues, attention].reverse() } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1454,7 +1454,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   findElement(tree, "group-epic").click({}, sortContext);
   view.context = { root: "/current-project", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues: refreshed } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues: refreshed } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1519,7 +1519,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   view.selected = "b";
   view.context = { root: "/current-project", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 8, data: { issues } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1647,7 +1647,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
     const refresh = async (runs) => {
       state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-        ok: true, schema_version: 8, data: { issues: [], condition_runs: runs },
+        ok: true, schema_version: 10, data: { issues: [], condition_runs: runs },
       }) };
       view.load(cx);
       await pending;

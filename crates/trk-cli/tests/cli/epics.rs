@@ -38,7 +38,14 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
         "{briefing}"
     );
     assert!(!briefing.contains("retired"), "{briefing}");
-    let spec = e.ok(&["run", &assigned, "--harness", "harnesses.omp", "--dry-run"]);
+    let spec = e.ok(&[
+        "run",
+        &assigned,
+        "--harness",
+        "harnesses.omp",
+        "--dry-run",
+        "--full",
+    ]);
     let launched = spec["briefing"].as_str().unwrap();
     assert!(launched.contains("Epic: `alpha`"), "{launched}");
     assert!(

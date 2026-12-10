@@ -444,7 +444,7 @@ Before restarting automation, check a mixed-launcher project deliberately:
   or installation source is not proof of an old attempt's launcher. Missing
   profiles and unknown liveness require inspection and restoration of the verified
   original profile, not fallback, automatic reap or a duplicate launch.
-- Preview future runs with `trk run ID --dry-run --json`, then check each selected
+- Preview future plans with `trk run ID --dry-run --full --json`, then check each selected
   launcher's documented capabilities before real execution. Rex paste delivery
   does not provide inbox acknowledgement/completion or harness-conversation restore
   parity. Preserve work and reconcile uncertain resources before a human chooses
@@ -610,7 +610,7 @@ configured human default; verify it with `trk whoami --json`.
    Remove a whole file/plugin only when nothing unrelated depends on it. If ownership
    is uncertain, inspect manually. Restore overwritten user settings from backups.
 5. Run `trk install`, `trk agent check --json`, `trk agent preview AGENT --issue ID
-   --json`, and `trk run ID --dry-run --json`. Check instruction/briefing delivery,
+   --json`, and `trk run ID --dry-run --full --json`. Check instruction/briefing delivery,
    launch-cwd skill discovery (including nested projects and issue worktrees), CLI
    environment and preserved unrelated servers. No launch should start `trk mcp`.
    Restart old harness sessions after preserving their work; restart alone does not
