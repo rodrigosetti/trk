@@ -26,7 +26,7 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 pub(crate) fn run(env: &Env, id: &str) -> Result<Out> {
     let discovery = for_issue(env, id)?;
     Ok(Out::Text(
-        discovery.briefing(),
+        discovery.details(),
         serde_json::to_value(discovery)?,
     ))
 }

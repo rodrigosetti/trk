@@ -41,7 +41,7 @@ fn previews_leave_missing_harness_availability_unresolved() {
     harness(&e, "./missing-harness", &[]);
     for mode in ["--dry-run", "--print"] {
         let id = e.create(&["Preview without executable discovery"]);
-        let preview = e.ok(&["run", &id, mode]);
+        let preview = e.ok(&["run", &id, mode, "--full"]);
         assert_eq!(preview["availability"][0]["availability"], "unresolved");
     }
 }

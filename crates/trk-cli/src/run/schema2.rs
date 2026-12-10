@@ -131,6 +131,34 @@ fn write_files(
     Ok(installed.warnings)
 }
 
+/// A bounded selection summary: never serialize rendered prompts or provenance here.
+fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Value {
+    json!({
+        "issue": plan.issue["id"],
+        "run_id": identity["run_id"],
+        "actor": identity["actor"],
+        "agent": plan.agent.reference.identity.name,
+        "harness": plan.harness.reference.identity.name,
+        "routing": {
+            "type": plan.issue_type,
+            "workflow": plan.workflow.reference.identity.name,
+            "landing": plan.landing.as_ref().map(|resource| &resource.reference.identity.name),
+            "compute": plan.compute.reference.identity.name,
+        },
+        "model": plan.model,
+        "reasoning": plan.reasoning,
+        "workspace": plan.workspace,
+        "worktree": plan.workspace.worktree,
+        "base": plan.base,
+        "session_dir": identity["session_dir"],
+        "terminal": identity["terminal"],
+        "launcher": identity["launcher"],
+        "status": status,
+        "briefing_delivery": delivery,
+        "warnings": [],
+    })
+}
+
 pub(super) fn run(
     env: &Env,
     read_store: &trk_core::Store,
@@ -252,11 +280,18 @@ pub(super) fn run(
     if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
         select_worktree(checkout, worktree, id)?;
     }
-    let mut snapshot = plan.inspection();
-    snapshot["identity"] = json!({"actor": actor, "on_behalf_of": human, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "session_dir": session_dir});
+    let mut identity = json!({"actor": actor, "on_behalf_of": human, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "session_dir": session_dir});
     if args.dry_run {
-        return Ok(Out::Text(crate::render::kv(&snapshot, 0), snapshot));
+        let data = if args.full {
+            let mut snapshot = plan.inspection();
+            snapshot["identity"] = identity;
+            snapshot
+        } else {
+            receipt(&plan, &identity, "preview", "not_started")
+        };
+        return Ok(Out::Text(crate::render::kv(&data, 0), data));
     }
+    let mut snapshot = Value::Null;
     let mut store = launch_store(env)?;
     let claim_opts = ClaimOpts {
         lease: None,
@@ -340,10 +375,9 @@ pub(super) fn run(
                 .with_detail("plan", plan.inspection()));
             }
         }
-        let identity = snapshot["identity"].take();
+        identity["run_id"] = json!(run.id);
         snapshot = plan.inspection();
-        snapshot["identity"] = identity;
-        snapshot["identity"]["run_id"] = json!(run.id);
+        snapshot["identity"] = identity.clone();
         snapshot["run_id"] = json!(run.id);
         // Append-only, claim-linked snapshot survives later config edits and session GC.
         c.event(
@@ -362,10 +396,17 @@ pub(super) fn run(
             Ok(())
         });
     };
-    let warnings = write_files(&plan, env, &session_dir, checkout.as_deref(), id, &base)
+    let mut warnings = write_files(&plan, env, &session_dir, checkout.as_deref(), id, &base)
         .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
-        return Ok(Out::Text(crate::render::kv(&snapshot, 0), snapshot));
+        let data = if args.full {
+            snapshot
+        } else {
+            let mut data = receipt(&plan, &identity, "prepared", "not_started");
+            data["warnings"] = json!(warnings);
+            data
+        };
+        return Ok(Out::Text(crate::render::kv(&data, 0), data));
     }
     let shell = shell_command(&plan, &binary, id, &actor);
     if args.foreground {
@@ -373,10 +414,13 @@ pub(super) fn run(
         let status = foreground_status(&shell)
             .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
         store.write(&actor, false, |c| c.run_session_ended())?;
-        return Ok(Out::Text(
-            format!("{harness_name} exited ({status})"),
-            json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": status.code(), "plan": snapshot}),
-        ));
+        let mut data = receipt(&plan, &identity, "exited", "harness_invocation");
+        data["exit_code"] = json!(status.code());
+        data["warnings"] = json!(warnings);
+        if args.full {
+            data = json!({"issue": id, "actor": actor, "run_id": run.id, "exit_code": status.code(), "plan": snapshot});
+        }
+        return Ok(Out::Text(format!("{harness_name} exited ({status})"), data));
     }
     let launcher = selected.expect("background launcher");
     let cwd = plan.workspace.cwd.to_string_lossy().into_owned();
@@ -494,7 +538,10 @@ pub(super) fn run(
             .expect("started Rex run");
         match crate::rex::send(&record, &delivery("briefing", human, &plan.briefing)) {
             Ok(()) => sent = true,
-            Err(error) => eprintln!("warning: sending the briefing failed: {error}"),
+            Err(error) => {
+                eprintln!("warning: sending the briefing failed: {error}");
+                warnings.push(format!("sending the briefing failed: {error}"));
+            }
         }
     }
     if !launcher.is_rex()
@@ -511,13 +558,56 @@ pub(super) fn run(
         )?;
         if !ok {
             eprintln!("warning: sending the briefing failed: {output}");
+            warnings.push(format!("sending the briefing failed: {output}"));
         }
         sent = ok;
+    }
+    // Keep potentially large launcher diagnostics recoverable without echoing them
+    // in every caller's receipt. Match the plan's environment-value redaction.
+    let mut diagnostics =
+        json!({"launcher_output": output, "briefing_sent": sent, "warnings": warnings}).to_string();
+    let mut secrets: Vec<_> = plan.execution.env.values().collect();
+    for integration in plan.integrations.values() {
+        match integration {
+            trk_core::config_v2::Integration::Stdio { env, .. } => secrets.extend(env.values()),
+            trk_core::config_v2::Integration::Http { headers, .. } => {
+                secrets.extend(headers.values())
+            }
+        }
+    }
+    secrets.retain(|value| !value.is_empty());
+    secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+    for secret in secrets {
+        let encoded = serde_json::to_string(secret).expect("string serialization");
+        diagnostics = diagnostics.replace(&encoded[1..encoded.len() - 1], "[redacted]");
+    }
+    let mut diagnostics: Value = serde_json::from_str(&diagnostics)?;
+    diagnostics["run_id"] = json!(run.id);
+    store.write(&actor, false, |c| {
+        c.event(Some(id), "set", json!({"launch_delivery": diagnostics}))?;
+        Ok(())
+    })?;
+    identity["terminal"] = json!(terminal);
+    identity["launcher"] = json!(launcher.name);
+    let delivery = if !plan.execution.send_briefing {
+        "harness_invocation"
+    } else if sent {
+        "launcher_delivered"
+    } else {
+        "not_delivered"
+    };
+    let mut data = receipt(&plan, &identity, "started", delivery);
+    data["briefing_sent"] = json!(sent);
+    data["placement"] = json!(placement);
+    data["warnings"] = diagnostics["warnings"].clone();
+    data["diagnostics"] = json!({"command": format!("trk log {id} --json")});
+    if args.full {
+        data = json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot});
     }
     Ok(Out::Text(
         format!(
             "Started {agent_name} ({harness_name}) on {id} in terminal {terminal}\n  cwd {cwd}"
         ),
-        json!({"issue": id, "run_id": run.id, "agent": agent_name, "harness": harness_name, "actor": actor, "terminal": terminal, "worktree": plan.workspace.worktree, "session_dir": session_dir, "launcher": launcher.name, "launcher_output": output, "briefing_sent": sent, "placement": placement, "warnings": warnings, "plan": snapshot}),
+        data,
     ))
 }

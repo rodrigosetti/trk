@@ -261,11 +261,66 @@ fn assert_compute(
     assert_eq!(argv.last(), Some(&json!(model)));
 }
 
+fn assert_compact_receipt(receipt: &Value, plan: &Value, status: &str) {
+    assert_eq!(receipt["issue"], plan["issue"]["id"]);
+    assert_eq!(
+        receipt["agent"],
+        plan["agent"]["reference"]["identity"]["name"]
+    );
+    assert_eq!(
+        receipt["harness"],
+        plan["harness"]["reference"]["identity"]["name"]
+    );
+    assert_eq!(
+        receipt["routing"],
+        json!({
+            "type": plan["issue_type"],
+            "workflow": plan["workflow"]["reference"]["identity"]["name"],
+            "landing": plan["landing"]["reference"]["identity"]["name"],
+            "compute": plan["compute"]["reference"]["identity"]["name"],
+        })
+    );
+    assert_eq!(receipt["model"], plan["model"]);
+    assert_eq!(receipt["reasoning"], plan["reasoning"]);
+    assert_eq!(receipt["workspace"], plan["workspace"]);
+    assert_eq!(receipt["worktree"], plan["workspace"]["worktree"]);
+    assert_eq!(receipt["status"], status);
+    assert!(
+        receipt["actor"]
+            .as_str()
+            .unwrap()
+            .starts_with("agent:controlled:")
+    );
+    assert!(receipt["session_dir"].is_string());
+    assert!(receipt["warnings"].is_array());
+    for omitted in [
+        "identity",
+        "plan",
+        "prompt",
+        "instructions",
+        "briefing",
+        "fragments",
+        "provenance",
+        "execution",
+        "integrations",
+        "tools",
+        "availability",
+        "launchers",
+        "launcher_output",
+    ] {
+        assert!(
+            receipt.get(omitted).is_none(),
+            "receipt exposes {omitted}: {receipt:#}"
+        );
+    }
+    assert!(!receipt.to_string().contains("launch-secret-value"));
+}
+
 #[test]
 fn dry_run_and_check_never_probe_prepare_or_write_tracker_state() {
     let fixture = Fixture::new();
     let before = files(&fixture.root.join(".trk"));
-    let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let plan = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
     assert!(plan.get("run_id").is_none());
     assert!(plan["identity"].get("run_id").is_none());
     fixture.ok(&["agent", "check"]);
@@ -286,8 +341,8 @@ fn dry_run_and_check_never_probe_prepare_or_write_tracker_state() {
 #[test]
 fn real_launch_uses_compiled_argv_reports_fallback_and_retains_redacted_history() {
     let fixture = Fixture::new();
-    let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
-    let launched = fixture.ok(&["run", &fixture.id]);
+    let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
+    let launched = fixture.ok(&["run", &fixture.id, "--full"]);
     let plan = &launched["plan"];
     assert_eq!(plan["execution"]["argv"], preview["execution"]["argv"]);
     assert_eq!(plan["tools"], preview["tools"]);
@@ -365,8 +420,8 @@ fn capability_failure_precedes_probes_claims_and_files_for_dry_and_real_launch()
 fn print_prepares_the_validated_worktree_without_operational_probes() {
     let fixture = Fixture::new();
     fixture.configure(true);
-    let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
-    let prepared = fixture.ok(&["run", &fixture.id, "--print"]);
+    let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
+    let prepared = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     let worktree = Path::new(prepared["workspace"]["worktree"].as_str().unwrap());
     assert!(worktree.join(".git").is_file());
     assert_eq!(preview["workspace"], prepared["workspace"]);
@@ -412,9 +467,9 @@ fn difficulty_and_config_edits_only_change_subsequent_launch_snapshots() {
             fixture.ok(&["show", &fixture.id, "--verbose"])["launches"],
             expected
         );
-        let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+        let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
         assert_compute(&preview, difficulty, profile, model, reasoning);
-        let launched = fixture.ok(&["run", &fixture.id, "--foreground"]);
+        let launched = fixture.ok(&["run", &fixture.id, "--foreground", "--full"]);
         assert_compute(&launched["plan"], difficulty, profile, model, reasoning);
         let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
         assert!(actual.ends_with(&format!("--effort\n{reasoning}\n{model}\n")));
@@ -536,7 +591,7 @@ fn show_concise_and_verbose_preserve_content_and_distinguish_prepared_from_start
         }
     };
     check(0);
-    let prepared = fixture.ok(&["run", &id, "--print"]);
+    let prepared = fixture.ok(&["run", &id, "--print", "--full"]);
     check(1);
     let released = fixture
         .command()
@@ -569,7 +624,7 @@ fn show_concise_and_verbose_preserve_content_and_distinguish_prepared_from_start
 fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
     let fixture = Fixture::new();
     let note = "First line: {{ issue.title }}\nSecond line: {% include \"missing.j2\" %}";
-    let preview = fixture.ok(&["run", &fixture.id, note, "--dry-run"]);
+    let preview = fixture.ok(&["run", &fixture.id, note, "--dry-run", "--full"]);
     let expected = format!("\n\n## One-time prompt note\n\n{note}");
     assert!(preview["briefing"].as_str().unwrap().ends_with(&expected));
     assert!(
@@ -578,7 +633,7 @@ fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
             .unwrap()
             .ends_with(&expected)
     );
-    let printed = fixture.ok(&["run", &fixture.id, note, "--print"]);
+    let printed = fixture.ok(&["run", &fixture.id, note, "--print", "--full"]);
     assert!(printed["briefing"].as_str().unwrap().ends_with(&expected));
     let briefing = printed["briefing"].as_str().unwrap();
     let path = Path::new(printed["identity"]["session_dir"].as_str().unwrap()).join("briefing.md");
@@ -597,7 +652,7 @@ fn one_time_prompt_note_is_literal_in_preview_print_and_launch() {
 fn one_time_prompt_note_reaches_schema2_launch_literally() {
     let fixture = Fixture::new();
     let note = "Launch {{ issue.title }}\nLiteral {% include \"missing.j2\" %}";
-    let launched = fixture.ok(&["run", &fixture.id, note, "--foreground"]);
+    let launched = fixture.ok(&["run", &fixture.id, note, "--foreground", "--full"]);
     let expected = format!("\n\n## One-time prompt note\n\n{note}");
     let briefing = launched["plan"]["briefing"].as_str().unwrap();
     assert!(briefing.ends_with(&expected));
@@ -640,7 +695,7 @@ fn one_time_prompt_note_reaches_schema2_send_literally_once() {
         ),
     );
     let note = "Send {{ issue.title }}\nLiteral {% include \"missing.j2\" %}";
-    let launched = fixture.ok(&["run", &fixture.id, note]);
+    let launched = fixture.ok(&["run", &fixture.id, note, "--full"]);
     assert_eq!(launched["briefing_sent"], true);
     let briefing = launched["plan"]["briefing"].as_str().unwrap();
     assert!(briefing.ends_with(&format!("\n\n## One-time prompt note\n\n{note}")));
@@ -656,9 +711,9 @@ fn one_time_prompt_note_reaches_schema2_send_literally_once() {
 #[test]
 fn run_without_one_time_note_keeps_briefing_unchanged() {
     let fixture = Fixture::new();
-    let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let plan = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
     let note = "Literal {{ issue.title }}\n{% include \"missing.j2\" %}";
-    let with_note = fixture.ok(&["run", &fixture.id, note, "--dry-run"]);
+    let with_note = fixture.ok(&["run", &fixture.id, note, "--dry-run", "--full"]);
     assert_eq!(
         with_note["briefing"].as_str().unwrap(),
         format!(
@@ -666,7 +721,7 @@ fn run_without_one_time_note_keeps_briefing_unchanged() {
             plan["briefing"].as_str().unwrap()
         )
     );
-    let printed = fixture.ok(&["run", &fixture.id, "--print"]);
+    let printed = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     assert_eq!(printed["briefing"], plan["briefing"]);
     assert_eq!(
         printed["execution"]["argv"][3],
@@ -701,7 +756,7 @@ fn difficulty_selection_is_independent_of_priority_and_preview_surface() {
                 priority,
             ]);
             let before = files(&fixture.root.join(".trk"));
-            let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+            let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
             let agent = fixture.ok(&["agent", "preview", "agents.worker", "--issue", &fixture.id]);
             for plan in [&preview, &agent] {
                 assert_compute(plan, Some(difficulty), profile, model, reasoning);
@@ -725,7 +780,7 @@ fn difficulty_selection_is_independent_of_priority_and_preview_surface() {
 fn compatible_compute_overrides_are_executed_and_retained_with_authored_difficulty() {
     let fixture = Fixture::new();
     fixture.ok(&["edit", &fixture.id, "--difficulty", "hard"]);
-    let baseline = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let baseline = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
     for overrides in [
         vec!["--model", "explicit-model"],
         vec![
@@ -735,7 +790,7 @@ fn compatible_compute_overrides_are_executed_and_retained_with_authored_difficul
             "explicit-model",
         ],
     ] {
-        let mut args = vec!["run", &fixture.id, "--dry-run"];
+        let mut args = vec!["run", &fixture.id, "--dry-run", "--full"];
         args.extend_from_slice(&overrides);
         let preview = fixture.ok(&args);
         assert_compute(&preview, Some("hard"), "deep", "explicit-model", "high");
@@ -857,7 +912,7 @@ fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overri
                 fixture.ok(&["edit", &fixture.id, "--clear-difficulty"]);
             }
             let before = files(&fixture.root.join(".trk"));
-            let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+            let plan = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
             assert_eq!(plan["difficulty"], json!(difficulty));
             assert_eq!(plan["issue"]["difficulty"], json!(difficulty));
             assert_eq!(plan["compute"]["reference"]["identity"]["name"], profile);
@@ -890,6 +945,7 @@ fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overri
                 "run",
                 &fixture.id,
                 "--dry-run",
+                "--full",
                 "--harness",
                 "std.harnesses.codex",
                 "--model",
@@ -927,7 +983,7 @@ fn monorepo_launch_keeps_project_relative_cwd_and_repository_worktree_identity()
         preview["workspace"]["cwd"],
         json!(worktree.join("component"))
     );
-    let launched = fixture.ok(&["run", &fixture.id]);
+    let launched = fixture.ok(&["run", &fixture.id, "--full"]);
     assert_eq!(launched["worktree"], json!(worktree));
     assert_eq!(launched["plan"]["workspace"], preview["workspace"]);
     let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
@@ -949,7 +1005,7 @@ fn schema2_child_receives_its_durable_run_without_parent_generation() {
         ),
     )
     .unwrap();
-    let parent = fixture.ok(&["run", &fixture.id, "--print"]);
+    let parent = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     let next = fixture.ok(&["create", "Child launch"])["id"]
         .as_str()
         .unwrap()
@@ -1081,7 +1137,7 @@ fn final_command_and_arguments_are_dispatched_and_snapshotted_together() {
         "{{ model }}",
         "{{ model }}:{{ trk_env.TRK_RUN_ID | default('prospective') }}",
     );
-    let launched = f.ok(&["run", &f.id]);
+    let launched = f.ok(&["run", &f.id, "--full"]);
     let plan = &launched["plan"];
     let final_arg = format!("original-model:{}", launched["run_id"].as_str().unwrap());
     assert_eq!(plan["execution"]["argv"][0], "/bin/sh");
@@ -1114,7 +1170,7 @@ fn final_executable_lookup_uses_launch_path_and_cwd() {
     let output = f
         .command()
         .env("PATH", format!(".:{}", std::env::var("PATH").unwrap()))
-        .args(["--json", "run", &f.id])
+        .args(["--json", "run", &f.id, "--full"])
         .output()
         .unwrap();
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1143,13 +1199,13 @@ fn identity_dependent_missing_commands_are_probe_free_in_preview_and_print() {
         "command = \"{% if trk_env.TRK_RUN_ID is defined %}/missing-final-harness{% else %}/missing-prospective-harness{% endif %}\"\nargs = [",
     );
     let before = files(&f.root.join(".trk"));
-    let preview = f.ok(&["run", &f.id, "--dry-run"]);
+    let preview = f.ok(&["run", &f.id, "--dry-run", "--full"]);
     assert_eq!(
         preview["execution"]["argv"][0],
         "/missing-prospective-harness"
     );
     assert_eq!(before, files(&f.root.join(".trk")));
-    let prepared = f.ok(&["run", &f.id, "--print"]);
+    let prepared = f.ok(&["run", &f.id, "--print", "--full"]);
     assert_eq!(prepared["execution"]["argv"][0], "/missing-final-harness");
     for plan in [&preview, &prepared] {
         assert!(
@@ -1189,4 +1245,323 @@ fn final_render_failure_rolls_back_claim_run_and_snapshot() {
     assert!(shown["launches"].as_array().is_none_or(Vec::is_empty));
     assert!(!f.root.join(".trk/sessions").exists());
     assert!(!f.temp.path().join("actual").exists());
+}
+
+#[test]
+fn compact_preview_bytes_do_not_grow_with_briefing_instructions_or_provenance() {
+    let fixture = Fixture::new();
+    let before = files(&fixture.root.join(".trk"));
+    let small = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let small_full = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
+    assert_compact_receipt(&small, &small_full, "preview");
+    assert!(small["run_id"].is_null());
+    assert!(small["terminal"].is_null());
+    assert!(small["launcher"].is_null());
+    assert_eq!(small["briefing_delivery"], "not_started");
+    assert_eq!(small["warnings"], json!([]));
+    assert!(small_full.get("plan").is_none());
+    assert!(small_full["execution"]["argv"].is_array());
+    assert!(small_full["provenance"].is_object());
+    let compact_bytes = serde_json::to_vec(&small).unwrap().len();
+    let small_full_bytes = serde_json::to_vec(&small_full).unwrap().len();
+    let small_briefing_bytes = small_full["briefing"].as_str().unwrap().len();
+    println!(
+        "small: briefing={small_briefing_bytes} B compact={compact_bytes} B full={small_full_bytes} B"
+    );
+
+    let note = "b".repeat(16_791 - small_briefing_bytes - "\n\n## One-time prompt note\n\n".len());
+    let large = fixture.ok(&["run", &fixture.id, &note, "--dry-run"]);
+    let large_full = fixture.ok(&["run", &fixture.id, &note, "--dry-run", "--full"]);
+    assert_compact_receipt(&large, &large_full, "preview");
+    let large_compact_bytes = serde_json::to_vec(&large).unwrap().len();
+    let large_full_bytes = serde_json::to_vec(&large_full).unwrap().len();
+    let large_briefing_bytes = large_full["briefing"].as_str().unwrap().len();
+    println!(
+        "large: briefing={large_briefing_bytes} B compact={large_compact_bytes} B full={large_full_bytes} B"
+    );
+    assert_eq!(large_briefing_bytes, 16_791);
+    assert_eq!(large_compact_bytes, compact_bytes);
+    assert!(large_full_bytes > small_full_bytes + note.len());
+    assert!(large_full_bytes > 10 * large_compact_bytes);
+    assert_eq!(before, files(&fixture.root.join(".trk")));
+
+    // Keep leaf routing fixed while growing the rendered role and its lineage.
+    // Neither prompt text nor source/inheritance provenance belongs in a receipt.
+    let path = fixture.root.join(".trk/config.toml");
+    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["prompts"]["role"]["text"] = "instruction-context ".repeat(512).into();
+    let agents = config["agents"].as_table_mut().unwrap();
+    let mut parent = None;
+    for index in 0..24 {
+        let name = format!("ancestor_{index:02}_{}", "source".repeat(8));
+        let mut resource = toml::Table::new();
+        if let Some(parent) = parent {
+            resource.insert("extends".into(), toml::Value::String(parent));
+        }
+        agents.insert(name.clone(), toml::Value::Table(resource));
+        parent = Some(format!("agents.{name}"));
+    }
+    agents["worker"]
+        .as_table_mut()
+        .unwrap()
+        .insert("extends".into(), toml::Value::String(parent.unwrap()));
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    let before = files(&fixture.root.join(".trk"));
+    let expanded = fixture.ok(&["run", &fixture.id, &note, "--dry-run"]);
+    let expanded_full = fixture.ok(&["run", &fixture.id, &note, "--dry-run", "--full"]);
+    assert_compact_receipt(&expanded, &expanded_full, "preview");
+    assert!(expanded_full["instructions"].as_str().unwrap().len() > 8_000);
+    assert!(
+        expanded_full["agent"]["lineage"].as_array().unwrap().len()
+            > large_full["agent"]["lineage"].as_array().unwrap().len()
+    );
+    let expanded_compact_bytes = serde_json::to_vec(&expanded).unwrap().len();
+    let expanded_full_bytes = serde_json::to_vec(&expanded_full).unwrap().len();
+    println!(
+        "expanded prompts/provenance: compact={expanded_compact_bytes} B full={expanded_full_bytes} B"
+    );
+    assert_eq!(expanded_compact_bytes, compact_bytes);
+    assert!(expanded_full_bytes > large_full_bytes + 8_000);
+    assert_eq!(before, files(&fixture.root.join(".trk")));
+    assert!(!fixture.temp.path().join("actual").exists());
+    assert!(!fixture.temp.path().join("probes").exists());
+}
+
+#[test]
+fn compact_print_preserves_the_same_full_redacted_snapshot_and_prepared_files() {
+    for full in [false, true] {
+        let fixture = Fixture::new();
+        let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
+        let mut args = vec!["run", &fixture.id, "--print"];
+        if full {
+            args.push("--full");
+        }
+        let prepared = fixture.ok(&args);
+        let history = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims,events"]);
+        let saved = &history["launches"][0]["plan"];
+        let session = if full {
+            assert_eq!(&prepared, saved);
+            assert!(prepared.get("plan").is_none());
+            prepared["identity"]["session_dir"].as_str().unwrap()
+        } else {
+            assert_compact_receipt(&prepared, saved, "prepared");
+            assert_eq!(prepared["actor"], saved["identity"]["actor"]);
+            assert_eq!(prepared["run_id"], saved["run_id"]);
+            assert_eq!(prepared["briefing_delivery"], "not_started");
+            assert!(prepared["terminal"].is_null());
+            assert!(prepared["launcher"].is_null());
+            prepared["session_dir"].as_str().unwrap()
+        };
+        assert_eq!(saved["execution"]["argv"], preview["execution"]["argv"]);
+        assert_eq!(saved["fragments"], preview["fragments"]);
+        assert_eq!(saved["provenance"], preview["provenance"]);
+        assert_eq!(history["claim"]["run_id"], prepared["run_id"]);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(session).join("instructions.md")).unwrap(),
+            saved["instructions"].as_str().unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(session).join("briefing.md")).unwrap(),
+            saved["briefing"].as_str().unwrap()
+        );
+        assert!(!history.to_string().contains("launch-secret-value"));
+        assert!(!fixture.temp.path().join("actual").exists());
+        assert!(!fixture.temp.path().join("probes").exists());
+    }
+}
+
+#[test]
+fn compact_started_and_exited_receipts_retain_full_durable_inspection() {
+    for mode in [None, Some("--foreground"), Some("--full")] {
+        let fixture = Fixture::new();
+        let preview = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
+        let mut args = vec!["run", &fixture.id];
+        args.extend(mode);
+        let launched = fixture.ok(&args);
+        let history = fixture.ok(&["show", &fixture.id, "--verbose", "--with", "claims,events"]);
+        let saved = &history["launches"][0]["plan"];
+        if mode == Some("--full") {
+            assert_eq!(&launched["plan"], saved);
+            assert!(launched.get("status").is_none());
+            assert!(launched["launcher_output"].is_string());
+        } else {
+            let status = if mode.is_some() { "exited" } else { "started" };
+            assert_compact_receipt(&launched, saved, status);
+            assert_eq!(launched["briefing_delivery"], "harness_invocation");
+            assert_eq!(launched["warnings"], json!([]));
+            if mode.is_some() {
+                assert_eq!(launched["exit_code"], 0);
+            } else {
+                assert_eq!(launched["briefing_sent"], false);
+                assert_eq!(launched["launcher"], "controlled");
+                assert_eq!(
+                    launched["diagnostics"]["command"],
+                    format!("trk log {} --json", fixture.id)
+                );
+            }
+        }
+        assert_eq!(launched["run_id"], saved["run_id"]);
+        assert_eq!(launched["actor"], saved["identity"]["actor"]);
+        assert_eq!(launched["run_id"], history["runs"][0]["id"]);
+        assert_eq!(saved["execution"]["argv"], preview["execution"]["argv"]);
+        assert_eq!(saved["provenance"], preview["provenance"]);
+        let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
+        assert!(actual.contains(saved["instructions"].as_str().unwrap()));
+        assert!(actual.contains(saved["briefing"].as_str().unwrap()));
+        assert!(!history.to_string().contains("launch-secret-value"));
+    }
+}
+
+#[test]
+fn compact_delivery_reports_transport_only_and_retains_redacted_large_diagnostics() {
+    for delivery in ["sent", "failed", "missing"] {
+        let fixture = Fixture::new();
+        fixture.replace(", \"{{ briefing }}\"", "");
+        fixture.replace("briefing = \"arg\"", "briefing = \"send\"");
+        let path = fixture.root.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let secret = "receipt-secret-value";
+        config["harnesses"]["controlled"]
+            .as_table_mut()
+            .unwrap()
+            .insert(
+                "env".into(),
+                toml::Value::try_from(json!({"SECRET": secret})).unwrap(),
+            );
+        let launcher = config["launcher"].as_table_mut().unwrap();
+        launcher.insert("send_delay".into(), 0.into());
+        launcher.insert("send_retries".into(), 0.into());
+        let output = format!(
+            "controlled-terminal\nlauncher-diagnostic:{}:{secret}",
+            "x".repeat(32_768)
+        );
+        let profile = config["launcher"]["profiles"]["controlled"]
+            .as_table_mut()
+            .unwrap();
+        profile.insert(
+            "start".into(),
+            toml::Value::try_from(vec![
+                "/bin/sh",
+                "-c",
+                "sh -c \"$1\"; result=$?; printf '%s' \"$2\"; exit \"$result\"",
+                "launch",
+                "{shell_command}",
+                &output,
+            ])
+            .unwrap(),
+        );
+        let sent = fixture.temp.path().join("sent");
+        if delivery == "sent" {
+            profile.insert(
+                "send".into(),
+                toml::Value::try_from(vec![
+                    "/bin/sh",
+                    "-c",
+                    "printf '%s' \"$1\" > \"$2\"",
+                    "send",
+                    "{text}",
+                    sent.to_str().unwrap(),
+                ])
+                .unwrap(),
+            );
+        } else if delivery == "failed" {
+            profile.insert(
+                "send".into(),
+                toml::Value::try_from(vec![
+                    "/bin/sh",
+                    "-c",
+                    "printf 'delivery-refused:%s' \"$1\"; exit 9",
+                    "send",
+                    secret,
+                ])
+                .unwrap(),
+            );
+        }
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        let launched = fixture.ok(&["run", &fixture.id]);
+        let history = fixture.ok(&["show", &fixture.id, "--verbose"]);
+        let saved = &history["launches"][0]["plan"];
+        assert_compact_receipt(&launched, saved, "started");
+        assert_eq!(launched["briefing_sent"], delivery == "sent");
+        assert_eq!(
+            launched["briefing_delivery"],
+            if delivery == "sent" {
+                "launcher_delivered"
+            } else {
+                "not_delivered"
+            }
+        );
+        for unsupported in ["acknowledged", "completed"] {
+            assert!(launched.get(unsupported).is_none());
+        }
+        let receipt_bytes = serde_json::to_vec(&launched).unwrap();
+        assert!(receipt_bytes.len() < 4_096);
+        assert!(!launched.to_string().contains(secret));
+        assert!(!launched.to_string().contains("launcher-diagnostic:"));
+        let log = fixture.ok(&["log", &fixture.id]);
+        let retained = log
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| &event["payload"]["launch_delivery"])
+            .find(|event| event["run_id"] == launched["run_id"])
+            .unwrap();
+        assert_eq!(
+            retained["launcher_output"],
+            output.replace(secret, "[redacted]")
+        );
+        assert_eq!(retained["briefing_sent"], delivery == "sent");
+        assert_eq!(retained["warnings"], launched["warnings"]);
+        assert!(!log.to_string().contains(secret));
+        if delivery == "failed" {
+            assert!(
+                launched["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|warning| {
+                        warning
+                            .as_str()
+                            .unwrap()
+                            .contains("delivery-refused:[redacted]")
+                    })
+            );
+        } else {
+            assert_eq!(launched["warnings"], json!([]));
+        }
+        if delivery == "sent" {
+            assert!(
+                std::fs::read_to_string(sent)
+                    .unwrap()
+                    .contains(saved["briefing"].as_str().unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn batch_preview_defaults_to_receipts_and_full_preserves_top_level_plans() {
+    let fixture = Fixture::new();
+    let second = fixture.ok(&["create", "Second report", "--priority", "P3"]);
+    let before = files(&fixture.root.join(".trk"));
+    let compact = fixture.ok(&["run", "--limit", "2", "--dry-run"]);
+    let full = fixture.ok(&["run", "--limit", "2", "--dry-run", "--full"]);
+    for ((receipt, plan), id) in compact["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(full["results"].as_array().unwrap())
+        .zip([fixture.id.as_str(), second["id"].as_str().unwrap()])
+    {
+        assert_eq!(receipt["issue"], id);
+        assert_eq!(receipt["status"], "preview");
+        assert_eq!(plan["issue"], id);
+        assert_eq!(plan["status"], "preview");
+        assert_compact_receipt(&receipt["data"], &plan["data"], "preview");
+        assert!(receipt["data"]["run_id"].is_null());
+        assert!(plan["data"].get("plan").is_none());
+        assert!(plan["data"]["execution"]["argv"].is_array());
+    }
+    assert_eq!(before, files(&fixture.root.join(".trk")));
 }

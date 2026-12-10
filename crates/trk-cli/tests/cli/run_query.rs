@@ -68,6 +68,7 @@ fn run_query_filters_and_orders_like_ready_and_starts_only_one_session() {
         "--harness",
         "harnesses.omp",
         "--dry-run",
+        "--full",
     ]);
     assert_eq!(preview["issue"]["id"], urgent["id"]);
     let id = urgent["id"].as_str().unwrap();
@@ -92,7 +93,8 @@ fn run_query_filters_and_orders_like_ready_and_starts_only_one_session() {
             query,
             "--harness",
             "harnesses.omp",
-            "--dry-run"
+            "--dry-run",
+            "--full"
         ])["issue"]["id"],
         tied[0]
     );
@@ -141,6 +143,7 @@ limit = 20
         "--harness",
         "harnesses.omp",
         "--dry-run",
+        "--full",
     ]);
     assert_eq!(preview["issue"]["id"], ready[0]["id"]);
     assert_eq!(
@@ -154,6 +157,7 @@ limit = 20
         "--harness",
         "harnesses.omp",
         "--print",
+        "--full",
     ]);
     assert_eq!(launched["issue"]["id"], preview["issue"]["id"]);
     assert_eq!(e.ok(&["sessions"]).as_array().unwrap().len(), 1);
@@ -332,7 +336,12 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
         assert_eq!(result["issue"], issue["id"]);
         assert_eq!(result["status"], "preview");
         assert!(!Path::new(result["data"]["workspace"]["worktree"].as_str().unwrap()).exists());
-        assert!(!Path::new(result["data"]["identity"]["session_dir"].as_str().unwrap()).exists());
+        assert!(!Path::new(result["data"]["session_dir"].as_str().unwrap()).exists());
+        assert_eq!(result["data"]["issue"], issue["id"]);
+        assert_eq!(result["data"]["status"], "preview");
+        assert!(result["data"]["run_id"].is_null());
+        assert!(result["data"].get("plan").is_none());
+        assert!(result["data"].get("briefing").is_none());
     }
     assert_eq!(preview["results"].as_array().unwrap().len(), 3);
     assert_eq!(e.ok(&["log"]), before);
@@ -349,6 +358,11 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
         assert_eq!(result["issue"], id);
         assert_eq!(result["status"], "started");
         assert!(actors.insert(result["data"]["actor"].as_str().unwrap()));
+        assert_eq!(result["data"]["issue"], id);
+        assert_eq!(result["data"]["status"], "started");
+        assert_eq!(result["data"]["briefing_delivery"], "harness_invocation");
+        assert!(result["data"].get("plan").is_none());
+        assert!(result["data"].get("launcher_output").is_none());
         assert_eq!(
             e.ok(&["show", id])["claim"]["actor"],
             result["data"]["actor"]
@@ -452,6 +466,12 @@ limit = 2
     assert_eq!(prepared["results"].as_array().unwrap().len(), 1);
     assert_eq!(prepared["results"][0]["issue"], newest["id"]);
     assert_eq!(prepared["results"][0]["status"], "prepared");
+    assert_eq!(prepared["results"][0]["data"]["status"], "prepared");
+    assert_eq!(
+        prepared["results"][0]["data"]["briefing_delivery"],
+        "not_started"
+    );
+    assert!(prepared["results"][0]["data"].get("plan").is_none());
     assert_eq!(
         std::fs::read_to_string(e.repo().join("launches"))
             .unwrap()
@@ -595,6 +615,12 @@ fn run_batch_reports_partial_launch_failure_and_keeps_successes_in_json_and_pret
             ] {
                 assert_eq!(result["issue"], *id);
                 assert_eq!(result["status"], status);
+            }
+            for result in [&results[0], &results[2]] {
+                assert_eq!(result["data"]["issue"], result["issue"]);
+                assert_eq!(result["data"]["status"], "started");
+                assert!(result["data"].get("plan").is_none());
+                assert!(result["data"].get("launcher_output").is_none());
             }
             assert_eq!(results[1]["error"]["issue"], failed);
             assert!(

@@ -70,13 +70,15 @@ estimate). For example, with `std = "builtin:standard@1"` imported:
 hard = "std.compute.deep_codex"
 ```
 
-`trk run ID --dry-run`, issue-specific `trk agent preview`, and `trk agent check`
+`trk run ID --dry-run --full`, issue-specific `trk agent preview`, and `trk agent check`
 use the same compiler as launch. Plans expose `difficulty` (null when absent),
 `provenance.compute_selection` (mapping/default origin and replacement chain),
 `provenance.overrides`, and the actual `compute`, `harness`, `model`, `reasoning`
 and `execution.argv`. Compatible `--harness`/`--model` flags use the same final
-capability checks. `trk show ID` launch history and `trk log ID --json` retain
-claim-linked, append-only snapshots. Later issue/config edits select later runs;
+capability checks. Without `--full`, run receipts summarize the selection without
+provenance or argv. `trk show ID --verbose --json` launch history and
+`trk log ID --json` retain claim-linked, append-only snapshots.
+Later issue/config edits select later runs;
 they never retune an existing session or rewrite its recorded selection.
 
 All five adapters declare only `tool_policy.unrestricted`, matching the seeded

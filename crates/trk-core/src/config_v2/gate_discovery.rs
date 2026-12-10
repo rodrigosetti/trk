@@ -164,7 +164,58 @@ impl GateDiscovery {
             .map_err(|e| error(e.to_string()))
     }
 
+    /// Model-bound waiting guidance; full diagnostics remain available through `details`.
     pub fn briefing(&self) -> String {
+        use std::fmt::Write;
+
+        let mut output = String::from("## Waiting choices\n\nManual wait:\n\n");
+        let _ = writeln!(output, "```sh\n{}\n```", self.manual.example);
+        let _ = writeln!(
+            output,
+            "\nFull contracts and origins: `trk gates --issue {} --json` (omit `--json` for text).",
+            self.issue
+        );
+        if let Some(reason) = &self.disabled_reason {
+            let _ = writeln!(output, "\nGated waiting unavailable: {reason}");
+        }
+        if self.gates.iter().any(|gate| gate.disabled_reason.is_none()) {
+            output.push_str("\nRuntime availability: unprobed; discovery runs no handlers or credential probes.\n");
+        }
+        for gate in &self.gates {
+            let _ = writeln!(output, "\n### {}\n\n{}", gate.reference, gate.description);
+            if let Some(reason) = &gate.disabled_reason {
+                let _ = writeln!(output, "Disabled: {reason}");
+            }
+            match gate.purpose {
+                GatePurpose::Prerequisite => output.push_str(
+                    "Prerequisite: wake only; cannot complete the issue or discharge branch landing.\n",
+                ),
+                GatePurpose::Completion => output.push_str(
+                    "Completion: default on-pass close; requires a validated completion receipt, including on-pass wake.\n",
+                ),
+            }
+            for (name, parameter) in &gate.parameters {
+                brief_parameter(&mut output, name, parameter);
+            }
+            for group in &gate.constraints.exactly_one {
+                output.push_str("Exactly one of: ");
+                for (index, name) in group.iter().enumerate() {
+                    if index != 0 {
+                        output.push_str(", ");
+                    }
+                    output.push_str(name);
+                }
+                output.push_str(".\n");
+            }
+            if gate.disabled_reason.is_none() {
+                let _ = writeln!(output, "```sh\n{}\n```", gate.example);
+            }
+        }
+        output
+    }
+
+    /// Full human-readable gate diagnostics, independent of model briefing size.
+    pub fn details(&self) -> String {
         use std::fmt::Write;
         let mut output =
             String::from("## Waiting choices\n\nManual waiting is always available:\n\n");
@@ -219,6 +270,83 @@ impl GateDiscovery {
         }
         output
     }
+}
+
+fn brief_parameter(output: &mut String, name: &Name, parameter: &GateParameter) {
+    use std::fmt::Write;
+
+    let _ = write!(
+        output,
+        "- {}: {}, {}",
+        name.as_str(),
+        parameter.type_name(),
+        if parameter.required() {
+            "required"
+        } else {
+            "optional"
+        },
+    );
+    match parameter {
+        GateParameter::Integer {
+            default, min, max, ..
+        } => {
+            if let Some(default) = default {
+                let _ = write!(output, ", default={default}");
+            }
+            if let Some(min) = min {
+                let _ = write!(output, ", min={min}");
+            }
+            if let Some(max) = max {
+                let _ = write!(output, ", max={max}");
+            }
+        }
+        GateParameter::String {
+            default, max_bytes, ..
+        } => {
+            if let Some(default) = default {
+                let _ = write!(output, ", default={default:?}");
+            }
+            let _ = write!(
+                output,
+                ", max_bytes={}",
+                max_bytes.unwrap_or(super::gates::DEFAULT_MAX_STRING_BYTES)
+            );
+        }
+        GateParameter::Duration {
+            default, min, max, ..
+        } => {
+            output.push_str(" (positive ms/s/m/h/d/w)");
+            if let Some(default) = default {
+                let _ = write!(output, ", default={default:?}");
+            }
+            if let Some(min) = min {
+                let _ = write!(output, ", min={min}");
+            }
+            if let Some(max) = max {
+                let _ = write!(output, ", max={max}");
+            }
+        }
+        GateParameter::Instant { default, .. } => {
+            output.push_str(" (RFC3339 with offset)");
+            if let Some(default) = default {
+                let _ = write!(output, ", default={default:?}");
+            }
+        }
+        GateParameter::Script {
+            default, max_bytes, ..
+        } => {
+            output.push_str(" (immutable UTF-8 + matching SHA-256)");
+            if default.is_some() {
+                output.push_str(", default supplied");
+            }
+            let _ = write!(
+                output,
+                ", max_bytes={}",
+                max_bytes.unwrap_or(super::gates::MAX_SCRIPT_BYTES)
+            );
+        }
+    }
+    let _ = writeln!(output, " — {}", parameter.description());
 }
 
 /// Current trusted policy must still match the session's selected workflow/landing.

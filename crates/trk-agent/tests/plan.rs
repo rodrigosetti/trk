@@ -477,7 +477,6 @@ display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], lin
     assert_eq!(gate.reference, "gates.report");
     assert_eq!(gate.availability, "unprobed");
     assert!(plan.briefing.contains("Immutable report ID"));
-    assert!(plan.briefing.contains("Wake only"));
     assert!(plan.briefing.contains(&gate.example));
     assert!(plan.briefing.contains(&plan.gates.manual.example));
     assert_eq!(plan.execution.argv.last(), Some(&plan.briefing));

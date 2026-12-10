@@ -1936,7 +1936,7 @@ fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
     e.gate_route();
     let id = e.create(&["Owned waiting landing", "--type", "bug"]);
     let gate = e.gate(&id, "exit 75");
-    let mut plan = e.ok(&["run", &id, "--dry-run"]);
+    let mut plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     let actor = "agent:omp:automation-pty";
     let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
     store

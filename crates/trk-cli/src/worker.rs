@@ -117,6 +117,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
         foreground: false,
         print: false,
         dry_run: false,
+        full: false,
     };
     let mut results = Vec::with_capacity(issues.len());
     let mut first_error = None;

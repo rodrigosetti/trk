@@ -887,7 +887,10 @@ fn herdr_dedicated_worktree_launch_still_creates_issue_named_space() {
     let id = ui.e.create(&["Implement isolated change"]);
     let mut command = ui.cmd();
     command.env("TRK_HERDR_SPACE", "project");
-    let launched = resume::success(command, &["run", &id, "--harness", "harnesses.omp"]);
+    let launched = resume::success(
+        command,
+        &["run", &id, "--harness", "harnesses.omp", "--full"],
+    );
     assert_eq!(launched["placement"]["status"], "visible");
     let calls = ui.creations();
     assert_eq!(calls.len(), 1);

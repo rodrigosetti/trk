@@ -26,7 +26,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 9,
+  "schema_version": 10,
   "data": [
     {"id": "orch-4kq", "state": "open", "type": "change"}
   ]
@@ -35,7 +35,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**9**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**10**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -48,9 +48,15 @@ representation, including content origins, routing provenance and recorded plans
 Version 8 introduced explicit accepted waiting snapshots. Version 9 supports only
 `manual` and `gated` waits, removing shell-wait payloads and command projections.
 Manual waits omit gate and execution fields. Old shell-wait evidence is refused
-at the upgrade boundary, never converted or executed. The public envelope version
-is independent of database schema and configuration grammar versions.
+at the upgrade boundary, never converted or executed. Version 10 makes `trk run`
+return compact receipts by default, including preview, preparation and batch
+results; `--full` preserves its previous full output shapes. Stored launch-plan
+snapshots are unchanged. The public envelope version is independent of database
+schema and configuration grammar versions.
 See the [upgrade boundary](waiting-and-queue.md#upgrade-boundary).
+Version 10 makes `fields` concise: default data contains only `type` and ordered
+`fields`. Consumers needing the previous `origin` object must add `--verbose`;
+`trk fields --type TYPE --verbose --json` preserves the full provenance shape.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
@@ -78,7 +84,7 @@ The type of `data` depends on the command:
 | `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
-| `fields [--type TYPE]` | Object with selected `type`, ordered required `fields` (possibly `[]`), and catalog `origin`; read-only, schema-2 projects only. |
+| `fields [--type TYPE] [--verbose]` | Object with selected `type` and ordered required `fields` (possibly `[]`); `--verbose` adds full catalog `origin`. Read-only, schema-2 projects only. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |
@@ -91,6 +97,7 @@ The type of `data` depends on the command:
 | `worker stop NAME...` / `worker stop --all` | Object with disabled `workers` settings; active sessions and queue intent are unchanged. Human-only, idempotent. `--all` selects enabled workers, including removed definitions, in name order; none yields `workers: []`. |
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
+| `run [ID]`, including `--dry-run` and `--print` | Compact receipt by default; `--full` returns the previous full redacted output. Batches wrap each result as described below. |
 | `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |
 | `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
@@ -155,6 +162,39 @@ using the first failure's code. The error envelope includes the complete result
 under `error.tick`, plus `error.worker`, `error.results`, and `error.attempts`.
 Successful launches are not undone. Dry-run, full capacity, and no matches use
 the ordinary success envelope.
+
+### Run receipts and full plans
+
+`trk run` returns a compact receipt by default, including read-only `--dry-run`
+previews and claim-creating `--print` preparation. It contains `issue` (an ID
+string), `run_id` (null in previews), `actor`, `agent` and `harness` names,
+`routing` (`type`, `workflow`, `landing`, `compute`), `model`, `reasoning`,
+the `workspace` summary and `base`, `worktree`, `session_dir`, `terminal`, `launcher`,
+`status`, `warnings` and `briefing_delivery`. Status is `preview`, `prepared`,
+`started` or `exited`; started results also retain `briefing_sent`, placement
+details and a `diagnostics.command` pointing to `trk log ID --json`.
+`briefing_delivery` is `not_started` for preview/preparation; started results use
+`harness_invocation` for argument/file delivery, `launcher_delivered` for a
+successful terminal send, or `not_delivered`. These report launch/delivery only,
+not harness acknowledgement or completion. Prompt text, provenance, `execution`
+and `plan` are omitted.
+
+`--full` preserves the previous full output shape: the redacted plan is the
+top-level `data` for previews and `--print`, and the `plan` field for started
+results. It does not change preparation, launch or persisted snapshots.
+With `--limit N` above one, `data.results` contains ordered
+`{issue, status, data}` successes or `{issue, status: "failed", error}` failures;
+each success uses the same compact/full choice. A failed batch returns all
+outcomes in `error.results` and exits nonzero; successful launches are not undone.
+
+For retained plans, use `trk log ID --json` and inspect `payload.launch_plan`, or
+`trk show ID --verbose --json` and inspect `launches[].plan`. Run history through
+`trk runs ID --json` or `trk show ID --with runs,claims --json` retains attempt
+identity and lifecycle evidence; it is not a recompilation of historical plans.
+
+Started launches also persist a separate `launch_delivery` timeline event with
+`run_id`, redacted `launcher_output`, `warnings` and `briefing_sent`, so compact
+output does not discard launcher diagnostics.
 
 ### Durable run diagnostics
 
@@ -234,7 +274,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":9,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":10,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -627,7 +667,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 9,
+  "schema_version": 10,
   "error": {
     "code": "blocked",
     "message": "orch-9xa is blocked by orch-4kq",

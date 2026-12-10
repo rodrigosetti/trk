@@ -58,6 +58,7 @@ fn run_print_creates_private_session_and_harness_files() {
             "--harness",
             "harnesses.private-files",
             "--print",
+            "--full",
         ])
         .current_dir(e.repo())
         .env("TRK_USER_DIR", e.user_dir())
@@ -183,9 +184,26 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
         )
         .unwrap();
         let specs = std::thread::scope(|scope| {
-            let a = scope.spawn(|| e.ok(&["run", &first, "--harness", "harnesses.omp", "--print"]));
-            let b =
-                scope.spawn(|| e.ok(&["run", &second, "--harness", "harnesses.omp", "--print"]));
+            let a = scope.spawn(|| {
+                e.ok(&[
+                    "run",
+                    &first,
+                    "--harness",
+                    "harnesses.omp",
+                    "--print",
+                    "--full",
+                ])
+            });
+            let b = scope.spawn(|| {
+                e.ok(&[
+                    "run",
+                    &second,
+                    "--harness",
+                    "harnesses.omp",
+                    "--print",
+                    "--full",
+                ])
+            });
             [a.join().unwrap(), b.join().unwrap()]
         });
         assert_ne!(
@@ -200,12 +218,26 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             (&second, specs[1].clone(), true),
             (
                 &ops,
-                e.ok(&["run", &ops, "--harness", "harnesses.omp", "--print"]),
+                e.ok(&[
+                    "run",
+                    &ops,
+                    "--harness",
+                    "harnesses.omp",
+                    "--print",
+                    "--full",
+                ]),
                 false,
             ),
             (
                 &bug,
-                e.ok(&["run", &bug, "--harness", "harnesses.omp", "--print"]),
+                e.ok(&[
+                    "run",
+                    &bug,
+                    "--harness",
+                    "harnesses.omp",
+                    "--print",
+                    "--full",
+                ]),
                 false,
             ),
         ] {

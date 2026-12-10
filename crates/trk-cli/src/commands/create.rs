@@ -119,6 +119,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 foreground: false,
                 print: false,
                 dry_run: false,
+                full: false,
             },
         )
         .map_err(|err| {

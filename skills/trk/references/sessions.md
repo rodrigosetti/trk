@@ -28,7 +28,8 @@ trk worker tick backend --json             # fill a named project's free worker 
 trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
 trk worker list --json                    # fleet capacity, selection and independent waiting-queue health
 trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
-trk run <ID> --dry-run --json             # preview: agent, harness, worktree, briefing
+trk run <ID> --dry-run --json             # compact preview: routing, workspace, warnings
+trk run <ID> --dry-run --full --json      # full redacted plan, instructions and briefing
 trk run <ID> --json                       # claim and start the agent in its own terminal
 trk agent preview std.agents.implementer --issue <ID> --json # rendered instructions and briefing
 trk sessions --json                           # active/waiting sessions: terminal/session liveness
@@ -76,8 +77,23 @@ issues are still attempted. Inspect per-issue errors and hints: an unconfirmed l
 may retain its own claim to prevent a duplicate.
 `--dry-run` previews without persisting claims or writing files; `--print` instead
 claims and prepares each issue without starting it.
+
+`trk run` returns compact receipts by default for preview, prepared and launched
+runs: issue/run identity, actor, agent/harness, routing, model/reasoning, workspace,
+worktree, session directory, terminal, launcher, status, warnings and
+`briefing_delivery`. Preview `run_id` is null; statuses are `preview`, `prepared`,
+`started` or `exited`. Started receipts retain `briefing_sent`. Delivery is not
+harness acknowledgement or completion. Prompt text, provenance, execution details
+and `plan` are omitted.
+Use `--full` for the previous full redacted output: previews and `--print` return
+the plan at the top level; started results include `plan`. Persisted plans are
+unchanged: inspect `payload.launch_plan` in `trk log ID --json` or
+`launches[].plan` in `trk show ID --verbose --json`. `trk runs ID --json` and
+`trk show ID --with runs,claims --json` inspect retained attempts and authority.
+
 For limits above one, JSON has ordered `results` with `issue`, `status`
 (`preview`, `prepared`, `started`, `failed`), and launch `data` or `error`.
+Successful `data` uses the same compact default or explicit `--full` selection.
 Any failure returns nonzero using the first failure's exit code and includes every
 outcome in `error.results`; pretty output also lists issue IDs and outcomes.
 Limit one retains the single-session output.
@@ -138,7 +154,7 @@ imported templates remain bundle-local. No directory-discovered type guidance,
 legacy harness preference or missing-resource fallback is used.
 
 Inspect compiled instructions and provenance with
-`trk agent preview <agent> --issue ID --json` or `trk run ID --dry-run --json`.
+`trk agent preview <agent> --issue ID --json` or `trk run ID --dry-run --full --json`.
 `trk agent check` validates routed contexts before launch. Repair the owning
 manifest or template when compilation fails; preserve historical content and
 recorded routing rather than silently substituting another resource.

@@ -211,7 +211,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     let id = e.create(&["Use shared resources"]);
     let agents = e.ok(&["agent", "list"]);
     assert_eq!(agents.as_array().unwrap().len(), 1);
-    let plan = e.ok(&["run", &id, "--dry-run"]);
+    let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     assert_eq!(plan["harness"]["reference"]["identity"]["name"], "test");
     assert!(
         plan["instructions"]
@@ -234,7 +234,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     for args in [
         vec!["agent", "list"],
         vec!["agent", "check"],
-        vec!["run", &id, "--dry-run"],
+        vec!["run", &id, "--dry-run", "--full"],
     ] {
         let output = pretty(&e, &args);
         assert!(
@@ -262,7 +262,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
         "prompts/instructions.md.j2",
         "PROJECT INSTRUCTIONS {% include 'prompts/rules.md.j2' %}",
     );
-    let plan = e.ok(&["run", &id, "--dry-run"]);
+    let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     assert!(
         plan["instructions"]
             .as_str()
@@ -377,7 +377,7 @@ fn dry_run_reports_only_templates_loaded_by_the_selected_prompt() {
     write_file(&e.user_dir(), "prompts/selected.j2", "SELECTED USER RULES");
     write_file(&e.user_dir(), "prompts/unused.j2", "UNUSED RULES");
     let id = e.create(&["Selected"]);
-    let plan = e.ok(&["run", &id, "--dry-run"]);
+    let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     assert!(
         plan["instructions"]
             .as_str()

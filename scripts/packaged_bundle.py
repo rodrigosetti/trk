@@ -65,7 +65,7 @@ def exercise(binary, root, environment, sources):
         return cli(repo, *args)["id"]
 
     def plan(repo, issue, *overrides):
-        return cli(repo, "run", issue, "--dry-run", *overrides)
+        return cli(repo, "run", issue, "--dry-run", "--full", *overrides)
 
     def config(repo, text):
         (repo / ".trk/config.toml").write_text(text)

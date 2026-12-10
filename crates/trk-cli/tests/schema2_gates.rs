@@ -1,4 +1,4 @@
-//! Discovery is read-only, policy-bound, and shared with session briefings.
+//! Discovery is read-only and policy-bound; diagnostics stay distinct from session briefings.
 use std::path::Path;
 use std::process::Command;
 
@@ -201,6 +201,9 @@ fn reports_contracts_origins_and_unprobed_runtime_without_mutation() {
     assert!(text.contains("Wake only"));
     assert!(text.contains("--param report="));
     assert!(text.contains("Origin:"));
+    assert!(text.contains("Parameter report:"));
+    assert!(text.contains("\"max_bytes\":64"));
+    assert!(text.contains("Constraints:"));
     assert_eq!(std::fs::read(database).unwrap(), before);
     assert!(!fixture.root().join(".trk/sessions").exists());
     assert!(!fixture.root().join(".trk/worktrees").exists());
@@ -232,7 +235,7 @@ fn disabled_gate_is_explained_without_advertising_an_execution_example() {
 #[test]
 fn live_plan_retains_selected_workflow_when_current_route_changes() {
     let fixture = Fixture::new();
-    let plan = fixture.ok(&["run", &fixture.id, "--print"]);
+    let plan = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     assert!(
         plan["briefing"]
             .as_str()
@@ -375,7 +378,7 @@ receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], ev
 #[test]
 fn waiting_run_keeps_its_recorded_plan_after_claim_release() {
     let fixture = Fixture::new();
-    let plan = fixture.ok(&["run", &fixture.id, "--print"]);
+    let plan = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     let output = fixture
         .command()
         .env("TRK_ACTOR", plan["identity"]["actor"].as_str().unwrap())
@@ -1007,7 +1010,7 @@ fn admission_rejects_claim_replacement_and_revision_changes_during_input_read() 
 fn historical_plan_matching_uses_claim_id_not_an_unrelated_latest_plan() {
     let fixture = Fixture::new();
     fixture.executable_config(CONFIG);
-    let mut plan = fixture.ok(&["run", &fixture.id, "--print"]);
+    let mut plan = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
     let released = fixture
         .command()
         .env("TRK_ACTOR", plan["identity"]["actor"].as_str().unwrap())
