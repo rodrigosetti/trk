@@ -9,6 +9,8 @@ on:
       - '.github/workflows/release.yml'
       - 'scripts/release.py'
       - 'scripts/test_release.py'
+      - 'scripts/install-release.sh'
+      - 'scripts/test_install_release.py'
       - 'scripts/packaged_bundle.py'
       - 'bundles/standard/**'
   workflow_dispatch:
@@ -86,6 +88,8 @@ jobs:
         with:
           name: release-plan
           path: dist
+      - name: Exercise verified per-user installer acceptance cases
+        run: python3 -m unittest discover -s scripts -p 'test_install_release.py' -v
       - name: Scoped current-bundle API, prompt, answer, and landing contracts
         run: |
           cargo test --locked -p trk-core --test config_v2_builtin --test config_v2_catalog --test config_v2_resources --test content
@@ -128,6 +132,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/SHA256SUMS
+            dist/install-release.sh
             dist/release-notes.md
           if-no-files-found: error
           retention-days: 7
@@ -155,5 +160,5 @@ jobs:
           case "$RELEASE_TAG" in v0.*|*-*) prerelease=(--prerelease) ;; esac
           gh release create "$RELEASE_TAG" --verify-tag --draft "${prerelease[@]}" \
             --title "trk ${RELEASE_TAG#v}" --notes-file release-notes.md \
-            ./*.tar.gz SHA256SUMS
+            ./*.tar.gz SHA256SUMS install-release.sh
           gh release edit "$RELEASE_TAG" --draft=false

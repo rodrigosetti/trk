@@ -45,10 +45,10 @@ cd trk
 The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
 put that directory on `PATH`.
 
-Native macOS arm64 and Linux x86-64 archives are published on
-[GitHub Releases](https://github.com/rodrigosetti/trk/releases). See
-[archive installation](docs/install-upgrade.md#release-archives) for supported
-systems, checksums, and installation without Rust.
+Native macOS arm64 and Linux x86-64 archives and a verified per-user shell
+installer are published on [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
+See [archive installation](docs/install-upgrade.md#release-archives) to inspect
+and run the installer with an explicit version, without Rust or project setup.
 
 ## Quick start
 
