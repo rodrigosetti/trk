@@ -181,9 +181,11 @@ After the workflow is on `main`, **Actions → Release archives → Run workflow
 also supports a dry run on a selected branch. Leave `tag` empty to use Cargo's
 version, or supply a candidate tag to validate it. Even a manual run on an
 existing tag cannot publish. For exact-candidate evidence, push the committed
-issue branch, dispatch with `gh workflow run release.yml --ref <full-candidate-sha>`,
-and record the run URL and `headSha`. Require both native **Packaged trial** jobs
-and **assemble** to succeed and **publish** to be skipped.
+issue branch and dispatch with `gh workflow run release.yml --ref <issue-branch>`.
+Record the run URL and verify its `headSha` equals the full candidate commit;
+GitHub dispatch requires a branch or tag ref, not a raw SHA. Keep the branch fixed
+until the run completes. Require both native **Packaged trial** jobs and
+**assemble** to succeed and **publish** to be skipped.
 
 Download `release-assets` from the completed run. On Linux use
 `sha256sum --check SHA256SUMS`; on macOS use `shasum -a 256 --check SHA256SUMS`.
