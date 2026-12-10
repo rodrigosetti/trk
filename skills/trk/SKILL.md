@@ -32,7 +32,46 @@ trk dep add <BLOCKER> --blocks <BLOCKED> --json
 trk dep remove <BLOCKER> --blocks <BLOCKED> --json
 ```
 
-Record material observations, limitations and actual verification without secrets; distinguish inference. Before filing, inspect existing issues and `trk epic list --json`; reuse matches, assign only a genuinely relevant existing active epic, otherwise omit it. Discover required answers with `trk fields --type TYPE --json` (omit type for the default), then supply a title and repeated `--field NAME=TEXT`. Keep answers honest and noninteractive; for long text read stdin into a shell variable and pass a quoted field value. `-d` is only for historical descriptions, not named answers. See [tracking](references/tracking.md) for create/edit examples, answer replacement, epics, difficulty, blockers and cross-project reads.
+Record material observations, limitations and actual verification without secrets; distinguish inference. Before filing, inspect existing issues and `trk epic list --json`; reuse matches, assign only a genuinely relevant existing active epic, otherwise omit it.
+
+## Create
+
+Creation requires the selected catalog type's named nonblank text answers
+via repeated `--field name=text`. To discover required fields without creating an
+issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
+default). The result includes the selected `type` and ordered `fields`; an empty
+list requires no answers. Use `trk fields --type TYPE --verbose --json` for full
+catalog origins and inheritance lineage. Write enough context to start cold.
+
+Use the session's agent actor for all agent-issued commands, including when a
+human asks you to create work. Establish that actor first in unmanaged sessions
+as described above; the configured human fallback is not an agent identity.
+Keep managed `TRK_ACTOR` intact and never substitute `--as human:...`, unset an
+inherited identity or change actors to evade a refusal. Autonomous follow-ups use
+ordinary `trk create` too.
+
+Schema-2 creation examples (using the established agent actor):
+
+```bash
+trk create "Add claim leases" --json -p P1 --type change \
+  --field scope="Expire crashed agents' claims before writes." \
+  --field acceptance_criteria="Expired claims become available without stealing live leases."
+
+trk create "Fix login timeout" --json --type bug \
+  --field how_to_reproduce="Log in after the session expires; the request times out." \
+  --field testing_criteria="Expired sessions return to login without timing out."
+```
+
+`trk edit ID --field name=text ...` replaces the complete answer set. Supply
+`--type TYPE` and every target field together for an atomic type change.
+Titles stay separate; `-d` cannot replace named answers. Field values are literal
+text, including newlines, `@` and further `=` signs. `trk show` uses saved labels
+and order. Unrelated legacy edits preserve descriptions; a complete named-answer
+edit explicitly converts a legacy issue in schema-2 mode.
+
+`--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
+
+Keep answers honest and noninteractive; for long text read stdin into a shell variable and pass a quoted field value. See [tracking](references/tracking.md) for epics, difficulty and cross-project reads.
 
 ## End the assigned turn
 

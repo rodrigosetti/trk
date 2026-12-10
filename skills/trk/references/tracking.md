@@ -26,41 +26,9 @@ With no WAL-index file, snapshot locking needs read/write database permission,
 but never writes target bytes. Missing projects, installations and issues report
 errors; never install another project's tracker implicitly.
 
-## Create
+## Filing and difficulty
 
-Creation requires the selected catalog type's named nonblank text answers
-via repeated `--field name=text`. To discover required fields without creating an
-issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
-default). The result includes ordered `fields` and their `origin`; an empty list
-requires no answers. Write enough context to start cold.
-
-Use the session's agent actor for all agent-issued commands, including when a
-human asks you to create work. Establish that actor first in unmanaged sessions
-as described above; the configured human fallback is not an agent identity.
-Keep managed `TRK_ACTOR` intact and never substitute `--as human:...`, unset an
-inherited identity or change actors to evade a refusal. Autonomous follow-ups use
-ordinary `trk create` too.
-
-Schema-2 creation examples (using the established agent actor):
-
-```bash
-trk create "Add claim leases" --json -p P1 --type change \
-  --field scope="Expire crashed agents' claims before writes." \
-  --field acceptance_criteria="Expired claims become available without stealing live leases."
-
-trk create "Fix login timeout" --json --type bug \
-  --field how_to_reproduce="Log in after the session expires; the request times out." \
-  --field testing_criteria="Expired sessions return to login without timing out."
-```
-
-`trk edit ID --field name=text ...` replaces the complete answer set. Supply
-`--type TYPE` and every target field together for an atomic type change.
-Titles stay separate; `-d` cannot replace named answers. Field values are literal
-text, including newlines, `@` and further `=` signs. `trk show` uses saved labels
-and order. Unrelated legacy edits preserve descriptions; a complete named-answer
-edit explicitly converts a legacy issue in schema-2 mode.
-
-`--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
+See the [common create/edit path](../SKILL.md#create) for required answers, examples and answer replacement.
 
 Difficulty is an optional authored estimate, independent of urgency: use
 `--difficulty small|standard|hard` on create or edit, and `trk edit <ID>
