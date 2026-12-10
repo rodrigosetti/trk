@@ -410,8 +410,21 @@ mod tests {
     fn project_resolution_ignores_names_focus_and_remote_folders() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
         std::fs::create_dir(root.join(".trk")).unwrap();
-        std::fs::write(root.join(".trk/trk.db"), "").unwrap();
+        trk_core::Store::install(&root.join(".trk/trk.db"), Default::default()).unwrap();
+        std::fs::write(
+            root.join(".trk/config.toml"),
+            "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
+        )
+        .unwrap();
         let cwd = root.to_str().unwrap();
         let mut ui = json!({"spaces": [
             {"id": "unrelated", "name": "project", "folder": "/other", "active": true},

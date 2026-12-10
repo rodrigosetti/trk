@@ -916,8 +916,8 @@ pub fn parse_instant(raw: &str) -> Result<jiff::Timestamp, GateValidationError> 
     if zone == b"-00:00" {
         return Err(fail());
     }
-    if !matches!(zone, [b'Z'] | [b'z'])
-        && !(zone.len() == 6
+    if !(matches!(zone, [b'Z'] | [b'z'])
+        || zone.len() == 6
             && matches!(zone[0], b'+' | b'-')
             && zone[3] == b':'
             && zone[1..3]

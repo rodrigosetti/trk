@@ -312,7 +312,9 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         assert_eq!(discovery.gates.len(), 2);
         assert!(discovery.select("land").is_ok());
         let briefing = discovery.briefing();
-        assert!(briefing.contains("Prerequisite: wake only; cannot complete the issue or discharge branch landing."));
+        assert!(briefing.contains(
+            "Prerequisite: wake only; cannot complete the issue or discharge branch landing."
+        ));
         assert!(briefing.contains("Completion: default on-pass close; requires a validated completion receipt, including on-pass wake."));
         assert!(briefing.contains(&discovery.gates[1].example));
         let replaced = discover(&catalog, "demo-6", workflow, None, &workspace).unwrap();
@@ -771,10 +773,8 @@ fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
         "parameters = { code = {type = \"script\", required = true, description = \"Immutable observation\"} }",
         parameters,
     );
-    let (_dir, _graph, catalog) = fixture(&format!(
-        "{}{gate}{EXECUTION}{EXECUTOR}",
-        script_routes(),
-    ));
+    let (_dir, _graph, catalog) =
+        fixture(&format!("{}{gate}{EXECUTION}{EXECUTOR}", script_routes(),));
     let discovery = discover(
         &catalog,
         "demo-inputs",
@@ -797,7 +797,10 @@ fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
         "--param report='rpt-42'",
         "--on-pass wake",
     ] {
-        assert!(briefing.contains(guidance), "missing {guidance:?}: {briefing}");
+        assert!(
+            briefing.contains(guidance),
+            "missing {guidance:?}: {briefing}"
+        );
     }
     assert!(briefing.contains(&discovery.gates[0].example));
     assert!(briefing.contains("trk gates --issue demo-inputs --json"));
@@ -845,7 +848,10 @@ fn briefing_is_invariant_to_gate_lineage_while_diagnostics_retain_it() {
         assert!(discovery.details().contains("base0"));
         assert_eq!(discovery.details().matches("Origin:").count(), depth + 1);
         let json = serde_json::to_value(&discovery).unwrap();
-        assert_eq!(json["gates"][0]["origins"].as_array().unwrap().len(), depth + 1);
+        assert_eq!(
+            json["gates"][0]["origins"].as_array().unwrap().len(),
+            depth + 1
+        );
         println!(
             "depth={depth} origins={} baseline_bytes={} briefing_bytes={}",
             depth + 1,
