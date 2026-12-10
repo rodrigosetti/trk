@@ -842,7 +842,8 @@ fn row_info(i: &DashIssue, now: jiff::Timestamp) -> String {
 fn header(ui: &Ui) -> Line<'static> {
     let c = &ui.snap.counts;
     let mut spans = vec![
-        Span::styled(" trk ", bold().add_modifier(Modifier::REVERSED)),
+        // ASCII counterpart of docs/media/trk-mark.svg: rails and a short branch.
+        Span::styled(" ||/ trk ", bold().add_modifier(Modifier::REVERSED)),
         Span::styled(format!(" {}  ", ui.project), bold()),
     ];
     for (g, n) in [

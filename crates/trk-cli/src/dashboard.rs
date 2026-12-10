@@ -1123,6 +1123,30 @@ mod tests {
             .join("\n")
     }
 
+    #[test]
+    fn brand_preserves_project_identity_at_narrow_and_typical_widths() {
+        use trk_core::dashboard::QueueStatus;
+
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        ui.project = "Harbor".into();
+        for status in [
+            QueueStatus::Stopped,
+            QueueStatus::Working,
+            QueueStatus::Down,
+        ] {
+            ui.snap.queue.status = status;
+            let snapshot = serde_json::to_value(&ui.snap).unwrap();
+            for width in [40, 80, 120] {
+                let text = screen(&mut ui, width, 24);
+                let header = text.lines().next().unwrap();
+                assert!(header.starts_with(" ||/ trk  Harbor  "));
+                assert!(text.lines().nth(1).unwrap().starts_with(" queue: "));
+                assert_eq!(serde_json::to_value(&ui.snap).unwrap(), snapshot);
+            }
+        }
+    }
+
     fn gate() -> trk_core::waits::GatedWait {
         use trk_core::waits::{GatePurpose, GateSchedule, GatedWait};
         GatedWait {
