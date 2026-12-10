@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 — release pending
+## 0.1.0 — 2026-12-10
 
-First public beta; the release date and `v0.1.0` tag will be set by a human at release time.
+First public beta. Only a human creates and pushes `v0.1.0`, after the exact verified candidate has landed on `main`.
 
 ### Added
 
@@ -11,10 +11,10 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - Project configuration now requires explicit `schema = 2`; unsupported and unversioned configs are refused without writes. Preview and launch use one compiler. Install accepts built-in local/GitHub bundles or explicit manifest files, not directory seeds; minimal installs also use schema 2. Historical issues and pinned routing are preserved, and supported launcher backends remain available.
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
 - Releases include an inspectable, version-pinned per-user shell installer: platform detection, archive SHA-256 verification, and atomic binary replacement without sudo, shell rc edits, project setup, or migrations.
-- Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples. Legacy installations and installer defaults are unchanged.
-- Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides. Final bundle activation is separate; legacy seeds are unchanged.
-- Schema-2 library import graphs resolve explicit local/embedded manifests, typed public re-exports and bundle-local assets with source origins and canonical cycle diagnostics; legacy CLI behavior remains unchanged.
-- Packaged `builtin:standard@1` with embedded contracts, roles, adapters, workflows and local/GitHub compositions: eleven shared active types, opt-in review, normal default compute, and branch-only verified merge or PR tracking. Legacy installation and final difficulty activation remain separate.
+- Published the strict schema-2 configuration/bundle authoring contract, generated editor schema, and independent examples; unsupported legacy configuration requires explicit migration.
+- Added distributable schema-2 standard harness adapters and light/normal/deep compute resources, with exact model/reasoning capability checks and documented overrides.
+- Schema-2 library import graphs resolve explicit local/embedded manifests, typed public re-exports and bundle-local assets with source origins and canonical cycle diagnostics.
+- Packaged `builtin:standard@1` with embedded contracts, roles, adapters, workflows and local/GitHub compositions: eleven shared active types, opt-in review, normal default compute, and branch-only verified merge or PR tracking.
 - Interactive issue filing and editing present ordered, labeled multiline answer sections for schema-2 types, with named validation errors, atomic saves, and retained historical text on type changes; legacy descriptions remain editable.
 - Valid issue type changes now save on the first editor exit, including from the terminal dashboard. Incomplete changes reopen with specific validation errors while retaining the draft and historical text.
 - Standard branch delivery now uses replaceable `pr-merged` and `local-merged` bundle gates: read-only bound-PR observations, explicit unknown CI/thread facts, and journaled verification plus guarded local fast-forward with interrupted-publication recovery. No agent-authored polling command is required.
@@ -90,7 +90,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
   - `trk epic new` / `trk epic ls` become `trk epic create` / `trk epic list`; `trk dep rm` becomes `trk dep remove`.
   - Dependency add/remove require `trk dep add|remove ID --blocks ID` or the mirrored `--blocked-by ID`; positional endpoint pairs are removed.
   - `trk close --reason/-r done|abandoned` is removed: closing defaults to done, and `--abandoned` selects abandoned. MCP close `reason`, stored `close_reason`, and historical claim release reasons are unchanged.
-  - `trk resume ID -m MESSAGE` becomes `trk resume ID "MESSAGE"` with a required positional message.
+  - `trk resume ID -m MESSAGE` becomes `trk resume ID --message MESSAGE` (or positional `MESSAGE`).
   - `trk claim --steal` becomes `trk claim --force`; forcing an owned claim creates a fresh claim and resets `wake_count`, while an unforced owned claim remains idempotent.
   - `trk run --fg` becomes `trk run --foreground`. Help consistently uses canonical verbs and names.
 
@@ -144,8 +144,8 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 - **Breaking:** removed raw shell waiting commands and their execution path, including `trk wait --condition` / `-c`. Use reason-only manual waits or discover eligible standard/custom project gates with `trk gates --issue ID`; branch delivery selects `local-merged` or `pr-merged`. `--every` and `--on-pass` apply only where the selected gate permits them. Use `trk queue run` and human-only `trk queue unlock` for queue execution and recovery.
 - **Breaking:** legacy `[check]` configuration now fails with `config_invalid` and a migration hint. Move execution settings to `[queue]` and verification to `[run] verify`, then remove `[check]`; there is no fallback.
 
-- The versioned JSON envelope (`schema_version` and error codes) and MCP tool names are intended to be stable.
+- The JSON envelope is versioned (`schema_version` and error codes); this candidate uses schema 10. The MCP server and its tools have been removed.
 - Config keys, seed prompts, the database schema across versions, and the Herdr mod may change without notice.
-- Finish active sessions and back up `.trk/` before upgrading. Update the source checkout, re-run `./install.sh`, then run `trk install` in each project using its original seed options. Database migrations are forward-only; do not assume downgrade compatibility.
+- Finish active sessions and back up `.trk/` before upgrading. Follow the upgrade manual for supported configuration/database starting points and install sources; database migrations are forward-only, and downgrade compatibility is not guaranteed.
 
 See the [upgrade manual](docs/install-upgrade.md) and [human release steps](docs/development.md#releasing-010).

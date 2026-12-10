@@ -91,20 +91,36 @@ the release changes have landed on `main`; agents must not create or push the ta
    Confirm `workspace.package.version` in `Cargo.toml` is `0.1.0`.
 2. Review [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md), replace the pending release date with the
    actual release date, and commit and land that change before tagging.
-3. Run `cargo test --workspace --locked`, `cargo lint`, and
-   `node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs` on the release
-   commit. Resolve failures before proceeding.
+3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
+   `cargo lint`, and
+   `node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs` on that exact
+   commit. Resolve failures before proceeding. Rehearse **Release archives** on a
+   remote branch with `workflow_dispatch` (never publishing), and record its URL,
+   head SHA and outcome, or the access blocker.
 4. Finish any active trk sessions before running `./install.sh`, then `trk --version`.
    A Git checkout build prints
    `trk 0.1.0 (<commit>)`, where `<commit>` is the build's abbreviated Git commit
    (requested at 10 characters, longer if needed for uniqueness). Check that it
    matches the release commit. Without Git metadata, it prints `trk 0.1.0`.
    The version comes from Cargo plus the build commit, not the tag name.
-5. **Human only:** create an annotated tag on that tested commit and push it:
+   For candidate verification while sessions remain active, do not replace the live
+   binary: install with `cargo install --path crates/trk-cli --locked --root "$sandbox/install"`
+   into a temporary directory under this worktree's `target/`. Use an isolated
+   `HOME`, configuration directories and `PATH` for the installed binary's smoke
+   check, without inherited tracker/session variables. Keep the build cache in this
+   worktree; do not invoke the live binary or refresh its Herdr mod.
+5. **Human only:** after landing, confirm the landing receipt identifies the exact
+   candidate SHA verified above, and that it is an ancestor of `main`. Pending
+   landing is not release readiness. If integration creates a different commit,
+   repeat the candidate checks, isolated install smoke and archive rehearsal on
+   that new SHA; neither an unverified merge nor a moving `main` tip is a candidate.
+   Create an annotated tag on the explicit verified landed SHA and push only it:
 
    ```sh
-   git tag -a v0.1.0 -m "trk 0.1.0"
-   git push origin v0.1.0
+   candidate='<full verified landed commit SHA>'
+   git merge-base --is-ancestor "$candidate" main &&
+     git tag -a v0.1.0 "$candidate" -m "trk 0.1.0" &&
+     git push origin refs/tags/v0.1.0:refs/tags/v0.1.0
    ```
 
 6. Watch **Release archives** for that tag. It rejects a tag that does not exactly
