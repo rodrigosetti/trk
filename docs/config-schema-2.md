@@ -373,6 +373,46 @@ workflow, landing or gate contracts disable gated discovery instead of silently
 using a new route; manual waiting remains available. Unsupported legacy shell-wait
 evidence is refused at the database baseline, without conversion or execution.
 
+### PR completion policy
+
+The standard PR gate selects `completion_policy = "pr_level"` by default,
+including direct use and imported/derived gates that omit the option. It accepts
+the human decision to merge the exact bound PR into the accepted base, even if
+GitHub rebased or force-pushed its head after the wait was accepted. Provider,
+destination/source repository, branch and PR identity checks still apply.
+
+For revision continuity, extend the standard gate and select strict ancestry:
+
+```toml
+[gates.strict_pr]
+extends = "std.gates.pr-merged"
+completion_policy = "strict_ancestry"
+
+[landings.strict_pr]
+extends = "std.landings.github_pr"
+gate = "gates.strict_pr"
+
+[bindings.landing]
+"std.workflows.repository_change" = "landings.strict_pr"
+```
+
+`completion_policy` is a trusted gate-level option, not a `trk wait --param`
+input. The only values are `pr_level` and `strict_ancestry`; other values or types
+are configuration errors. Derived gates inherit the policy independently of
+`display` and `handler`; no copied executable, broker or private bundle path is
+needed. Strict mode requires the final head to equal or descend from the accepted
+commit. Neither mode proves semantic equivalence: a rewrite can drop the fix in
+PR-level mode, and a descendant revert can remove it even in strict mode.
+Green CI is not proof that the intended fix remains.
+
+Discovery (`trk gates --issue ID --json`) exposes the effective policy. Acceptance
+pins it with the handler and identities. Durable facts and successful receipts
+record `accepted_oid`, final `head_oid`, `head_changed`, `completion_policy`,
+and merge commit/time. A successful accepted rewrite is reported as such, not as
+a failure. See [upgrade and existing-wait migration](waiting-and-queue.md#pr-completion-policy-and-existing-waits)
+before changing an existing deployment.
+
+
 ### GitHub host configuration
 
 The standard PR gate supports GitHub.com, GitHub Enterprise Cloud tenants on
@@ -393,6 +433,9 @@ display = { link_hosts = ["github.enterprise.example"], fields = [
   { key = "head_ci", label = "Current-head CI", type = "string" },
   { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" },
   { key = "head_oid", label = "Current head", type = "string" },
+  { key = "accepted_oid", label = "Accepted commit", type = "string" },
+  { key = "head_changed", label = "Head changed", type = "boolean" },
+  { key = "completion_policy", label = "Completion policy", type = "string" },
 ] }
 
 [landings.enterprise_pr]

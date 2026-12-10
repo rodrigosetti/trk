@@ -9,13 +9,14 @@ production-check = "gates.production_check"
 [gates.pr_merged]
 description = "Observe the bound GitHub PR until merged to its intended base; no merge authority"
 purpose = "completion"
+completion_policy = "pr_level"
 permissions = ["provider:read"]
 interval = "5m"
 timeout = "30s"
 handler = { kind = "executable", argv = ["./bin/pr-merged"], protocol = "gate-v1", brokers = { "provider:read" = { argv = ["./bin/pr-merged", "--observe"] } }, context = { policy = { unresolved_threads = "pending", conflict = "needs_attention", failed_head_ci = "needs_attention" } } }
-receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], evidence = { head_oid = "string", merge_oid = "string", merged_at = "instant" }, attestations = ["provider:read"] }
+receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], evidence = { accepted_oid = "string", head_oid = "string", head_changed = "boolean", completion_policy = "string", merge_oid = "string", merged_at = "instant" }, attestations = ["provider:read"] }
 parameters = { pr = { type = "integer", required = true, min = 1, description = "PR number in the trusted bound GitHub repository" } }
-display = { link_hosts = ["github.com"], fields = [{ key = "state", label = "State", type = "string" }, { key = "mergeability", label = "Mergeability / conflict", type = "string" }, { key = "head_ci", label = "Current-head CI", type = "string" }, { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" }, { key = "head_oid", label = "Current head", type = "string" }] }
+display = { link_hosts = ["github.com"], fields = [{ key = "state", label = "State", type = "string" }, { key = "mergeability", label = "Mergeability / conflict", type = "string" }, { key = "head_ci", label = "Current-head CI", type = "string" }, { key = "unresolved_threads", label = "Unresolved review threads", type = "integer" }, { key = "accepted_oid", label = "Accepted head", type = "string" }, { key = "head_oid", label = "Current head", type = "string" }, { key = "head_changed", label = "Head changed", type = "boolean" }, { key = "completion_policy", label = "Completion policy", type = "string" }] }
 
 [gates.local_merged]
 description = "Integrate the current base, verify and guardedly land the accepted issue revision"

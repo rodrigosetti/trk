@@ -45,6 +45,7 @@ pub struct Gate {
     pub parameters: Option<BTreeMap<Name, GateParameter>>,
     pub handler: Option<GateHandler>,
     pub purpose: Option<GatePurpose>,
+    pub completion_policy: Option<GateCompletionPolicy>,
     pub permissions: Option<Vec<String>>,
     pub display: Option<GateDisplay>,
     pub constraints: Option<GateConstraints>,
@@ -59,6 +60,13 @@ pub struct Gate {
 pub enum GatePurpose {
     Completion,
     Prerequisite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateCompletionPolicy {
+    PrLevel,
+    StrictAncestry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -541,6 +549,8 @@ impl EffectiveGate {
             "started_at",
             "primary_worktree",
             "head_oid",
+            "completion_policy",
+            "display_fields",
             "provider",
             "verify",
             "operation_dir",

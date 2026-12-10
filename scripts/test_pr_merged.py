@@ -18,7 +18,8 @@ EXECUTABLE = ROOT / "bundles/standard/bin/pr-merged"
 LOADER = importlib.machinery.SourceFileLoader("pr_merged", str(EXECUTABLE))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 gate = importlib.util.module_from_spec(SPEC)
-LOADER.exec_module(gate)
+with mock.patch.object(sys, "dont_write_bytecode", True):
+    LOADER.exec_module(gate)
 ACCEPTED, ADVANCED, MERGE, OTHER = (character * 40 for character in "abcd")
 
 FAKE_GH = """#!{python}
@@ -48,10 +49,10 @@ else:
 """
 
 
-def request():
+def request(completion_policy="strict_ancestry"):
     return {"protocol": "gate-v1", "inputs": {"pr": 42},
             "context": {"repository": "/canonical/common.git", "base": "main", "head": "issue-42",
-                        "head_oid": ACCEPTED,
+                        "head_oid": ACCEPTED, "completion_policy": completion_policy,
                         "provider": {"host": "github.com", "repository": "owner/repo", "head_repository": "owner/repo"},
                         "policy": dict(gate.DEFAULT_POLICY)},
             "execution": {"wait_id": "wait-42", "revision": 7, "attempt_id": "attempt-1",
@@ -187,13 +188,19 @@ class PrMergedTests(unittest.TestCase):
         self.assert_attention(self.broker([], value), value)
 
     def test_merged_deleted_head_ref_retains_authenticated_identity(self):
-        pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE}, headRef=None)
-        result = self.handle(self.observe_pr(pr))
-        self.assertEqual(result["outcome"], "satisfied")
-        self.assertEqual(result["receipt"], {"bindings": gate.bindings(request()),
-            "evidence": {"head_oid": {"type": "string", "value": ACCEPTED}, "merge_oid": {"type": "string", "value": MERGE},
-                         "merged_at": {"type": "instant", "value": "2026-12-05T21:00:00Z"}},
-            "attestations": ["opaque-provider-read-attempt-1"]})
+        for policy in ("pr_level", "strict_ancestry"):
+            with self.subTest(policy=policy):
+                value = request(policy)
+                pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE}, headRef=None)
+                result = self.handle(self.observe_pr(pr, value=value), value)
+                self.assertEqual(result["outcome"], "satisfied")
+                self.assertEqual(result["receipt"], {"bindings": gate.bindings(value),
+                    "evidence": {"head_oid": {"type": "string", "value": ACCEPTED}, "merge_oid": {"type": "string", "value": MERGE},
+                                 "merged_at": {"type": "instant", "value": "2026-12-05T21:00:00Z"},
+                                 "accepted_oid": {"type": "string", "value": ACCEPTED},
+                                 "head_changed": {"type": "boolean", "value": False},
+                                 "completion_policy": {"type": "string", "value": policy}},
+                    "attestations": ["opaque-provider-read-attempt-1"]})
 
     def test_closed_conflict_and_current_head_failures_need_attention(self):
         for changes, ci in [({"state": "CLOSED"}, "SUCCESS"), ({"mergeable": "CONFLICTING"}, "SUCCESS"), ({}, "FAILURE"), ({}, "ERROR")]:
@@ -297,11 +304,13 @@ class PrMergedTests(unittest.TestCase):
                    {"headRefName": "replacement"}, {"headRepository": {"nameWithOwner": "attacker/repo"}},
                    {"headRepository": None}, {"headRefName": None}, {"headRefOid": None},
                    {"repository": {"nameWithOwner": 1}}]
-        for change in changes:
-            with self.subTest(change=change):
-                broker = self.broker([pr_event(pull_request(**{**merged, **change}))])
-                self.assertIn("error", broker)
-                self.assert_attention(broker)
+        for policy in ("pr_level", "strict_ancestry"):
+            value = request(policy)
+            for change in changes:
+                with self.subTest(policy=policy, change=change):
+                    broker = self.broker([pr_event(pull_request(**{**merged, **change}))], value)
+                    self.assertIn("error", broker)
+                    self.assert_attention(broker, value)
 
     def test_missing_or_malformed_merge_evidence_never_satisfies(self):
         for change in [{"mergeCommit": None}, {"mergeCommit": {"oid": "bad"}}, {"mergedAt": None}, {"mergedAt": "2026-99-01T00:00:00Z"}, {"mergedAt": "2026-12-05T20:00:00"}]:
@@ -372,6 +381,174 @@ class PrMergedTests(unittest.TestCase):
             else:
                 broker["evidence"]["head_oid"] = OTHER
             self.assert_attention(broker)
+
+    def test_completion_modes_for_identical_descendant_and_rewritten_heads(self):
+        for policy in ("pr_level", "strict_ancestry"):
+            for history in ("identical", "descendant", "rewrite"):
+                for state in ("OPEN", "CLOSED", "MERGED"):
+                    with self.subTest(policy=policy, history=history, state=state):
+                        value = request(policy)
+                        oid = ACCEPTED if history == "identical" else ADVANCED
+                        pr = pull_request(headRefOid=oid, state=state, merged=state == "MERGED",
+                                          mergedAt="2026-12-05T21:00:00Z" if state == "MERGED" else None,
+                                          mergeCommit={"oid": MERGE} if state == "MERGED" else None)
+                        events = [pr_event(pr)]
+                        rejected = policy == "strict_ancestry" and history == "rewrite"
+                        if policy == "strict_ancestry" and history != "identical":
+                            events.append(history_event([ADVANCED, ACCEPTED if history == "descendant" else OTHER]))
+                        if not rejected:
+                            events.append(checks_event(oid))
+                        broker = self.broker(events, value)
+                        result = self.handle(broker, value)
+                        expected = "needs_attention" if rejected or state == "CLOSED" else "satisfied" if state == "MERGED" else "pending"
+                        self.assertEqual(result["outcome"], expected, result)
+                        self.assertEqual(result["facts"]["accepted_oid"], {"type": "string", "value": ACCEPTED})
+                        self.assertEqual(result["facts"]["head_changed"], {"type": "boolean", "value": history != "identical"})
+                        self.assertEqual(result["facts"]["completion_policy"], {"type": "string", "value": policy})
+                        if rejected:
+                            for diagnostic in ("owner/repo#42", ACCEPTED, ADVANCED, "rebase", "force-push", "authorized", "resubmit"):
+                                self.assertIn(diagnostic, result["summary"])
+                        if expected == "satisfied":
+                            evidence = result["receipt"]["evidence"]
+                            self.assertEqual(evidence["accepted_oid"]["value"], ACCEPTED)
+                            self.assertEqual(evidence["head_oid"]["value"], oid)
+                            self.assertEqual(evidence["head_changed"]["value"], history != "identical")
+                            self.assertEqual(evidence["completion_policy"]["value"], policy)
+                            if policy == "pr_level" and history != "identical":
+                                self.assertIn("merged head differs", result["summary"])
+                        else:
+                            self.assertNotIn("receipt", result)
+
+    def test_absent_completion_policy_keeps_strict_legacy_ancestry(self):
+        value = request()
+        del value["context"]["completion_policy"]
+        pr = pull_request(headRefOid=ADVANCED, state="MERGED", merged=True,
+                          mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE})
+        broker = self.broker([pr_event(pr), history_event([ADVANCED, ACCEPTED]), checks_event(ADVANCED)], value)
+        result = self.handle(broker, value)
+        self.assertEqual(result["outcome"], "satisfied")
+        self.assertEqual(result["receipt"]["evidence"]["completion_policy"]["value"], "strict_ancestry")
+        self.assert_attention(self.broker([pr_event(pr), history_event([ADVANCED, OTHER])], value), value)
+
+    def test_invalid_completion_policies_and_input_overrides_are_rejected(self):
+        for policy in (None, True, 1, "", "PR_LEVEL", "ancestry", [], {}):
+            with self.subTest(policy=policy):
+                value = request(policy)
+                result = self.assert_attention(self.broker([], value), value)
+                self.assertIn("completion policy", result["summary"])
+        for policy in ("pr_level", "strict_ancestry"):
+            value = request()
+            value["inputs"]["completion_policy"] = policy
+            self.assert_attention(self.broker([], value), value)
+
+    def test_completion_capability_and_evidence_tampering_never_satisfies(self):
+        pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z", mergeCommit={"oid": MERGE})
+        for policy in ("pr_level", "strict_ancestry"):
+            value = request(policy)
+            original = self.observe_pr(pr, value=value)
+            mutations = [
+                ("bindings", "wait_id", "different-wait"), ("bindings", "repository", "/other.git"),
+                ("bindings", "base", "other"), ("bindings", "head", "other"),
+                ("evidence", "accepted_oid", OTHER), ("evidence", "completion_policy", "other"),
+                ("evidence", "head_changed", True), ("evidence", "head_changed", 0),
+                ("evidence", "head_oid", OTHER), ("evidence", "merge_oid", "bad"),
+                ("evidence", "merged_at", "not-an-instant"), ("evidence", "extra", "unexpected"),
+                ("observation", "accepted_oid", OTHER), ("observation", "completion_policy", "other"),
+                ("observation", "head_changed", True), ("observation", "head_changed", 0),
+                ("observation", "head_oid", OTHER)]
+            for section, key, replacement in mutations:
+                with self.subTest(policy=policy, section=section, key=key, replacement=replacement):
+                    broker = copy.deepcopy(original)
+                    target = broker["operation"]["observation"] if section == "observation" else broker[section]
+                    target[key] = replacement
+                    self.assert_attention(broker, value)
+            for field in original["evidence"]:
+                broker = copy.deepcopy(original)
+                del broker["evidence"][field]
+                self.assert_attention(broker, value)
+            other_policy = request("strict_ancestry" if policy == "pr_level" else "pr_level")
+            self.assert_attention(original, other_policy)
+            changed_acceptance = copy.deepcopy(value)
+            changed_acceptance["context"]["head_oid"] = OTHER
+            self.assert_attention(original, changed_acceptance)
+            broker = copy.deepcopy(original)
+            broker["reference"] = ""
+            value_with_capability = copy.deepcopy(value)
+            value_with_capability["execution"]["capabilities"] = {"provider:read": broker}
+            self.assertEqual(self.invoke(value_with_capability)["outcome"], "needs_attention")
+            for key in ("accepted_oid", "completion_policy", "head_changed"):
+                broker = copy.deepcopy(original)
+                del broker["operation"]["observation"][key]
+                self.assert_attention(broker, value)
+            result = self.handle(original, value)
+            self.assertEqual(result["receipt"]["attestations"], ["opaque-provider-read-attempt-1"])
+
+    def test_boolean_facts_do_not_coerce_numbers_or_strings(self):
+        for value in (True, False, None, 0, 1, "false", []):
+            with self.subTest(value=value):
+                self.assertEqual(gate.facts({"head_changed": value})["head_changed"],
+                                 {"type": "boolean", "value": value if type(value) is bool else None})
+
+    def test_pr_level_deleted_rewritten_source_head_never_uses_local_git(self):
+        value = request("pr_level")
+        pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z",
+                          mergeCommit={"oid": MERGE}, headRefOid=ADVANCED, headRef=None,
+                          headRepository={"nameWithOwner": "contributor/fork"})
+        value["context"]["provider"]["head_repository"] = "contributor/fork"
+        events = [pr_event(pr), checks_event(ADVANCED, owner="contributor", name="fork")]
+        def run(argv, **kwargs):
+            self.assertEqual(argv, ["gh", "api", "graphql", "--hostname", "github.com", "--input", "-"])
+            expected = events.pop(0)
+            self.assertEqual(json.loads(kwargs["input"]), expected["request"])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(expected["response"]), "")
+        with mock.patch.object(gate.subprocess, "run", side_effect=run):
+            broker = gate.observe(value)
+        self.assertEqual(events, [])
+        value["execution"]["capabilities"] = {"provider:read": {**broker, "reference": "attempt-receipt"}}
+        result = gate.handle(value)
+        self.assertEqual(result["outcome"], "satisfied", result)
+        self.assertEqual(result["receipt"]["evidence"]["head_oid"]["value"], ADVANCED)
+        self.assertEqual(result["receipt"]["evidence"]["accepted_oid"]["value"], ACCEPTED)
+
+    def test_legacy_display_override_selects_facts_without_losing_completion_evidence(self):
+        legacy = {key: kind for key, kind in gate.FIELDS.items()
+                  if key not in ("accepted_oid", "head_changed", "completion_policy")}
+        for policy in ("pr_level", "strict_ancestry"):
+            with self.subTest(policy=policy):
+                value = request(policy)
+                value["context"]["display_fields"] = legacy
+                pr = pull_request(state="MERGED", merged=True, mergedAt="2026-12-05T21:00:00Z",
+                                  mergeCommit={"oid": MERGE}, headRefOid=ADVANCED)
+                events = [pr_event(pr)]
+                if policy == "strict_ancestry":
+                    events.append(history_event([ADVANCED, ACCEPTED]))
+                events.append(checks_event(ADVANCED))
+                broker = self.broker(events, value)
+                value["execution"]["capabilities"] = {"provider:read": {**broker, "reference": "attempt-receipt"}}
+                result = self.invoke(value)
+                self.assertEqual(result["outcome"], "satisfied")
+                self.assertEqual(set(result["facts"]), set(legacy))
+                self.assertEqual(result["receipt"]["evidence"]["accepted_oid"]["value"], ACCEPTED)
+                self.assertEqual(result["receipt"]["evidence"]["completion_policy"]["value"], policy)
+                self.assertEqual(result["receipt"]["evidence"]["head_changed"], {"type": "boolean", "value": True})
+                self.assertEqual(result["receipt"]["attestations"], ["attempt-receipt"])
+                if policy == "pr_level":
+                    self.assertIn("merged head differs", result["summary"])
+                else:
+                    broker = self.broker([pr_event(pr), history_event([ADVANCED, OTHER])], value)
+                    value["execution"]["capabilities"] = {"provider:read": broker}
+                    result = self.invoke(value)
+                    self.assertEqual(result["outcome"], "needs_attention")
+                    self.assertEqual(set(result["facts"]), set(legacy))
+                    self.assertIn(ACCEPTED, result["summary"])
+                    self.assertIn(ADVANCED, result["summary"])
+
+    def test_invalid_trusted_display_fields_are_rejected(self):
+        for fields in (None, [], {"state": "integer"}, {"head_changed": "integer"}, {"unexpected": "string"}):
+            with self.subTest(fields=fields):
+                value = request()
+                value["context"]["display_fields"] = fields
+                self.assertIn("display fields", self.broker([], value)["error"])
 
     def test_literal_inputs_cannot_select_paths_urls_queries_or_commands(self):
         for inputs in [{"pr": True}, {"pr": 0}, {"pr": -1}, {"pr": "42"}, {"pr": "$(touch marker)"}, {"pr": "https://github.com/owner/repo/pull/42"}, {"pr": 42, "repository": "other/repo"}, {"pr": 42, "query": "mutation"}, {"pr": 42, "script": "./bad"}]:

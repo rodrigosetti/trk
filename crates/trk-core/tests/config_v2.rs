@@ -39,6 +39,10 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
         ("standard_catalog", STANDARD_CATALOG),
         ("standard_contracts", STANDARD_CONTRACTS),
         ("standard_roles", STANDARD_ROLES),
+        (
+            "standard_gates",
+            include_str!("../../../bundles/standard/gates.toml"),
+        ),
         ("standard_custom", STANDARD_CUSTOM),
     ] {
         let doc = Manifest::parse(Path::new(name), text).unwrap();

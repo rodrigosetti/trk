@@ -1147,6 +1147,17 @@
           ],
           "default": null
         },
+        "completion_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateCompletionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "permissions": {
           "type": [
             "array",
@@ -1504,6 +1515,13 @@
       "enum": [
         "completion",
         "prerequisite"
+      ]
+    },
+    "GateCompletionPolicy": {
+      "type": "string",
+      "enum": [
+        "pr_level",
+        "strict_ancestry"
       ]
     },
     "GateDisplay": {

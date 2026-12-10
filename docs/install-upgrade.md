@@ -287,6 +287,21 @@ prepares a claimed run and does not start it.
 Guided agent setup offers launcher choices explicitly; tracking-only setup does
 not probe launchers.
 
+### PR gate default migration
+
+The updated standard `pr-merged` gate defaults to `completion_policy = "pr_level"`.
+Newly selected and accepted contracts trust the human merge decision for the exact
+bound PR, including a rebased or force-pushed final head. Projects requiring
+revision continuity must plan the migration before upgrading: with the updated
+binary, configure `strict_ancestry` on a derived standard gate and select its
+landing before launching new sessions or accepting new waits. The old binary
+does not support the new key. No custom executable or broker is needed.
+Review the [policy configuration](config-schema-2.md#pr-completion-policy)
+and [existing-wait migration](waiting-and-queue.md#pr-completion-policy-and-existing-waits).
+Previously accepted waits keep their pinned contract; live sessions are not
+silently rebound to a new policy.
+
+
 ### Upgrading existing projects
 
 Inspect a project **before opening it with ordinary commands**:

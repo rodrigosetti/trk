@@ -315,3 +315,93 @@ fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn packaged_pr_policy_survives_imported_handler_and_display_overrides() {
+    use trk_core::config_v2::gates::{GateCompletionPolicy, GateFactType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        Path::new("project.toml"),
+        r#"schema = 2
+[imports]
+std = "builtin:standard@1"
+[gates.display]
+extends = "std.gates.pr-merged"
+display = { fields = [], link_hosts = ["github.corp.example"] }
+[gates.handler]
+extends = "gates.display"
+handler = { kind = "executable", argv = ["./observer"], protocol = "gate-v1" }
+[gates.strict]
+extends = "gates.handler"
+completion_policy = "strict_ancestry"
+"#,
+    );
+    let graph = ImportGraph::load(&path, &PROVIDER).unwrap();
+    let resolver = Resolver::new(&graph);
+    let mut standard_policy_origin = None;
+    for (name, expected, origins) in [
+        ("std.gates.pr-merged", GateCompletionPolicy::PrLevel, 1),
+        ("gates.display", GateCompletionPolicy::PrLevel, 1),
+        ("gates.handler", GateCompletionPolicy::PrLevel, 1),
+        ("gates.strict", GateCompletionPolicy::StrictAncestry, 2),
+    ] {
+        let reference = graph
+            .resolve(&graph.root, ResourceKind::Gate, name, &[])
+            .unwrap();
+        let gate = resolver.gate(&reference).unwrap();
+        let policy = gate.completion_policy.as_ref().unwrap();
+        assert_eq!(policy.value, expected, "{name}");
+        assert_eq!(policy.origins.len(), origins, "{name}");
+        if let Some(origin) = &standard_policy_origin {
+            assert_eq!(&policy.origins[0], origin, "{name}");
+        } else {
+            standard_policy_origin = Some(policy.origins[0].clone());
+            assert_ne!(policy.origins[0].bundle, graph.root);
+            assert_eq!(
+                policy.origins[0].field,
+                ["gates", "pr_merged", "completion_policy"]
+            );
+            let receipt = gate.receipt.as_ref().unwrap();
+            let display = gate.display.as_ref().unwrap();
+            for (field, kind) in [
+                ("accepted_oid", GateFactType::String),
+                ("head_changed", GateFactType::Boolean),
+                ("completion_policy", GateFactType::String),
+            ] {
+                assert_eq!(
+                    receipt
+                        .value
+                        .evidence
+                        .iter()
+                        .find(|(name, _)| name.as_str() == field)
+                        .map(|(_, kind)| *kind),
+                    Some(kind),
+                );
+                assert_eq!(
+                    display
+                        .value
+                        .fields
+                        .iter()
+                        .find(|item| item.key.as_str() == field)
+                        .map(|item| item.kind),
+                    Some(kind),
+                );
+            }
+        }
+        if name == "gates.strict" {
+            assert_eq!(policy.origins[1].bundle, graph.root);
+            assert_eq!(
+                policy.origins[1].field,
+                ["gates", "strict", "completion_policy"]
+            );
+        }
+        if name != "std.gates.pr-merged" {
+            assert_eq!(
+                gate.display.as_ref().unwrap().value.link_hosts,
+                ["github.corp.example"]
+            );
+        }
+    }
+}

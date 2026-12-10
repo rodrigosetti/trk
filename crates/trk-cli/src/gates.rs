@@ -484,6 +484,17 @@ pub(crate) fn accept(
         .as_object_mut()
         .expect("trusted context")
         .extend(branch_context.as_object().expect("branch context").clone());
+    if let Some(policy) = selected.completion_policy {
+        trusted["completion_policy"] = serde_json::to_value(policy)?;
+    }
+    let mut display_fields = serde_json::Map::new();
+    for field in &selected.display.fields {
+        display_fields.insert(
+            field.key.as_str().to_owned(),
+            serde_json::to_value(field.kind)?,
+        );
+    }
+    trusted["display_fields"] = Value::Object(display_fields);
     if let Some(execution) = &selected.execution {
         trusted["execution"] = serde_json::to_value(execution)?;
     }

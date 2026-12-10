@@ -73,7 +73,8 @@ HISTORY_QUERY = """query GateHeadAncestry($owner:String!,$name:String!,$oid:GitO
   }
 }"""
 FIELDS = {"state": "string", "mergeability": "string", "head_ci": "string",
-          "unresolved_threads": "integer", "head_oid": "string"}
+          "unresolved_threads": "integer", "head_oid": "string",
+          "accepted_oid": "string", "head_changed": "boolean", "completion_policy": "string"}
 DEFAULT_POLICY = {"unresolved_threads": "pending", "conflict": "needs_attention",
                   "failed_head_ci": "needs_attention"}
 OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z")
@@ -127,6 +128,11 @@ def validate(request):
             raise ObservationError("Missing trusted " + key)
     if not isinstance(context.get("head_oid"), str) or not OID.fullmatch(context["head_oid"]):
         raise ObservationError("Missing accepted commit identity")
+    if context.get("completion_policy", "strict_ancestry") not in ("pr_level", "strict_ancestry"):
+        raise ObservationError("Invalid trusted completion policy")
+    display_fields = context.get("display_fields", FIELDS)
+    if not isinstance(display_fields, dict) or any(key not in FIELDS or kind != FIELDS[key] for key, kind in display_fields.items()):
+        raise ObservationError("Invalid trusted PR display fields")
     if not isinstance(execution.get("wait_id"), str) or not execution["wait_id"] or type(execution.get("revision")) is not int:
         raise ObservationError("Missing wait identity")
     if type(execution.get("timeout_ms")) is not int or execution["timeout_ms"] <= 0:
@@ -207,12 +213,12 @@ def ancestry(client, expected_repo, current, accepted):
         if any(not isinstance(node, dict) or not isinstance(node.get("oid"), str) or not OID.fullmatch(node["oid"]) for node in nodes):
             raise ObservationError("Malformed accepted-head ancestry")
         if any(node["oid"] == accepted for node in nodes):
-            return
+            return True
         page = history.get("pageInfo")
         if not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
             raise ObservationError("Incomplete accepted-head ancestry")
         if not page["hasNextPage"]:
-            raise ObservationError("Current issue head does not contain the accepted commit")
+            return False
         next_cursor = page.get("endCursor")
         if not nodes or not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
             raise ObservationError("Incomplete accepted-head ancestry pagination")
@@ -303,6 +309,8 @@ def observe(request):
     try:
         validate(request)
         context, number = request["context"], request["inputs"]["pr"]
+        completion_policy = context.get("completion_policy", "strict_ancestry")
+        observation.update(accepted_oid=context["head_oid"], completion_policy=completion_policy)
         provider = context["provider"]
         expected_repo = provider["repository"]
         owner, name = expected_repo.split("/")
@@ -315,7 +323,7 @@ def observe(request):
             raise ObservationError("Malformed provider PR state")
         if not isinstance(oid, str) or not OID.fullmatch(oid):
             raise ObservationError("Provider has no retained head commit identity")
-        observation.update(state=state.lower(), head_oid=oid)
+        observation.update(state=state.lower(), head_oid=oid, head_changed=oid != context["head_oid"])
         mergeable = pr.get("mergeable")
         if mergeable not in (None, "UNKNOWN", "MERGEABLE", "CONFLICTING"):
             raise ObservationError("Malformed provider mergeability")
@@ -325,8 +333,13 @@ def observe(request):
             raise ObservationError("PR destination/base differs from the accepted landing")
         if not same_repository(source, provider["head_repository"]) or pr.get("headRefName") != context["head"]:
             raise ObservationError("PR head repository/branch identity differs or is unavailable")
-        if oid != context["head_oid"]:
-            ancestry(client, provider["head_repository"], oid, context["head_oid"])
+        if completion_policy == "strict_ancestry" and observation["head_changed"]:
+            if not ancestry(client, provider["head_repository"], oid, context["head_oid"]):
+                raise ObservationError(
+                    "PR " + expected_repo + "#" + str(number) + " head " + oid
+                    + " does not contain accepted commit " + context["head_oid"]
+                    + "; a rebase or force-push may have rewritten history. An authorized actor must"
+                    + " resume the issue and resubmit this gate with the current accepted head.")
         # Query this exact commit, never PR.commits(last:1) or a mutable branch ref.
         head = commit(client, COMMIT_QUERY, provider["head_repository"], oid)
         observation["head_ci"] = head_checks(head)
@@ -336,19 +349,22 @@ def observe(request):
             merge = pr.get("mergeCommit")
             if not isinstance(merge, dict) or not isinstance(merge.get("oid"), str) or not OID.fullmatch(merge["oid"]) or not merged_time(pr.get("mergedAt")):
                 raise ObservationError("Merged PR lacks retained merge commit/time evidence")
-            evidence = {"head_oid": oid, "merge_oid": merge["oid"], "merged_at": pr["mergedAt"]}
+            evidence = {"head_oid": oid, "merge_oid": merge["oid"], "merged_at": pr["mergedAt"],
+                        **{key: observation[key] for key in ("accepted_oid", "head_changed", "completion_policy")}}
         return {"bindings": bindings(request), "evidence": evidence,
                 "operation": {"observation": observation}}
     except ObservationError as error:
         return {"error": text(error), "facts": observation}
 
 
-def facts(observation):
+def facts(observation, fields=FIELDS):
     result = {}
-    for key, kind in FIELDS.items():
+    for key, kind in fields.items():
         value = observation.get(key)
         if kind == "string":
             value = text(value) if isinstance(value, str) else None
+        elif kind == "boolean":
+            value = value if type(value) is bool else None
         elif type(value) is not int or value < 0:
             value = None
         result[key] = {"type": kind, "value": value}
@@ -360,6 +376,8 @@ def handle(request):
     result = {"protocol": "gate-v1", "outcome": "needs_attention", "summary": "Provider observation unavailable", "facts": facts(observation)}
     try:
         validate(request)
+        display_fields = request["context"].get("display_fields", FIELDS)
+        result["facts"] = facts({}, display_fields)
         provider = request["context"]["provider"]
         label = provider["repository"] + "#" + str(request["inputs"]["pr"])
         result["primary_link"] = {"label": label, "url": "https://" + provider["host"] + "/" + provider["repository"] + "/pull/" + str(request["inputs"]["pr"])}
@@ -368,15 +386,24 @@ def handle(request):
             raise ObservationError("Authenticated provider observation is unavailable")
         if "error" in capability:
             if isinstance(capability.get("facts"), dict):
-                result["facts"] = facts(capability["facts"])
+                result["facts"] = facts(capability["facts"], display_fields)
             raise ObservationError(text(capability["error"]))
         operation = capability.get("operation")
         if not isinstance(operation, dict) or not isinstance(operation.get("observation"), dict):
             raise ObservationError("Provider observation is missing")
         observation = operation["observation"]
-        result["facts"] = facts(observation)
+        result["facts"] = facts(observation, display_fields)
         if capability.get("bindings") != bindings(request) or not isinstance(capability.get("reference"), str) or not capability["reference"]:
             raise ObservationError("Provider capability does not match this wait")
+        context = request["context"]
+        completion_policy = context.get("completion_policy", "strict_ancestry")
+        oid = observation.get("head_oid")
+        if (not isinstance(oid, str) or not OID.fullmatch(oid)
+                or observation.get("accepted_oid") != context["head_oid"]
+                or observation.get("completion_policy") != completion_policy
+                or type(observation.get("head_changed")) is not bool
+                or observation["head_changed"] != (oid != context["head_oid"])):
+            raise ObservationError("Provider observation does not match the accepted head/completion policy")
         state = observation.get("state")
         if state not in ("open", "closed", "merged"):
             raise ObservationError("Provider PR state is unknown")
@@ -384,10 +411,17 @@ def handle(request):
             raise ObservationError("PR closed without merging")
         if state == "merged":
             evidence = capability.get("evidence")
-            if not isinstance(evidence, dict) or set(evidence) != {"head_oid", "merge_oid", "merged_at"} or evidence["head_oid"] != observation.get("head_oid") or not isinstance(evidence["head_oid"], str) or not OID.fullmatch(evidence["head_oid"]) or not isinstance(evidence["merge_oid"], str) or not OID.fullmatch(evidence["merge_oid"]) or not merged_time(evidence["merged_at"]):
+            if (not isinstance(evidence, dict)
+                    or set(evidence) != {"head_oid", "merge_oid", "merged_at", "accepted_oid", "head_changed", "completion_policy"}
+                    or any(evidence[key] != observation.get(key) for key in ("head_oid", "accepted_oid", "head_changed", "completion_policy"))
+                    or type(evidence["head_changed"]) is not bool
+                    or not isinstance(evidence["merge_oid"], str) or not OID.fullmatch(evidence["merge_oid"])
+                    or not merged_time(evidence["merged_at"])):
                 raise ObservationError("Merged PR has no authenticated completion evidence")
             result.update(outcome="satisfied", summary="PR merged to the bound base")
-            result["receipt"] = {"bindings": bindings(request), "evidence": {key: {"type": "instant" if key == "merged_at" else "string", "value": value} for key, value in evidence.items()}, "attestations": [capability["reference"]]}
+            if completion_policy == "pr_level" and observation["head_changed"]:
+                result["summary"] += "; merged head differs from the accepted head (PR-level completion)"
+            result["receipt"] = {"bindings": bindings(request), "evidence": {key: {"type": {"merged_at": "instant", "head_changed": "boolean"}.get(key, "string"), "value": value} for key, value in evidence.items()}, "attestations": [capability["reference"]]}
             return result
         policy = {**DEFAULT_POLICY, **request["context"].get("policy", {})}
         conditions = [(observation.get("mergeability") == "conflicting", "conflict", "PR has merge conflicts"),

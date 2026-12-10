@@ -431,6 +431,56 @@ fn unrelated_configuration_edits_preserve_accepted_gate_validation() {
     assert_eq!(inputs["report"], "rpt-42");
 }
 
+#[test]
+fn completion_policy_is_discovered_and_changes_revoke_discovered_contracts() {
+    use trk_core::config_v2::gates::GateCompletionPolicy;
+
+    let (_dir, _graph, mut catalog) = fixture(&format!(
+        "{ROUTES}{}\ncompletion_policy = 'pr_level'\n",
+        gate("report-ready", "prerequisite")
+    ));
+    let discovery = discover(
+        &catalog,
+        "demo-policy",
+        &catalog.types["task"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let selected = discovery.select("report-ready").unwrap();
+    assert_eq!(
+        selected.completion_policy,
+        Some(GateCompletionPolicy::PrLevel)
+    );
+    assert_eq!(
+        serde_json::to_value(selected).unwrap()["completion_policy"],
+        "pr_level"
+    );
+    assert!(discovery.details().contains("pr_level"));
+    catalog
+        .resources
+        .gates
+        .values_mut()
+        .next()
+        .unwrap()
+        .completion_policy
+        .as_mut()
+        .unwrap()
+        .value = GateCompletionPolicy::StrictAncestry;
+    assert!(
+        discovery
+            .validate_inputs(
+                &catalog,
+                "report-ready",
+                [("report".into(), json!("rpt-42"))],
+                None,
+            )
+            .unwrap_err()
+            .message
+            .contains("changed since discovery")
+    );
+}
+
 const SCRIPT_GATE: &str = r#"
 [gates.observation]
 description = "Observe a bounded production read model"
