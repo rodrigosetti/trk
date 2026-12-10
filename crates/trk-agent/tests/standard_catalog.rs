@@ -82,6 +82,8 @@ fn filing_examples_supply_exact_required_text_and_reach_every_contract() {
             }
         });
         let rendered = render_contract(&env, &manifest, name, &issue);
+        assert!(rendered.starts_with(&format!("# {name} task contract\n")));
+        assert!(rendered.contains("## Completion evidence"));
         for (field, answer) in answers {
             let answer = answer.as_str().unwrap();
             assert!(
@@ -89,90 +91,9 @@ fn filing_examples_supply_exact_required_text_and_reach_every_contract() {
                 "{name}.{field}: blank filing text"
             );
             assert!(
-                rendered.contains(field),
-                "{name}: lost answer label {field}"
-            );
-            assert!(
-                rendered.contains(answer),
-                "{name}: lost original text for {field}"
+                !rendered.contains(answer),
+                "{name}: contract must not repeat original text for {field}"
             );
         }
     }
-}
-
-#[test]
-fn historical_and_template_looking_answers_are_preserved_as_data() {
-    let manifest = contracts();
-    let env = environment();
-    let literal = "Run `{{ issue.id }}`.\n{% include \"not-a-template\" %}\nUnicode: café → ✓";
-    let issue = json!({
-        "id": "sample-abc",
-        "title": "A historical bug report",
-        "content": {
-            "kind": "fields",
-            "fields": ["testing_criteria", "how_to_reproduce", "retired_field"],
-            "answers": {
-                "how_to_reproduce": literal,
-                "testing_criteria": "Preserve original Markdown and line breaks.",
-                "retired_field": "Historical filing context remains readable.",
-                "unrecognized_field": "Extra historical text must not be discarded."
-            }
-        }
-    });
-    let rendered = render_contract(&env, &manifest, "bug", &issue);
-    for (field, answer) in issue["content"]["answers"].as_object().unwrap() {
-        assert!(rendered.contains(field));
-        assert!(rendered.contains(answer.as_str().unwrap()));
-    }
-    assert!(
-        rendered.find("testing_criteria").unwrap() < rendered.find("how_to_reproduce").unwrap()
-    );
-    assert!(rendered.find("how_to_reproduce").unwrap() < rendered.find("retired_field").unwrap());
-}
-
-#[test]
-fn legacy_content_needs_no_synthetic_named_answers() {
-    let manifest = contracts();
-    let env = environment();
-    let text = "Historical description\n\n- Keep {{ this_literal }} unchanged.";
-    for name in manifest.types.keys() {
-        let rendered = render_contract(
-            &env,
-            &manifest,
-            name.as_str(),
-            &json!({
-                "id": "sample-old",
-                "title": "Legacy issue",
-                "content": {"kind": "legacy_description", "text": text}
-            }),
-        );
-        assert!(
-            rendered.contains(text),
-            "{} lost legacy text",
-            name.as_str()
-        );
-    }
-}
-
-#[test]
-fn field_answers_without_order_metadata_remain_readable() {
-    let manifest = contracts();
-    let env = environment();
-    let rendered = render_contract(
-        &env,
-        &manifest,
-        "research",
-        &json!({
-            "id": "sample-historical",
-            "title": "Imported content",
-            "content": {"kind": "fields", "answers": {
-                "question": "Which persisted formats are supported?",
-                "scope": "Published formats only.",
-                "older_context": "Do not silently lose this older answer."
-            }}
-        }),
-    );
-    assert!(rendered.contains("Which persisted formats are supported?"));
-    assert!(rendered.contains("Published formats only."));
-    assert!(rendered.contains("Do not silently lose this older answer."));
 }

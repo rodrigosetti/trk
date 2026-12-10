@@ -1,6 +1,4 @@
 # cleanup task contract
 
-{% include "prompts/contracts/_answers.md.j2" %}
-
 ## Completion evidence
 Before removal, demonstrate that the scoped artifacts are obsolete or unused by checking consumers, references, build paths, and relevant public or external contracts. An internal search alone cannot prove a public API unused. Record that evidence and verify remaining supported consumers and preservation criteria. Do not redesign live supported behavior under the cleanup contract; restructuring supported code is refactor.
