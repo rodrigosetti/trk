@@ -294,12 +294,12 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
                 None
             }
         } else if enabled
-            && !supervisor
+            && supervisor
                 .store
                 .read(None, |c| c.queue_failure())?
                 .and_then(|failure| failure.next_retry_at)
                 .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-                .is_some_and(|at| at > jiff::Timestamp::now())
+                .is_none_or(|at| at <= jiff::Timestamp::now())
             && supervisor
                 .store
                 .read(None, |c| c.queue_watchers())?

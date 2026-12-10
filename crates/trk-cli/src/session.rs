@@ -149,7 +149,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     };
     let (rex_run, run_id) = store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
-        if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
+        if claim.as_ref().is_none_or(|claim| claim.actor != actor) {
             return Err(Error::new(
                 Code::NotPermitted,
                 "session does not own its assigned issue",
