@@ -315,6 +315,11 @@ fn watcher_release_contention(permanent: bool) {
             },
         );
         assert!(!status.unwrap().success());
+        let output = std::fs::read_to_string(e.repo().join("watch-output")).unwrap();
+        assert!(
+            output.contains("could not release waiting queue ownership"),
+            "fatal cleanup must preserve the ownership-retention error:\n{output}"
+        );
         store.conn().execute_batch("ROLLBACK").unwrap();
         assert_eq!(
             e.ok(&["whoami"])["queue_running"]["pid"],
