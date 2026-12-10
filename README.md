@@ -1,4 +1,8 @@
 # trk
+ 
+[![Quick start](https://img.shields.io/badge/try_trk-quick_start-087E8B)](#quick-start)
+[![CI on main](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml?query=branch%3Amain)
+[![MIT license](https://img.shields.io/badge/license-MIT-555555)](LICENSE)
 
 A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
 in `.trk/`; humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
