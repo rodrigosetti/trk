@@ -301,9 +301,15 @@ defaults to empty. A prompt cannot combine inline text and a file path.
 
 `trk gates --issue ID --json` reports the selected workflow's permitted gate
 contracts, origins, defaults, examples and disabled reasons. Without `--json`,
-it prints the same waiting choices used in issue briefings. Discovery runs no
-handlers, credential probes or Git commands; runtime availability is **unprobed**.
-The reason-only manual wait remains available even with no gates.
+it retains full human-readable parameter schemas, constraints and origins.
+Issue briefings instead give concise waiting guidance: usable gate references,
+descriptions, disabled reasons, parameter types, requirements, defaults and bounds,
+nonempty exactly-one constraints, purpose and executable examples. They omit
+provenance lineage and empty schema entries; inheritance depth does not enlarge
+this guidance. Both full-detail commands are linked from the briefing.
+Discovery runs no handlers, credential probes or Git commands; runtime
+availability is **unprobed**. The reason-only manual wait remains available even
+with no gates.
 
 Importing or exporting a gate does not enable it. A workflow's `gates` list
 contributes prerequisites; its identity-keyed landing binding can contribute one

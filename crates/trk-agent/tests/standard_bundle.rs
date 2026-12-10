@@ -59,6 +59,17 @@ fn compile(
     issue: &Value,
     is_git: bool,
 ) -> trk_core::error::Result<RunPlan> {
+    compile_with_overrides(root, graph, catalog, issue, is_git, Overrides::default())
+}
+
+fn compile_with_overrides(
+    root: &Path,
+    graph: &ImportGraph<'_>,
+    catalog: &Catalog,
+    issue: &Value,
+    is_git: bool,
+    overrides: Overrides,
+) -> trk_core::error::Result<RunPlan> {
     let worktree = root.join("prospective-worktree");
     let session_dir = root.join("prospective-session");
     let env = BTreeMap::from([("TRK_DIR".into(), root.to_string_lossy().into_owned())]);
@@ -66,7 +77,7 @@ fn compile(
         issue,
         epics: &[],
         note: None,
-        overrides: Overrides::default(),
+        overrides,
         session: SessionContext {
             project_root: root,
             checkout_root: Some(root),
@@ -200,6 +211,106 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                     local_plans.insert(key, common);
                 } else {
                     assert_eq!(common, local_plans[&key], "{name}, legacy={legacy}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn standard_briefings_preserve_filed_content_and_type_evidence_on_override() {
+    let dir = tempfile::tempdir().unwrap();
+    for composition in ["local", "github"] {
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, configuration(composition)).unwrap();
+        let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        for &(name, _, _) in ROUTES {
+            let mut input = issue(&catalog, name, false);
+            let content = json!({
+                "kind": "fields",
+                "fields": ["z_first", "a_second", "retired"],
+                "answers": {
+                    "a_second": "Second filed answer.\nKeep its second line.",
+                    "z_first": "  First filed answer {{ issue.id }}.\n{% include 'not-a-template' %}\nUnicode: café → ✓\n",
+                    "retired": "Historical field still matters.",
+                    "unlisted": "Unlisted historical answer."
+                }
+            });
+            let legacy = "  Original legacy body {{ untouched }}.\n{% include 'never-read' %}\n\n";
+            for mode in 0..4 {
+                input["content"] = content.clone();
+                input["description"] = json!("Stale description must not leak.");
+                match mode {
+                    1 => input["content"] = json!({"kind": "legacy_description", "text": legacy}),
+                    2 => {
+                        input.as_object_mut().unwrap().remove("content");
+                        input["description"] = json!(legacy);
+                    }
+                    3 => {
+                        input["content"].as_object_mut().unwrap().remove("fields");
+                    }
+                    _ => {}
+                }
+                for agent in [None, Some("std.agents.researcher")] {
+                    let plan = compile_with_overrides(
+                        dir.path(),
+                        &graph,
+                        &catalog,
+                        &input,
+                        true,
+                        Overrides {
+                            agent: agent.map(str::to_owned),
+                            ..Overrides::default()
+                        },
+                    )
+                    .unwrap();
+                    let body = trk_agent::prompt::issue_text(&input);
+                    assert!(plan.briefing.contains(&body));
+                    let originals = if mode == 1 || mode == 2 {
+                        vec![legacy]
+                    } else {
+                        content["answers"]
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .map(|answer| answer.as_str().unwrap())
+                            .collect()
+                    };
+                    for original in originals {
+                        assert_eq!(
+                            plan.briefing.matches(original).count(),
+                            1,
+                            "{composition}/{name}, mode={mode}, agent={agent:?}"
+                        );
+                    }
+                    if mode != 2 {
+                        assert!(!plan.briefing.contains("Stale description must not leak."));
+                    }
+                    assert!(
+                        plan.instructions
+                            .contains(&format!("# {name} task contract"))
+                    );
+                    assert!(plan.instructions.contains("## Completion evidence"));
+                    if mode == 0 {
+                        let mut previous = 0;
+                        for label in ["z_first", "a_second", "retired", "unlisted"] {
+                            let position = plan.briefing.find(&format!("## {label}\n")).unwrap();
+                            assert!(position > previous);
+                            previous = position;
+                        }
+                    }
+                    if composition == "local"
+                        && name == "optimization"
+                        && mode == 0
+                        && agent.is_none()
+                    {
+                        println!(
+                            "multiline optimization: briefing={} bytes; filed={} bytes",
+                            plan.briefing.len(),
+                            body.len()
+                        );
+                    }
                 }
             }
         }

@@ -275,6 +275,71 @@ fn graph_error(error: GraphError) -> Error {
     Error::new(Code::ConfigInvalid, error.to_string())
 }
 
+/// Borrow a UTF-8 prefix without scanning or copying the omitted history.
+fn briefing_prefix(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn append_briefing_history(briefing: &mut String, issue: &Value, epics: &[Epic]) {
+    let assigned = issue["epic"].as_str();
+    if let Some(name) = assigned {
+        briefing.push_str(&format!("\nEpic: `{name}`\n"));
+        if let Some(epic) = epics.iter().find(|epic| epic.name == name) {
+            let description = briefing_prefix(&epic.description, 1024);
+            briefing.push_str("- ");
+            briefing.push_str(name);
+            for (index, word) in description.split_whitespace().enumerate() {
+                briefing.push_str(if index == 0 { ": " } else { " " });
+                briefing.push_str(word);
+            }
+            briefing.push('\n');
+            let omitted = epic.description.len() - description.len();
+            if omitted > 0 {
+                briefing.push_str(&format!("Epic description: {omitted} bytes omitted.\n"));
+            }
+        }
+    }
+    let omitted_epics = epics
+        .iter()
+        .filter(|epic| Some(epic.name.as_str()) != assigned)
+        .count();
+    briefing.push_str(&format!(
+        "\n{omitted_epics} other active epics omitted. Full epic catalog (including archived assigned epics): `trk epic list --all --json`.\n"
+    ));
+    if let Some(notes) = issue["notes"].as_array().filter(|notes| !notes.is_empty()) {
+        let start = notes.len().saturating_sub(3);
+        briefing.push_str(&format!(
+            "\n## Recent handoff\n\nLatest {} of {} notes, oldest first; {start} older notes omitted. Omitted history has not been reviewed.\n",
+            notes.len() - start, notes.len()
+        ));
+        for note in &notes[start..] {
+            briefing.push('\n');
+            for (key, limit, suffix) in [
+                ("actor", 256, " ("),
+                ("at", 64, "):\n"),
+                ("body", 2048, "\n"),
+            ] {
+                let text = note[key].as_str().unwrap_or("");
+                let prefix = briefing_prefix(text, limit);
+                briefing.push_str(prefix);
+                let omitted = text.len() - prefix.len();
+                if omitted > 0 {
+                    briefing.push_str(&format!(" [truncated: {omitted} bytes omitted]"));
+                }
+                briefing.push_str(suffix);
+            }
+        }
+        briefing.push_str(&format!(
+            "\nFull notes, including omitted content: `trk show {} --with notes --json`.\n",
+            issue["id"].as_str().unwrap_or("")
+        ));
+    }
+}
+
 fn invalid(reference: &ResolvedReference, message: impl Into<String>) -> Error {
     graph_error(GraphError {
         origin: Some(Box::new(reference.origin.clone())),
@@ -646,39 +711,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             issue["title"].as_str().unwrap_or(""),
             prompt::issue_text(&issue)
         );
-        if let Some(epic) = issue["epic"].as_str() {
-            briefing.push_str("\nEpic: `");
-            briefing.push_str(epic);
-            briefing.push_str("`\n");
-        }
-        if !input.epics.is_empty() {
-            briefing.push_str("\n## Active epics\n\n");
-            for epic in input.epics {
-                briefing.push_str("- ");
-                briefing.push_str(&epic.name);
-                let mut words = epic.description.split_whitespace();
-                if let Some(first) = words.next() {
-                    briefing.push_str(": ");
-                    briefing.push_str(first);
-                    for word in words {
-                        briefing.push(' ');
-                        briefing.push_str(word);
-                    }
-                }
-                briefing.push('\n');
-            }
-        }
-        if let Some(notes) = issue["notes"].as_array().filter(|notes| !notes.is_empty()) {
-            briefing.push_str("\n## Notes\n");
-            for note in notes {
-                briefing.push_str(&format!(
-                    "\n{} ({}):\n{}\n",
-                    note["actor"].as_str().unwrap_or(""),
-                    note["at"].as_str().unwrap_or(""),
-                    note["body"].as_str().unwrap_or(""),
-                ));
-            }
-        }
+        append_briefing_history(&mut briefing, &issue, input.epics);
         if !instructions.is_empty() {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);

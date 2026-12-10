@@ -192,8 +192,9 @@ for all settings and agent, type, and prompt lookup rules.
 Creation requires the selected catalog type's named nonblank text answers
 via repeated `--field name=text`. To discover required fields without creating an
 issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
-default). The result includes ordered `fields` and their `origin`; an empty list
-requires no answers. Write enough context to start cold.
+default). The result includes the selected `type` and ordered `fields`; an empty
+list requires no answers. Use `trk fields --type TYPE --verbose --json` for full
+catalog origins and inheritance lineage. Write enough context to start cold.
 
 Use the session's agent actor for all agent-issued commands, including when a
 human asks you to create work. Establish that actor first in unmanaged sessions

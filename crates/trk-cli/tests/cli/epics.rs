@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
+fn epic_briefings_show_assigned_epic_and_preserve_empty_projects() {
     let e = Env::new();
     let unassigned = e.create(&["Unassigned issue"]);
     let baseline = e.ok(&[
@@ -33,9 +33,23 @@ fn epic_briefings_show_curated_choices_and_preserve_empty_projects() {
         briefing.contains("- alpha: Session safety and recovery"),
         "{briefing}"
     );
+    assert!(!briefing.contains("Reliable launches"), "{briefing}");
     assert!(
-        briefing.contains("- zebra: Reliable launches"),
+        briefing.contains("1 other active epics omitted"),
         "{briefing}"
+    );
+    assert!(
+        briefing.contains("trk epic list --all --json"),
+        "{briefing}"
+    );
+    let catalog = e.ok(&["epic", "list", "--all"]);
+    assert_eq!(catalog.as_array().unwrap().len(), 3);
+    assert!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|epic| epic["description"] == "Reliable launches")
     );
     assert!(!briefing.contains("retired"), "{briefing}");
     let spec = e.ok(&[
@@ -315,4 +329,32 @@ fn list_and_ready_sort_epics_with_unassigned_last_in_both_directions() {
             ]
         );
     }
+}
+
+#[test]
+fn bounded_handoff_lookup_retrieves_omitted_notes_without_changing_storage() {
+    let e = Env::new();
+    let id = e.create(&["Handoff history"]);
+    let long = format!("{}omitted tail", "界🙂".repeat(1000));
+    for body in [
+        "oldest omitted",
+        "second omitted",
+        "recent first",
+        "recent second",
+        long.as_str(),
+    ] {
+        e.ok(&["note", &id, body]);
+    }
+    let before = e.ok(&["show", &id, "--with", "notes"]);
+    let preview = e.ok(&["agent", "preview", "std.agents.implementer", "--issue", &id]);
+    let briefing = preview["briefing"].as_str().unwrap();
+    assert!(briefing.contains("2 older notes omitted"), "{briefing}");
+    assert!(!briefing.contains("oldest omitted"), "{briefing}");
+    assert!(!briefing.contains("omitted tail"), "{briefing}");
+    assert!(briefing.find("recent first").unwrap() < briefing.find("recent second").unwrap());
+    assert!(briefing.contains(&format!("trk show {id} --with notes --json")));
+    let retrieved = e.ok(&["show", &id, "--with", "notes"]);
+    assert_eq!(retrieved, before);
+    assert_eq!(retrieved["notes"][0]["body"], "oldest omitted");
+    assert_eq!(retrieved["notes"][4]["body"], long);
 }

@@ -116,6 +116,17 @@ fn compile(
     is_git: bool,
     difficulty: Option<Difficulty>,
 ) -> trk_core::error::Result<RunPlan> {
+    compile_with_epics(config, issue, overrides, is_git, difficulty, &[])
+}
+
+fn compile_with_epics(
+    config: &str,
+    issue: &Value,
+    overrides: Overrides,
+    is_git: bool,
+    difficulty: Option<Difficulty>,
+    epics: &[trk_core::model::Epic],
+) -> trk_core::error::Result<RunPlan> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, config).unwrap();
@@ -130,7 +141,7 @@ fn compile(
     issue["difficulty"] = json!(difficulty);
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
         issue: &issue,
-        epics: &[],
+        epics,
         note: None,
         overrides,
         session: SessionContext {
@@ -466,7 +477,6 @@ display = { fields = [{ key = "ready", label = "Ready", type = "boolean" }], lin
     assert_eq!(gate.reference, "gates.report");
     assert_eq!(gate.availability, "unprobed");
     assert!(plan.briefing.contains("Immutable report ID"));
-    assert!(plan.briefing.contains("Wake only"));
     assert!(plan.briefing.contains(&gate.example));
     assert!(plan.briefing.contains(&plan.gates.manual.example));
     assert_eq!(plan.execution.argv.last(), Some(&plan.briefing));
@@ -486,4 +496,130 @@ fn no_eligible_gates_still_produces_a_reason_only_manual_choice() {
     assert!(plan.gates.manual.available);
     assert!(plan.briefing.contains("trk wait trk-test --reason"));
     assert!(!plan.gates.manual.example.contains("--gate"));
+}
+
+fn epic(name: &str, description: String) -> trk_core::model::Epic {
+    trk_core::model::Epic {
+        name: name.into(),
+        description,
+        created_by: "agent:test".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        archived_at: None,
+        issue_count: 0,
+    }
+}
+
+#[test]
+fn recent_handoff_bounds_unicode_preserves_order_and_full_custom_context() {
+    let mut input = issue("bug");
+    input["epic"] = json!("assigned");
+    let long = format!("{}END", "界🙂".repeat(1000));
+    input["notes"] = json!([
+        {"actor":"old", "at":"same", "body":"omitted first"},
+        {"actor":"old", "at":"same", "body":"omitted second"},
+        {"actor":"a", "at":"same", "body":"handoff three"},
+        {"actor":"b", "at":"same", "body":"handoff four"},
+        {"actor":"c", "at":"same", "body":long}
+    ]);
+    let epics = vec![
+        epic("unrelated", "Not relevant".into()),
+        epic("assigned", "Our epic".into()),
+    ];
+    let plan =
+        compile_with_epics(CONFIG, &input, Overrides::default(), true, None, &epics).unwrap();
+    let text = &plan.briefing;
+    assert!(text.contains("Latest 3 of 5 notes, oldest first; 2 older notes omitted"));
+    assert!(!text.contains("omitted first"));
+    assert!(!text.contains("omitted second"));
+    assert!(text.find("handoff three").unwrap() < text.find("handoff four").unwrap());
+    assert!(text.find("handoff four").unwrap() < text.find("界🙂").unwrap());
+    // 2048 is inside the next three-byte character: retain 2047 valid bytes.
+    assert!(text.contains(&format!(
+        "{} [truncated: {} bytes omitted]",
+        "界🙂".repeat(292) + "界",
+        long.len() - 2047
+    )));
+    assert!(!text.contains("END"));
+    assert!(text.contains("Omitted history has not been reviewed"));
+    assert!(text.contains("trk show trk-test --with notes --json"));
+    assert!(text.contains("Our epic"));
+    assert!(!text.contains("Not relevant"));
+    assert_eq!(plan.issue["notes"], input["notes"]);
+
+    let custom = CONFIG.replace(
+        "ROLE {{ agent.name }}",
+        "ROLE {{ issue.notes|tojson }} {{ epics|tojson }}",
+    );
+    let custom_plan =
+        compile_with_epics(&custom, &input, Overrides::default(), true, None, &epics).unwrap();
+    let rendered = &custom_plan.fragments[0].text;
+    assert!(rendered.contains("omitted first"));
+    assert!(rendered.contains(&long));
+    assert!(rendered.contains("Not relevant"));
+}
+
+#[test]
+fn empty_handoff_and_unassigned_epic_do_not_include_catalog_descriptions() {
+    for notes in [Value::Null, json!([])] {
+        let mut input = issue("bug");
+        input["notes"] = notes;
+        let plan = compile_with_epics(
+            CONFIG,
+            &input,
+            Overrides::default(),
+            true,
+            None,
+            &[epic("other", "SECRET DESCRIPTION".into())],
+        )
+        .unwrap();
+        assert!(!plan.briefing.contains("Recent handoff"));
+        assert!(!plan.briefing.contains("Epic:"));
+        assert!(!plan.briefing.contains("SECRET DESCRIPTION"));
+        assert!(plan.briefing.contains("1 other active epics omitted"));
+    }
+}
+
+#[test]
+fn model_bound_history_bytes_remain_bounded_as_history_grows() {
+    // Reconstruct the former history assembly for a comparable full-briefing byte
+    // baseline; all issue/instruction/gate text is identical in both measurements.
+    let mut sizes = Vec::new();
+    for scale in [10, 1000] {
+        let mut input = issue("bug");
+        input["epic"] = json!("assigned");
+        let mut epics = vec![epic("assigned", "a".repeat(4096))];
+        epics.extend((0..scale).map(|i| epic(&format!("unrelated-{i}"), "x".repeat(1024))));
+        let mut notes: Vec<Value> = (0..scale).map(|i| json!({"actor":"agent:test", "at":"same", "body":format!("note-{i}: {}", "y".repeat(512))})).collect();
+        notes.push(json!({"actor":"agent:test", "at":"same", "body":"界🙂".repeat(scale * 100)}));
+        input["notes"] = json!(notes);
+        let plan =
+            compile_with_epics(CONFIG, &input, Overrides::default(), true, None, &epics).unwrap();
+        assert_eq!(plan.execution.argv.last(), Some(&plan.briefing));
+        assert_eq!(plan.issue["notes"], input["notes"]);
+        assert!(plan.briefing.contains("3072 bytes omitted"));
+        let begin = plan.briefing.find("\nEpic:").unwrap();
+        let end = plan.briefing.find("\n## Instructions").unwrap();
+        let mut old_history = String::from("\nEpic: `assigned`\n\n## Active epics\n\n");
+        for epic in &epics {
+            old_history.push_str(&format!("- {}: {}\n", epic.name, epic.description));
+        }
+        old_history.push_str("\n## Notes\n");
+        for note in input["notes"].as_array().unwrap() {
+            old_history.push_str(&format!(
+                "\n{} ({}):\n{}\n",
+                note["actor"].as_str().unwrap(),
+                note["at"].as_str().unwrap(),
+                note["body"].as_str().unwrap()
+            ));
+        }
+        let before = plan.briefing.len() - (end - begin) + old_history.len();
+        let after = plan.briefing.len();
+        eprintln!(
+            "history scale={scale}: baseline_briefing_bytes={before}, bounded_briefing_bytes={after}"
+        );
+        assert!(after < 7000, "{after}");
+        sizes.push(after);
+    }
+    // Only decimal counters and the selected note numbers grow.
+    assert!(sizes[1].abs_diff(sizes[0]) < 100, "{sizes:?}");
 }

@@ -109,6 +109,10 @@ No JSON document is required. The title is separate; `-d` cannot substitute for
 named answers. Missing, blank, duplicate and unknown answers are rejected.
 An explicitly empty field list needs no answers.
 
+Routine discovery returns only the type and ordered field names, independent of
+inheritance depth. Use `trk fields --type bug --verbose --json` for full catalog
+provenance and lineage (or `--verbose --format pretty` for readable diagnostics).
+
 Edits replace the complete answer set. To change type, provide the new type and
 all its answers in the same command; invalid input leaves the whole issue unchanged:
 

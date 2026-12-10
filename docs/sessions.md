@@ -30,6 +30,14 @@ Agent preview shows rendered instructions and briefing; it does not expose a tra
 `trk agent list` shows a prospective plan per active issue type, not every exported
 agent; `trk agent check` also validates declared exports.
 
+Default schema-2 briefings show the assigned epic (up to 1 KiB of its active
+description), not the active epic menu, and the latest three notes in chronological
+order (up to 2 KiB per body). UTF-8-safe previews report omitted notes and bytes;
+omitted history is not treated as reviewed. Retrieve complete notes with
+`trk show ID --with notes --json` and the full epic catalog, including archived
+epics, with `trk epic list --all --json`. Stored data and custom prompt-template
+context remain complete.
+
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
 A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
 you can with `trk link orch-4kq https://… -l "PR #12"`; `trk unlink` removes it.

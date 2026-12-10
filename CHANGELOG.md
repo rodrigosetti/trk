@@ -6,6 +6,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
+- Standard launch briefings render original filed answers or legacy descriptions once, including agent overrides, while retaining type-specific completion evidence and custom-template inputs.
 - The standard OMP harness now ships and loads a read-only assigned-issue extension by default: issue state, clickable stored links, fresh `/trk` details and event-driven refresh, with a documented opt-out and unchanged MCP registration.
 - Project configuration now requires explicit `schema = 2`; unsupported and unversioned configs are refused without writes. Preview and launch use one compiler. Install accepts built-in local/GitHub bundles or explicit manifest files, not directory seeds; minimal installs also use schema 2. Historical issues and pinned routing are preserved, and supported launcher backends remain available.
 - Human-tagged releases publish macOS 15 arm64 and Linux x86-64/glibc 2.35 archives, SHA-256 sums, and versioned notes only after both native packaged install/create/list trials pass; branch and manual runs exercise packaging without publishing.
@@ -78,6 +79,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Changed
 
+- Field discovery now returns only the selected type and ordered required fields; use `trk fields --verbose` for full provenance. JSON schema 10 removes default `fields.origin`; consumers needing it must request `--verbose`. Agent gate briefings omit provenance and empty schema diagnostics; `trk gates --issue ID` retains full details.
 - Fresh built-in installs prefer qualified local Rex for a detected native harness when no launcher choice exists, preserving shared choices and ordinary-upgrade profile order. tmux and hc remain selectable for new CLI, batch, worker and dashboard runs. Added an optional first-managed-run guide covering authentication, headless prerequisites, launcher limits and verified local landing.
 - Managed and unmanaged agents now share the skill and CLI. Assigned issues are responsibilities, not permissions boundaries; cross-issue work retains agent attribution and ordinary claim ownership checks. Live harness processes renew leases without tracker traffic, and dead sessions release or expire normally. Original agents can report eligible conditionless-wait chat replies with `trk resume ID --chat-reply --message "reply"`; human resume also accepts `--message`.
 - Standardized documentation, seed prompts, skill guidance, CLI messages and dashboard labels around the glossary's claim, waiting, session, blocker, cleanup, landing and turn terminology; no behavior changes.

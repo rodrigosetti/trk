@@ -1,4 +1,4 @@
-//! Discovery is read-only, policy-bound, and shared with session briefings.
+//! Discovery is read-only and policy-bound; diagnostics stay distinct from session briefings.
 use std::path::Path;
 use std::process::Command;
 
@@ -201,6 +201,9 @@ fn reports_contracts_origins_and_unprobed_runtime_without_mutation() {
     assert!(text.contains("Wake only"));
     assert!(text.contains("--param report="));
     assert!(text.contains("Origin:"));
+    assert!(text.contains("Parameter report:"));
+    assert!(text.contains("\"max_bytes\":64"));
+    assert!(text.contains("Constraints:"));
     assert_eq!(std::fs::read(database).unwrap(), before);
     assert!(!fixture.root().join(".trk/sessions").exists());
     assert!(!fixture.root().join(".trk/worktrees").exists());
