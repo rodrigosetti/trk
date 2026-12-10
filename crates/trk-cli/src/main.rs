@@ -644,6 +644,14 @@ enum EpicCmd {
         #[arg(short = 'd', long)]
         description: Option<String>,
     },
+    /// Replace an existing epic's description without changing its name or members
+    Edit {
+        /// Existing epic name
+        name: String,
+        /// Description: text, @file, or @- for stdin
+        #[arg(short = 'd', long)]
+        description: String,
+    },
     /// List active epics with descriptions and total issue counts
     List {
         /// Include archived epics

@@ -732,6 +732,10 @@ impl Renderer {
                 p["to"].as_str().unwrap_or("")
             ),
             "epic_archive" => format!("archived epic {}", p["name"].as_str().unwrap_or("")),
+            "set" if p["epic"].is_string() => format!(
+                "edited epic {} description",
+                p["epic"].as_str().unwrap_or("")
+            ),
             "set" if p["queue"]["to"].is_boolean() => {
                 if p["queue"]["to"] == true {
                     "enabled queue merges".to_owned()
