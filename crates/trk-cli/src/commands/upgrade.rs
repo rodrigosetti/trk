@@ -177,7 +177,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             _ => Resources::empty("unknown", Some("no recorded install source".into())),
         },
     };
-    let semantic = semantic::preview(&loc, &conn, selected.as_ref(), &provenance, candidate);
+    let semantic = semantic::preview(loc, &conn, selected.as_ref(), &provenance, candidate);
     let mut warnings = vec![
         "Before applying: finish sessions, stop queue writers and observers, back up the entire tracker directory and retain the old binary; restart processes with the new binary afterward.".to_owned(),
     ];

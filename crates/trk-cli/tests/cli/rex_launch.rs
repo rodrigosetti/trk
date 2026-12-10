@@ -1773,7 +1773,7 @@ fn native_delivery_contract(harness: &str) {
         assert_eq!(rex.history(&id)["wake_count"], 1);
         let inputs = rex.terminal_inputs();
         assert_eq!(inputs.len(), 10, "{inputs:#?}");
-        for pair in inputs.chunks_exact(2) {
+        for pair in inputs.as_chunks::<2>().0 {
             assert_eq!(pair[0]["operation"], "paste");
             assert_eq!(pair[1]["operation"], "send-key");
             assert_eq!(pair[1]["key"], "enter");

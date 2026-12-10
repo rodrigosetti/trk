@@ -3,7 +3,7 @@ use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKin
 use trk_core::model::OnPass;
 use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
 use trk_core::view::With;
-use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait};
+use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait, WaitPayload};
 use trk_core::{Code, State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
@@ -82,6 +82,44 @@ fn gate(on_pass: OnPass) -> GatedWait {
         },
         obligations: json!({"workflow":"research", "required_delivery":"findings"}),
     }
+}
+
+#[test]
+fn wait_payload_preserves_flattened_snapshot_format() {
+    let expected = json!({
+        "kind": "gated",
+        "gate": "team.gates.report-ready",
+        "definition_fingerprint": "sha256:pinned",
+        "inputs": {"report": "rpt-42"},
+        "context": {"workflow": "research"},
+        "handler": {"kind": "executable", "argv": ["./report-ready"], "protocol": "gate-v1"},
+        "display": display(),
+        "schedule": {
+            "interval_seconds": 300,
+            "timeout_ms": 30_000,
+            "next_check_at": NOW
+        },
+        "on_pass": "wake",
+        "purpose": "prerequisite"
+    });
+    let payload = WaitPayload::Gated {
+        gate: Box::new(gate(OnPass::Wake)),
+    };
+    assert_eq!(serde_json::to_value(payload).unwrap(), expected);
+    let restored: WaitPayload = serde_json::from_value(expected.clone()).unwrap();
+    let WaitPayload::Gated { gate } = &restored else {
+        panic!("persisted gated wait changed kind");
+    };
+    gate.validate().unwrap();
+    assert_eq!(gate.on_pass, OnPass::Wake);
+    assert_eq!(gate.purpose, GatePurpose::Prerequisite);
+    assert_eq!(serde_json::to_value(restored).unwrap(), expected);
+    let manual: WaitPayload = serde_json::from_value(json!({"kind": "manual"})).unwrap();
+    assert!(matches!(manual, WaitPayload::Manual));
+    assert_eq!(
+        serde_json::to_value(manual).unwrap(),
+        json!({"kind": "manual"})
+    );
 }
 
 fn observe(

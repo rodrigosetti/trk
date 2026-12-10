@@ -1232,7 +1232,9 @@ impl Ctx<'_> {
             self.release(&c, "waiting", json!({}))?;
         }
         let payload = if let Some(gate) = gate {
-            crate::waits::WaitPayload::Gated { gate }
+            crate::waits::WaitPayload::Gated {
+                gate: Box::new(gate),
+            }
         } else {
             crate::waits::WaitPayload::Manual
         };

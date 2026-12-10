@@ -232,7 +232,7 @@ fn integrations_reach_each_harness_without_changing_briefing_delivery() {
             }
             "codex" => {
                 let mut config = toml::Table::new();
-                for pair in actual.argv[1..].chunks_exact(2) {
+                for pair in actual.argv[1..].as_chunks::<2>().0 {
                     if pair[0] != "-c" || !pair[1].starts_with("mcp_servers.") {
                         break;
                     }

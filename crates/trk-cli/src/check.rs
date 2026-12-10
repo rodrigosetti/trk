@@ -596,7 +596,16 @@ fn pass_locked(
         })?;
         let started = Instant::now();
         let gate_record = gate::observe(
-            env, i, &accepted, pinned, &mut store, &actor, lock, interrupt,
+            gate::Observation {
+                env,
+                issue: i,
+                accepted: &accepted,
+                pinned,
+            },
+            &mut store,
+            &actor,
+            lock,
+            interrupt,
         )?;
         let run = gate_record.as_ref().map_or_else(
             || CheckRun {

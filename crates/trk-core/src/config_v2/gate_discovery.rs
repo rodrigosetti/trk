@@ -381,10 +381,10 @@ pub fn discover(
         .as_ref()
         .map(|field| field.value.clone())
         .unwrap_or_default();
-    if let Some(landing) = binding {
-        if let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref() {
-            references.push(gate.value.clone());
-        }
+    if let Some(landing) = binding
+        && let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref()
+    {
+        references.push(gate.value.clone());
     }
     let mut gates = Vec::with_capacity(references.len());
     for reference in references {
@@ -454,15 +454,13 @@ pub fn discover(
                     || parameters.iter().any(|(key, parameter)| {
                         key.as_str() == name && parameter.default_value().is_some()
                     })
+            }) && let Some((name, parameter)) = group.iter().find_map(|name| {
+                parameters
+                    .iter()
+                    .find(|(key, _)| key.as_str() == name)
+                    .map(|(_, parameter)| (name, parameter))
             }) {
-                if let Some((name, parameter)) = group.iter().find_map(|name| {
-                    parameters
-                        .iter()
-                        .find(|(key, _)| key.as_str() == name)
-                        .map(|(_, parameter)| (name, parameter))
-                }) {
-                    examples.insert(name.clone(), example_value(parameter));
-                }
+                examples.insert(name.clone(), example_value(parameter));
             }
         }
         for (name, value) in examples {
