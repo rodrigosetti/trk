@@ -157,6 +157,9 @@ pub fn dashboard(
         jobs_tx,
         quit: false,
     };
+    app.ui.id_prefix = env.user.issues.prefix.clone();
+    // Probe only for the interactive dashboard, before its event loop owns stdin.
+    app.ui.light = terminal_light::luma().is_ok_and(|luma| luma > 0.6);
     app.data_version = app.read_version();
     app.after_snapshot();
     let mut terminal = ratatui::init();

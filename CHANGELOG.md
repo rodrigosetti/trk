@@ -6,6 +6,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
+- The terminal dashboard highlights issue IDs, including inline references, in mint and teal adapted to the terminal's light or dark background; selected rows retain their selection and plain CLI output is unchanged.
 - Standard launch briefings render original filed answers or legacy descriptions once, including agent overrides, while retaining type-specific completion evidence and custom-template inputs.
 - The standard OMP harness now ships and loads a read-only assigned-issue extension by default: issue state, clickable stored links, fresh `/trk` details and event-driven refresh, with a documented opt-out and unchanged MCP registration.
 - Project configuration now requires explicit `schema = 2`; unsupported and unversioned configs are refused without writes. Preview and launch use one compiler. Install accepts built-in local/GitHub bundles or explicit manifest files, not directory seeds; minimal installs also use schema 2. Historical issues and pinned routing are preserved, and supported launcher backends remain available.
