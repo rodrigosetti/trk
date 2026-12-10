@@ -205,7 +205,7 @@ fn detect_bundle_profiles(
             .harnesses
             .first()
             .is_some_and(|name| native_rex_harness(name))
-        && let Some(server) = crate::rex::discover_local()
+        && let Ok(server) = crate::rex::discover_local()
     {
         detected.launchers.insert(0, "rex".into());
         detected.rex_server = Some(server);
