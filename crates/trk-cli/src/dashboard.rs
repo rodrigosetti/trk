@@ -6,6 +6,8 @@
 //! `send`, `resume`, `edit`, `create`, attach) run as `trk` itself, so they behave
 //! exactly as they do from the shell.
 
+mod attention;
+mod rex;
 mod ui;
 
 use std::io::{IsTerminal, Write};
@@ -111,6 +113,8 @@ struct App<'a> {
     jobs: mpsc::Receiver<Job>,
     jobs_tx: mpsc::Sender<Job>,
     quit: bool,
+    rex: Option<rex::Presentation>,
+    reporter: Option<attention::Reporter>,
 }
 
 /// `trk dashboard`: a TUI, one snapshot, or one bounded JSON long poll.
@@ -146,6 +150,8 @@ pub fn dashboard(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let (jobs_tx, jobs) = mpsc::channel();
+    let rex = rex::start(&env.root, &project);
+    let reporter = rex.as_ref().map(|_| attention::Reporter::default());
     let mut app = App {
         ui: Ui::new(project, snap, store.now()),
         env,
@@ -156,6 +162,8 @@ pub fn dashboard(
         jobs,
         jobs_tx,
         quit: false,
+        rex,
+        reporter,
     };
     app.ui.id_prefix = env.user.issues.prefix.clone();
     // Probe only for the interactive dashboard, before its event loop owns stdin.
@@ -380,6 +388,15 @@ impl App<'_> {
     /// Load the selected issue's text, which the snapshot leaves out.
     fn after_snapshot(&mut self) {
         self.ui.now = self.store.now();
+        if let Some(reporter) = &mut self.reporter {
+            let attention = attention::Attention::project(&self.ui.snap);
+            let _ = reporter.update(&mut std::io::stdout(), &attention.summary);
+            self.ui.attention = Some(attention);
+            self.ui.refilter(None);
+        }
+        if let Some(rex) = &mut self.rex {
+            rex.refresh();
+        }
         self.load_detail();
     }
 
@@ -542,6 +559,11 @@ impl App<'_> {
     }
 
     fn normal_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+        if key.code == KeyCode::Char('!') && self.ui.attention.is_some() {
+            self.ui.show_attention();
+            self.load_detail();
+            return Ok(());
+        }
         if key.code == KeyCode::Char('w') {
             self.ui.automation = !self.ui.automation;
             return Ok(());
@@ -578,9 +600,14 @@ impl App<'_> {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc if zoom => self.ui.zoom = false,
-            KeyCode::Esc if !self.ui.filter.is_empty() || self.ui.tag_filter.is_some() => {
+            KeyCode::Esc
+                if !self.ui.filter.is_empty()
+                    || self.ui.tag_filter.is_some()
+                    || self.ui.attention_only =>
+            {
                 self.ui.filter.clear();
                 self.ui.tag_filter = None;
+                self.ui.attention_only = false;
                 self.refilter();
             }
             KeyCode::Esc => self.ui.status = None,
@@ -2828,5 +2855,101 @@ mod tests {
         }
         ui.mode = Mode::Confirm(ui::Confirm::StopQueue);
         assert!(screen(&mut ui, 100, 20).contains("Disable the queue and stop its local runner?"));
+    }
+
+    #[test]
+    fn rex_attention_is_actionable_and_its_items_remain_findable_until_resolved() {
+        use super::attention::Attention;
+        use trk_core::dashboard::QueueStatus;
+
+        let (_dir, mut store) = sample();
+        let mut ui = ui_of(&store);
+        // Normal work and an accepted healthy landing are not attention.
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+        let landing = ui
+            .snap
+            .issues
+            .iter()
+            .position(|i| i.waiting.is_some())
+            .unwrap();
+        if let trk_core::waits::WaitPayload::Gated { gate } = &mut ui.snap.issues[landing]
+            .waiting
+            .as_mut()
+            .unwrap()
+            .accepted
+            .as_mut()
+            .unwrap()
+            .payload
+        {
+            gate.gate = "std.gates.local-merged".into();
+        }
+        ui.snap.queue.status = QueueStatus::Down;
+        let attention = Attention::project(&ui.snap);
+        assert_eq!(attention.summary, "Merge queue down · 1 change waiting");
+        ui.attention = Some(attention);
+        ui.filter = "no match".into();
+        ui.tag_filter = Some("unrelated".into());
+        ui.show_attention();
+        assert_eq!(ui.rows, vec![landing]);
+        assert!(screen(&mut ui, 100, 30).contains("Merge queue down"));
+        assert!(screen(&mut ui, 100, 30).contains("Fit the windows"));
+        assert_eq!(
+            ui.attention.as_ref().unwrap().summary,
+            "Merge queue down · 1 change waiting"
+        );
+        ui.snap.queue.status = QueueStatus::Working;
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+
+        // An exhausted wake budget does not make healthy CI/landing actionable.
+        ui.snap.issues[landing].group = Group::Attention;
+        ui.snap.issues[landing].attention =
+            vec!["wake cap reached; a gate needing attention will not wake it".into()];
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+        ui.snap.issues[landing]
+            .attention
+            .push("condition overdue: due for 120s; runner is idle".into());
+        assert_eq!(
+            Attention::project(&ui.snap).summary,
+            "1 issue needs attention"
+        );
+
+        let mut ids = Vec::new();
+        for title in ["Choose rollout", "Approve migration"] {
+            let id = store
+                .write(HUMAN, false, |c| {
+                    let id = c.create(NewIssue {
+                        title: title.into(),
+                        ..Default::default()
+                    })?;
+                    c.claim(&id, ClaimOpts::default())?;
+                    c.wait(
+                        &id,
+                        WaitOpts {
+                            reason: Some(title.into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    Ok(id)
+                })
+                .unwrap();
+            ids.push(id);
+        }
+        let mut ui = ui_of(&store);
+        ui.attention = Some(Attention::project(&ui.snap));
+        assert_eq!(ui.attention.as_ref().unwrap().summary, "2 decisions needed");
+        ui.show_attention();
+        assert_eq!(ui.rows.len(), 2);
+        // Rendering/viewing does not acknowledge or clear either decision.
+        assert!(screen(&mut ui, 100, 30).contains("2 decisions needed"));
+        assert_eq!(Attention::project(&ui.snap).issues.len(), 2);
+        for id in ids {
+            store
+                .write(HUMAN, false, |c| c.close(&id, "done", None, false))
+                .unwrap();
+        }
+        let resolved = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        assert!(Attention::project(&resolved).summary.is_empty());
     }
 }

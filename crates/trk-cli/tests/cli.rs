@@ -302,7 +302,12 @@ impl Env {
             .env_remove("TRK_FORMAT")
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION")
-            .env_remove("TRK_DIR");
+            .env_remove("TRK_DIR")
+            // Fixture PTYs are not the terminal hosting the test runner.
+            // Rex tests opt back in with their own explicit endpoint and pane.
+            .env_remove("REX_BLOCK")
+            .env_remove("REX_SERVER")
+            .env_remove("REX_CLIENT");
         c
     }
 

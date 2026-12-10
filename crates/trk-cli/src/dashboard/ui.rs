@@ -102,6 +102,8 @@ pub struct Ui {
     pub id_prefix: String,
     pub light: bool,
     pub snap: Dashboard,
+    pub(super) attention: Option<super::attention::Attention>,
+    pub(super) attention_only: bool,
     pub now: jiff::Timestamp,
     pub filter: String,
     /// `Some("")` selects issues with no assigned tags.
@@ -148,6 +150,8 @@ impl Ui {
             id_prefix: trk_core::StoreOpts::default().prefix,
             light: false,
             snap,
+            attention: None,
+            attention_only: false,
             now,
             filter: String::new(),
             tag_filter: None,
@@ -427,6 +431,18 @@ impl Ui {
         None
     }
 
+    pub(super) fn show_attention(&mut self) {
+        self.attention_only = !self.attention_only;
+        self.filter.clear();
+        self.tag_filter = None;
+        self.folded.clear();
+        self.filtered_folds.clear();
+        self.automation = false;
+        self.zoom = false;
+        self.refilter(None);
+        self.selected = 0;
+    }
+
     /// Recompute the visible rows, keeping the selection on `keep` when it
     /// is still visible.
     pub fn refilter(&mut self, keep: Option<&str>) {
@@ -444,6 +460,13 @@ impl Ui {
             .issues
             .iter()
             .enumerate()
+            .filter(|(_, i)| {
+                !self.attention_only
+                    || self
+                        .attention
+                        .as_ref()
+                        .is_some_and(|a| a.issues.contains(&i.id))
+            })
             .filter(|(_, i)| {
                 needle.is_empty()
                     || i.id.to_lowercase().contains(&needle)
@@ -2241,6 +2264,9 @@ fn hints(ui: &Ui) -> String {
         .into();
     }
     let mut keys = vec!["w Automation", "j/k move", "T filter tags"];
+    if ui.attention.is_some() {
+        keys.insert(0, "! attention");
+    }
     if ui.issue().is_some() {
         keys.push("t edit tags");
     }
@@ -2706,7 +2732,16 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
         Constraint::Length(footer_height),
     ])
     .areas(area);
-    frame.render_widget(Paragraph::new(vec![header(ui), checks_status(ui)]), top);
+    let status = match &ui.attention {
+        Some(attention) if !attention.summary.is_empty() => Line::from(format!(
+            " {} · ! attention · w Automation",
+            attention.summary
+        ))
+        .style(Style::new().fg(Color::Yellow)),
+        _ if ui.attention_only => Line::from(" Attention only · ! or Esc to show all").style(dim()),
+        _ => checks_status(ui),
+    };
+    frame.render_widget(Paragraph::new(vec![header(ui), status]), top);
     if ui.zoom {
         detail(frame, body, ui);
     } else {
