@@ -907,11 +907,109 @@ fn qualified_rex_remains_a_choice_alongside_tmux_and_foreground() {
         }
         if expected == Some("rex") {
             assert_eq!(
+                config["launcher"]["profiles"]["rex"]["driver"].as_str(),
+                Some("rex")
+            );
+            assert_eq!(
                 config["launcher"]["profiles"]["rex"]["server"].as_str(),
                 Some("unix:///fixture/rex.sock")
             );
         }
     }
+}
+
+#[test]
+fn shared_launcher_preferences_do_not_hide_rex_from_the_builtin_picker() {
+    for shared in [
+        "schema = 2\n[launcher]\nuse = ['tmux']\n",
+        "schema = 2\n[launcher]\nuse = []\n",
+        "schema = 2\n[launcher.profiles.rex]\ndriver = 'rex'\nserver = 'unix:///other/rex.sock'\n",
+    ] {
+        let project = Project::fresh();
+        std::fs::create_dir_all(project.env.user_dir()).unwrap();
+        let path = project.env.user_dir().join("config.toml");
+        std::fs::write(&path, shared).unwrap();
+        install_detection::fake_rex(&project.bin, "qualified");
+        let mut session = Session::start(&project);
+        session.answer("Setup mode", "2\n");
+        session.answer("Harness", "1\n");
+        let choices = session.answer("Launcher", "1\n");
+        assert!(choices.contains("1. rex"), "{choices}");
+        session.answer("Landing", "1\n");
+        session.answer("Verification command (empty skips verification):", "\n");
+        session.confirm("y\n");
+        session.success();
+        let config = project.config();
+        assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
+        assert_eq!(
+            config["launcher"]["profiles"]["rex"]["driver"].as_str(),
+            Some("rex")
+        );
+        assert_eq!(
+            config["launcher"]["profiles"]["rex"]["server"].as_str(),
+            Some("unix:///fixture/rex.sock")
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), shared);
+    }
+}
+
+#[test]
+fn unavailable_rex_is_explained_and_keeps_other_launcher_choices() {
+    for (mode, explanation) in [
+        ("absent", "install Rex and make it available on PATH"),
+        ("unavailable", "start Rex and retry"),
+        ("old-api", "Rex API revision 31 or newer is required"),
+        ("remote", "explicit local unix:///absolute/path.sock"),
+        ("unattested", "local Unix peer principal"),
+        ("missing-paste", "Rex api failed"),
+    ] {
+        let project = Project::fresh();
+        install_detection::fake_rex(&project.bin, mode);
+        let mut session = Session::start(&project);
+        session.answer("Setup mode", "2\n");
+        session.answer("Harness", "1\n");
+        let choices = session.answer("Launcher", "1\n");
+        assert!(choices.contains("Rex unavailable:"), "{mode}: {choices}");
+        assert!(choices.contains(explanation), "{mode}: {choices}");
+        assert!(!choices.contains("1. rex"), "{mode}: {choices}");
+        assert!(choices.contains("1. tmux"), "{mode}: {choices}");
+        assert!(choices.contains("2. Foreground"), "{mode}: {choices}");
+        session.answer("Landing", "1\n");
+        session.answer("Verification command (empty skips verification):", "\n");
+        session.confirm("y\n");
+        session.success();
+        assert_eq!(
+            project.config()["launcher"]["use"][0].as_str(),
+            Some("tmux")
+        );
+    }
+}
+
+#[test]
+fn unsupported_rex_harness_is_explained_without_probing_rex() {
+    let project = Project::fresh();
+    std::fs::rename(project.bin.join("omp"), project.bin.join("opencode")).unwrap();
+    install_detection::fake_rex(&project.bin, "qualified");
+    let mut session = Session::start(&project);
+    session.answer("Setup mode", "2\n");
+    session.answer("Harness", "1\n");
+    let choices = session.answer("Launcher", "2\n");
+    assert!(
+        choices.contains("Rex unavailable: harness opencode does not support native Rex runs"),
+        "{choices}"
+    );
+    assert!(!choices.contains("1. rex"), "{choices}");
+    assert!(!project.bin.join("rex-probes").exists());
+    session.answer("Landing", "1\n");
+    session.answer("Verification command (empty skips verification):", "\n");
+    session.confirm("y\n");
+    session.success();
+    let config = project.config();
+    assert!(config["launcher"]["use"].as_array().unwrap().is_empty());
+    assert_eq!(
+        config["compute"]["profiles"]["installed"]["harness"].as_str(),
+        Some("std.harnesses.opencode")
+    );
 }
 
 #[test]

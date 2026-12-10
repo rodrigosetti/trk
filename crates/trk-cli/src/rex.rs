@@ -213,7 +213,7 @@ pub(crate) fn qualify_local(server: &str) -> Result<()> {
 
 /// Discover only the local default for a fresh install, not a caller's pane,
 /// remote host or contextual server. The returned endpoint is subsequently pinned.
-pub(crate) fn discover_local() -> Option<String> {
+pub(crate) fn discover_local() -> Result<String> {
     let output = Command::new("rex")
         .args(["--autostart=false", "--timeout", "2s", "whoami", "--json"])
         .env_remove("REX_SERVER")
@@ -221,14 +221,25 @@ pub(crate) fn discover_local() -> Option<String> {
         .env_remove("REX_CLIENT")
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+        .map_err(|error| {
+            invalid(format!(
+                "cannot execute rex (install Rex and make it available on PATH): {error}"
+            ))
+        })?;
     if !output.status.success() {
-        return None;
+        return Err(invalid(format!(
+            "cannot discover a running local Rex server ({}); start Rex and retry: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        )));
     }
-    let identity: Value = serde_json::from_slice(&output.stdout).ok()?;
-    let endpoint = identity["endpoint"].as_str()?;
-    qualify_local(endpoint).ok()?;
-    Some(endpoint.to_owned())
+    let identity: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| invalid(format!("Rex returned malformed JSON: {error}")))?;
+    let endpoint = identity["endpoint"]
+        .as_str()
+        .ok_or_else(|| invalid("Rex whoami did not report an endpoint"))?;
+    qualify_local(endpoint)?;
+    Ok(endpoint.to_owned())
 }
 
 /// Re-attest the server before the bootstrap consumes its durable admission.

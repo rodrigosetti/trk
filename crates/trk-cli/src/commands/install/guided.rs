@@ -220,9 +220,6 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             // custom resources with similarly named standard bundle exports.
             return super::install(g, false, prefix, setup.preset, None, true, Some(&setup));
         }
-        let prefer_rex = super::shared_launcher()?
-            .as_ref()
-            .is_none_or(|launcher| !super::has_launcher_choice(launcher));
         let source = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
             .replace("{{EMAIL_LINE}}", "# email not set")
@@ -242,11 +239,18 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             return Ok(cancelled());
         };
         if !super::native_rex_harness(&detected.harnesses[harness]) {
-            detected.launchers.retain(|name| name != "rex");
-            detected.rex_server = None;
-        } else if prefer_rex && let Some(server) = crate::rex::discover_local() {
-            detected.launchers.insert(0, "rex".into());
-            detected.rex_server = Some(server);
+            println!(
+                "Rex unavailable: harness {} does not support native Rex runs; choose omp, claude-code, codex or pi to use Rex.",
+                detected.harnesses[harness]
+            );
+        } else {
+            match crate::rex::discover_local() {
+                Ok(server) => {
+                    detected.launchers.insert(0, "rex".into());
+                    detected.rex_server = Some(server);
+                }
+                Err(error) => println!("Rex unavailable: {error}"),
+            }
         }
         let mut launchers = detected.launchers;
         launchers.push("Foreground (use trk run --foreground)".into());
