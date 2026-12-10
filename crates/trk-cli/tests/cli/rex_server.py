@@ -72,6 +72,10 @@ elif 'describe' in args:
         ('idempotency_key', 'string'), ('focus', ['null', 'boolean']),
         ('session_id', 'string'), ('layout', ['null', 'object']),
         ('label', 'string'), ('initial_windows', ['null', 'array'])]}
+    if mode != 'unsupported-window-label':
+        properties['window_label'] = {'type': ['null', 'string'], 'maxLength': 128}
+    if mode == 'invalid-window-label':
+        properties['window_label'] = {'type': 'integer'}
     if mode == 'missing-capability':
         del properties['focus']
     emit({'name': method, 'invoke': {'method': method}, 'input_schema': {'properties': properties},
@@ -166,6 +170,11 @@ elif 'call' in args:
             sys.stderr.write('session not found\n')
             sys.exit(1)
         assert payload['focus'] is False
+        if mode in ('unsupported-window-label', 'invalid-window-label'):
+            assert 'window_label' not in payload, payload
+        elif 'window_label' in payload:
+            assert isinstance(payload['window_label'], str)
+            assert len(payload['window_label']) <= 128
         options = payload['layout']['block']['options']
         assert options['shell'] == 'none'
         command = options['command']
@@ -176,7 +185,8 @@ elif 'call' in args:
         assert payload['idempotency_key'] == options['env']['TRK_RUN_ID']
         block = ident('block')
         reply = {'window_id': ident('window'), 'block_ids': [block], 'revision': 1}
-        window = {'block_id': block, 'reply': reply, 'payload': payload}
+        window = {'block_id': block, 'reply': reply, 'payload': payload,
+                  'label': payload.get('window_label', '')}
         def create_window(state):
             state['windows'].append(window)
             state['blocks'].append({'kind': 'block', 'block_id': block,

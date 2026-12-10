@@ -1653,6 +1653,10 @@ fn native_launch_contract(harness: &str) {
         assert_eq!(rex.executions(), [binary]);
         assert!(rex.terminal_inputs().is_empty());
         assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            rex.state()["windows"][0]["label"],
+            format!("{id} · Same title")
+        );
         assert_eq!(run["rex"]["session_id"], CALLER_SESSION);
         assert_eq!(
             rex.requests("session.new_window")[0]["session_id"],
@@ -2131,6 +2135,13 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
     assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
     assert!(Path::new(capture["cwd"].as_str().unwrap()).is_dir());
+    assert_eq!(
+        rex.state()["windows"][0]["label"],
+        format!("{launched} · Same title")
+    );
+    let mut state = rex.state();
+    state["windows"][0]["label"] = "My renamed work".into();
+    rex.save_state(&state);
     rex.actor_ok(
         actor,
         &[
@@ -2164,6 +2175,7 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_eq!(resumed_tick["results"], json!([]));
     assert_eq!(rex.executions(), ["omp"]);
     assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(rex.state()["windows"][0]["label"], "My renamed work");
 
     rex.close_claim(launched);
     std::fs::remove_file(rex.e.dir.path().join("native.json")).unwrap();
@@ -2195,10 +2207,55 @@ fn rex_native_omp_lost_window_reply_recovers_registered_launch_without_replaying
     rex.ok(&["run", &id]);
     rex.native_capture();
     assert_eq!(rex.history(&id)["state"], "claimed");
+    assert_eq!(
+        rex.state()["windows"][0]["label"],
+        format!("{id} · Same title")
+    );
+    let mut state = rex.state();
+    state["windows"][0]["label"] = "Recovered work".into();
+    rex.save_state(&state);
     assert!(!rex.response(&["run", &id]).0);
     assert!(rex.requests("session.create").is_empty());
     assert_eq!(rex.requests("session.new_window").len(), 1);
     assert_eq!(rex.executions(), ["omp"]);
+    assert_eq!(rex.state()["windows"][0]["label"], "Recovered work");
+}
+
+#[test]
+fn rex_native_window_label_bounds_and_sanitizes_untrusted_titles() {
+    let rex = Rex::native(false, false, false);
+    let title = format!(
+        "bad\n\t\u{001b}\u{009b}\u{061c}\u{200e}\u{200f}\u{202e}\u{2066}雪{}",
+        "界".repeat(200)
+    );
+    let id = rex.ok(&["create", &title, "--type", "research"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    rex.ok(&["run", &id]);
+    rex.native_capture();
+    let state = rex.state();
+    let label = state["windows"][0]["label"].as_str().unwrap();
+    let prefix = format!("{id} · bad    雪");
+    assert_eq!(
+        label,
+        format!("{prefix}{}", "界".repeat(128 - prefix.chars().count()))
+    );
+}
+
+#[test]
+fn rex_native_launch_omits_unsupported_window_label_metadata() {
+    for mode in ["unsupported-window-label", "invalid-window-label"] {
+        let rex = Rex::native(false, false, false);
+        rex.mode(mode);
+        let id = rex.issue();
+        rex.ok(&["run", &id]);
+        rex.native_capture();
+        assert_eq!(rex.history(&id)["state"], "claimed");
+        let requests = rex.requests("session.new_window");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].get("window_label").is_none());
+    }
 }
 
 macro_rules! native_contract_tests {

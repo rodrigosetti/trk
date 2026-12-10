@@ -160,7 +160,7 @@ impl Rex<'_> {
         Ok((host.to_owned(), instance.to_owned()))
     }
 
-    fn preflight(&self) -> Result<(String, String)> {
+    fn preflight(&self) -> Result<(String, String, bool)> {
         let (host, instance) = self.identity()?;
         let window = self.describe("session.new_window")?;
         check_creation_schema(&window)?;
@@ -186,7 +186,12 @@ impl Rex<'_> {
         {
             return Err(invalid("Rex terminal does not support shell=none"));
         }
-        Ok((host, instance))
+        let label = &window["input_schema"]["properties"]["window_label"];
+        let supports_label = accepts_type(label, "string")
+            && label["maxLength"].as_u64().is_none_or(|max| max >= 128)
+            && label.get("enum").is_none()
+            && label.get("pattern").is_none();
+        Ok((host, instance, supports_label))
     }
 }
 
@@ -561,6 +566,22 @@ fn recover(store: &Store, run: &RunRecord) -> Result<Option<String>> {
     }
 }
 
+fn window_label(id: &str, title: &str) -> String {
+    id.chars()
+        .chain(" · ".chars())
+        .chain(title.chars().filter_map(|ch| match ch {
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => None,
+            ch if ch.is_control() || ch.is_whitespace() => Some(' '),
+            ch => Some(ch),
+        }))
+        .take(128)
+        .collect()
+}
+
 pub(crate) fn start(
     store: &mut Store,
     run: &RunRecord,
@@ -612,7 +633,7 @@ pub(crate) fn start(
         ));
     }
     let rex = Rex { server };
-    let (host, instance) = rex
+    let (host, instance, supports_label) = rex
         .preflight()
         .map_err(|error| failure(run, server, None, error, false))?;
     let session =
@@ -651,41 +672,39 @@ pub(crate) fn start(
     variables.remove("REX_SERVER");
     variables.insert("TRK_RUN_ID".into(), json!(run.id));
     variables.remove("TRK_AUTHORITY_GENERATION");
-    let reply = rex
-        .call(
-            "session.new_window",
-            &json!({
-                "session_id": session,
-                "idempotency_key": run.id,
-                "focus": false,
-                "layout": {"block": {"flavor": SHELL, "options": {
-                    "command": argv,
-                    "cwd": cwd,
-                    "env": terminal_env,
-                    "shell": "none",
-                }}},
-            }),
-        )
-        .and_then(|reply| {
-            let window = required_id(&reply, "window_id", "window")?;
-            let blocks = reply["block_ids"]
-                .as_array()
-                .filter(|ids| ids.len() == 1)
-                .ok_or_else(|| {
-                    invalid(
-                        "Rex new_window must return exactly one full block ID for the bootstrap",
-                    )
-                })?;
-            let block = blocks[0]
-                .as_str()
-                .filter(|id| full_id(id, "block"))
-                .ok_or_else(|| {
-                    invalid("Rex new_window returned a missing or abbreviated block ID")
-                })?;
-            store.write(&run.actor, false, |ctx| {
-                ctx.rex_record_reply(&run.id, window, block)
-            })
-        });
+    let mut request = json!({
+        "session_id": session,
+        "idempotency_key": run.id,
+        "focus": false,
+        "layout": {"block": {"flavor": SHELL, "options": {
+            "command": argv,
+            "cwd": cwd,
+            "env": terminal_env,
+            "shell": "none",
+        }}},
+    });
+    // Presentation is optional; never retry creation to repair metadata.
+    if supports_label
+        && let Ok(issue) = store.read(Some(&run.actor), |ctx| ctx.issue(&run.issue_id))
+    {
+        request["window_label"] = json!(window_label(&run.issue_id, &issue.title));
+    }
+    let reply = rex.call("session.new_window", &request).and_then(|reply| {
+        let window = required_id(&reply, "window_id", "window")?;
+        let blocks = reply["block_ids"]
+            .as_array()
+            .filter(|ids| ids.len() == 1)
+            .ok_or_else(|| {
+                invalid("Rex new_window must return exactly one full block ID for the bootstrap")
+            })?;
+        let block = blocks[0]
+            .as_str()
+            .filter(|id| full_id(id, "block"))
+            .ok_or_else(|| invalid("Rex new_window returned a missing or abbreviated block ID"))?;
+        store.write(&run.actor, false, |ctx| {
+            ctx.rex_record_reply(&run.id, window, block)
+        })
+    });
     match reply {
         Ok(()) => recover(store, run)
             .map_err(|error| failure(run, server, Some(session), error, true))?
