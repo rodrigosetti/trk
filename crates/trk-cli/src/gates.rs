@@ -181,7 +181,7 @@ fn discover_origin(
                 "The live session has no recorded workflow/landing plan; select current policy in a new session",
             ));
         }
-        return current(env, &issue, worktree.map(Path::new));
+        return current(env, issue, worktree.map(Path::new));
     };
     let schema = &env.schema2;
     let workflow = definition.and_then(|definition| definition.lineage.last());
@@ -829,10 +829,10 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
             "accepted gate executable or execution policy changed",
         ));
     }
-    if let Some(execution) = &selected.execution {
-        if gate.context.get("execution") != Some(&serde_json::to_value(execution)?) {
-            return Err(admission_error("accepted gate execution context changed"));
-        }
+    if let Some(execution) = &selected.execution
+        && gate.context.get("execution") != Some(&serde_json::to_value(execution)?)
+    {
+        return Err(admission_error("accepted gate execution context changed"));
     }
     Ok(())
 }

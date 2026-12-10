@@ -1105,6 +1105,10 @@ fn disclosure(
     } else {
         style
     };
+    let label_style = match key {
+        Focus::Section(Group::Blocked) => label_style.fg(Color::Red),
+        _ => label_style,
+    };
     let line = Line::from(vec![
         Span::styled(prefix, style),
         Span::styled(
@@ -1338,9 +1342,14 @@ fn field(label: &str, value: impl Into<String>) -> Line<'static> {
 }
 
 fn section(title: &str) -> Line<'static> {
+    let color = if title == "BLOCKED" {
+        Color::Red
+    } else {
+        Color::Blue
+    };
     Line::from(Span::styled(
         title.to_string(),
-        Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
+        Style::new().fg(color).add_modifier(Modifier::BOLD),
     ))
 }
 

@@ -118,7 +118,7 @@ fn configure_membership_tags(e: &Env) {
     std::fs::write(path, text).unwrap();
 }
 
-fn membership_create<'a>(schema2: bool, title: &'a str) -> Vec<&'a str> {
+fn membership_create(schema2: bool, title: &str) -> Vec<&str> {
     let mut args = vec!["create", title];
     if schema2 {
         args.extend([

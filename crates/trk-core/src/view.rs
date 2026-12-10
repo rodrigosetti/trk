@@ -175,8 +175,7 @@ impl Ctx<'_> {
             claims: with
                 .claims
                 .then(|| -> Result<_> {
-                    Ok(self
-                        .claims(&issue.id)?
+                    self.claims(&issue.id)?
                         .into_iter()
                         .map(|mut claim| -> Result<_> {
                             let released_at = claim.released_at.take();
@@ -187,7 +186,7 @@ impl Ctx<'_> {
                                 release_reason,
                             })
                         })
-                        .collect::<Result<Vec<_>>>()?)
+                        .collect::<Result<Vec<_>>>()
                 })
                 .transpose()?,
             runs: with

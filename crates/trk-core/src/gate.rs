@@ -194,10 +194,9 @@ impl GateFact {
         if let Self::Number {
             value: Some(value), ..
         } = self
+            && !value.is_finite()
         {
-            if !value.is_finite() {
-                return Err(invalid("number facts must be finite"));
-            }
+            return Err(invalid("number facts must be finite"));
         }
         if serde_json::to_vec(&encoded["value"])
             .map_err(|e| invalid(e.to_string()))?

@@ -552,16 +552,26 @@ pub(super) fn telemetry(evidence: &GateEvidence) -> CheckRun {
     }
 }
 
+pub(super) struct Observation<'a> {
+    pub env: &'a Env,
+    pub issue: &'a Issue,
+    pub accepted: &'a AcceptedWait,
+    pub pinned: &'a GatedWait,
+}
+
 pub(super) fn observe(
-    env: &Env,
-    issue: &Issue,
-    accepted: &AcceptedWait,
-    pinned: &GatedWait,
+    context: Observation<'_>,
     store: &mut trk_core::Store,
     actor: &str,
     lock: &mut Lock<'_>,
     interrupt: &Interrupt,
 ) -> Result<Option<trk_core::waits::GateResultRecord>> {
+    let Observation {
+        env,
+        issue,
+        accepted,
+        pinned,
+    } = context;
     // A crash after durable observation but before disposition must not execute
     // again. Apply that exact result, subject to current revocation policy.
     if let Some(record) = store.read(None, |c| c.latest_gate_result(&accepted.wait_id))?

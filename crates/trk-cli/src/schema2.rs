@@ -60,7 +60,7 @@ impl Schema2 {
 
     pub fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
         let path = config.path.join("config.toml");
-        Self::validate_version(&path, &text)?;
+        Self::validate_version(&path, text)?;
         let user = if let Some(root) = &config.user_path {
             let path = root.join("config.toml");
             match read(&path)? {

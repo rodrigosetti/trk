@@ -172,10 +172,10 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             // A repeated bootstrap, including one in the same restored block,
             // must never start another harness after registration.
             c.rex_register(&rex.run_id, block.as_deref().expect("validated Rex block"))?;
-        } else if let Some(run_id) = &run_id {
-            if c.run_record(run_id)?.phase == "reserved" {
-                c.run_phase(run_id, "launching")?;
-            }
+        } else if let Some(run_id) = &run_id
+            && c.run_record(run_id)?.phase == "reserved"
+        {
+            c.run_phase(run_id, "launching")?;
         }
         if let Some(run_id) = &run_id {
             c.bind_run_session(run_id)?;

@@ -746,16 +746,16 @@ impl<'g, 'p> Compiler<'g, 'p> {
         object.insert("trk_command".into(), json!(session.trk_bin));
         object.insert("trk_env".into(), json!(session.trk_env));
         let mut execution = plan_harness::lower(LowerInput {
-            adapter: &adapter,
-            tools: &tools,
-            integrations: &integrations,
+            adapter,
+            tools,
+            integrations,
             model: model.as_deref(),
             reasoning: *reasoning,
             context: &context,
         })
         .map_err(|error| {
             invalid(
-                &harness_ref,
+                harness_ref,
                 format!("final binding (including explicit overrides): {error}"),
             )
             .with_detail(

@@ -1076,7 +1076,7 @@ fn lifecycle_flag_off_finishes_current_condition_then_exits_at_boundary() {
             cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
         }
         queue_state(&e, "working");
-        let queued = e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
+        e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
         queue_enabled(&e, false);
         assert_eq!(queue_state(&e, "working")["enabled"], false);
         std::fs::write(e.repo().join("release"), "").unwrap();
