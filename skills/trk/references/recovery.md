@@ -1,0 +1,38 @@
+# Session liveness and claim recovery
+
+Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
+
+Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
+For unknown liveness or a missing profile, inspect the retained attempt and repair
+only its independently verified original profile/endpoint. Do not borrow another
+profile's operations, guess a launcher from the address, or treat unknown as gone.
+Preserve work and reconcile uncertain resources before asking the human to use
+the normal reopen/relaunch path; do not create a duplicate or remove unrelated
+resources. Inspect history with `trk show <ID> --with runs,claims --json`,
+`trk log` or `trk inbox` without requiring the old launcher to be online.
+
+Session liveness comes from the recorded terminal. `trk reap` leaves unknown
+sessions alone. Terminal liveness does not prevent normal claim lease expiry;
+use `trk renew <ID> --json` when a long-running task needs its lease extended.
+
+Managed sessions renew automatically. After confirmed lease expiry, the same live
+supervisor attempts recovery on its next renewal tick, without an agent command,
+token or human approval. It retains the original assigned run, actor, routing and
+wake count with a fresh lease and authority generation; it starts no replacement.
+The issue must be open and ready, its latest claim expired for that run, with no
+current owner, revocation or replacement, and available original worker capacity
+if worker-owned.
+
+Recovery uses the immutable supervisor process binding recorded at launch:
+host, PID and kernel birth identity. Actor labels, paths, run IDs and another live
+terminal cannot replace that evidence. Unsupported inspection and old sessions
+without evidence refuse. Keep inherited `TRK_RUN_ID` and your actor intact; the
+normal managed environment follows the current generation, while an explicitly
+pinned stale generation refuses.
+
+The supervisor reports transient database failures and retries; an inconclusive
+probe is not proof of ownership loss. Proven replacement or revocation is surfaced.
+Waiting, resume and wake remain normal session transitions, not ownership loss or
+expiry recovery. Ordinary `claim` and `renew` rules are unchanged. Never use `claim`
+or `--force` to reclaim a launched identity. If recovery cannot restore ownership,
+follow the reported hint and ask a human to inspect before launching a replacement.

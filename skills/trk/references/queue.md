@@ -1,0 +1,88 @@
+# Waiting queue operations
+
+Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
+
+## Run the waiting queue
+
+```bash
+trk queue run --json              # run due named gates, one at a time
+trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
+trk queue run --all --json        # include not-yet-due gates, except isolated script retries
+trk queue run --dry-run --json    # preview gates and eligible cleanup without changing anything
+trk queue run --no-gc --json      # run gates without automatic cleanup
+```
+
+Queue dispositions describe lifecycle and delivery, separately from the exact
+gate result's observation or runner-error evidence:
+
+| Result | Outcome |
+| --- | --- |
+| `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
+| `pass_woken` | Satisfied gate restored the original claim and delivered continuation. Issue remains claimed for pending work, not closed. |
+| `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
+| `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
+| `woken` | Needs-attention observation or runner error restored the original claim and delivered repair work. |
+| `failed` | Needs-attention observation or runner error reopened work rather than restoring its original session. |
+| `skipped` | Issue changed during the condition or wake delivery. |
+
+Both `woken` and `failed` include a bounded observation summary or runner-error
+diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
+are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; these
+are not process exits or substitutes for structured evidence. An actual nonzero
+handler exit, including 75, is a runner error. Historical journal entries remain
+unchanged. Only one `trk queue run` runs at a time (`"busy": true` means another
+is running), so conditions that merge never race.
+
+Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
+to enable the queue and launch a supervised detached watcher, or adopt an existing
+local supervisor or watcher (manual adoption adds no supervision). It executes
+conditions in the background and normally returns after watcher registration,
+but can succeed with only a live supervisor during startup or retry; it needs no
+spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
+local watchers, retaining the shared project supervisor while workers are enabled.
+It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
+agents must not call them or impersonate
+humans. Concurrent lifecycle operations serialize until the operation returns,
+including supervisor-only startup. Foreground `trk queue run --watch` remains
+available, but do not start it yourself since it never returns.
+
+Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
+describe persisted intent; `status` and nullable `runner` and `supervisor` describe
+observed liveness, with `log_path` and durable nullable `last_failure` for diagnostics.
+States are `running` (enabled/idle), `working` (live runner owns the condition pass),
+`restarting` (enabled/live supervisor/no runner), `stopped` (disabled/no runner),
+`down` (enabled/no runner or supervisor) and `unmanaged` (disabled/idle runner).
+Detached child failures restart after 10s, doubling to a 5m cap; 5m stable running
+resets the streak. Stop or disable cancels retries without recording a failure.
+Failure fields are `at`, `message`, nullable `exit`/`signal`, `consecutive_failures`
+and nullable `next_retry_at`; history survives replacement and stop, while the
+retry timestamp clears. Supervisor identity is `pid`, `host`, `started_at`,
+`heartbeat_at`; start's nullable `pid` is the child, with a separate nullable
+`supervisor_pid`. `pid: null` with a non-null `supervisor_pid` means supervisor-only
+startup or retry, not a ready runner or failed start. Re-read `queue status --json`
+for a non-null `runner`; `restarting` means no runner, and
+`last_failure.next_retry_at` identifies a pending retry. Due conditions remain
+stalled with no ETA until a runner is live; a live runner does not mean conditions
+have finished.
+There is no automatic recovery after reboot or supervisor loss; ask a human to start
+an enabled-down queue again.
+
+A manual watcher started while disabled stays unmanaged until it observes enabled
+intent; after that it exits at a disabled boundary, including idle polling.
+Remote managed watchers likewise stop at a disabled boundary. Re-exec retains
+runner identity and log redirection. `trk queue log [-n N|--lines N] [-f|--follow]`
+shows the last 20 lines by default; following is long-running. `.trk/queue.log`
+is truncated in place above 1 MiB at start, watch-pass boundaries, idle polls and
+heartbeats, not a hard per-write cap. Log/control files are Git-excluded runtime state.
+
+Non-ID passes also clean up all eligible closed-as-done issues, including manual closes,
+under the same queue lock and safety rules as `trk gc`. Abandoned issues are excluded.
+`[queue] gc = true` and `gc_grace = "1h"` default even when omitted; the grace is a minimum
+age since closure, not a cleanup deadline. `--no-gc` disables cleanup for the whole
+invocation, including watch; explicit-ID conditions never clean up resources. Dry runs only preview:
+no conditions run, resources are not removed and cleanup notes are not written.
+Cleanup errors are advisory and never change condition outcomes or exit status.
+Optional `data.gc` contains `dry_run`, manual-GC-shaped `issues`, and optional `errors`
+strings; it is absent when there are no eligible issues or errors. Pretty output
+adds one line per issue with removals (planned removals for dry runs); skips and their
+reasons are shown once per issue per run, not on every watch pass.

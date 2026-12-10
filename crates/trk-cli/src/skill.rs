@@ -20,6 +20,38 @@ pub const FILES: &[(&str, &str)] = &[
         "references/reference.md",
         include_str!("../../../skills/trk/references/reference.md"),
     ),
+    (
+        "references/tracking.md",
+        include_str!("../../../skills/trk/references/tracking.md"),
+    ),
+    (
+        "references/waiting.md",
+        include_str!("../../../skills/trk/references/waiting.md"),
+    ),
+    (
+        "references/queue.md",
+        include_str!("../../../skills/trk/references/queue.md"),
+    ),
+    (
+        "references/sessions.md",
+        include_str!("../../../skills/trk/references/sessions.md"),
+    ),
+    (
+        "references/recovery.md",
+        include_str!("../../../skills/trk/references/recovery.md"),
+    ),
+    (
+        "references/installation.md",
+        include_str!("../../../skills/trk/references/installation.md"),
+    ),
+    (
+        "references/configuration.md",
+        include_str!("../../../skills/trk/references/configuration.md"),
+    ),
+    (
+        "references/cleanup.md",
+        include_str!("../../../skills/trk/references/cleanup.md"),
+    ),
 ];
 
 /// No locations are active when the skill is disabled.
