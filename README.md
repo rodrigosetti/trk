@@ -6,6 +6,11 @@ an issue and starts an agent session through a configured available launcher, pr
 a Git worktree when the issue type requests one and Git is available. Named waiting gates
 form a serialized queue that can verify and land the work; manual waits never execute.
 
+[![A real trk dashboard tour in a fictional Harbor project](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
+
+[Complete tour and local playback](docs/dashboard-tour.md) ·
+[Offline player](docs/media/dashboard/index.html) · [Asciicast](docs/media/dashboard/tour.cast)
+
 **Beta software.** Keep backups of project state. The versioned JSON envelope
 (`schema_version` and error codes) is intended to be stable.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
