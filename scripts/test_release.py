@@ -15,7 +15,7 @@ import release
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(self.temporary.cleanup)
         self.cwd = chdir(self.temporary.name)
         self.cwd.__enter__()
@@ -89,7 +89,7 @@ class ReleaseTests(unittest.TestCase):
         release.assemble()
         rows = (release.DIST / "SHA256SUMS").read_text().splitlines()
         self.assertEqual({row.split("  ")[1] for row in rows},
-                         {path.name for path in release.DIST.glob("*.tar.gz")})
+                         {path.name for path in release.DIST.glob("*.tar.gz")} | {"install-release.sh"})
         for row in rows:
             digest, name = row.split("  ")
             self.assertEqual(digest, hashlib.sha256((release.DIST / name).read_bytes()).hexdigest())
