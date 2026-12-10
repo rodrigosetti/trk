@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import uuid
 
 root = Path(os.environ['TRK_TEST_REX'])
@@ -37,8 +36,13 @@ def bootstrap(window):
             environment[key] = str(value)
     environment['REX_BLOCK'] = window['block_id']
     cwd = options['cwd']
+    command = options['command']
+    if mode == 'delayed-registration':
+        command = [sys.executable, '-c',
+                   'import os, sys, time; time.sleep(.5); os.execvpe(sys.argv[1], sys.argv[1:], os.environ)',
+                   *command]
     with (root / 'bootstrap.log').open('ab') as output:
-        child = subprocess.Popen(options['command'], cwd=cwd, env=environment,
+        child = subprocess.Popen(command, cwd=cwd, env=environment,
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                  start_new_session=True)
     mutate(lambda state: state.setdefault('pids', []).append(child.pid))
@@ -154,15 +158,13 @@ elif 'call' in args:
             sys.stderr.write('terminal paste accepted but reply dropped\n')
             sys.exit(1)
         emit({})
-    elif method == 'session.create':
-        session = ident('session')
-        mutate(lambda state: state['sessions'].append({'id': session, 'payload': payload}))
-        if mode == 'lost-session':
-            sys.stderr.write('successful session creation reply dropped\n')
-            sys.exit(1)
-        time.sleep(.04)
-        emit({'session_id': session})
     elif method == 'session.new_window':
+        state = json.loads((root / 'state').read_text())
+        caller = state['caller_target']
+        assert payload['session_id'] == caller['session_id'], payload
+        if mode == 'missing-target':
+            sys.stderr.write('session not found\n')
+            sys.exit(1)
         assert payload['focus'] is False
         options = payload['layout']['block']['options']
         assert options['shell'] == 'none'
@@ -205,6 +207,9 @@ elif 'call' in args:
         else:
             state = json.loads((root / 'state').read_text())
             matches = [block for block in state['blocks'] if block['block_id'] == query]
+            caller = state.get('caller_target')
+            if caller and caller['block_id'] == query:
+                matches.append(caller)
             if not matches:
                 emit({'results': [{'query': query, 'status': 'not_found'}]})
             else:
@@ -216,6 +221,12 @@ elif 'call' in args:
                     target['block_id'] = ident('block')
                 elif mode == 'missing-session':
                     target.pop('session_id')
+                elif mode == 'missing-window':
+                    target.pop('window_id')
+                elif mode == 'invalid-session':
+                    target['session_id'] = 'session:cccccccc'
+                elif mode == 'invalid-window':
+                    target['window_id'] = 'window:dddddddd'
                 emit({'results': [{'query': 'different' if mode == 'wrong-query' else query,
                                    'status': 'resolved', 'target': target}]})
     elif method == 'block.close':

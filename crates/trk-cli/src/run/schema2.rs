@@ -452,7 +452,6 @@ pub(super) fn run(
     }
     let (output, placement) = if launcher.is_rex() {
         terminal = super::rex_start(
-            env,
             &mut store,
             &run,
             &launcher,

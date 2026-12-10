@@ -118,16 +118,23 @@ A missing CLI, unavailable endpoint or unsupported capability is an actionable
 failure, never permission to launch on another server or fall through to another
 profile. `--dry-run` performs no Rex calls and creates no claims, bindings or files.
 
-One durable project binding selects the session by full ID, not its label. Runs
-open background windows in that session, passing argv directly. Both launch
-preflight and the run-bound bootstrap validate the working directory, including
-nested projects and workflows without a worktree. Rex's fallback to a home
-directory is never accepted.
+Each new run resolves the invoking terminal's full `REX_BLOCK` on the configured
+endpoint and opens a background window in the session that currently contains
+that pane. Moving the pane changes where subsequent runs open. No project session
+is created or remembered, and historical project-session bindings are ignored.
+Start CLI runs, dashboards and Rex workers from a live Rex terminal; missing,
+invalid or unavailable caller identity refuses the launch instead of choosing
+another session. Workers inherit their starting pane and follow it while it lives.
+Each run records its own session and block for later lifecycle operations.
+Both launch preflight and the run-bound bootstrap validate the working directory,
+including nested projects and workflows without a worktree. Rex's fallback to a
+home directory is never accepted.
 
 The run ID is the creation idempotency key. Rex's replay cache is short-lived;
 trk does not retry an uncertain creation request. Before starting the harness,
-the bootstrap atomically registers its actual `REX_BLOCK`. A second bootstrap
-for the same run is refused even in the same block after a restart.
+the bootstrap atomically registers its actual `REX_BLOCK`. A successful launch
+waits for this registration, not harness readiness or acknowledgement. A second
+bootstrap for the same run is refused even in the same block after a restart.
 
 Inspect `trk show ID --with runs,claims --json` for the pinned endpoint, server
 identity, session, window and registered block. A lost reply can recover from
@@ -136,8 +143,7 @@ after lease expiry, with diagnostics. A crash after registration but before
 starting the harness is also uncertain; absence of harness output is not proof
 that retrying is safe. Confirmed failures before creation release the reservation.
 Never release an uncertain run until its recorded resources are reconciled and
-no delayed bootstrap can start. A pending project-session creation likewise
-requires reconciliation rather than creating a second session by title.
+no delayed bootstrap can start.
 
 Select the matching standard harness (`std.harnesses.omp`, `.claude-code`,
 `.codex` or `.pi`) or an explicitly configured compatible native harness. The compiled command
@@ -172,7 +178,7 @@ parity; a retained transcript or live block does not restore harness state.
 
 Rex reap and manual/queued GC re-attest the recorded local server and resolve only
 the run's full owned block ID, even after its tab moves or is renamed. GC closes
-only that block, preserving user splits, other runs and the project session.
+only that block, preserving user splits, other runs and their containing session.
 Missing identities, unreachable or changed servers and ambiguous replies remain
 unknown, never proof of absence. Dry-run probes but does not close resources.
 Pending launches retain their claims and worker reservations. Unconfigured
