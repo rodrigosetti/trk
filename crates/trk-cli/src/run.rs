@@ -94,7 +94,6 @@ fn herdr_launch_error(
 
 /// Rex owns the terminal; native harnesses keep their compiled CLI contracts.
 fn rex_start(
-    env: &Env,
     store: &mut trk_core::Store,
     run: &trk_core::run::RunRecord,
     launcher: &Launcher,
@@ -119,7 +118,6 @@ fn rex_start(
     ];
     bootstrap.extend_from_slice(input.argv);
     match crate::rex::start(
-        env,
         store,
         run,
         launcher.profile.server.as_deref().unwrap_or_default(),

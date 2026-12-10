@@ -83,7 +83,6 @@ pub(super) fn fake_rex(bin: &Path, mode: &str) {
         "case \"$*\" in\n*whoami*) printf '%s\\n' '{identity}';;\n"
     ));
     for method in [
-        "session.create",
         "session.new_window",
         "target.resolve",
         "block.event",
