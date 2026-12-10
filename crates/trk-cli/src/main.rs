@@ -163,6 +163,9 @@ enum Cmd {
         /// Active issue type (default: [issues] default_type)
         #[arg(long = "type")]
         issue_type: Option<String>,
+        /// Include full catalog provenance and inheritance lineage
+        #[arg(long)]
+        verbose: bool,
     },
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {

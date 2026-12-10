@@ -26,7 +26,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 9,
+  "schema_version": 10,
   "data": [
     {"id": "orch-4kq", "state": "open", "type": "change"}
   ]
@@ -35,7 +35,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**9**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**10**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -51,6 +51,9 @@ Manual waits omit gate and execution fields. Old shell-wait evidence is refused
 at the upgrade boundary, never converted or executed. The public envelope version
 is independent of database schema and configuration grammar versions.
 See the [upgrade boundary](waiting-and-queue.md#upgrade-boundary).
+Version 10 makes `fields` concise: default data contains only `type` and ordered
+`fields`. Consumers needing the previous `origin` object must add `--verbose`;
+`trk fields --type TYPE --verbose --json` preserves the full provenance shape.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
@@ -78,7 +81,7 @@ The type of `data` depends on the command:
 | `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
-| `fields [--type TYPE]` | Object with selected `type`, ordered required `fields` (possibly `[]`), and catalog `origin`; read-only, schema-2 projects only. |
+| `fields [--type TYPE] [--verbose]` | Object with selected `type` and ordered required `fields` (possibly `[]`); `--verbose` adds full catalog `origin`. Read-only, schema-2 projects only. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |

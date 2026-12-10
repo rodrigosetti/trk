@@ -122,7 +122,10 @@ pub(super) fn dispatch(
         Cmd::Show { .. } => show::run(&env, g, cmd),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
-        Cmd::Fields { issue_type } => fields::run(&env, issue_type.as_deref()),
+        Cmd::Fields {
+            issue_type,
+            verbose,
+        } => fields::run(&env, issue_type.as_deref(), verbose),
         Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Tag {

@@ -55,6 +55,38 @@ fn filing_documented_follow_up_uses_standard_change_fields() {
 }
 
 #[test]
+fn filing_research_json_consumers_can_opt_into_full_detail() {
+    let e = Env::with_install(false);
+    let (code, routine) = e.run(&["fields", "--type", "research"]);
+    assert_eq!(code, 0);
+    assert_eq!(routine["schema_version"], trk_core::SCHEMA_VERSION);
+    assert_eq!(
+        routine["data"],
+        json!({"type": "research", "fields": ["question", "scope"]})
+    );
+    let (code, mut detailed) = e.run(&["fields", "--type", "research", "--verbose"]);
+    assert_eq!(code, 0);
+    assert!(detailed["data"]["origin"]["lineage"].is_array());
+    let detailed_bytes = serde_json::to_vec(&detailed).unwrap().len();
+    detailed["data"].as_object_mut().unwrap().remove("origin");
+    assert_eq!(detailed, routine);
+    let jsonl = e
+        .cmd()
+        .args(["--format", "jsonl", "fields", "--type", "research"])
+        .output()
+        .unwrap();
+    assert!(jsonl.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&jsonl.stdout).unwrap(),
+        routine["data"]
+    );
+    println!(
+        "research fields compact envelope bytes: detailed={detailed_bytes}, routine={}",
+        serde_json::to_vec(&routine).unwrap().len()
+    );
+}
+
+#[test]
 fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
     let e = Env::with_install(false);
     e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
@@ -66,7 +98,10 @@ fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
         fields["fields"],
         json!(["how_to_reproduce", "testing_criteria"])
     );
-    assert!(fields["origin"].is_object());
+    assert!(fields.get("origin").is_none());
+    let detailed = e.ok(&["fields", "--type", "bug", "--verbose"]);
+    assert!(detailed["origin"].is_object());
+    assert_eq!(detailed["fields"], fields["fields"]);
     let unknown = e.err(&["fields", "--type", "inactive"], 4, "invalid_field");
     assert!(
         unknown["allowed"]
@@ -96,7 +131,7 @@ fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
         assert_eq!(issue["type"], "bug");
         assert_eq!(issue["description"], "");
         assert_eq!(issue["content"]["fields"], fields["fields"]);
-        assert_eq!(issue["content"]["origin"], fields["origin"]);
+        assert_eq!(issue["content"]["origin"], detailed["origin"]);
         assert_eq!(issue["content"]["answers"]["how_to_reproduce"], REPRO);
         assert_eq!(
             issue["content"]["answers"]["testing_criteria"],
@@ -163,6 +198,8 @@ workflow = "workflows.notes"
         let discovered = e.ok(&["fields", "--type", issue_type]);
         assert_eq!(e.ok(&["fields"]), discovered);
         assert_eq!(discovered["fields"], fields);
+        let detailed = e.ok(&["fields", "--type", issue_type, "--verbose"]);
+        assert_eq!(detailed["fields"], fields);
         for explicit in [false, true] {
             let mut args = vec!["Author's title, not catalog metadata"];
             args.extend_from_slice(&answers);
@@ -176,8 +213,52 @@ workflow = "workflows.notes"
             assert_eq!(issue["type"], issue_type);
             assert_eq!(issue["content"]["fields"], fields);
             assert_eq!(issue["content"]["answers"], expected);
-            assert_eq!(issue["content"]["origin"], discovered["origin"]);
+            assert_eq!(issue["content"]["origin"], detailed["origin"]);
         }
+    }
+}
+
+#[test]
+fn filing_routine_discovery_is_independent_of_provenance_depth() {
+    let e = Env::with_install(false);
+    custom_catalog(&e, "[\"question\", \"scope\"]");
+    let base = std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap();
+    let mut routine = None;
+    let mut baseline_detail_bytes = 0;
+    for depth in [1, 12] {
+        let mut config = base.clone();
+        let mut parent = "types.investigation".to_owned();
+        for index in 0..depth {
+            let name = format!("layer{index}");
+            config.push_str(&format!("\n[types.{name}]\nextends = \"{parent}\"\n"));
+            parent = format!("types.{name}");
+        }
+        config.push_str(&format!(
+            "\n[types.discovery]\nextends = \"{parent}\"\n\
+             [routes.discovery]\ntype = \"types.discovery\"\n\
+             agent = \"agents.researcher\"\nworkflow = \"workflows.notes\"\n"
+        ));
+        std::fs::write(e.trk_dir().join("config.toml"), config).unwrap();
+        let current = e.ok(&["fields", "--type", "discovery"]);
+        assert_eq!(
+            current,
+            json!({"type": "discovery", "fields": ["question", "scope"]})
+        );
+        if let Some(previous) = &routine {
+            assert_eq!(&current, previous);
+        }
+        routine = Some(current);
+        let detailed = e.ok(&["fields", "--type", "discovery", "--verbose"]);
+        let bytes = serde_json::to_vec(&detailed).unwrap().len();
+        if depth == 1 {
+            baseline_detail_bytes = bytes;
+        } else {
+            assert!(
+                bytes > baseline_detail_bytes,
+                "detail must retain the added lineage"
+            );
+        }
+        assert!(detailed["origin"]["lineage"].is_array());
     }
 }
 

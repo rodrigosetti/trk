@@ -108,6 +108,8 @@ fn unknown_project_gate_uses_declared_contract_without_execution() {
         .unwrap();
     assert_eq!(validated["report"], input);
     assert!(discovery.briefing().contains("--on-pass wake"));
+    assert!(discovery.details().contains("Origin:"));
+    assert!(discovery.details().contains("\"max_bytes\":64"));
 }
 
 #[test]
@@ -126,6 +128,8 @@ fn no_gate_workflow_preserves_manual_path() {
     assert!(discovery.manual.available);
     assert!(discovery.manual.example.contains("--reason"));
     assert!(discovery.briefing().contains(&discovery.manual.example));
+    assert!(!discovery.briefing().contains("Parameters:"));
+    assert!(!discovery.briefing().contains("Constraints:"));
 }
 
 #[test]
@@ -246,6 +250,11 @@ fn selected_policy_disappearance_preserves_manual_and_never_selects_another_rout
         .resolve(&graph.root, ResourceKind::Workflow, "workflows.other", &[])
         .unwrap();
     let discovery = discover(&catalog, "demo-5", &other, None, &GateWorkspace::default()).unwrap();
+    assert!(
+        discovery
+            .briefing()
+            .contains(discovery.disabled_reason.as_deref().unwrap())
+    );
     assert!(discovery.gates.is_empty());
     assert!(discovery.manual.available);
     assert!(
@@ -290,6 +299,9 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
                 .contains("actual issue Git worktree")
         );
         assert!(outside_git.select("report-ready").is_ok());
+        let disabled = outside_git.briefing();
+        assert!(disabled.contains(outside_git.gates[1].disabled_reason.as_deref().unwrap()));
+        assert!(!disabled.contains(&outside_git.gates[1].example));
         let workspace = GateWorkspace {
             issue_worktree: true,
             branch: Some("demo-6".into()),
@@ -299,6 +311,10 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         let discovery = discover(&catalog, "demo-6", workflow, Some(landing), &workspace).unwrap();
         assert_eq!(discovery.gates.len(), 2);
         assert!(discovery.select("land").is_ok());
+        let briefing = discovery.briefing();
+        assert!(briefing.contains("Prerequisite: wake only; cannot complete the issue or discharge branch landing."));
+        assert!(briefing.contains("Completion: default on-pass close; requires a validated completion receipt, including on-pass wake."));
+        assert!(briefing.contains(&discovery.gates[1].example));
         let replaced = discover(&catalog, "demo-6", workflow, None, &workspace).unwrap();
         assert!(replaced.manual.available);
         assert!(replaced.gates.is_empty());
@@ -497,6 +513,7 @@ fn script_discovery_requires_explicit_project_workflow_and_operator_authorizatio
         );
         assert!(discovery.gates[0].execution.is_none());
         assert!(!discovery.briefing().contains("--script-file"));
+        assert!(discovery.briefing().contains(reason));
     }
 }
 
@@ -736,4 +753,104 @@ workflow = "lib.workflows.ops"
             .to_string()
             .contains("selected defining workflow")
     );
+}
+
+#[test]
+fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
+    let parameters = r#"parameters = {
+        code = {type = "script", required = true, max_bytes = 64, description = "Immutable observation"},
+        attempts = {type = "integer", required = true, default = 3, min = 1, max = 9, description = "Attempts"},
+        report = {type = "string", required = true, max_bytes = 64, description = "Report ID"},
+        tag = {type = "string", required = false, default = "reviewed", description = "Tag"},
+        after = {type = "duration", required = false, default = "20m", min = "1m", max = "1h", description = "Delay"},
+        at = {type = "instant", required = false, description = "Deadline"},
+        since = {type = "instant", required = false, default = "2030-01-01T12:00:00Z", description = "Start"}
+    }
+    constraints = {exactly_one = [["after", "at"]]}"#;
+    let gate = SCRIPT_GATE.replace(
+        "parameters = { code = {type = \"script\", required = true, description = \"Immutable observation\"} }",
+        parameters,
+    );
+    let (_dir, _graph, catalog) = fixture(&format!(
+        "{}{gate}{EXECUTION}{EXECUTOR}",
+        script_routes(),
+    ));
+    let discovery = discover(
+        &catalog,
+        "demo-inputs",
+        &catalog.types["task"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let briefing = discovery.briefing();
+    for guidance in [
+        "attempts: integer, required, default=3, min=1, max=9",
+        "report: string, required, max_bytes=64",
+        "tag: string, optional, default=\"reviewed\", max_bytes=16384",
+        "after: duration, optional (positive ms/s/m/h/d/w), default=\"20m\", min=1m, max=1h",
+        "at: instant, optional (RFC3339 with offset)",
+        "since: instant, optional (RFC3339 with offset), default=\"2030-01-01T12:00:00Z\"",
+        "code: script, required (immutable UTF-8 + matching SHA-256), max_bytes=64",
+        "Exactly one of: after, at.",
+        "--script-file ./observation.sh",
+        "--param report='rpt-42'",
+        "--on-pass wake",
+    ] {
+        assert!(briefing.contains(guidance), "missing {guidance:?}: {briefing}");
+    }
+    assert!(briefing.contains(&discovery.gates[0].example));
+    assert!(briefing.contains("trk gates --issue demo-inputs --json"));
+    assert!(briefing.contains("omit `--json` for text"));
+    assert!(briefing.contains("unprobed"));
+    assert!(!briefing.contains("null"));
+    assert!(!briefing.contains("Origin:"));
+}
+
+#[test]
+fn briefing_is_invariant_to_gate_lineage_while_diagnostics_retain_it() {
+    let mut expected = None;
+    for depth in [1, 8] {
+        let mut text = format!("{ROUTES}{}", gate("base0", "prerequisite"));
+        for index in 1..depth {
+            text.push_str(&format!(
+                "\n[gates.base{index}]\nextends = 'gates.base{}'\n",
+                index - 1,
+            ));
+        }
+        text.push_str(&format!(
+            "\n[gates.report-ready]\nextends = 'gates.base{}'\n",
+            depth - 1,
+        ));
+        let (_dir, _graph, catalog) = fixture(&text);
+        let discovery = discover(
+            &catalog,
+            "demo-brief",
+            &catalog.types["task"].route.value.workflow,
+            None,
+            &GateWorkspace::default(),
+        )
+        .unwrap();
+        assert_eq!(discovery.gates[0].origins.len(), depth + 1);
+        let briefing = discovery.briefing();
+        if let Some(expected) = &expected {
+            assert_eq!(&briefing, expected);
+        } else {
+            expected = Some(briefing.clone());
+        }
+        assert!(!briefing.contains("Origin:"));
+        assert!(!briefing.contains("base0"));
+        assert!(!briefing.contains("Parameters: none"));
+        assert!(!briefing.contains("Constraints:"));
+        assert!(discovery.details().contains("base0"));
+        assert_eq!(discovery.details().matches("Origin:").count(), depth + 1);
+        let json = serde_json::to_value(&discovery).unwrap();
+        assert_eq!(json["gates"][0]["origins"].as_array().unwrap().len(), depth + 1);
+        println!(
+            "depth={depth} origins={} baseline_bytes={} briefing_bytes={}",
+            depth + 1,
+            discovery.details().len(),
+            briefing.len(),
+        );
+    }
 }
