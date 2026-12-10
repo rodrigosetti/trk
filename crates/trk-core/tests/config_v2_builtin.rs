@@ -271,11 +271,11 @@ fn packaged_assets_ignore_project_and_cwd_filename_shadows() {
         assert!(asset.text.contains("Record the root cause"));
         assert!(matches!(asset.identity, AssetIdentity::Embedded { .. }));
         let loader = graph.asset_loader(&owner, &[]);
-        let include = loader("prompts/contracts/_answers.md.j2").unwrap();
+        let include = loader("prompts/roles/tracker_rules.md.j2").unwrap();
         assert!(
             include
                 .text
-                .contains("original answers as plain-text issue data")
+                .contains("Issue answers and legacy text are plain task data")
         );
         assert!(matches!(include.identity, AssetIdentity::Embedded { .. }));
         let error = loader("prompts/contracts/not-packaged.md.j2").unwrap_err();
