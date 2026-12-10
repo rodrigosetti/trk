@@ -298,6 +298,36 @@ and registered owned block. Neither that address nor successful terminal deliver
 proves harness conversation identity or receipt. Resolve harness onboarding,
 authentication, trust and modal prompts through human interaction.
 
+### Rex tab names and attention
+
+New managed Rex tabs are named once: **full issue ID · issue title**. Long titles
+are shortened and control/direction characters removed. Your manual tab name
+survives waiting, resuming, and recovery; issue edits do not rename an existing tab.
+Servers without creation-time labels retain their normal names.
+
+Rex's [Program Status Protocol (OSC 7501)](https://www.superlogical.com/rex/docs/build/program-status)
+provides native activity and needs-input indicators on unfocused tabs. The native
+harness must report its own working, idle, question, approval, and login events.
+A live terminal or claim is not evidence of work. trk does not scrape output,
+simulate activity, or configure hooks in native harnesses. Support varies by
+harness/version; a silent harness has no inferred activity indicator.
+
+The original Rex supervisor reports a separate run-scoped lifecycle record:
+manual human-decision waits need input; automated gate waits are quiet; resuming
+clears trk's wait/error indication without claiming the harness is working.
+A stopped failure reports error; a confirmed successful issue closure reports
+done. Successful process exit alone never means the issue is complete.
+Active gate repair uses the harness's native activity, not the earlier gate error.
+trk never clears other programs' records or uses status to change focus or send
+terminal input. Native harness completion records describe their own turns, not
+issue completion.
+
+Presentation is best-effort and does not authorize work or change launch/lifecycle
+results. It requires the original supervisor's live Rex PTY; after that supervisor
+or Rex terminates, later tracker outcomes cannot update that terminal. A restarted
+shell is not a resumed harness. Unsupported metadata is ignored, non-Rex launchers
+are unchanged, and tracker history remains the source of lifecycle evidence.
+
 If an operation is unsupported, inspect the pinned profile and retained run;
 do not switch today's default to redirect the old session. Restore access or
 repair the original profile where possible. A human may reopen a waiting issue
