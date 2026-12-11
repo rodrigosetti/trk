@@ -1344,13 +1344,12 @@ mod tests {
                 "SECOND-ANSWER",
                 "Separate note evidence",
                 "History",
-                "created",
             ] {
                 assert!(seen.contains(marker), "missing {marker} at width {width}");
             }
             ui.detail_scroll = u16::MAX;
             let bottom = screen(&mut ui, width, 18);
-            assert!(bottom.contains("created"), "{bottom}");
+            assert!(!bottom.contains("created"), "{bottom}");
             assert!(
                 ui.detail_scroll > 20,
                 "wrapped content must extend the scroll range"
@@ -2546,7 +2545,7 @@ mod tests {
             "terminal  t7",
             "Description",
             "Because.",
-            "History · newest first",
+            "History",
             "claimed (implementer)",
             "⏎ list",
         ] {

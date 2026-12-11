@@ -1796,7 +1796,7 @@ fn detail_lines(
     }
 
     out.push(Line::default());
-    out.push(section("History · newest first"));
+    out.push(section("History"));
     for e in d.events.iter().rev().filter(|e| e.op != "note") {
         out.push(Line::from(vec![
             Span::styled(format!("  {:>8}  ", relative(&e.at, now)), dim()),
@@ -1804,10 +1804,6 @@ fn detail_lines(
             Span::styled(format!("  {}", short_actor(&e.actor)), dim()),
         ]));
     }
-    out.push(field(
-        "created",
-        format!("{} by {}", relative(&i.created_at, now), d.created_by),
-    ));
     (out, links)
 }
 
