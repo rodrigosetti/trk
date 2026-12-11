@@ -1349,7 +1349,7 @@ mod tests {
             }
             ui.detail_scroll = u16::MAX;
             let bottom = screen(&mut ui, width, 18);
-            assert!(!bottom.contains("created"), "{bottom}");
+            assert!(bottom.contains("History"), "{bottom}");
             assert!(
                 ui.detail_scroll > 20,
                 "wrapped content must extend the scroll range"
