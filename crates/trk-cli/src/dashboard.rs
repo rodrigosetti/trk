@@ -1358,6 +1358,31 @@ mod tests {
     }
 
     #[test]
+    fn detail_renders_note_count_and_newest_note_first() {
+        let (_dir, mut store) = filed(&[], vec![]);
+        let id = ui_of(&store).issue().unwrap().id.clone();
+        store
+            .write(HUMAN, false, |c| {
+                c.note(&id, "Latest note evidence", None)?;
+                Ok(())
+            })
+            .unwrap();
+        let mut ui = ui_of(&store);
+        ui.zoom = true;
+        let text = screen(&mut ui, 100, 40);
+        assert!(
+            text.lines()
+                .any(|line| line.trim_matches([' ', '│']) == "Notes · 2"),
+            "{text}"
+        );
+        assert!(
+            text.find("Latest note evidence").unwrap()
+                < text.find("Separate note evidence").unwrap(),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn empty_fields_do_not_become_legacy_descriptions() {
         let (_dir, store) = filed(&[], vec![]);
         let mut ui = ui_of(&store);

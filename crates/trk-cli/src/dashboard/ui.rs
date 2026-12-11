@@ -1785,7 +1785,7 @@ fn detail_lines(
     let notes: Vec<&Value> = d.notes.iter().filter(|n| n["body"].is_string()).collect();
     if !notes.is_empty() {
         out.push(Line::default());
-        out.push(section(&format!("Notes · {} · newest first", notes.len())));
+        out.push(section(&format!("Notes · {}", notes.len())));
         for (nth, n) in notes.iter().rev().enumerate() {
             if nth > 0 {
                 out.push(Line::default());
