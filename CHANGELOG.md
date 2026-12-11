@@ -6,7 +6,7 @@ First public beta; the release date and `v0.1.0` tag will be set by a human at r
 
 ### Added
 
-- The terminal dashboard pairs the trk name with a compact ASCII track-switch mark; a matching reusable monochrome SVG is available in `docs/media/trk-mark.svg`.
+- The terminal dashboard keeps a plain trk/project header; the reusable monochrome track-switch artwork is available in `docs/media/trk-mark.svg`. Custom Rex tab artwork requires an icon API not exposed by Rex 1.0.1.
 - Added an explicit, backed-up schema-25 migration tool for schema-28 dashboards. Legacy wait definitions and results remain immutable, non-executable history; validation copies retain and seal ownership, while offline cutover refuses active ownership and pending executable waits.
 - The terminal dashboard highlights issue IDs, including inline references, in mint and teal adapted to the terminal's light or dark background; selected rows retain their selection and plain CLI output is unchanged.
 - Standard launch briefings render original filed answers or legacy descriptions once, including agent overrides, while retaining type-specific completion evidence and custom-template inputs.
