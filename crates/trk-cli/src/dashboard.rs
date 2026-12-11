@@ -1463,12 +1463,11 @@ mod tests {
                 .unwrap();
             ui.detail = Some((dependent.clone(), detail));
             let text = screen(&mut ui, 120, 35);
+            let mode = if ready { "any" } else { "all" };
+            let expected = format!("blockers  {mode}");
             assert!(
-                text.contains(if ready {
-                    "one blocker must finish as done"
-                } else {
-                    "every blocker must finish as done"
-                }),
+                text.lines()
+                    .any(|line| line.trim_matches('│').trim() == expected),
                 "{text}"
             );
             assert!(text.contains("✓") && text.contains("done"), "{text}");
@@ -2423,13 +2422,20 @@ mod tests {
             i.issue_type = issue_type.into();
         }
         let text = screen(&mut ui, 140, 40);
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .trim_end()
+                .ends_with("attention=0, wip=1, waiting=1, blocked=1"),
+            "{text}"
+        );
         for want in [
             "house",
-            "▾ IN FLIGHT 1",
+            "▾ WIP 1",
             "▾ WAITING 1",
             "▾ READY 1",
             "▾ BLOCKED 1",
-            "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
             "gated project.gates.landed · due · no runner · for the merge into main",
@@ -2490,17 +2496,17 @@ mod tests {
             let snap = s.read(None, |c| c.dashboard(0, &|_, _, _| alive)).unwrap();
             let mut ui = Ui::new("house".into(), snap, s.now());
             let text = screen(&mut ui, 140, 40);
-            assert!(text.contains("WAITING 1"), "{text}");
+            assert!(text.contains("waiting=1"), "{text}");
             assert_eq!(
                 text.matches(&format!("in t7 · {status}")).count(),
                 2,
                 "{text}"
             );
             if alive == Some(false) {
-                assert!(text.contains("NEEDS YOU 1"), "{text}");
+                assert!(text.contains("attention=1"), "{text}");
                 assert!(text.contains("reap to release"), "{text}");
             } else {
-                assert!(text.contains("IN FLIGHT 1"), "{text}");
+                assert!(text.contains("wip=1"), "{text}");
                 assert!(!text.contains("reap to release"), "{text}");
             }
         }
@@ -2519,7 +2525,10 @@ mod tests {
         .unwrap();
         let mut ui = ui_of(&s);
         let text = screen(&mut ui, 140, 40);
-        assert!(text.contains("NEEDS YOU"), "{text}");
+        assert!(
+            text.contains("attention=2") && text.contains("▾ ATTENTION 2"),
+            "{text}"
+        );
         assert!(text.contains("lease expired; claim ended"), "{text}");
         assert!(!text.contains("session lost"), "{text}");
         assert!(!text.contains("session ended"), "{text}");
@@ -2532,6 +2541,7 @@ mod tests {
         ui.zoom = true;
         let text = screen(&mut ui, 100, 40);
         for want in [
+            "▶ WIP",
             "Session",
             "terminal  t7",
             "Description",
@@ -2543,7 +2553,7 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
         // No list, no activity pane, and the code fence markers are not shown.
-        assert!(!text.contains("IN FLIGHT 1") && !text.contains("Activity"));
+        assert!(!text.contains("▾ WIP 1") && !text.contains("Activity"));
         assert!(!text.contains("```"));
     }
 
@@ -2566,7 +2576,7 @@ mod tests {
         let id = ui.snap.issues[0].id.clone();
         ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
-        assert!(text.contains("▾ IN FLIGHT 1") && text.contains("Paint the walls"));
+        assert!(text.contains("▾ WIP 1") && text.contains("Paint the walls"));
     }
 
     #[test]
@@ -2584,7 +2594,7 @@ mod tests {
                 visible.contains("trk run t-123"),
                 "recovery command clipped:\n{text}"
             );
-            assert!(text.contains("IN FLIGHT"), "issue state hidden:\n{text}");
+            assert!(text.contains("WIP"), "issue state hidden:\n{text}");
         }
     }
 
@@ -2755,7 +2765,7 @@ mod tests {
         ui.refilter(None);
         let runner = CheckRunner {
             pid: 42,
-            host: None,
+            host: Some("runner.example".into()),
             started_at: "2026-11-20T09:00:00Z".into(),
             heartbeat_at: "2026-11-20T10:00:00Z".into(),
             busy: false,
@@ -2824,11 +2834,11 @@ mod tests {
                 .to_owned(),
         );
         insta::assert_snapshot!(headers.join("\n"), @"
-        queue: running · pid 42
-        queue: working · pid 42
+        queue: running · pid=42
+        queue: working · pid=42
         queue: stopped
         queue: down
-        queue: unmanaged · pid 42
+        queue: unmanaged · pid=42
         queue: restarting
         queue: restarting · retry in 10s · failures 2: runner exited (exit 3)
         queue: restarting · retry now · failures 2: runner exited (exit 3)

@@ -846,24 +846,25 @@ fn header(ui: &Ui) -> Line<'static> {
         Span::styled(" ||/ trk ", bold().add_modifier(Modifier::REVERSED)),
         Span::styled(format!(" {}  ", ui.project), bold()),
     ];
-    for (g, n) in [
-        (Group::Attention, c.attention),
-        (Group::Running, c.running),
-        (Group::Waiting, c.waiting),
-        (Group::Ready, c.ready),
-        (Group::Blocked, c.blocked),
-    ] {
+    for (index, (g, n, label)) in [
+        (Group::Attention, c.attention, "attention"),
+        (Group::Running, c.running, "wip"),
+        (Group::Waiting, c.waiting, "waiting"),
+        (Group::Blocked, c.blocked, "blocked"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let style = if n == 0 {
             dim()
         } else {
             Style::new().fg(group_color(g))
         };
-        spans.push(Span::styled(
-            format!("{} {n} {}  ", group_glyph(g), g.label().to_lowercase()),
-            style,
-        ));
+        if index != 0 {
+            spans.push(Span::raw(", "));
+        }
+        spans.push(Span::styled(format!("{label}={n}"), style));
     }
-    spans.push(Span::styled(format!("✓ {} closed", c.closed), dim()));
     Line::from(spans)
 }
 
@@ -927,10 +928,7 @@ fn checks_status(ui: &Ui) -> Line<'static> {
         .count();
     match &queue.runner {
         Some(r) => {
-            let mut status = format!(" · pid {}", r.pid);
-            if let Some(host) = &r.host {
-                status.push_str(&format!(" on {host}"));
-            }
+            let mut status = format!(" · pid={}", r.pid);
             if let Some(id) = &r.current_issue_id {
                 status.push_str(&format!(" · running {id}"));
                 if let Some(s) = r
@@ -1505,7 +1503,11 @@ fn detail_lines(
                 format!(
                     "{} {}",
                     group_glyph(i.group),
-                    i.group.label().to_lowercase()
+                    if i.group == Group::Running {
+                        "WIP".into()
+                    } else {
+                        i.group.label().to_lowercase()
+                    }
                 ),
                 Style::new().fg(group_color(i.group)),
             ),
@@ -1540,8 +1542,8 @@ fn detail_lines(
     out.push(field(
         "blockers",
         match i.blocker_mode {
-            trk_core::model::BlockerMode::All => "all — every blocker must finish as done",
-            trk_core::model::BlockerMode::Any => "any — one blocker must finish as done",
+            trk_core::model::BlockerMode::All => "all",
+            trk_core::model::BlockerMode::Any => "any",
         },
     ));
     for why in &i.attention {

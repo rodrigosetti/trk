@@ -1802,6 +1802,26 @@ impl Drop for DashboardTerminal {
 }
 
 #[test]
+fn dashboard_header_renders_plain_counts_in_a_pty() {
+    let e = Env::new();
+    let mut terminal = DashboardTerminal::new(&e);
+    let counts = "attention=0, wip=0, waiting=0, blocked=0";
+    terminal.expect_frame(counts);
+    assert!(
+        terminal
+            .output
+            .parser
+            .screen()
+            .contents()
+            .lines()
+            .next()
+            .unwrap()
+            .trim_end()
+            .ends_with(counts)
+    );
+}
+
+#[test]
 fn dashboard_queue_keys_are_scoped_to_automation_waiting_checks() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
