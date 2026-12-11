@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — 2026-12-10
+## 0.1.0 — 2026-12-11
 
 First public beta. Only a human creates and pushes `v0.1.0`, after the exact verified candidate has landed on `main`.
 
