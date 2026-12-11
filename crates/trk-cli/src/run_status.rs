@@ -21,6 +21,9 @@ pub(crate) struct RunStatus {
     pub result: Option<trk_core::view::RestorationResult>,
     pub terminal_presence: Option<bool>,
     pub harness_ready: Option<bool>,
+    /// Reported activity, never readiness, authority, or delivery evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_activity: Option<String>,
     pub recovery: Option<String>,
     pub delivery: Value,
 }
@@ -93,6 +96,17 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
     let retired = c.host_managed(&record.id)?
         || record.harness.as_deref() == Some("pi-host")
         || record.omp.is_some();
+    let harness_activity =
+        if !retired && record.ended_at.is_none() && terminal_presence == Some(true) {
+            record.rex.as_ref().and_then(|rex| {
+                record
+                    .harness
+                    .as_deref()
+                    .and_then(|harness| crate::rex::harness_activity(rex, harness))
+            })
+        } else {
+            None
+        };
     let (harness_ready, mut recovery) = if retired {
         (
             Some(false),
@@ -152,6 +166,7 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         result,
         terminal_presence,
         harness_ready,
+        harness_activity,
         recovery,
         delivery,
     })

@@ -278,6 +278,26 @@ pub(crate) fn terminal_presence(record: &RexRun) -> Option<bool> {
         .map(|session| session.is_some())
 }
 
+/// Activity only. The caller must first attest this run's terminal presence.
+pub(crate) fn harness_activity(record: &RexRun, harness: &str) -> Option<String> {
+    let block = record.block_id.as_deref()?;
+    let reply = Rex {
+        server: &record.endpoint,
+    }
+    .command(&["block", "call", "--block", block, "program_status"])
+    .ok()?;
+    let records = reply["records"].as_array()?;
+    let mut roots = records.iter().filter(|record| record.get("id").is_none());
+    let root = roots.next()?;
+    if roots.next().is_some() || root["app"].as_str() != Some(harness) {
+        return None;
+    }
+    match root["state"].as_str()? {
+        state @ ("idle" | "working" | "blocked" | "done" | "error") => Some(state.into()),
+        _ => None,
+    }
+}
+
 pub(crate) fn focus(record: &RexRun) -> Result<()> {
     local_endpoint(&record.endpoint)?;
     let rex = Rex {

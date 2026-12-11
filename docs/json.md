@@ -211,6 +211,7 @@ The added read-time fields are independent:
 | --- | --- |
 | `terminal_presence` | Boolean or null when unknown; probes only the recorded launcher/terminal. A failed connection does not mean the terminal is absent. |
 | `harness_ready` | Boolean or null when unknown; terminal visibility alone is insufficient. |
+| `harness_activity` | Optional Rex-reported OSC 7501 root state (`idle`, `working`, `blocked`, `done`, or `error`) matching the current run's harness. Activity only; never readiness or authority. The dashboard harness field shows `name(state)` when available and retains its readiness fallback otherwise. Historical and non-Rex runs retain their diagnostics. |
 | `claim_authority` | `claimed`, `expired`, or `none`, for this run's current matching claim and authority generation. An older attempt never inherits its replacement's authority. |
 | `waiting` | Waiting context for this run, or null; independent of terminal presence. |
 | `cause` | Optional immediate restoration cause of this run's matching session claim; never inherited from another run or an earlier ancestor. |

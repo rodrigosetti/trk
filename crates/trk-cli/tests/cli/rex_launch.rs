@@ -799,6 +799,124 @@ fn rex_program_status_never_confers_harness_readiness_or_mutates_tracker_state()
 }
 
 #[test]
+fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history() {
+    let rex = Rex::native(false, false, false);
+    let id = rex.issue();
+    rex.ok(&["run", &id]);
+    let before = rex.history(&id);
+    let inputs = rex.terminal_inputs();
+    let mut terminal = queue::DashboardTerminal::with_command(rex.cmd(), 220, 80);
+    terminal.expect_frame("unverified");
+    terminal.send(b"G\r");
+    terminal.expect_frame("Session");
+    for (report, expected) in [
+        (
+            json!({"records": [{"app": "omp", "state": "working"}]}),
+            Some("working"),
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "idle"}]}),
+            Some("idle"),
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "blocked"}]}),
+            Some("blocked"),
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "done"}]}),
+            Some("done"),
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "error"}]}),
+            Some("error"),
+        ),
+        (json!({"records": []}), None),
+        (
+            json!({"records": [{"app": "omp", "state": "unknown"}]}),
+            None,
+        ),
+        (json!({"records": [{"app": "omp", "state": "clear"}]}), None),
+        (
+            json!({"records": [{"app": "other", "state": "working"}]}),
+            None,
+        ),
+        (
+            json!({"records": [{"state": "working", "effective_app": "omp"}]}),
+            None,
+        ),
+        (
+            json!({"records": [{"id": "child", "app": "omp", "state": "working"}]}),
+            None,
+        ),
+        (
+            json!({"records": [{"id": null, "app": "omp", "state": "working"}]}),
+            None,
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "idle"}, {"id": "child", "app": "omp", "state": "working"}]}),
+            Some("idle"),
+        ),
+        (
+            json!({"records": [{"app": "omp", "state": "idle"}, {"app": "omp", "state": "working"}]}),
+            None,
+        ),
+        (json!({"records": "invalid"}), None),
+        (json!("invalid"), None),
+    ] {
+        let mut state = rex.state();
+        state["blocks"][0]["program_status"] = report.clone();
+        rex.save_state(&state);
+        let runs = rex.ok(&["runs", &id]);
+        assert_eq!(runs[0]["harness_activity"].as_str(), expected, "{report}");
+        assert!(runs[0]["harness_ready"].is_null());
+        assert_eq!(runs[0]["claim_authority"], "claimed");
+        let dashboard = rex.ok(&["dashboard"]);
+        let issue = dashboard["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|issue| issue["id"] == id)
+            .unwrap();
+        assert_eq!(
+            issue["session"]["diagnostics"]["harness_activity"].as_str(),
+            expected,
+            "{report}"
+        );
+        terminal.expect_frame(
+            &expected.map_or_else(|| "unverified".into(), |state| format!("omp({state})")),
+        );
+    }
+    let mut state = rex.state();
+    state["unsupported_program_status"] = true.into();
+    rex.save_state(&state);
+    assert!(rex.ok(&["runs", &id])[0]["harness_activity"].is_null());
+    assert_eq!(rex.history(&id), before);
+    assert_eq!(rex.terminal_inputs(), inputs);
+    let calls = rex.state()["calls"].as_array().unwrap().clone();
+    let block = before["runs"][0]["rex"]["block_id"].as_str().unwrap();
+    assert!(
+        calls
+            .iter()
+            .filter(|call| call
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "program_status"))
+            .all(|call| call.as_array().unwrap().iter().any(|arg| arg == block))
+    );
+    drop(terminal);
+    let actor = before["runs"][0]["actor"].as_str().unwrap();
+    rex.actor_ok(actor, &["release", &id]);
+    let mut state = rex.state();
+    state["unsupported_program_status"] = false.into();
+    state["blocks"][0]["program_status"] = json!({"records": [{"app": "omp", "state": "working"}]});
+    rex.save_state(&state);
+    let historical = rex.ok(&["runs", &id]);
+    assert!(!historical[0]["ended_at"].is_null(), "{historical}");
+    assert!(historical[0]["harness_activity"].is_null(), "{historical}");
+}
+
+#[test]
 fn rex_unreachable_endpoint_and_missing_resolve_rpc_report_unknown_without_losing_runs() {
     for mode in ["unavailable", "missing-resolve-rpc"] {
         let rex = Rex::new(false, false);

@@ -1404,12 +1404,19 @@ fn run_diagnostics(status: &Value) -> Vec<Line<'static>> {
         ),
         field(
             "harness",
-            observed(
-                &status["harness_ready"],
-                "verified ready",
-                "not ready",
-                "unverified",
-            ),
+            status["harness_activity"]
+                .as_str()
+                .zip(status["harness"].as_str())
+                .map(|(state, harness)| format!("{harness}({state})"))
+                .unwrap_or_else(|| {
+                    observed(
+                        &status["harness_ready"],
+                        "verified ready",
+                        "not ready",
+                        "unverified",
+                    )
+                    .into()
+                }),
         ),
     ];
     if let Some(result) = status

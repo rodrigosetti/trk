@@ -117,6 +117,13 @@ elif 'size' in args:
     state = json.loads((root / 'state').read_text())
     assert block == state.get('caller_block'), block
     emit(state.get('caller_size', {'owner': None, 'desired': []}))
+elif 'program_status' in args:
+    block = args[args.index('--block') + 1]
+    state = json.loads((root / 'state').read_text())
+    target = next(item for item in state['blocks'] if item['block_id'] == block)
+    if state.get('unsupported_program_status'):
+        sys.exit(1)
+    emit(target.get('program_status', {'records': []}))
 elif 'send-key' in args:
     operation = 'send-key'
     session = args[args.index('-s') + 1]
