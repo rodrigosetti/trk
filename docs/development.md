@@ -10,7 +10,6 @@ Keep build outputs local to each issue worktree; do not point `CARGO_TARGET_DIR`
 or `--target-dir` at the primary checkout. Seed-dependent tests materialize the
 installer's embedded defaults in temporary directories, so their binaries also
 work after the checkout they were compiled in has been removed.
-PR landing recipe tests also require `jq` on `PATH`; they stub `gh` and make no network calls.
 
 GitHub Actions runs the workspace tests, lint, and Herdr mod tests on
 `ubuntu-latest` and `macos-latest` for pushes and pull requests. The Rust matrix
@@ -51,7 +50,7 @@ gate changes, run the relevant scoped contracts from the repository root:
 
 ```sh
 cargo test --locked -p trk-core --test config_v2_builtin --test config_v2_catalog --test config_v2_resources --test content
-cargo test --locked -p trk-agent --test standard_bundle --test standard_catalog --test plan_prompt --test standard_landing --test pr_landing
+cargo test --locked -p trk-agent --test standard_bundle --test standard_catalog --test plan_prompt --test standard_landing
 cargo test --locked -p trk-core --test config_v2_gates --test config_v2_gate_discovery --test waits
 cargo test --locked -p trk-cli --test named_gates --test branch_gates --test production_gate --test schema2_gates
 cargo test --locked -p trk-cli --test cli filing::
@@ -72,15 +71,18 @@ Read-only views must render stored evidence without executing handlers or queryi
 providers.
 
 Gate CLI fixtures require Python 3 and Git and use isolated offline `gh`/transport
-stubs, without authentication or network access. The older PR landing recipe
-tests also require `jq`. These checks do not qualify real GitHub credentials, a
-live harness or an operator's production sandbox. For presentation changes, also
+stubs, without authentication or network access. `standard_landing` runs the
+current local and read-only PR handler scenarios; `branch_gates` exercises them
+through CLI admission, queue execution and completion evidence. These checks do
+not qualify real GitHub credentials, a live harness or an operator's production
+sandbox. For presentation changes, also
 run the real-CLI Herdr contract described above.
 
-The release workflow runs the scoped bundle/catalog/prompt/answer/landing
-contracts before its native build, then exercises the extracted archive through
-`scripts/packaged_bundle.py` as described below. Gate contracts above supplement
-that packaged-consumer trial; neither replaces the other.
+The release workflow runs the scoped bundle/catalog/prompt/answer contracts,
+`standard_landing` handler scenarios and CLI `branch_gates` contracts before its
+native build, then exercises the extracted archive through
+`scripts/packaged_bundle.py` as described below. The remaining gate contracts
+above supplement that packaged-consumer trial; neither replaces the other.
 
 ## Releasing 0.1.0
 
@@ -194,7 +196,12 @@ uploads the same `release-assets` Actions artifact, but skips publishing. No tag
 After the workflow is on `main`, **Actions → Release archives → Run workflow**
 also supports a dry run on a selected branch. Leave `tag` empty to use Cargo's
 version, or supply a candidate tag to validate it. Even a manual run on an
-existing tag cannot publish.
+existing tag cannot publish. For exact-candidate evidence, push the committed
+issue branch and dispatch with `gh workflow run release.yml --ref <issue-branch>`.
+Record the run URL and verify its `headSha` equals the full candidate commit;
+GitHub dispatch requires a branch or tag ref, not a raw SHA. Keep the branch fixed
+until the run completes. Require both native **Packaged trial** jobs and
+**assemble** to succeed and **publish** to be skipped.
 
 Download `release-assets` from the completed run. On Linux use
 `sha256sum --check SHA256SUMS`; on macOS use `shasum -a 256 --check SHA256SUMS`.

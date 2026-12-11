@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use trk_core::Store;
 use trk_core::error::{Code, Error, Result};
-use trk_core::rex::{RexBinding, RexRun};
+use trk_core::rex::{RexRun, RexTarget};
 use trk_core::run::RunRecord;
 
 const SHELL: &str = "com.superlogical.terminal.shell";
@@ -160,11 +160,10 @@ impl Rex<'_> {
         Ok((host.to_owned(), instance.to_owned()))
     }
 
-    fn preflight(&self) -> Result<(String, String)> {
+    fn preflight(&self) -> Result<(String, String, bool)> {
         let (host, instance) = self.identity()?;
         let window = self.describe("session.new_window")?;
-        let session = self.describe("session.create")?;
-        check_creation_schemas(&window, &session)?;
+        check_creation_schema(&window)?;
         let creators = self.call("block_creator.list", &json!({}))?;
         let options = creators["creators"].as_array().into_iter().flatten()
             .filter(|creator| creator["host_id"].as_str() == Some(host.as_str()))
@@ -187,7 +186,12 @@ impl Rex<'_> {
         {
             return Err(invalid("Rex terminal does not support shell=none"));
         }
-        Ok((host, instance))
+        let label = &window["input_schema"]["properties"]["window_label"];
+        let supports_label = accepts_type(label, "string")
+            && label["maxLength"].as_u64().is_none_or(|max| max >= 128)
+            && label.get("enum").is_none()
+            && label.get("pattern").is_none();
+        Ok((host, instance, supports_label))
     }
 }
 
@@ -209,7 +213,7 @@ pub(crate) fn qualify_local(server: &str) -> Result<()> {
 
 /// Discover only the local default for a fresh install, not a caller's pane,
 /// remote host or contextual server. The returned endpoint is subsequently pinned.
-pub(crate) fn discover_local() -> Option<String> {
+pub(crate) fn discover_local() -> Result<String> {
     let output = Command::new("rex")
         .args(["--autostart=false", "--timeout", "2s", "whoami", "--json"])
         .env_remove("REX_SERVER")
@@ -217,14 +221,25 @@ pub(crate) fn discover_local() -> Option<String> {
         .env_remove("REX_CLIENT")
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+        .map_err(|error| {
+            invalid(format!(
+                "cannot execute rex (install Rex and make it available on PATH): {error}"
+            ))
+        })?;
     if !output.status.success() {
-        return None;
+        return Err(invalid(format!(
+            "cannot discover a running local Rex server ({}); start Rex and retry: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        )));
     }
-    let identity: Value = serde_json::from_slice(&output.stdout).ok()?;
-    let endpoint = identity["endpoint"].as_str()?;
-    qualify_local(endpoint).ok()?;
-    Some(endpoint.to_owned())
+    let identity: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| invalid(format!("Rex returned malformed JSON: {error}")))?;
+    let endpoint = identity["endpoint"]
+        .as_str()
+        .ok_or_else(|| invalid("Rex whoami did not report an endpoint"))?;
+    qualify_local(endpoint)?;
+    Ok(endpoint.to_owned())
 }
 
 /// Re-attest the server before the bootstrap consumes its durable admission.
@@ -496,15 +511,14 @@ fn check_property(schema: &Value, property: &str, kind: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_creation_schemas(window: &Value, session: &Value) -> Result<()> {
-    for (description, method) in [(window, "session.new_window"), (session, "session.create")] {
-        if description["name"] != method || description["invoke"]["method"] != method {
-            return Err(invalid(format!(
-                "Rex returned the wrong capability description for {method}"
-            )));
-        }
-        check_property(&description["input_schema"], "idempotency_key", "string")?;
+fn check_creation_schema(window: &Value) -> Result<()> {
+    let method = "session.new_window";
+    if window["name"] != method || window["invoke"]["method"] != method {
+        return Err(invalid(format!(
+            "Rex returned the wrong capability description for {method}"
+        )));
     }
+    check_property(&window["input_schema"], "idempotency_key", "string")?;
     let input = &window["input_schema"];
     check_property(input, "session_id", "string")?;
     check_property(input, "focus", "boolean")?;
@@ -523,17 +537,21 @@ fn check_creation_schemas(window: &Value, session: &Value) -> Result<()> {
             "Rex new_window must return window_id and full block_ids",
         ));
     }
-    check_property(&session["input_schema"], "initial_windows", "array")?;
-    check_property(&session["output_schema"], "session_id", "string")
+    Ok(())
 }
 
-fn matching_binding(binding: &RexBinding, server: &str, host: &str, instance: &str) -> Result<()> {
-    if binding.endpoint != server || binding.host_id != host || binding.instance_id != instance {
-        return Err(invalid(
-            "the project's Rex binding belongs to a different endpoint, host, or server instance; reconcile that binding explicitly before launching",
-        ));
-    }
-    Ok(())
+fn invoking_session(rex: &Rex<'_>) -> Result<String> {
+    let block = std::env::var("REX_BLOCK")
+        .ok()
+        .filter(|block| full_id(block, "block"))
+        .ok_or_else(|| {
+            invalid("Rex launch requires the invoking pane's full REX_BLOCK; run from an existing Rex terminal")
+        })?;
+    resolve_block(rex, &block)?
+        .map(|(session, _)| session)
+        .ok_or_else(|| {
+            invalid("the invoking Rex pane no longer exists on the configured endpoint; launch from a live Rex terminal")
+        })
 }
 
 fn registered(record: &RexRun) -> Option<String> {
@@ -559,8 +577,23 @@ fn recover(store: &Store, run: &RunRecord) -> Result<Option<String>> {
     }
 }
 
+fn window_label(id: &str, title: &str) -> String {
+    id.chars()
+        .chain(" · ".chars())
+        .chain(title.chars().filter_map(|ch| match ch {
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => None,
+            ch if ch.is_control() || ch.is_whitespace() => Some(' '),
+            ch => Some(ch),
+        }))
+        .take(128)
+        .collect()
+}
+
 pub(crate) fn start(
-    env: &crate::env::Env,
     store: &mut Store,
     run: &RunRecord,
     server: &str,
@@ -611,81 +644,21 @@ pub(crate) fn start(
         ));
     }
     let rex = Rex { server };
-    let (host, instance) = rex
+    let (host, instance, supports_label) = rex
         .preflight()
         .map_err(|error| failure(run, server, None, error, false))?;
-    let creator = store
-        .write(&run.actor, false, |ctx| {
-            ctx.rex_reserve_binding(server, &host, &instance, &run.id)
-        })
-        .map_err(|error| failure(run, server, None, error, false))?;
-    let mut binding = store
-        .read(Some(&run.actor), |ctx| ctx.rex_binding())
-        .map_err(|error| failure(run, server, None, error, creator))?
-        .ok_or_else(|| {
-            failure(
-                run,
-                server,
-                None,
-                invalid("reserved Rex project binding is missing"),
-                creator,
-            )
-        })?;
-    matching_binding(&binding, server, &host, &instance)
-        .map_err(|error| failure(run, server, binding.session_id.as_deref(), error, false))?;
-    if creator {
-        let label: String = env
-            .root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("trk")
-            .chars()
-            .take(128)
-            .collect();
-        let created = rex
-            .call(
-                "session.create",
-                &json!({
-                    "idempotency_key": run.id,
-                    "label": label,
-                    "initial_windows": [],
-                }),
-            )
-            .and_then(|reply| required_id(&reply, "session_id", "session").map(str::to_owned));
-        let session = created.map_err(|error| failure(run, server, None,
-            invalid(format!("project session creation is unresolved; its pending binding is retained and must be reconciled, not retried: {error}")), true))?;
-        store
-            .write(&run.actor, false, |ctx| {
-                ctx.rex_bind_session(&run.id, &session)
-            })
-            .map_err(|error| failure(run, server, Some(&session), error, true))?;
-        binding.session_id = Some(session);
-    } else if binding.session_id.is_none() {
-        let deadline = Instant::now() + SETTLE;
-        while binding.session_id.is_none() && Instant::now() < deadline {
-            std::thread::sleep(POLL);
-            binding = store
-                .read(Some(&run.actor), |ctx| ctx.rex_binding())
-                .map_err(|error| failure(run, server, None, error, binding.owner_run == run.id))?
-                .ok_or_else(|| {
-                    failure(
-                        run,
-                        server,
-                        None,
-                        invalid("pending Rex project binding disappeared"),
-                        false,
-                    )
-                })?;
-            matching_binding(&binding, server, &host, &instance).map_err(|error| {
-                failure(run, server, binding.session_id.as_deref(), error, false)
-            })?;
-        }
-    }
-    let session = binding.session_id.as_deref().ok_or_else(|| failure(run, server, None,
-        invalid(format!("project Rex session creation is still pending for run {}; reconcile that pending binding; no window was created for this call", binding.owner_run)), binding.owner_run == run.id))?;
+    let session =
+        invoking_session(&rex).map_err(|error| failure(run, server, None, error, false))?;
+    let target = RexTarget {
+        endpoint: server.to_owned(),
+        host_id: host,
+        instance_id: instance,
+        session_id: session,
+    };
+    let session = target.session_id.as_str();
     let prepared = store
         .write(&run.actor, false, |ctx| {
-            ctx.rex_prepare(&run.id, &binding, cwd)
+            ctx.rex_prepare(&run.id, &target, cwd)
         })
         .map_err(|error| failure(run, server, Some(session), error, true))?;
     if !prepared {
@@ -710,50 +683,51 @@ pub(crate) fn start(
     variables.remove("REX_SERVER");
     variables.insert("TRK_RUN_ID".into(), json!(run.id));
     variables.remove("TRK_AUTHORITY_GENERATION");
-    let reply = rex
-        .call(
-            "session.new_window",
-            &json!({
-                "session_id": session,
-                "idempotency_key": run.id,
-                "focus": false,
-                "layout": {"block": {"flavor": SHELL, "options": {
-                    "command": argv,
-                    "cwd": cwd,
-                    "env": terminal_env,
-                    "shell": "none",
-                }}},
-            }),
-        )
-        .and_then(|reply| {
-            let window = required_id(&reply, "window_id", "window")?;
-            let blocks = reply["block_ids"]
-                .as_array()
-                .filter(|ids| ids.len() == 1)
-                .ok_or_else(|| {
-                    invalid(
-                        "Rex new_window must return exactly one full block ID for the bootstrap",
-                    )
-                })?;
-            let block = blocks[0]
-                .as_str()
-                .filter(|id| full_id(id, "block"))
-                .ok_or_else(|| {
-                    invalid("Rex new_window returned a missing or abbreviated block ID")
-                })?;
-            store.write(&run.actor, false, |ctx| {
-                ctx.rex_record_reply(&run.id, window, block)
+    let mut request = json!({
+        "session_id": session,
+        "idempotency_key": run.id,
+        "focus": false,
+        "layout": {"block": {"flavor": SHELL, "options": {
+            "command": argv,
+            "cwd": cwd,
+            "env": terminal_env,
+            "shell": "none",
+        }}},
+    });
+    // Presentation is optional; never retry creation to repair metadata.
+    if supports_label
+        && let Ok(issue) = store.read(Some(&run.actor), |ctx| ctx.issue(&run.issue_id))
+    {
+        request["window_label"] = json!(window_label(&run.issue_id, &issue.title));
+    }
+    let reply = rex.call("session.new_window", &request).and_then(|reply| {
+        let window = required_id(&reply, "window_id", "window")?;
+        let blocks = reply["block_ids"]
+            .as_array()
+            .filter(|ids| ids.len() == 1)
+            .ok_or_else(|| {
+                invalid("Rex new_window must return exactly one full block ID for the bootstrap")
             })?;
-            store.read(Some(&run.actor), |ctx| {
-                // Registration can win before a late reply from another block.
-                // Return the recorded winner, never the stale RPC address.
-                ctx.rex_run(&run.id)?
-                    .and_then(|record| record.block_id)
-                    .ok_or_else(|| invalid("Rex reply did not establish a recorded block identity"))
-            })
-        });
+        let block = blocks[0]
+            .as_str()
+            .filter(|id| full_id(id, "block"))
+            .ok_or_else(|| invalid("Rex new_window returned a missing or abbreviated block ID"))?;
+        store.write(&run.actor, false, |ctx| {
+            ctx.rex_record_reply(&run.id, window, block)
+        })
+    });
     match reply {
-        Ok(block) => Ok(block),
+        Ok(()) => recover(store, run)
+            .map_err(|error| failure(run, server, Some(session), error, true))?
+            .ok_or_else(|| {
+                failure(
+                    run,
+                    server,
+                    Some(session),
+                    invalid("Rex window was created but bootstrap registration is unconfirmed"),
+                    true,
+                )
+            }),
         Err(error) => match recover(store, run) {
             Ok(Some(block)) => Ok(block),
             Ok(None) => Err(failure(run, server, Some(session), error, true)),

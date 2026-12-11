@@ -312,7 +312,9 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         assert_eq!(discovery.gates.len(), 2);
         assert!(discovery.select("land").is_ok());
         let briefing = discovery.briefing();
-        assert!(briefing.contains("Prerequisite: wake only; cannot complete the issue or discharge branch landing."));
+        assert!(briefing.contains(
+            "Prerequisite: wake only; cannot complete the issue or discharge branch landing."
+        ));
         assert!(briefing.contains("Completion: default on-pass close; requires a validated completion receipt, including on-pass wake."));
         assert!(briefing.contains(&discovery.gates[1].example));
         let replaced = discover(&catalog, "demo-6", workflow, None, &workspace).unwrap();
@@ -427,6 +429,56 @@ fn unrelated_configuration_edits_preserve_accepted_gate_validation() {
         )
         .unwrap();
     assert_eq!(inputs["report"], "rpt-42");
+}
+
+#[test]
+fn completion_policy_is_discovered_and_changes_revoke_discovered_contracts() {
+    use trk_core::config_v2::gates::GateCompletionPolicy;
+
+    let (_dir, _graph, mut catalog) = fixture(&format!(
+        "{ROUTES}{}\ncompletion_policy = 'pr_level'\n",
+        gate("report-ready", "prerequisite")
+    ));
+    let discovery = discover(
+        &catalog,
+        "demo-policy",
+        &catalog.types["task"].route.value.workflow,
+        None,
+        &GateWorkspace::default(),
+    )
+    .unwrap();
+    let selected = discovery.select("report-ready").unwrap();
+    assert_eq!(
+        selected.completion_policy,
+        Some(GateCompletionPolicy::PrLevel)
+    );
+    assert_eq!(
+        serde_json::to_value(selected).unwrap()["completion_policy"],
+        "pr_level"
+    );
+    assert!(discovery.details().contains("pr_level"));
+    catalog
+        .resources
+        .gates
+        .values_mut()
+        .next()
+        .unwrap()
+        .completion_policy
+        .as_mut()
+        .unwrap()
+        .value = GateCompletionPolicy::StrictAncestry;
+    assert!(
+        discovery
+            .validate_inputs(
+                &catalog,
+                "report-ready",
+                [("report".into(), json!("rpt-42"))],
+                None,
+            )
+            .unwrap_err()
+            .message
+            .contains("changed since discovery")
+    );
 }
 
 const SCRIPT_GATE: &str = r#"
@@ -771,10 +823,8 @@ fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
         "parameters = { code = {type = \"script\", required = true, description = \"Immutable observation\"} }",
         parameters,
     );
-    let (_dir, _graph, catalog) = fixture(&format!(
-        "{}{gate}{EXECUTION}{EXECUTOR}",
-        script_routes(),
-    ));
+    let (_dir, _graph, catalog) =
+        fixture(&format!("{}{gate}{EXECUTION}{EXECUTOR}", script_routes(),));
     let discovery = discover(
         &catalog,
         "demo-inputs",
@@ -797,7 +847,10 @@ fn briefing_retains_typed_inputs_defaults_bounds_and_exactly_one_constraints() {
         "--param report='rpt-42'",
         "--on-pass wake",
     ] {
-        assert!(briefing.contains(guidance), "missing {guidance:?}: {briefing}");
+        assert!(
+            briefing.contains(guidance),
+            "missing {guidance:?}: {briefing}"
+        );
     }
     assert!(briefing.contains(&discovery.gates[0].example));
     assert!(briefing.contains("trk gates --issue demo-inputs --json"));
@@ -845,7 +898,10 @@ fn briefing_is_invariant_to_gate_lineage_while_diagnostics_retain_it() {
         assert!(discovery.details().contains("base0"));
         assert_eq!(discovery.details().matches("Origin:").count(), depth + 1);
         let json = serde_json::to_value(&discovery).unwrap();
-        assert_eq!(json["gates"][0]["origins"].as_array().unwrap().len(), depth + 1);
+        assert_eq!(
+            json["gates"][0]["origins"].as_array().unwrap().len(),
+            depth + 1
+        );
         println!(
             "depth={depth} origins={} baseline_bytes={} briefing_bytes={}",
             depth + 1,

@@ -31,7 +31,7 @@ pub enum WaitPayload {
     Manual,
     Gated {
         #[serde(flatten)]
-        gate: GatedWait,
+        gate: Box<GatedWait>,
     },
 }
 

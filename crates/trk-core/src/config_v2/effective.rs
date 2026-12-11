@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::gates::{
-    GateConstraints, GateDisplay, GateHandler, GateParameter, GatePurpose, GateReceipt,
-    GateSchedule,
+    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateParameter, GatePurpose,
+    GateReceipt, GateSchedule,
 };
 use super::graph::{
     BundleId, GraphError, ImportGraph, ResolvedReference, ResourceId, ResourceKind, SourceLocation,
@@ -89,6 +89,7 @@ effective!(EffectiveGate {
     parameters: BTreeMap<Name, GateParameter>,
     handler: GateHandler,
     purpose: GatePurpose,
+    completion_policy: GateCompletionPolicy,
     permissions: Vec<String>,
     display: GateDisplay,
     constraints: GateConstraints,
@@ -721,6 +722,10 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 "parameters" => effective.parameters.as_ref().map(|field| &field.origins),
                 "handler" => effective.handler.as_ref().map(|field| &field.origins),
                 "purpose" => effective.purpose.as_ref().map(|field| &field.origins),
+                "completion_policy" => effective
+                    .completion_policy
+                    .as_ref()
+                    .map(|field| &field.origins),
                 "permissions" => effective.permissions.as_ref().map(|field| &field.origins),
                 "display" => effective.display.as_ref().map(|field| &field.origins),
                 "constraints" => effective.constraints.as_ref().map(|field| &field.origins),
@@ -761,6 +766,11 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 parameters: this.field(reference, "parameters", &authored.parameters),
                 handler: this.field(reference, "handler", &authored.handler),
                 purpose: this.field(reference, "purpose", &authored.purpose),
+                completion_policy: this.field(
+                    reference,
+                    "completion_policy",
+                    &authored.completion_policy,
+                ),
                 permissions: this.field(reference, "permissions", &authored.permissions),
                 display: this.field(reference, "display", &authored.display),
                 constraints: this.field(reference, "constraints", &authored.constraints),

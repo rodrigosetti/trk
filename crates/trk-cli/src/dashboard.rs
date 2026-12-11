@@ -6,6 +6,8 @@
 //! `send`, `resume`, `edit`, `create`, attach) run as `trk` itself, so they behave
 //! exactly as they do from the shell.
 
+mod attention;
+mod rex;
 mod ui;
 
 use std::io::{IsTerminal, Write};
@@ -111,6 +113,8 @@ struct App<'a> {
     jobs: mpsc::Receiver<Job>,
     jobs_tx: mpsc::Sender<Job>,
     quit: bool,
+    rex: Option<rex::Presentation>,
+    reporter: Option<attention::Reporter>,
 }
 
 /// `trk dashboard`: a TUI, one snapshot, or one bounded JSON long poll.
@@ -146,6 +150,8 @@ pub fn dashboard(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let (jobs_tx, jobs) = mpsc::channel();
+    let rex = rex::start(&env.root, &project);
+    let reporter = rex.as_ref().map(|_| attention::Reporter::default());
     let mut app = App {
         ui: Ui::new(project, snap, store.now()),
         env,
@@ -156,7 +162,12 @@ pub fn dashboard(
         jobs,
         jobs_tx,
         quit: false,
+        rex,
+        reporter,
     };
+    app.ui.id_prefix = env.user.issues.prefix.clone();
+    // Probe only for the interactive dashboard, before its event loop owns stdin.
+    app.ui.light = terminal_light::luma().is_ok_and(|luma| luma > 0.6);
     app.data_version = app.read_version();
     app.after_snapshot();
     let mut terminal = ratatui::init();
@@ -377,6 +388,15 @@ impl App<'_> {
     /// Load the selected issue's text, which the snapshot leaves out.
     fn after_snapshot(&mut self) {
         self.ui.now = self.store.now();
+        if let Some(reporter) = &mut self.reporter {
+            let attention = attention::Attention::project(&self.ui.snap);
+            let _ = reporter.update(&mut std::io::stdout(), &attention.summary);
+            self.ui.attention = Some(attention);
+            self.ui.refilter(None);
+        }
+        if let Some(rex) = &mut self.rex {
+            rex.refresh();
+        }
         self.load_detail();
     }
 
@@ -539,6 +559,11 @@ impl App<'_> {
     }
 
     fn normal_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+        if key.code == KeyCode::Char('!') && self.ui.attention.is_some() {
+            self.ui.show_attention();
+            self.load_detail();
+            return Ok(());
+        }
         if key.code == KeyCode::Char('w') {
             self.ui.automation = !self.ui.automation;
             return Ok(());
@@ -575,9 +600,14 @@ impl App<'_> {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc if zoom => self.ui.zoom = false,
-            KeyCode::Esc if !self.ui.filter.is_empty() || self.ui.tag_filter.is_some() => {
+            KeyCode::Esc
+                if !self.ui.filter.is_empty()
+                    || self.ui.tag_filter.is_some()
+                    || self.ui.attention_only =>
+            {
                 self.ui.filter.clear();
                 self.ui.tag_filter = None;
+                self.ui.attention_only = false;
                 self.refilter();
             }
             KeyCode::Esc => self.ui.status = None,
@@ -1093,6 +1123,30 @@ mod tests {
             .join("\n")
     }
 
+    #[test]
+    fn brand_preserves_project_identity_at_narrow_and_typical_widths() {
+        use trk_core::dashboard::QueueStatus;
+
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        ui.project = "Harbor".into();
+        for status in [
+            QueueStatus::Stopped,
+            QueueStatus::Working,
+            QueueStatus::Down,
+        ] {
+            ui.snap.queue.status = status;
+            let snapshot = serde_json::to_value(&ui.snap).unwrap();
+            for width in [40, 80, 120] {
+                let text = screen(&mut ui, width, 24);
+                let header = text.lines().next().unwrap();
+                assert!(header.starts_with(" trk  Harbor  "));
+                assert!(text.lines().nth(1).unwrap().starts_with(" queue: "));
+                assert_eq!(serde_json::to_value(&ui.snap).unwrap(), snapshot);
+            }
+        }
+    }
+
     fn gate() -> trk_core::waits::GatedWait {
         use trk_core::waits::{GatePurpose, GateSchedule, GatedWait};
         GatedWait {
@@ -1409,12 +1463,11 @@ mod tests {
                 .unwrap();
             ui.detail = Some((dependent.clone(), detail));
             let text = screen(&mut ui, 120, 35);
+            let mode = if ready { "any" } else { "all" };
+            let expected = format!("blockers  {mode}");
             assert!(
-                text.contains(if ready {
-                    "one blocker must finish as done"
-                } else {
-                    "every blocker must finish as done"
-                }),
+                text.lines()
+                    .any(|line| line.trim_matches('│').trim() == expected),
                 "{text}"
             );
             assert!(text.contains("✓") && text.contains("done"), "{text}");
@@ -2369,13 +2422,20 @@ mod tests {
             i.issue_type = issue_type.into();
         }
         let text = screen(&mut ui, 140, 40);
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .trim_end()
+                .ends_with("attention=0, wip=1, waiting=1, blocked=1"),
+            "{text}"
+        );
         for want in [
             "house",
-            "▾ IN FLIGHT 1",
+            "▾ WIP 1",
             "▾ WAITING 1",
             "▾ READY 1",
             "▾ BLOCKED 1",
-            "Paint the walls",
             "implementer · lease 30m",
             "implementer (omp) in t7",
             "gated project.gates.landed · due · no runner · for the merge into main",
@@ -2436,17 +2496,17 @@ mod tests {
             let snap = s.read(None, |c| c.dashboard(0, &|_, _, _| alive)).unwrap();
             let mut ui = Ui::new("house".into(), snap, s.now());
             let text = screen(&mut ui, 140, 40);
-            assert!(text.contains("WAITING 1"), "{text}");
+            assert!(text.contains("waiting=1"), "{text}");
             assert_eq!(
                 text.matches(&format!("in t7 · {status}")).count(),
                 2,
                 "{text}"
             );
             if alive == Some(false) {
-                assert!(text.contains("NEEDS YOU 1"), "{text}");
+                assert!(text.contains("attention=1"), "{text}");
                 assert!(text.contains("reap to release"), "{text}");
             } else {
-                assert!(text.contains("IN FLIGHT 1"), "{text}");
+                assert!(text.contains("wip=1"), "{text}");
                 assert!(!text.contains("reap to release"), "{text}");
             }
         }
@@ -2465,7 +2525,10 @@ mod tests {
         .unwrap();
         let mut ui = ui_of(&s);
         let text = screen(&mut ui, 140, 40);
-        assert!(text.contains("NEEDS YOU"), "{text}");
+        assert!(
+            text.contains("attention=2") && text.contains("▾ ATTENTION 2"),
+            "{text}"
+        );
         assert!(text.contains("lease expired; claim ended"), "{text}");
         assert!(!text.contains("session lost"), "{text}");
         assert!(!text.contains("session ended"), "{text}");
@@ -2478,6 +2541,7 @@ mod tests {
         ui.zoom = true;
         let text = screen(&mut ui, 100, 40);
         for want in [
+            "▶ WIP",
             "Session",
             "terminal  t7",
             "Description",
@@ -2489,7 +2553,7 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
         // No list, no activity pane, and the code fence markers are not shown.
-        assert!(!text.contains("IN FLIGHT 1") && !text.contains("Activity"));
+        assert!(!text.contains("▾ WIP 1") && !text.contains("Activity"));
         assert!(!text.contains("```"));
     }
 
@@ -2512,7 +2576,7 @@ mod tests {
         let id = ui.snap.issues[0].id.clone();
         ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
-        assert!(text.contains("▾ IN FLIGHT 1") && text.contains("Paint the walls"));
+        assert!(text.contains("▾ WIP 1") && text.contains("Paint the walls"));
     }
 
     #[test]
@@ -2530,7 +2594,7 @@ mod tests {
                 visible.contains("trk run t-123"),
                 "recovery command clipped:\n{text}"
             );
-            assert!(text.contains("IN FLIGHT"), "issue state hidden:\n{text}");
+            assert!(text.contains("WIP"), "issue state hidden:\n{text}");
         }
     }
 
@@ -2701,7 +2765,7 @@ mod tests {
         ui.refilter(None);
         let runner = CheckRunner {
             pid: 42,
-            host: None,
+            host: Some("runner.example".into()),
             started_at: "2026-11-20T09:00:00Z".into(),
             heartbeat_at: "2026-11-20T10:00:00Z".into(),
             busy: false,
@@ -2770,11 +2834,11 @@ mod tests {
                 .to_owned(),
         );
         insta::assert_snapshot!(headers.join("\n"), @"
-        queue: running · pid 42
-        queue: working · pid 42
+        queue: running · pid=42
+        queue: working · pid=42
         queue: stopped
         queue: down
-        queue: unmanaged · pid 42
+        queue: unmanaged · pid=42
         queue: restarting
         queue: restarting · retry in 10s · failures 2: runner exited (exit 3)
         queue: restarting · retry now · failures 2: runner exited (exit 3)
@@ -2801,5 +2865,101 @@ mod tests {
         }
         ui.mode = Mode::Confirm(ui::Confirm::StopQueue);
         assert!(screen(&mut ui, 100, 20).contains("Disable the queue and stop its local runner?"));
+    }
+
+    #[test]
+    fn rex_attention_is_actionable_and_its_items_remain_findable_until_resolved() {
+        use super::attention::Attention;
+        use trk_core::dashboard::QueueStatus;
+
+        let (_dir, mut store) = sample();
+        let mut ui = ui_of(&store);
+        // Normal work and an accepted healthy landing are not attention.
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+        let landing = ui
+            .snap
+            .issues
+            .iter()
+            .position(|i| i.waiting.is_some())
+            .unwrap();
+        if let trk_core::waits::WaitPayload::Gated { gate } = &mut ui.snap.issues[landing]
+            .waiting
+            .as_mut()
+            .unwrap()
+            .accepted
+            .as_mut()
+            .unwrap()
+            .payload
+        {
+            gate.gate = "std.gates.local-merged".into();
+        }
+        ui.snap.queue.status = QueueStatus::Down;
+        let attention = Attention::project(&ui.snap);
+        assert_eq!(attention.summary, "Merge queue down · 1 change waiting");
+        ui.attention = Some(attention);
+        ui.filter = "no match".into();
+        ui.tag_filter = Some("unrelated".into());
+        ui.show_attention();
+        assert_eq!(ui.rows, vec![landing]);
+        assert!(screen(&mut ui, 100, 30).contains("Merge queue down"));
+        assert!(screen(&mut ui, 100, 30).contains("Fit the windows"));
+        assert_eq!(
+            ui.attention.as_ref().unwrap().summary,
+            "Merge queue down · 1 change waiting"
+        );
+        ui.snap.queue.status = QueueStatus::Working;
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+
+        // An exhausted wake budget does not make healthy CI/landing actionable.
+        ui.snap.issues[landing].group = Group::Attention;
+        ui.snap.issues[landing].attention =
+            vec!["wake cap reached; a gate needing attention will not wake it".into()];
+        assert!(Attention::project(&ui.snap).summary.is_empty());
+        ui.snap.issues[landing]
+            .attention
+            .push("condition overdue: due for 120s; runner is idle".into());
+        assert_eq!(
+            Attention::project(&ui.snap).summary,
+            "1 issue needs attention"
+        );
+
+        let mut ids = Vec::new();
+        for title in ["Choose rollout", "Approve migration"] {
+            let id = store
+                .write(HUMAN, false, |c| {
+                    let id = c.create(NewIssue {
+                        title: title.into(),
+                        ..Default::default()
+                    })?;
+                    c.claim(&id, ClaimOpts::default())?;
+                    c.wait(
+                        &id,
+                        WaitOpts {
+                            reason: Some(title.into()),
+                            ..Default::default()
+                        },
+                    )?;
+                    Ok(id)
+                })
+                .unwrap();
+            ids.push(id);
+        }
+        let mut ui = ui_of(&store);
+        ui.attention = Some(Attention::project(&ui.snap));
+        assert_eq!(ui.attention.as_ref().unwrap().summary, "2 decisions needed");
+        ui.show_attention();
+        assert_eq!(ui.rows.len(), 2);
+        // Rendering/viewing does not acknowledge or clear either decision.
+        assert!(screen(&mut ui, 100, 30).contains("2 decisions needed"));
+        assert_eq!(Attention::project(&ui.snap).issues.len(), 2);
+        for id in ids {
+            store
+                .write(HUMAN, false, |c| c.close(&id, "done", None, false))
+                .unwrap();
+        }
+        let resolved = store
+            .read(None, |c| c.dashboard(0, &|_, _, _| None))
+            .unwrap();
+        assert!(Attention::project(&resolved).summary.is_empty());
     }
 }

@@ -89,7 +89,8 @@ def exercise(binary, root, environment, sources):
         require(len(cli(repo, "list")) == 1, "packaged issue not listed")
         instructions = spec["instructions"].lower()
         if composition == "github":
-            require("no merge approval" in instructions and "authority to merge" in instructions,
+            require("the gate observes only" in instructions and
+                    "grants no merge, approval" in instructions,
                     "PR tracking must not grant merge authority")
         else:
             require("serialized queue" in instructions and "not a commit alone" in instructions,

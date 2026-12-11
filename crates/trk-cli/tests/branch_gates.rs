@@ -388,13 +388,13 @@ fn github_unknown_status_is_visible_until_authenticated_merge_completes() {
     f.github_snapshot("OPEN", "UNKNOWN", None);
     let before = f.git(f.dir.path(), &["rev-parse", "HEAD"]);
     let discovery = f.ok(&["gates", "--issue", &f.id]);
-    assert!(
-        discovery["gates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|gate| gate["reference"] == "std.gates.pr-merged")
-    );
+    let selected = discovery["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["reference"] == "std.gates.pr-merged")
+        .unwrap();
+    assert_eq!(selected["completion_policy"], "pr_level");
     f.accept_github();
     assert!(!f.dir.path().join("bin/requests.jsonl").exists());
     assert_eq!(f.run()["result"], "retry");
@@ -460,6 +460,19 @@ fn github_unknown_status_is_visible_until_authenticated_merge_completes() {
     assert_eq!(
         completed["receipt"]["evidence"]["head_oid"]["value"],
         f.git(&f.worktree, &["rev-parse", "HEAD"])
+    );
+    let evidence = &completed["receipt"]["evidence"];
+    assert_eq!(
+        evidence["accepted_oid"]["value"],
+        evidence["head_oid"]["value"]
+    );
+    assert_eq!(evidence["head_changed"]["value"], false);
+    assert_eq!(evidence["completion_policy"]["value"], "pr_level");
+    assert_eq!(completed["facts"]["accepted_oid"], evidence["accepted_oid"]);
+    assert_eq!(completed["facts"]["head_changed"], evidence["head_changed"]);
+    assert_eq!(
+        completed["facts"]["completion_policy"],
+        evidence["completion_policy"]
     );
     // Observation never moves local refs or grants gh merge/write authority.
     assert_eq!(f.git(f.dir.path(), &["rev-parse", "HEAD"]), before);
@@ -551,6 +564,14 @@ fn enterprise_remotes_bind_host_and_same_host_forks_for_observation_and_display(
             json!({"host":host,"repository":"owner/repo","head_repository":"fork/repo"})
         );
         assert_eq!(gate.display.link_hosts, [host]);
+        assert_eq!(gate.context["completion_policy"], "pr_level");
+        assert_eq!(
+            gate.context["display_fields"],
+            json!({
+                "state": "string", "mergeability": "string", "head_ci": "string",
+                "unresolved_threads": "integer", "head_oid": "string",
+            })
+        );
         assert!(!f.dir.path().join("bin/requests.jsonl").exists());
         // Changing either remote after acceptance cannot redirect a broker.
         f.enterprise_origin(
@@ -571,6 +592,10 @@ fn enterprise_remotes_bind_host_and_same_host_forks_for_observation_and_display(
         assert!(String::from_utf8(output.stdout).unwrap().contains(&link));
         f.github_snapshot_on(host, "fork/repo", "MERGED", "MERGEABLE", Some("SUCCESS"));
         assert_eq!(f.run()["result"], "passed");
+        let shown = f.ok(&["show", &f.id]);
+        let evidence = &shown["gate_result"]["evidence"]["observation"]["receipt"]["evidence"];
+        assert_eq!(evidence["completion_policy"]["value"], "pr_level");
+        assert_eq!(evidence["head_changed"]["value"], false);
     }
 }
 
@@ -649,6 +674,8 @@ fn enterprise_wait_inputs_cannot_replace_trusted_host_repository_branch_or_commi
         "base=\"other\"",
         "head=\"other\"",
         "head_oid=\"other\"",
+        "completion_policy=\"strict_ancestry\"",
+        "display_fields={}",
     ] {
         let output = f
             .command()
@@ -716,4 +743,131 @@ fn enterprise_observations_still_enforce_repository_branch_and_commit_bindings()
         assert_eq!(f.run()["result"], "failed", "{field}");
         assert_eq!(f.ok(&["show", &f.id])["state"], "open");
     }
+}
+
+#[test]
+fn github_rebased_pr_completes_only_under_the_accepted_pr_level_policy() {
+    for strict in [false, true] {
+        let f = Fixture::new("github", "");
+        if strict {
+            let path = f.dir.path().join(".trk/config.toml");
+            let mut config = std::fs::read_to_string(&path).unwrap();
+            config.push_str(
+                "\n[gates.strict]\nextends = 'std.gates.pr-merged'\ncompletion_policy = 'strict_ancestry'\n\
+                 [landings.strict]\nextends = 'std.landings.github_pr'\ngate = 'gates.strict'\n\
+                 [bindings.landing]\n'std.workflows.repository_change' = 'landings.strict'\n",
+            );
+            std::fs::write(path, config).unwrap();
+        }
+        let policy = if strict {
+            "strict_ancestry"
+        } else {
+            "pr_level"
+        };
+        f.github_snapshot("OPEN", "MERGEABLE", Some("SUCCESS"));
+        f.ok(&[
+            "wait",
+            &f.id,
+            "--gate",
+            if strict { "strict" } else { "pr-merged" },
+            "--param",
+            "pr=42",
+            "--reason",
+            "observe rebased PR",
+        ]);
+        let accepted = f
+            .store()
+            .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap()))
+            .unwrap();
+        let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload else {
+            panic!("expected gated wait")
+        };
+        let accepted_oid = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+        assert_eq!(gate.context["head_oid"], accepted_oid);
+        assert_eq!(gate.context["completion_policy"], policy);
+        std::fs::write(f.dir.path().join("upstream"), "new upstream change").unwrap();
+        f.git(f.dir.path(), &["add", "upstream"]);
+        f.git(f.dir.path(), &["commit", "-m", "advance upstream"]);
+        f.git(&f.worktree, &["rebase", "main"]);
+        let final_oid = f.git(&f.worktree, &["rev-parse", "HEAD"]);
+        assert_ne!(accepted_oid, final_oid);
+        f.github_snapshot("MERGED", "MERGEABLE", Some("SUCCESS"));
+        assert_eq!(f.run()["result"], if strict { "failed" } else { "passed" });
+        let shown = f.ok(&["show", &f.id]);
+        assert_eq!(shown["state"], if strict { "open" } else { "closed" });
+        let observation = &shown["gate_result"]["evidence"]["observation"];
+        assert_eq!(observation["facts"]["accepted_oid"]["value"], accepted_oid);
+        assert_eq!(observation["facts"]["head_oid"]["value"], final_oid);
+        assert_eq!(observation["facts"]["head_changed"]["value"], true);
+        assert_eq!(observation["facts"]["completion_policy"]["value"], policy);
+        if strict {
+            assert_eq!(observation["outcome"], "needs_attention");
+            assert!(observation["receipt"].is_null());
+        } else {
+            let evidence = &observation["receipt"]["evidence"];
+            assert_eq!(evidence["accepted_oid"]["value"], accepted_oid);
+            assert_eq!(evidence["head_oid"]["value"], final_oid);
+            assert_eq!(evidence["head_changed"]["value"], true);
+            assert_eq!(evidence["completion_policy"]["value"], policy);
+        }
+    }
+}
+
+#[test]
+fn changing_completion_policy_revokes_execution_without_rewriting_accepted_context() {
+    let f = Fixture::new("github", "");
+    f.configure_github_host("github.com");
+    let path = f.dir.path().join(".trk/config.toml");
+    let config = std::fs::read_to_string(&path).unwrap().replace(
+        "[gates.enterprise]",
+        "[gates.enterprise]\ncompletion_policy = 'pr_level'",
+    );
+    std::fs::write(&path, &config).unwrap();
+    f.github_snapshot("MERGED", "MERGEABLE", Some("SUCCESS"));
+    f.ok(&[
+        "wait",
+        &f.id,
+        "--gate",
+        "enterprise",
+        "--param",
+        "pr=42",
+        "--reason",
+        "observe",
+    ]);
+    std::fs::write(
+        &path,
+        config.replace(
+            "completion_policy = 'pr_level'",
+            "completion_policy = 'strict_ancestry'",
+        ),
+    )
+    .unwrap();
+    let accepted = f
+        .store()
+        .read(None, |c| Ok(c.accepted_wait(&f.id)?.unwrap()))
+        .unwrap();
+    let trk_core::waits::WaitPayload::Gated { gate } = &accepted.payload else {
+        panic!("expected gated wait")
+    };
+    assert_eq!(gate.context["completion_policy"], "pr_level");
+    let discovery = f.ok(&["gates", "--issue", &f.id]);
+    let selected = discovery["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["reference"] == "gates.enterprise")
+        .unwrap();
+    assert_eq!(selected["completion_policy"], "strict_ancestry");
+    assert_ne!(
+        selected["definition_fingerprint"],
+        gate.definition_fingerprint
+    );
+    assert_eq!(f.run()["result"], "failed");
+    assert!(!f.dir.path().join("bin/requests.jsonl").exists());
+    let shown = f.ok(&["show", &f.id]);
+    assert_ne!(shown["state"], "closed");
+    assert_eq!(
+        shown["gate_result"]["evidence"]["error"]["code"],
+        "handler_revoked"
+    );
 }

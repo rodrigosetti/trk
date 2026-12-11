@@ -131,9 +131,9 @@ impl GateExecutorProfile {
         if self.read_scopes.is_empty()
             || self.read_scopes.iter().any(|scope| {
                 !concrete(scope)
-                    || !scope
+                    || scope
                         .strip_suffix(":read")
-                        .is_some_and(|resource| !resource.is_empty())
+                        .is_none_or(|resource| resource.is_empty())
                     || !scopes.insert(scope)
             })
         {

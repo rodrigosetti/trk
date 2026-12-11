@@ -181,7 +181,7 @@ fn discover_origin(
                 "The live session has no recorded workflow/landing plan; select current policy in a new session",
             ));
         }
-        return current(env, &issue, worktree.map(Path::new));
+        return current(env, issue, worktree.map(Path::new));
     };
     let schema = &env.schema2;
     let workflow = definition.and_then(|definition| definition.lineage.last());
@@ -484,6 +484,17 @@ pub(crate) fn accept(
         .as_object_mut()
         .expect("trusted context")
         .extend(branch_context.as_object().expect("branch context").clone());
+    if let Some(policy) = selected.completion_policy {
+        trusted["completion_policy"] = serde_json::to_value(policy)?;
+    }
+    let mut display_fields = serde_json::Map::new();
+    for field in &selected.display.fields {
+        display_fields.insert(
+            field.key.as_str().to_owned(),
+            serde_json::to_value(field.kind)?,
+        );
+    }
+    trusted["display_fields"] = Value::Object(display_fields);
     if let Some(execution) = &selected.execution {
         trusted["execution"] = serde_json::to_value(execution)?;
     }
@@ -829,10 +840,10 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
             "accepted gate executable or execution policy changed",
         ));
     }
-    if let Some(execution) = &selected.execution {
-        if gate.context.get("execution") != Some(&serde_json::to_value(execution)?) {
-            return Err(admission_error("accepted gate execution context changed"));
-        }
+    if let Some(execution) = &selected.execution
+        && gate.context.get("execution") != Some(&serde_json::to_value(execution)?)
+    {
+        return Err(admission_error("accepted gate execution context changed"));
     }
     Ok(())
 }

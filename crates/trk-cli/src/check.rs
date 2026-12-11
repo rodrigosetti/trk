@@ -596,7 +596,16 @@ fn pass_locked(
         })?;
         let started = Instant::now();
         let gate_record = gate::observe(
-            env, i, &accepted, pinned, &mut store, &actor, lock, interrupt,
+            gate::Observation {
+                env,
+                issue: i,
+                accepted: &accepted,
+                pinned,
+            },
+            &mut store,
+            &actor,
+            lock,
+            interrupt,
         )?;
         let run = gate_record.as_ref().map_or_else(
             || CheckRun {
@@ -1075,14 +1084,17 @@ pub fn check(
                     eprintln!("{}", renderer.warning(&busy_text(&holder)));
                 }
                 Err(e) => {
-                    if interrupt.check().is_ok() {
-                        lifecycle::failure(env, &e.message())?;
-                    }
-                    failed = true;
+                    // Fatal ownership cleanup must reach the outer runner recorder
+                    // unchanged. A contended recording here would mask it and add
+                    // another busy timeout before shutdown.
                     if matches!(&e, Error::Coded(error) if error.detail.get("queue_lock_release_failed") == Some(&Value::Bool(true)))
                     {
                         return Err(e);
                     }
+                    if interrupt.check().is_ok() {
+                        lifecycle::failure(env, &e.message())?;
+                    }
+                    failed = true;
                     eprintln!("{} {}", renderer.failure("error:"), e.message());
                 }
             }

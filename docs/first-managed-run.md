@@ -9,9 +9,12 @@ an agent's inherited `TRK_ACTOR` environment.
 ## 1. Prepare the local machine
 
 - Install [trk](install-upgrade.md), Git, Rex with its `rex` CLI, and `omp`.
-  Start Rex on this machine. Native Rex requires API revision 31 or later,
-  window idempotency keys, background focus, and terminal command/cwd/environment
-  support. It does not support arbitrary harness commands or shell wrappers.
+  Start Rex on this machine and run the following commands from a live Rex
+  terminal. New runs open in the session containing that terminal; dashboards and
+  workers use their inherited `REX_BLOCK`. Native Rex requires API revision 31 or
+  later, window idempotency keys, background focus, and terminal
+  command/cwd/environment support. It does not support arbitrary harness commands
+  or shell wrappers.
 - Use a trusted Git repository with an existing commit and configured
   `user.name` and `user.email`. Keep the primary checkout clean and on the base
   branch that will receive the change. Local landing is not a PR review gate.

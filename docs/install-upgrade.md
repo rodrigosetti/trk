@@ -287,6 +287,21 @@ prepares a claimed run and does not start it.
 Guided agent setup offers launcher choices explicitly; tracking-only setup does
 not probe launchers.
 
+### PR gate default migration
+
+The updated standard `pr-merged` gate defaults to `completion_policy = "pr_level"`.
+Newly selected and accepted contracts trust the human merge decision for the exact
+bound PR, including a rebased or force-pushed final head. Projects requiring
+revision continuity must plan the migration before upgrading: with the updated
+binary, configure `strict_ancestry` on a derived standard gate and select its
+landing before launching new sessions or accepting new waits. The old binary
+does not support the new key. No custom executable or broker is needed.
+Review the [policy configuration](config-schema-2.md#pr-completion-policy)
+and [existing-wait migration](waiting-and-queue.md#pr-completion-policy-and-existing-waits).
+Previously accepted waits keep their pinned contract; live sessions are not
+silently rebound to a new policy.
+
+
 ### Upgrading existing projects
 
 Inspect a project **before opening it with ordinary commands**:
@@ -486,11 +501,13 @@ restart the queue with `trk queue start` only when ready for conditions to run.
 
 Configuration grammar **2**, SQLite schema versions, the JSON envelope version
 and bundle API versions are independent. New databases are created directly at
-SQLite schema **27**. The supported upgrade floor is **26**, with one migration:
-**26 → 27**. Older databases are rejected before modification; newer databases
-are rejected with `newer_database`. This binary has no importer for unsupported
-database versions. Keep using a matching binary or restore a matching backup;
-do not reset the tracker or edit its version number to bypass the floor.
+SQLite schema **28**. The automatic upgrade floor is **26**, with migrations
+**26 → 27 → 28**. Older databases are rejected before modification; newer databases
+are rejected with `newer_database`. Schema **25** has a separate, explicit
+[copy migration procedure](#schema-25-copy-migration-and-operator-cutover) below;
+ordinary commands do not import it. Other unsupported versions require a matching
+binary or backup. Do not reset the tracker or edit its version number to bypass
+the floor.
 
 The 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
 `legacy_wait_result`. It refuses a database containing any populated legacy check
@@ -544,6 +561,246 @@ it as part of a source upgrade.
 `trk --version` prints the package version and build commit, for example
 `trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
 Running agent sessions keep the binary they started with.
+
+#### Schema 25 copy migration and operator cutover
+
+The supported tool is `scripts/migrate_schema25.py` from this source checkout.
+It requires Python 3.12+ with its standard-library SQLite module (FTS5 and JSON),
+not a Python package installation. Keep the complete source checkout; the tool
+uses its historical schema fixture and migration SQL. It accepts exactly one mode:
+
+```sh
+python3 scripts/migrate_schema25.py SOURCE_DB OUTPUT_DIR --validation-copy
+python3 scripts/migrate_schema25.py SOURCE_DB OUTPUT_DIR --offline
+```
+
+These are alternatives. `OUTPUT_DIR` **must not exist**; retries require a fresh
+path, never overwriting earlier evidence. The tool leaves the source unchanged,
+uses SQLite backup to create `OUTPUT_DIR/backup-v25.db`, and migrates a separate
+`OUTPUT_DIR/trk.db` transactionally to schema 28. Both database files are closed
+in DELETE journal mode. It writes `report.json` last, only after success, with
+backup and migrated database SHA-256 hashes. A failed or interrupted output is
+not a candidate, even if its database already reports schema 28: preserve it for
+diagnosis and rerun from the source into a new directory. There is no resume or
+promotion flag. The source remains usable with the compatibility CLI. The tool
+validates the schema-25 structure, integrity and foreign keys; review its counts
+and blockers rather than changing SQL to make
+admission succeed. It never executes wait payloads, rewrites configuration or
+resources, or activates its output.
+
+| Mode | Admitted state | Use |
+| --- | --- | --- |
+| `--validation-copy` | Active ownership and supported pending named gates remain intact. | Sealed inspection only: `report.json` says `mode: validation`, and triggers block operational table writes. |
+| `--offline` | No active claims/runs, recoverable sessions, worker/queue activity or pending executable waits. Unowned manual waits may remain. | Production candidate, **only after** the operator has independently stopped all writers. |
+
+Both modes refuse a currently pending unsupported legacy wait, including a waiting
+issue whose latest accepted wait has a legacy kind or whose `waiting_check` is
+non-null. Resolve it through the compatible CLI; migration must not reinterpret
+it as a named gate. A validation copy preserves ownership, not permission to
+resume it. **Never activate or promote a validation output, remove its sealing
+triggers, clear ownership in SQL, or change its report to claim it is offline.**
+Create a fresh offline candidate from the source after normal lifecycle completion.
+
+##### 1. Preserve the compatibility path and inspect a validation copy
+
+Choose absolute paths; keep all outputs and archives outside the tracker:
+
+```sh
+project=/absolute/path/to/project
+tracker="$project/.trk"                    # use the actual custom directory if any
+checkout=/absolute/path/to/reviewed/trk-source
+old_cli="$tracker/bin/trk"                 # or the exact compatible binary's path
+installed_cli="${CARGO_HOME:-$HOME/.cargo}/bin/trk"
+work=/safe/path/trk-schema25-cutover       # a fresh, operator-chosen directory
+mkdir "$work"
+cp -p "$old_cli" "$work/trk-before-cutover"
+"$old_cli" --version > "$work/trk-before-cutover.version"
+"$installed_cli" --version > "$work/trk-installed.version"
+validation="$work/validation"
+python3 "$checkout/scripts/migrate_schema25.py" \
+  "$tracker/trk.db" "$validation" --validation-copy
+cat "$validation/report.json"
+```
+
+For this project's installation, the compatibility CLI is
+`/Users/rodrigosetti/Code/trk/.trk/bin/trk`; the installed global dashboard binary
+is `/Users/rodrigosetti/.cargo/bin/trk`, build **ddcb784124**. Use that explicit
+absolute global path for dashboard verification, not `trk` resolved through
+`PATH` and not the compatibility binary. Record the actual installed version;
+a build mismatch requires review before proceeding.
+
+Until cutover, **all source issue lifecycle commands use the compatibility
+CLI**. In managed sessions retain inherited `TRK_DIR`, `TRK_ACTOR` and `TRK_RUN_ID`
+unchanged; do not point that environment at a copy or substitute a human actor.
+Use explicit `--dir` only for isolated read-only inspection:
+
+```sh
+# Copy configuration for inspection; do not run install or reseed the copy.
+cp -p "$tracker/config.toml" "$validation/config.toml"
+"$installed_cli" --dir "$validation" dash --json > "$work/validation-dashboard.json"
+sqlite3 -readonly "$validation/trk.db" \
+  'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'
+```
+
+If configuration imports relative resources, mirror them at the same relative
+paths for inspection, including resources outside the tracker when referenced.
+Do not rewrite source configuration or replace custom resources to make a copy
+load. Review the dashboard JSON for the expected issues and compare counts and
+history to the report and `backup-v25.db`. Expect SQLite version `28`, integrity
+`ok`, and no foreign-key error rows. Do not start workers, a queue, sessions or
+interactive dashboard actions on the validation copy. Successful inspection is
+not proof that production is quiescent.
+
+##### 2. Finish the old lifecycle and take the full offline archive
+
+This step belongs to the human operator and the existing sessions, **not an
+agent impersonating a human**. With the compatibility CLI:
+
+- Disable new worker admissions with `worker stop NAME...`, then inspect
+  `worker list --json` and each `worker status NAME --json`. Stopping workers does
+  not finish their sessions or release their ownership.
+- Finish **this migration session and every other active/recoverable session**,
+  retaining work and handoffs. Inspect `sessions --json`,
+  `show ID --with runs,claims --json` and waiting issues. Complete or explicitly
+  resolve every pending executable wait, including this work's landing gate,
+  through the old lifecycle. Waiting on a gate is not completion.
+- As the human, run `queue stop`, then inspect `queue status --json`. Confirm no
+  runner, supervisor, retry or condition remains active. Stop remote workers and
+  watchers on their hosts, manual one-shot runners, old MCP servers, and every
+  other process that can reopen or write the tracker. Close dashboard observers
+  too. Disabled intent or a quiet local process list alone is insufficient.
+
+Do not clear claims, runs, worker reservations, queue rows or wait fields with
+SQL, even in a snapshot. Resolve uncertain ownership through the compatibility
+CLI and verified original launcher. An offline refusal is a reason to stop and
+resolve the reported state, not permission to bypass it.
+
+Once no processes use the tracker, take the full archive and inspect it:
+
+```sh
+archive="$work/tracker-before-cutover.tar.gz"
+tar -C "$(dirname "$tracker")" -czf "$archive" "$(basename "$tracker")"
+tar -tzf "$archive"
+```
+
+Include the complete directory: database and any WAL/SHM/journal companions,
+configuration, custom resources, binaries, sessions, worktrees and logs. Preserve
+source work outside it and any shared settings separately as described above.
+Keep the retained old binary and its version alongside this archive. Keep all
+writers and observers stopped from this archive through cutover; database checks
+cannot prove that a remote or manual process will not start writing again.
+
+##### 3. Create and review a fresh offline candidate
+
+```sh
+candidate="$work/production"
+python3 "$checkout/scripts/migrate_schema25.py" \
+  "$tracker/trk.db" "$candidate" --offline
+cat "$candidate/report.json"
+cp -p "$tracker/config.toml" "$candidate/config.toml"
+# Mirror any relative resources as for validation, without changing the source.
+"$installed_cli" --dir "$candidate" dash --json > "$work/production-dashboard.json"
+sqlite3 -readonly "$candidate/trk.db" \
+  'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'
+```
+
+Require a successful offline report, the expected issue/history counts, and the
+same integrity checks as above. Inspect with the installed global binary and
+close all candidate observers afterward. The tool's database backup does **not**
+replace the full tracker archive. If the source changed after the archive or
+candidate snapshot, stop: finish its lifecycle, archive again, and generate a new
+candidate in a fresh directory.
+
+Only the human operator, after confirming no writers and a usable full archive,
+may swap the database. The following stages a standalone SQLite backup of the
+candidate, then preserves the old database and all present companions together:
+
+```sh
+set -eu
+staged="$tracker/trk.db.schema28-next"
+test ! -e "$staged"
+sqlite3 -readonly "$candidate/trk.db" ".backup '$staged'"
+old_db="$work/pre-cutover-db"
+mkdir "$old_db"
+for name in trk.db trk.db-wal trk.db-shm trk.db-journal; do
+  if test -e "$tracker/$name"; then
+    mv "$tracker/$name" "$old_db/$name"
+  fi
+done
+mv "$staged" "$tracker/trk.db"
+"$installed_cli" --dir "$tracker" dash --json > "$work/cutover-dashboard.json"
+```
+
+Run these commands from outside the tracker and its worktrees. Do not let a
+process reopen the tracker between moves. If interrupted, keep processes stopped
+and restore the old database **with its matching companions**, or use the full
+restore below; never mix old sidecars with the migrated database. Only `trk.db`
+is replaced: the source config, resources, provenance and session/worktree files
+remain unchanged. Select the reviewed installed binary explicitly for subsequent
+commands and new sessions. Restart workers/queue only after reviewing the
+dashboard, configuration compatibility and future execution plans. These are
+operator instructions, not a claim that this project's live tracker was migrated.
+
+##### Retained wait history
+
+The migration preserves original SQLite values, including snapshot text without
+JSON reserialization, in update/delete-protected history tables:
+
+- `schema25_accepted_wait`: every original accepted wait, with its original
+  issue, revision, claim and snapshot.
+- `schema25_legacy_wait_result`: every legacy result, referencing the archived wait.
+- `schema25_gate_result`: every original gate result, referencing the archived wait.
+- `schema25_issue_wait`: original `id` (referencing the issue), `waiting_check`
+  and `last_check_exit` values.
+
+Supported accepted waits and their gate results remain operational as well.
+Unsupported accepted waits and their gate results exist only as inert history;
+the removed legacy issue columns and result table remain inspectable through
+the archives. Unrelated issue data, events, attribution and ownership are not
+rewritten. These archives are evidence, not commands or authority to execute.
+For example, substitute an actual issue ID below:
+
+```sh
+sqlite3 -readonly "$candidate/trk.db" <<'SQL'
+.headers on
+.mode quote
+SELECT * FROM schema25_issue_wait WHERE id = 'PROJECT-ID';
+SELECT * FROM schema25_accepted_wait
+ WHERE issue_id = 'PROJECT-ID' ORDER BY revision;
+SELECT r.* FROM schema25_legacy_wait_result AS r
+ JOIN schema25_accepted_wait AS w USING (wait_id)
+ WHERE w.issue_id = 'PROJECT-ID';
+SELECT r.* FROM schema25_gate_result AS r
+ JOIN schema25_accepted_wait AS w USING (wait_id)
+ WHERE w.issue_id = 'PROJECT-ID' ORDER BY r.finished_at;
+SQL
+```
+
+##### Restore after a schema-25 cutover
+
+Stop all sessions, workers, queue processes, remote/manual runners and observers
+before restoring. Preserve the entire current tracker at an unused path; never
+overlay it. Extract the full archive at the exact original directory and restore
+the saved compatibility binary to its original executable path:
+
+```sh
+set -eu
+preserved="$work/tracker-after-cutover"
+test ! -e "$preserved"
+mv "$tracker" "$preserved"
+tar -C "$(dirname "$tracker")" -xzf "$archive"
+cp -p "$work/trk-before-cutover" "$old_cli"
+"$old_cli" --version
+```
+
+Use the old executable, not the global schema-28 binary, to inspect the restored
+tracker before restarting compatible sessions. Restore separately archived shared
+settings if changed. The exact directory location matters for recorded worktree
+and session paths; the archive restores the matching database/sidecars together.
+If any post-cutover writes occurred, do **not** destructively replace them with
+the old archive: retain both states and reconcile those changes, or fix forward
+with a compatible binary, before authorizing rollback. A database-only backup
+does not restore configuration, resources or session files.
 
 ### Migrating agent sessions to the shared CLI skill
 

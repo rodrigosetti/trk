@@ -21,31 +21,6 @@ pub(super) fn digest(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::digest;
-
-    #[test]
-    fn digest_preserves_lowercase_width_and_leading_zeroes() {
-        for (bytes, expected) in [
-            (
-                "",
-                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            ),
-            (
-                "abc",
-                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            ),
-            (
-                "286",
-                "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60",
-            ),
-        ] {
-            assert_eq!(digest(bytes.as_bytes()), expected);
-        }
-    }
-}
-
 fn identity(path: &Path) -> Value {
     match std::fs::read(path) {
         Ok(bytes) => json!({"path": path, "sha256": digest(&bytes)}),
@@ -436,4 +411,29 @@ pub(super) fn preview(
         &serde_json::to_vec(&artifact).expect("review artifact JSON")
     ));
     artifact
+}
+
+#[cfg(test)]
+mod tests {
+    use super::digest;
+
+    #[test]
+    fn digest_preserves_lowercase_width_and_leading_zeroes() {
+        for (bytes, expected) in [
+            (
+                "",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                "abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                "286",
+                "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60",
+            ),
+        ] {
+            assert_eq!(digest(bytes.as_bytes()), expected);
+        }
+    }
 }

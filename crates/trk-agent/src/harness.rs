@@ -52,11 +52,11 @@ pub fn validate_binding(
         }
     }
     if let Some(level) = reasoning {
-        if !adapter
+        if adapter
             .reasoning_args
             .as_ref()
             .and_then(|levels| levels.get(&level))
-            .is_some_and(|args| !args.is_empty())
+            .is_none_or(|args| args.is_empty())
         {
             return Err(invalid(format!(
                 "adapter cannot express reasoning {level:?}"

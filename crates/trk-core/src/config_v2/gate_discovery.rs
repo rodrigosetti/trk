@@ -9,8 +9,8 @@ use super::catalog::Catalog;
 use super::effective::EffectiveGate;
 use super::gate_execution::GateExecutionBinding;
 use super::gates::{
-    GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter, GatePurpose, GateReceipt,
-    GateSchedule, parse_duration,
+    GateCompletionPolicy, GateConstraints, GateDisplay, GateHandler, GateOnPass, GateParameter,
+    GatePurpose, GateReceipt, GateSchedule, parse_duration,
 };
 use super::graph::{GraphError, ResolvedReference};
 use sha2::{Digest, Sha256};
@@ -38,6 +38,8 @@ pub struct DiscoveredGate {
     pub parameters: BTreeMap<Name, GateParameter>,
     pub constraints: GateConstraints,
     pub purpose: GatePurpose,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<GateCompletionPolicy>,
     pub default_on_pass: GateOnPass,
     pub availability: String,
     pub disabled_reason: Option<String>,
@@ -239,6 +241,13 @@ impl GateDiscovery {
                 "Purpose: {:?}; default on-pass: {:?}.",
                 gate.purpose, gate.default_on_pass
             );
+            if let Some(policy) = gate.completion_policy {
+                let _ = writeln!(
+                    output,
+                    "Completion policy: {}.",
+                    serde_json::to_string(&policy).expect("serializable completion policy")
+                );
+            }
             if matches!(gate.purpose, GatePurpose::Prerequisite) {
                 output.push_str(
                     "Wake only; cannot complete the issue or discharge branch landing.\n",
@@ -381,10 +390,10 @@ pub fn discover(
         .as_ref()
         .map(|field| field.value.clone())
         .unwrap_or_default();
-    if let Some(landing) = binding {
-        if let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref() {
-            references.push(gate.value.clone());
-        }
+    if let Some(landing) = binding
+        && let Some(gate) = catalog.resources.landings[&landing.identity].gate.as_ref()
+    {
+        references.push(gate.value.clone());
     }
     let mut gates = Vec::with_capacity(references.len());
     for reference in references {
@@ -454,15 +463,13 @@ pub fn discover(
                     || parameters.iter().any(|(key, parameter)| {
                         key.as_str() == name && parameter.default_value().is_some()
                     })
+            }) && let Some((name, parameter)) = group.iter().find_map(|name| {
+                parameters
+                    .iter()
+                    .find(|(key, _)| key.as_str() == name)
+                    .map(|(_, parameter)| (name, parameter))
             }) {
-                if let Some((name, parameter)) = group.iter().find_map(|name| {
-                    parameters
-                        .iter()
-                        .find(|(key, _)| key.as_str() == name)
-                        .map(|(_, parameter)| (name, parameter))
-                }) {
-                    examples.insert(name.clone(), example_value(parameter));
-                }
+                examples.insert(name.clone(), example_value(parameter));
             }
         }
         for (name, value) in examples {
@@ -491,6 +498,7 @@ pub fn discover(
             parameters,
             constraints,
             purpose,
+            completion_policy: gate.completion_policy.as_ref().map(|field| field.value),
             default_on_pass,
             availability: if disabled_reason.is_some() {
                 "disabled"
@@ -563,6 +571,7 @@ fn fingerprint(gate: &EffectiveGate) -> String {
         "constraints": gate.constraints.as_ref().map(|field| &field.value),
         "handler": gate.handler.as_ref().map(|field| &field.value),
         "purpose": gate.purpose.as_ref().map(|field| &field.value),
+        "completion_policy": gate.completion_policy.as_ref().map(|field| &field.value),
         "permissions": gate.permissions.as_ref().map(|field| &field.value),
         "display": gate.display.as_ref().map(|field| &field.value),
         "receipt": gate.receipt.as_ref().map(|field| &field.value),

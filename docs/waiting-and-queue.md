@@ -315,6 +315,53 @@ parameters cannot redirect it. PR number remains the only input; this is
 read-only observation, not approval, merge, review submission, thread resolution
 or CI-rerun authority.
 
+#### PR completion policy and existing waits
+
+**Default change:** newly selected standard gates use `pr_level` completion,
+including projects with no local override. This trusts the human merge decision
+for the bound PR, not continuity of the accepted revision. A rebase or force-push
+can remove the intended fix; merging that revision still completes the issue.
+Green CI cannot establish that the fix remains. The gate grants no approval,
+merge, force-push or thread-resolution permission.
+
+Before upgrading, projects requiring the previous revision-continuity guarantee
+must plan to select `completion_policy = "strict_ancestry"` on their derived
+standard gate and bind its landing. Apply that configuration with the updated
+binary before launching sessions or accepting waits under the new contract;
+the old binary does not support the key. See the
+[configuration example](config-schema-2.md#pr-completion-policy).
+Strict mode accepts an identical or descendant head; an unrelated rewritten head
+requires attention even after merge. Its diagnostic identifies both commits and
+the recovery path. An ancestry-preserving revert can still remove the fix.
+
+Both modes retain the accepted provider, exact PR, source repository/branch and
+destination repository/base checks, authenticated merged state, merge commit and
+time, and attempt-bound receipts. An open PR stays pending; a closed unmerged PR
+cannot complete. PR-level acceptance uses GitHub's retained head identity and
+does not require the deleted source branch locally. Durable results expose the
+accepted and final commits, change flag and selected policy; successful rewrites
+include a visible changed-head note.
+
+Configuration inheritance is not an accepted execution contract. Editing config
+does not modify an existing wait's pinned handler, policy or identities. Live
+managed sessions retain their recorded workflow/landing/gate selection; a changed
+contract can disable discovery for that session rather than silently rebind it.
+Old accepted waits keep their old strict behavior.
+
+To adopt a different policy explicitly, inspect `trk show ID --with runs,claims
+--json` and stored results first. A human can replace a waiting issue's contract
+with `trk wait ID --gate NAME --param pr=NUMBER --reason "Accept selected PR policy"
+--json` only if the intended gate is eligible for that recorded session; replacement
+allocates a new wait identity. A waiting agent cannot replace its own wait.
+Alternatively the human runs `trk resume ID --message "Review and resubmit under
+the selected policy" --json`; the original agent must verify its restored claim
+before resubmitting. If the changed contract is not eligible for that live
+session, finish/release its handoff and explicitly launch a new session selecting
+current policy; do not bypass the recorded contract or claim requirements.
+Stale results cannot complete the replacement wait. Existing wake budgets,
+receipt validation and authority safeguards are unchanged.
+
+
 A human must authenticate `gh` for the **OS user and environment that actually
 run the queue**, not just an interactive developer account on another machine:
 

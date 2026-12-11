@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import uuid
 
 root = Path(os.environ['TRK_TEST_REX'])
@@ -37,8 +36,13 @@ def bootstrap(window):
             environment[key] = str(value)
     environment['REX_BLOCK'] = window['block_id']
     cwd = options['cwd']
+    command = options['command']
+    if mode == 'delayed-registration':
+        command = [sys.executable, '-c',
+                   'import os, sys, time; time.sleep(.5); os.execvpe(sys.argv[1], sys.argv[1:], os.environ)',
+                   *command]
     with (root / 'bootstrap.log').open('ab') as output:
-        child = subprocess.Popen(options['command'], cwd=cwd, env=environment,
+        child = subprocess.Popen(command, cwd=cwd, env=environment,
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                  start_new_session=True)
     mutate(lambda state: state.setdefault('pids', []).append(child.pid))
@@ -68,6 +72,10 @@ elif 'describe' in args:
         ('idempotency_key', 'string'), ('focus', ['null', 'boolean']),
         ('session_id', 'string'), ('layout', ['null', 'object']),
         ('label', 'string'), ('initial_windows', ['null', 'array'])]}
+    if mode != 'unsupported-window-label':
+        properties['window_label'] = {'type': ['null', 'string'], 'maxLength': 128}
+    if mode == 'invalid-window-label':
+        properties['window_label'] = {'type': 'integer'}
     if mode == 'missing-capability':
         del properties['focus']
     emit({'name': method, 'invoke': {'method': method}, 'input_schema': {'properties': properties},
@@ -154,16 +162,19 @@ elif 'call' in args:
             sys.stderr.write('terminal paste accepted but reply dropped\n')
             sys.exit(1)
         emit({})
-    elif method == 'session.create':
-        session = ident('session')
-        mutate(lambda state: state['sessions'].append({'id': session, 'payload': payload}))
-        if mode == 'lost-session':
-            sys.stderr.write('successful session creation reply dropped\n')
-            sys.exit(1)
-        time.sleep(.04)
-        emit({'session_id': session})
     elif method == 'session.new_window':
+        state = json.loads((root / 'state').read_text())
+        caller = state['caller_target']
+        assert payload['session_id'] == caller['session_id'], payload
+        if mode == 'missing-target':
+            sys.stderr.write('session not found\n')
+            sys.exit(1)
         assert payload['focus'] is False
+        if mode in ('unsupported-window-label', 'invalid-window-label'):
+            assert 'window_label' not in payload, payload
+        elif 'window_label' in payload:
+            assert isinstance(payload['window_label'], str)
+            assert len(payload['window_label']) <= 128
         options = payload['layout']['block']['options']
         assert options['shell'] == 'none'
         command = options['command']
@@ -174,7 +185,8 @@ elif 'call' in args:
         assert payload['idempotency_key'] == options['env']['TRK_RUN_ID']
         block = ident('block')
         reply = {'window_id': ident('window'), 'block_ids': [block], 'revision': 1}
-        window = {'block_id': block, 'reply': reply, 'payload': payload}
+        window = {'block_id': block, 'reply': reply, 'payload': payload,
+                  'label': payload.get('window_label', '')}
         def create_window(state):
             state['windows'].append(window)
             state['blocks'].append({'kind': 'block', 'block_id': block,
@@ -205,6 +217,9 @@ elif 'call' in args:
         else:
             state = json.loads((root / 'state').read_text())
             matches = [block for block in state['blocks'] if block['block_id'] == query]
+            caller = state.get('caller_target')
+            if caller and caller['block_id'] == query:
+                matches.append(caller)
             if not matches:
                 emit({'results': [{'query': query, 'status': 'not_found'}]})
             else:
@@ -216,6 +231,12 @@ elif 'call' in args:
                     target['block_id'] = ident('block')
                 elif mode == 'missing-session':
                     target.pop('session_id')
+                elif mode == 'missing-window':
+                    target.pop('window_id')
+                elif mode == 'invalid-session':
+                    target['session_id'] = 'session:cccccccc'
+                elif mode == 'invalid-window':
+                    target['window_id'] = 'window:dddddddd'
                 emit({'results': [{'query': 'different' if mode == 'wrong-query' else query,
                                    'status': 'resolved', 'target': target}]})
     elif method == 'block.close':

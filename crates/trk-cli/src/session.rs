@@ -14,6 +14,8 @@ use trk_core::{Ctx, Store};
 use crate::Global;
 use crate::env::Env;
 
+mod presentation;
+
 struct Signals(Vec<signal_hook::SigId>);
 
 impl Drop for Signals {
@@ -149,7 +151,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
     };
     let (rex_run, run_id) = store.write(actor, false, |c| {
         let claim = c.active_claim(issue)?;
-        if !claim.as_ref().is_some_and(|claim| claim.actor == actor) {
+        if claim.as_ref().is_none_or(|claim| claim.actor != actor) {
             return Err(Error::new(
                 Code::NotPermitted,
                 "session does not own its assigned issue",
@@ -172,10 +174,10 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             // A repeated bootstrap, including one in the same restored block,
             // must never start another harness after registration.
             c.rex_register(&rex.run_id, block.as_deref().expect("validated Rex block"))?;
-        } else if let Some(run_id) = &run_id {
-            if c.run_record(run_id)?.phase == "reserved" {
-                c.run_phase(run_id, "launching")?;
-            }
+        } else if let Some(run_id) = &run_id
+            && c.run_record(run_id)?.phase == "reserved"
+        {
+            c.run_phase(run_id, "launching")?;
         }
         if let Some(run_id) = &run_id {
             c.bind_run_session(run_id)?;
@@ -191,6 +193,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             generation: None,
         });
     }
+    let mut presentation = presentation::Presentation::new(rex_run.as_ref());
 
     let signal = Arc::new(AtomicUsize::new(0));
     let mut handlers = Signals(Vec::with_capacity(3));
@@ -216,6 +219,9 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 run_id.as_deref(),
                 &format!("session launch failed: {error}"),
             )?;
+            if let Some(presentation) = &mut presentation {
+                presentation.refresh(&store, Some(true));
+            }
             eprintln!("trk: cannot start {}: {error}", argv[0]);
             return Ok(127);
         }
@@ -248,6 +254,12 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 run_id.as_deref(),
                 &format!("session exited ({status})"),
             )?;
+            if let Some(presentation) = &mut presentation {
+                presentation.refresh(
+                    &store,
+                    Some(!status.success() && signal.load(Ordering::Relaxed) == 0),
+                );
+            }
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
@@ -266,6 +278,10 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 run_id.as_deref(),
                 &format!("session exited ({status})"),
             )?;
+            // Interruptions are cancellation, not a failed piece of work.
+            if let Some(presentation) = &mut presentation {
+                presentation.refresh(&store, Some(false));
+            }
             return Ok(128 + sig as i32);
         }
         if Instant::now() >= next_renewal {
@@ -295,6 +311,9 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                         run_id.as_deref(),
                         "session stopped after ownership loss",
                     )?;
+                    if let Some(presentation) = &mut presentation {
+                        presentation.refresh(&store, Some(false));
+                    }
                     return Ok(1);
                 }
                 Err(error) => {
@@ -304,6 +323,9 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
                 }
             }
             next_renewal = Instant::now() + interval;
+        }
+        if let Some(presentation) = &mut presentation {
+            presentation.refresh(&store, None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }

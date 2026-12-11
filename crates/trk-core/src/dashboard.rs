@@ -43,8 +43,8 @@ impl Group {
 
     pub fn label(self) -> &'static str {
         match self {
-            Group::Attention => "Needs you",
-            Group::Running => "In flight",
+            Group::Attention => "Attention",
+            Group::Running => "WIP",
             Group::Waiting => "Waiting",
             Group::Ready => "Ready",
             Group::Blocked => "Blocked",

@@ -66,10 +66,25 @@ inline merge recipe. `[run] verify` remains the trusted verification command;
 empty skips verification, not landing, and any verification failure prevents
 publication. Choose a repeat-safe command within the gate's timeout.
 
-`pr-merged` observes the bound PR, repository, base and head. It never grants
-permission to merge or resolve threads. Unknown CI/thread facts remain unknown;
-completion needs the bound merge evidence. Repair only reported problems within
-your authority when woken.
+`pr-merged` observes the bound PR, provider, source repository/branch and destination
+repository/base. The standard gate defaults to trusted `completion_policy =
+"pr_level"`: the human merge decision accepts the final contents even after a
+rebase or force-push. A rewrite could drop the fix; CI does not prove it remains.
+Projects can opt into `strict_ancestry`, requiring an identical or descendant
+head (a descendant revert can still remove the fix). This gate-level setting
+inherits without replacing the handler and is never a `--param` input.
+Both modes require authenticated merge evidence and attempt-bound receipts,
+recording the accepted/final commits, head-change flag, policy and merge commit/time.
+Open PRs cannot complete. No approval, merge, force-push or thread-resolution
+authority is granted; existing conflict/CI/thread policies remain unchanged.
+
+Previously accepted waits retain their pinned policy/handler/identities, and live
+managed sessions retain their recorded selection. Inspect discovery and stored
+evidence before resubmission. Only a human may replace an accepted wait or
+authorize `trk resume ID --message "Review and resubmit under selected policy"
+--json`. Verify restored claim authority before acting; a changed live-session
+contract may require an explicit new launch rather than rebinding. Repair only
+reported problems within your authority when woken; never bypass wake budgets.
 
 Failure restoration requires the original local session confirmed live and its
 pinned launcher's send operation. `[queue] max_wakes` defaults to `5`; `0` disables

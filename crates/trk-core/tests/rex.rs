@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Barrier;
 
 use trk_core::ops::{ClaimOpts, NewIssue};
-use trk_core::rex::RexBinding;
+use trk_core::rex::RexTarget;
 use trk_core::run::{RunAuthority, RunOpts, RunRecord};
 use trk_core::view::With;
 use trk_core::{Code, Ctx, Result, State, Store, StoreOpts};
@@ -70,25 +70,24 @@ fn launch(store: &mut Store, actor: &str, worker: bool) -> RunRecord {
         .unwrap()
 }
 
-fn bind_project(store: &mut Store, run: &RunRecord) -> RexBinding {
-    store
-        .write(&run.actor, false, |ctx| {
-            assert!(ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &run.id)?);
-            ctx.rex_bind_session(&run.id, SESSION)?;
-            Ok(ctx.rex_binding()?.unwrap())
-        })
-        .unwrap()
+fn target(session_id: &str) -> RexTarget {
+    RexTarget {
+        endpoint: ENDPOINT.into(),
+        host_id: HOST.into(),
+        instance_id: INSTANCE.into(),
+        session_id: session_id.into(),
+    }
 }
 
-fn prepare(store: &mut Store, run: &RunRecord) -> RexBinding {
-    let binding = bind_project(store, run);
+fn prepare(store: &mut Store, run: &RunRecord) -> RexTarget {
+    let target = target(SESSION);
     store
         .write(&run.actor, false, |ctx| {
-            assert!(ctx.rex_prepare(&run.id, &binding, CWD)?);
+            assert!(ctx.rex_prepare(&run.id, &target, CWD)?);
             Ok(())
         })
         .unwrap();
-    binding
+    target
 }
 
 fn race<T: Send>(
@@ -114,189 +113,244 @@ fn race<T: Send>(
 }
 
 #[test]
-fn concurrent_project_binding_converges_without_adopting_the_pending_creator() {
+fn separate_runs_pin_independent_targets_despite_a_legacy_project_binding() {
+    let (_dir, mut store) = setup();
+    let first = launch(&mut store, OWNER, false);
+    prepare(&mut store, &first);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO rex_binding (id, endpoint, host_id, instance_id, owner_run, session_id)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![ENDPOINT, HOST, INSTANCE, first.id, SESSION],
+        )
+        .unwrap();
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.release_claim(&first.issue_id, false, None)
+        })
+        .unwrap();
+    let second = launch(&mut store, OTHER, false);
+    let target = RexTarget {
+        endpoint: "unix:///another/rex.sock".into(),
+        host_id: "another-host".into(),
+        instance_id: "another-instance".into(),
+        session_id: SECOND_SESSION.into(),
+    };
+    store
+        .write(OTHER, false, |ctx| {
+            assert!(ctx.rex_prepare(&second.id, &target, "/another/worktree")?);
+            Ok(())
+        })
+        .unwrap();
+    let original = store
+        .read(None, |ctx| ctx.rex_run(&first.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.endpoint, ENDPOINT);
+    assert_eq!(original.host_id, HOST);
+    assert_eq!(original.instance_id, INSTANCE);
+    assert_eq!(original.session_id, SESSION);
+    let saved = store
+        .read(None, |ctx| ctx.rex_run(&second.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.endpoint, target.endpoint);
+    assert_eq!(saved.host_id, target.host_id);
+    assert_eq!(saved.instance_id, target.instance_id);
+    assert_eq!(saved.session_id, SECOND_SESSION);
+    assert_eq!(saved.cwd, "/another/worktree");
+}
+
+#[test]
+fn concurrent_runs_prepare_independent_sessions() {
     let (dir, mut store) = setup();
     let runs = [
         launch(&mut store, OWNER, false),
         launch(&mut store, OTHER, false),
     ];
+    let targets = [target(SESSION), target(SECOND_SESSION)];
     let inserted = race(
         &dir.path().join("trk.db"),
         store.opts.clone(),
         [OWNER, OTHER],
-        |index, ctx| ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &runs[index].id),
+        |index, ctx| ctx.rex_prepare(&runs[index].id, &targets[index], CWD),
     )
     .map(std::result::Result::unwrap);
-    assert_ne!(inserted[0], inserted[1]);
-    let winner = usize::from(inserted[1]);
-    let loser = 1 - winner;
-    let pending = store.read(None, |ctx| ctx.rex_binding()).unwrap().unwrap();
-    assert_eq!(pending.owner_run, runs[winner].id);
-    assert_eq!(pending.session_id, None);
-    assert_eq!(
-        store
-            .write(&runs[loser].actor, false, |ctx| {
-                ctx.rex_bind_session(&runs[loser].id, SESSION)
-            })
-            .unwrap_err()
-            .code(),
-        Code::NotPermitted
-    );
-    store
-        .write(&runs[winner].actor, false, |ctx| {
-            ctx.rex_bind_session(&runs[winner].id, SESSION)?;
-            ctx.rex_bind_session(&runs[winner].id, SESSION)
-        })
-        .unwrap();
-    assert!(
-        store
-            .write(&runs[winner].actor, false, |ctx| {
-                ctx.rex_bind_session(&runs[winner].id, SECOND_SESSION)
-            })
-            .is_err()
-    );
-    let binding = store.read(None, |ctx| ctx.rex_binding()).unwrap().unwrap();
-    assert_eq!(binding.session_id.as_deref(), Some(SESSION));
-    assert_eq!(binding.owner_run, runs[winner].id);
-    store
-        .write(&runs[loser].actor, false, |ctx| {
-            assert!(!ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &runs[loser].id)?);
-            assert!(ctx.rex_prepare(&runs[loser].id, &binding, CWD)?);
-            Ok(())
-        })
-        .unwrap();
-}
-
-#[test]
-fn pending_project_binding_is_not_recreated_after_its_owner_ends() {
-    let (_dir, mut store) = setup();
-    let first = launch(&mut store, OWNER, false);
-    store
-        .write(OWNER, false, |ctx| {
-            assert!(ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &first.id)?);
-            ctx.release_claim(&first.issue_id, false, None)
-        })
-        .unwrap();
-    let original = store.read(None, |ctx| ctx.rex_binding()).unwrap();
-    let next = launch(&mut store, OTHER, false);
-    store
-        .write(OTHER, false, |ctx| {
-            assert!(!ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &next.id)?);
-            Ok(())
-        })
-        .unwrap();
-    assert!(
-        store
-            .write(OTHER, false, |ctx| ctx.rex_bind_session(&next.id, SESSION))
-            .is_err()
-    );
-    assert!(
-        store
-            .write(OWNER, false, |ctx| ctx.rex_bind_session(&first.id, SESSION))
-            .is_err()
-    );
-    assert!(
-        store
-            .write(OWNER, false, |ctx| {
-                ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &first.id)
-            })
-            .is_err()
-    );
-    assert_eq!(store.read(None, |ctx| ctx.rex_binding()).unwrap(), original);
-}
-
-#[test]
-fn binding_rejects_exact_endpoint_host_and_instance_mismatches() {
-    let (_dir, mut store) = setup();
-    let run = launch(&mut store, OWNER, false);
-    let binding = bind_project(&mut store, &run);
-    for (endpoint, host, instance) in [
-        ("http://localhost:4780", HOST, INSTANCE),
-        (ENDPOINT, "another-host", INSTANCE),
-        (ENDPOINT, HOST, "restarted-instance"),
-    ] {
-        assert!(
-            store
-                .write(OWNER, false, |ctx| {
-                    ctx.rex_reserve_binding(endpoint, host, instance, &run.id)
-                })
-                .is_err()
-        );
-        let mismatched = RexBinding {
-            endpoint: endpoint.into(),
-            host_id: host.into(),
-            instance_id: instance.into(),
-            ..binding.clone()
-        };
-        assert!(
-            store
-                .write(OWNER, false, |ctx| ctx.rex_prepare(
-                    &run.id,
-                    &mismatched,
-                    CWD
-                ))
-                .is_err()
-        );
-    }
-    assert_eq!(
-        store.read(None, |ctx| ctx.rex_binding()).unwrap(),
-        Some(binding)
-    );
-    assert!(
-        store
+    assert_eq!(inserted, [true, true]);
+    for (run, target) in runs.iter().zip(&targets) {
+        let saved = store
             .read(None, |ctx| ctx.rex_run(&run.id))
             .unwrap()
-            .is_none()
-    );
+            .unwrap();
+        assert_eq!(saved.session_id, target.session_id);
+    }
 }
 
 #[test]
-fn prepare_waits_for_a_session_and_authorizes_only_one_window_request() {
+fn prepare_authorizes_only_one_window_request() {
     let (dir, mut store) = setup();
     let run = launch(&mut store, OWNER, false);
-    let pending = store
-        .write(OWNER, false, |ctx| {
-            ctx.rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &run.id)?;
-            Ok(ctx.rex_binding()?.unwrap())
-        })
-        .unwrap();
-    assert!(
-        store
-            .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &pending, CWD))
-            .is_err()
-    );
-    let binding = store
-        .write(OWNER, false, |ctx| {
-            ctx.rex_bind_session(&run.id, SESSION)?;
-            Ok(ctx.rex_binding()?.unwrap())
-        })
-        .unwrap();
+    let target = target(SESSION);
     let inserted = race(
         &dir.path().join("trk.db"),
         store.opts.clone(),
         [OWNER, OWNER],
-        |_, ctx| ctx.rex_prepare(&run.id, &binding, CWD),
+        |_, ctx| ctx.rex_prepare(&run.id, &target, CWD),
     )
     .map(std::result::Result::unwrap);
     assert_ne!(inserted[0], inserted[1]);
     assert!(
-        store
-            .write(OWNER, false, |ctx| ctx.rex_prepare(
-                &run.id,
-                &binding,
-                "/elsewhere"
-            ))
-            .is_err()
+        !store
+            .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &target, CWD))
+            .unwrap()
     );
     let saved = store
         .read(None, |ctx| ctx.rex_run(&run.id))
         .unwrap()
         .unwrap();
+    assert_eq!(saved.endpoint, ENDPOINT);
+    assert_eq!(saved.host_id, HOST);
+    assert_eq!(saved.instance_id, INSTANCE);
     assert_eq!(saved.session_id, SESSION);
     assert_eq!(saved.cwd, CWD);
     assert_eq!(saved.block_id, None);
     assert_eq!(saved.window_id, None);
     assert!(!saved.registered);
+}
+
+#[test]
+fn prepare_rejects_changes_to_the_run_target() {
+    let (_dir, mut store) = setup();
+    let run = launch(&mut store, OWNER, false);
+    let target = prepare(&mut store, &run);
+    let original = store.read(None, |ctx| ctx.rex_run(&run.id)).unwrap();
+    for (endpoint, host, instance, session, cwd) in [
+        ("http://localhost:4780", HOST, INSTANCE, SESSION, CWD),
+        (ENDPOINT, "another-host", INSTANCE, SESSION, CWD),
+        (ENDPOINT, HOST, "another-instance", SESSION, CWD),
+        (ENDPOINT, HOST, INSTANCE, SECOND_SESSION, CWD),
+        (ENDPOINT, HOST, INSTANCE, SESSION, "/elsewhere"),
+    ] {
+        let changed = RexTarget {
+            endpoint: endpoint.into(),
+            host_id: host.into(),
+            instance_id: instance.into(),
+            session_id: session.into(),
+        };
+        assert_eq!(
+            store
+                .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &changed, cwd))
+                .unwrap_err()
+                .code(),
+            Code::InvalidState
+        );
+    }
+    assert_eq!(
+        store.read(None, |ctx| ctx.rex_run(&run.id)).unwrap(),
+        original
+    );
+    assert!(
+        !store
+            .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &target, CWD))
+            .unwrap()
+    );
+}
+
+#[test]
+fn prepare_rejects_blank_target_fields_and_cwd_without_consuming_admission() {
+    let (_dir, mut store) = setup();
+    let run = launch(&mut store, OWNER, false);
+    for blank in ["", " \t\n"] {
+        for (endpoint, host, instance, cwd) in [
+            (blank, HOST, INSTANCE, CWD),
+            (ENDPOINT, blank, INSTANCE, CWD),
+            (ENDPOINT, HOST, blank, CWD),
+            (ENDPOINT, HOST, INSTANCE, blank),
+        ] {
+            let target = RexTarget {
+                endpoint: endpoint.into(),
+                host_id: host.into(),
+                instance_id: instance.into(),
+                ..target(SESSION)
+            };
+            assert_eq!(
+                store
+                    .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &target, cwd))
+                    .unwrap_err()
+                    .code(),
+                Code::BadArgs
+            );
+        }
+    }
+    prepare(&mut store, &run);
+}
+
+#[test]
+fn prepare_requires_a_full_canonical_session_id_without_consuming_admission() {
+    let (_dir, mut store) = setup();
+    let run = launch(&mut store, OWNER, false);
+    for invalid in [
+        "",
+        " \t\n",
+        "Rex session",
+        "session:13f868a6",
+        "13f868a6-c07d-46c5-a9be-52b797230111",
+        "session:13f868a6c07d46c5a9be52b797230111",
+        "session:{13f868a6-c07d-46c5-a9be-52b797230111}",
+        "session:13F868A6-C07D-46C5-A9BE-52B797230111",
+        " session:13f868a6-c07d-46c5-a9be-52b797230111",
+        "session:13f868a6-c07d-46c5-a9be-52b797230111 ",
+        BLOCK,
+    ] {
+        assert_eq!(
+            store
+                .write(OWNER, false, |ctx| ctx.rex_prepare(
+                    &run.id,
+                    &target(invalid),
+                    CWD
+                ))
+                .unwrap_err()
+                .code(),
+            Code::BadArgs
+        );
+    }
+    prepare(&mut store, &run);
+}
+
+#[test]
+fn prepare_requires_a_launching_run_without_a_terminal_binding() {
+    for started in [false, true] {
+        let (_dir, mut store) = setup();
+        let run = launch(&mut store, OWNER, false);
+        store
+            .write(OWNER, false, |ctx| {
+                if started {
+                    ctx.run_phase(&run.id, "started")?;
+                    Ok(())
+                } else {
+                    ctx.bind_terminal(&run.issue_id, BLOCK)
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .write(OWNER, false, |ctx| ctx.rex_prepare(
+                    &run.id,
+                    &target(SESSION),
+                    CWD
+                ))
+                .unwrap_err()
+                .code(),
+            Code::InvalidState
+        );
+        assert!(
+            store
+                .read(None, |ctx| ctx.rex_run(&run.id))
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -428,10 +482,17 @@ fn reply_pins_the_expected_block_and_never_clobbers_a_registered_winner() {
 }
 
 #[test]
-fn registration_and_spawn_confirmation_fence_actor_run_and_generation() {
+fn preparation_registration_and_spawn_confirmation_fence_actor_run_and_generation() {
     let (_dir, mut store) = setup();
     let run = launch(&mut store, OWNER, false);
-    prepare(&mut store, &run);
+    let target = prepare(&mut store, &run);
+    assert_eq!(
+        store
+            .write(OTHER, false, |ctx| ctx.rex_prepare(&run.id, &target, CWD))
+            .unwrap_err()
+            .code(),
+        Code::NotClaimant
+    );
     assert_eq!(
         store
             .write(OTHER, false, |ctx| ctx.rex_register(&run.id, BLOCK))
@@ -457,11 +518,12 @@ fn registration_and_spawn_confirmation_fence_actor_run_and_generation() {
                 .code(),
             Code::NotPermitted
         );
-        assert!(
+        assert_eq!(
             store
-                .write(OWNER, false, |ctx| ctx
-                    .rex_reserve_binding(ENDPOINT, HOST, INSTANCE, &run.id))
-                .is_err()
+                .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &target, CWD))
+                .unwrap_err()
+                .code(),
+            Code::NotPermitted
         );
     }
     store.opts.run_authority = Some(RunAuthority {
@@ -503,10 +565,10 @@ fn registration_and_spawn_confirmation_fence_actor_run_and_generation() {
 }
 
 #[test]
-fn an_ended_run_cannot_register_against_its_replacement_claim() {
+fn an_ended_run_cannot_prepare_or_register_against_its_replacement_claim() {
     let (_dir, mut store) = setup();
     let run = launch(&mut store, OWNER, false);
-    prepare(&mut store, &run);
+    let target = prepare(&mut store, &run);
     let replacement = store
         .write(OTHER, false, |ctx| {
             ctx.claim(
@@ -518,6 +580,11 @@ fn an_ended_run_cannot_register_against_its_replacement_claim() {
             )
         })
         .unwrap();
+    assert!(
+        store
+            .write(OWNER, false, |ctx| ctx.rex_prepare(&run.id, &target, CWD))
+            .is_err()
+    );
     assert!(
         store
             .write(OWNER, false, |ctx| ctx.rex_register(&run.id, BLOCK))
@@ -537,8 +604,8 @@ fn an_ended_run_cannot_register_against_its_replacement_claim() {
 
 #[test]
 fn manual_pending_launches_survive_expiry_and_reap_before_and_after_registration() {
-    // Waiting on the project session has no rex_run row yet. Registered without
-    // a spawned child is still uncertain, so neither case permits a replacement.
+    // Before admission there is no rex_run row yet. Registered without a spawned
+    // child is still uncertain, so neither case permits a replacement.
     for stage in 0..3 {
         let (_dir, mut store) = setup();
         let run = launch(&mut store, OWNER, false);

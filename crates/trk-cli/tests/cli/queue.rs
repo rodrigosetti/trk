@@ -1076,7 +1076,7 @@ fn lifecycle_flag_off_finishes_current_condition_then_exits_at_boundary() {
             cleanup.start(&["queue", "start", "--pause", "1h", "--no-gc"]);
         }
         queue_state(&e, "working");
-        let queued = e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
+        e.waiting("must remain queued", "touch \"$TRK_REPO/must-not-run\"");
         queue_enabled(&e, false);
         assert_eq!(queue_state(&e, "working")["enabled"], false);
         std::fs::write(e.repo().join("release"), "").unwrap();
@@ -1799,6 +1799,26 @@ impl Drop for DashboardTerminal {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn dashboard_header_renders_plain_counts_in_a_pty() {
+    let e = Env::new();
+    let mut terminal = DashboardTerminal::new(&e);
+    let counts = "attention=0, wip=0, waiting=0, blocked=0";
+    terminal.expect_frame(counts);
+    assert!(
+        terminal
+            .output
+            .parser
+            .screen()
+            .contents()
+            .lines()
+            .next()
+            .unwrap()
+            .trim_end()
+            .ends_with(counts)
+    );
 }
 
 #[test]

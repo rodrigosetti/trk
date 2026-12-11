@@ -4,7 +4,9 @@ use std::fs;
 use serde_json::{Value, json};
 use trk_core::config_v2::Manifest;
 use trk_core::config_v2::effective::{EffectiveGate, Resolver};
-use trk_core::config_v2::gates::{GateOnPass, GatePurpose, parse_duration, parse_instant};
+use trk_core::config_v2::gates::{
+    GateCompletionPolicy, GateOnPass, GatePurpose, parse_duration, parse_instant,
+};
 use trk_core::config_v2::graph::{GraphError, ImportGraph, ResourceKind};
 
 const GATE: &str = r#"
@@ -171,6 +173,14 @@ fn schema_rejects_impossible_constraints_unsafe_handlers_and_bad_display() {
             "protocol = \"gate-v1\", context = {wait_id = 'forged'}",
         ),
         GATE.replace("link_hosts = []", "link_hosts = ['https://example.org']"),
+        GATE.replace(
+            "protocol = \"gate-v1\"",
+            "protocol = \"gate-v1\", context = {completion_policy = 'pr_level'}",
+        ),
+        GATE.replace(
+            "protocol = \"gate-v1\"",
+            "protocol = \"gate-v1\", context = {display_fields = {state = 'string'}}",
+        ),
         GATE.replace(
             "link_hosts = []",
             "link_hosts = ['example.org', 'EXAMPLE.org']",
@@ -498,5 +508,34 @@ parameters = { code = {type = "script", required = true, description = "Immutabl
         ),
     ] {
         assert!(resolve(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn completion_policy_is_optional_and_rejects_unknown_or_malformed_values() {
+    assert!(resolve(GATE).unwrap().completion_policy.is_none());
+    for (value, expected) in [
+        ("'pr_level'", GateCompletionPolicy::PrLevel),
+        ("'strict_ancestry'", GateCompletionPolicy::StrictAncestry),
+    ] {
+        let source = format!("{GATE}\ncompletion_policy = {value}\n");
+        assert_eq!(
+            resolve(&source).unwrap().completion_policy.unwrap().value,
+            expected,
+        );
+    }
+    for value in [
+        "'unknown'",
+        "'PR_LEVEL'",
+        "''",
+        "' pr_level '",
+        "true",
+        "42",
+        "['pr_level']",
+        "{ policy = 'pr_level' }",
+    ] {
+        let source = format!("{GATE}\ncompletion_policy = {value}\n");
+        let error = Manifest::parse(std::path::Path::new("config.toml"), &source).unwrap_err();
+        assert_eq!(error.line, source.lines().count(), "{value}: {error}");
     }
 }

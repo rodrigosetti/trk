@@ -9,12 +9,11 @@ use crate::run::RunRecord;
 use crate::store::Ctx;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RexBinding {
+pub struct RexTarget {
     pub endpoint: String,
     pub host_id: String,
     pub instance_id: String,
-    pub owner_run: String,
-    pub session_id: Option<String>,
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,118 +47,37 @@ fn full_id(value: &str, kind: &str) -> Result<()> {
 }
 
 impl Ctx<'_> {
-    pub fn rex_binding(&self) -> Result<Option<RexBinding>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT endpoint, host_id, instance_id, owner_run, session_id FROM rex_binding WHERE id = 1",
-                [],
-                |row| {
-                    Ok(RexBinding {
-                        endpoint: row.get(0)?,
-                        host_id: row.get(1)?,
-                        instance_id: row.get(2)?,
-                        owner_run: row.get(3)?,
-                        session_id: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?)
-    }
-
-    /// Only the inserting caller may create the external project session. An
-    /// existing pending binding must be waited on, never adopted or replaced.
-    pub fn rex_reserve_binding(
-        &self,
-        endpoint: &str,
-        host_id: &str,
-        instance_id: &str,
-        run_id: &str,
-    ) -> Result<bool> {
-        self.rex_owned_run(run_id)?;
-        if [endpoint, host_id, instance_id]
-            .iter()
-            .any(|value| value.trim().is_empty())
-        {
-            return Err(bad_args("Rex endpoint, host and instance must be nonempty"));
-        }
-        if let Some(binding) = self.rex_binding()? {
-            if binding.endpoint != endpoint
-                || binding.host_id != host_id
-                || binding.instance_id != instance_id
-            {
-                return Err(Error::new(
-                    Code::InvalidState,
-                    "Rex endpoint, host or instance differs from the pinned project binding",
-                ));
-            }
-            return Ok(false);
-        }
-        Ok(self.conn.execute(
-            "INSERT INTO rex_binding (id, endpoint, host_id, instance_id, owner_run)
-             VALUES (1, ?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
-            params![endpoint, host_id, instance_id, run_id],
-        )? != 0)
-    }
-
-    pub fn rex_bind_session(&self, run_id: &str, session_id: &str) -> Result<()> {
-        full_id(session_id, "session")?;
-        self.rex_owned_run(run_id)?;
-        let binding = self
-            .rex_binding()?
-            .ok_or_else(|| not_found("Rex project binding", run_id))?;
-        if binding.owner_run != run_id {
-            return Err(Error::new(
-                Code::NotPermitted,
-                "only the reserving run may bind the Rex project session",
-            ));
-        }
-        if binding
-            .session_id
-            .as_deref()
-            .is_some_and(|previous| previous != session_id)
-        {
-            return Err(Error::new(
-                Code::InvalidState,
-                "the Rex project session binding is immutable",
-            ));
-        }
-        self.conn.execute(
-            "UPDATE rex_binding SET session_id = ?2 WHERE owner_run = ?1 AND session_id IS NULL",
-            params![run_id, session_id],
-        )?;
-        Ok(())
-    }
-
     /// Persist before any window RPC. Only true authorizes that external call;
     /// a repeated attempt cannot launch again, even with identical parameters.
-    pub fn rex_prepare(&self, run_id: &str, binding: &RexBinding, cwd: &str) -> Result<bool> {
+    pub fn rex_prepare(&self, run_id: &str, target: &RexTarget, cwd: &str) -> Result<bool> {
         let (run, claim) = self.rex_owned_run(run_id)?;
         if run.phase != "launching" {
             return Err(Error::new(Code::InvalidState, "Rex run is not launching"));
         }
-        if cwd.trim().is_empty() {
-            return Err(bad_args("Rex launch cwd must be nonempty"));
-        }
-        if self.rex_binding()?.as_ref() != Some(binding) {
-            return Err(Error::new(
-                Code::InvalidState,
-                "Rex launch does not match the pinned project binding",
+        if [
+            target.endpoint.as_str(),
+            target.host_id.as_str(),
+            target.instance_id.as_str(),
+            cwd,
+        ]
+        .iter()
+        .any(|value| value.trim().is_empty())
+        {
+            return Err(bad_args(
+                "Rex endpoint, host, instance and cwd must be nonempty",
             ));
         }
-        let session_id = binding.session_id.as_deref().ok_or_else(|| {
-            Error::new(Code::InvalidState, "Rex project session binding is pending")
-        })?;
+        full_id(&target.session_id, "session")?;
         if let Some(previous) = &run.rex {
-            if previous.endpoint != binding.endpoint
-                || previous.host_id != binding.host_id
-                || previous.instance_id != binding.instance_id
-                || previous.session_id != session_id
+            if previous.endpoint != target.endpoint
+                || previous.host_id != target.host_id
+                || previous.instance_id != target.instance_id
+                || previous.session_id != target.session_id
                 || previous.cwd != cwd
             {
                 return Err(Error::new(
                     Code::InvalidState,
-                    "the Rex run launch binding is immutable",
+                    "the Rex run launch target is immutable",
                 ));
             }
             return Ok(false);
@@ -175,10 +93,10 @@ impl Ctx<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(run_id) DO NOTHING",
             params![
                 run_id,
-                binding.endpoint,
-                binding.host_id,
-                binding.instance_id,
-                session_id,
+                target.endpoint,
+                target.host_id,
+                target.instance_id,
+                target.session_id,
                 cwd
             ],
         )? != 0)

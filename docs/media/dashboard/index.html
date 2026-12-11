@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>trk — real dashboard tour</title>
+  <link rel="stylesheet" href="asciinema-player.css">
+  <style>
+    body { margin: 24px auto; max-width: 1100px; padding: 0 16px; font: 16px/1.5 system-ui, sans-serif; color: #d9e1e8; background: #10151c; }
+    a { color: #79c0ff; }
+    h1 { font-size: 24px; }
+    #chapters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+    button { font: inherit; cursor: pointer; padding: 6px 10px; }
+  </style>
+</head>
+<body>
+  <h1>trk dashboard: Harbor</h1>
+  <p>Real terminal output in a fictional, isolated Git project. No agent harness is launched.
+    Human-only controls are shown, never activated. <a href="../../dashboard-tour.md">Feature index and reproduction</a>.</p>
+  <div id="player" aria-label="Playable dashboard recording"></div>
+  <ol id="chapters" aria-label="Tour chapters"></ol>
+  <p><a href="tour.cast" download>Download asciicast</a> · <a href="preview.gif">Short GIF preview</a> ·
+    Serve this directory over HTTP; no upload or external assets required.</p>
+  <script src="asciinema-player.min.js"></script>
+  <script>
+    const player = AsciinemaPlayer.create('tour.cast', document.getElementById('player'), {
+      fit: 'width', fontSize: '15px', theme: 'asciinema', idleTimeLimit: 5,
+      terminalFontFamily: 'Menlo, Consolas, monospace', preload: true
+    });
+    fetch('chapters.json').then(response => {
+      if (!response.ok) throw new Error('Chapter index unavailable');
+      return response.json();
+    }).then(chapters => {
+      for (const [time, title] of chapters) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.textContent = title.split(' / ')[0] + ' · ' + Math.floor(time / 60) + ':' + String(Math.floor(time % 60)).padStart(2, '0');
+        button.title = title;
+        button.addEventListener('click', () => { player.seek(time); player.play(); });
+        item.append(button);
+        document.getElementById('chapters').append(item);
+      }
+    });
+  </script>
+</body>
+</html>

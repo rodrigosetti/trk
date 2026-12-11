@@ -99,7 +99,11 @@ struct LinkTarget {
 
 pub struct Ui {
     pub project: String,
+    pub id_prefix: String,
+    pub light: bool,
     pub snap: Dashboard,
+    pub(super) attention: Option<super::attention::Attention>,
+    pub(super) attention_only: bool,
     pub now: jiff::Timestamp,
     pub filter: String,
     /// `Some("")` selects issues with no assigned tags.
@@ -143,7 +147,11 @@ impl Ui {
     pub fn new(project: String, snap: Dashboard, now: jiff::Timestamp) -> Ui {
         let mut ui = Ui {
             project,
+            id_prefix: trk_core::StoreOpts::default().prefix,
+            light: false,
             snap,
+            attention: None,
+            attention_only: false,
             now,
             filter: String::new(),
             tag_filter: None,
@@ -423,6 +431,18 @@ impl Ui {
         None
     }
 
+    pub(super) fn show_attention(&mut self) {
+        self.attention_only = !self.attention_only;
+        self.filter.clear();
+        self.tag_filter = None;
+        self.folded.clear();
+        self.filtered_folds.clear();
+        self.automation = false;
+        self.zoom = false;
+        self.refilter(None);
+        self.selected = 0;
+    }
+
     /// Recompute the visible rows, keeping the selection on `keep` when it
     /// is still visible.
     pub fn refilter(&mut self, keep: Option<&str>) {
@@ -440,6 +460,13 @@ impl Ui {
             .issues
             .iter()
             .enumerate()
+            .filter(|(_, i)| {
+                !self.attention_only
+                    || self
+                        .attention
+                        .as_ref()
+                        .is_some_and(|a| a.issues.contains(&i.id))
+            })
             .filter(|(_, i)| {
                 needle.is_empty()
                     || i.id.to_lowercase().contains(&needle)
@@ -818,24 +845,25 @@ fn header(ui: &Ui) -> Line<'static> {
         Span::styled(" trk ", bold().add_modifier(Modifier::REVERSED)),
         Span::styled(format!(" {}  ", ui.project), bold()),
     ];
-    for (g, n) in [
-        (Group::Attention, c.attention),
-        (Group::Running, c.running),
-        (Group::Waiting, c.waiting),
-        (Group::Ready, c.ready),
-        (Group::Blocked, c.blocked),
-    ] {
+    for (index, (g, n, label)) in [
+        (Group::Attention, c.attention, "attention"),
+        (Group::Running, c.running, "wip"),
+        (Group::Waiting, c.waiting, "waiting"),
+        (Group::Blocked, c.blocked, "blocked"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let style = if n == 0 {
             dim()
         } else {
             Style::new().fg(group_color(g))
         };
-        spans.push(Span::styled(
-            format!("{} {n} {}  ", group_glyph(g), g.label().to_lowercase()),
-            style,
-        ));
+        if index != 0 {
+            spans.push(Span::raw(", "));
+        }
+        spans.push(Span::styled(format!("{label}={n}"), style));
     }
-    spans.push(Span::styled(format!("✓ {} closed", c.closed), dim()));
     Line::from(spans)
 }
 
@@ -899,10 +927,7 @@ fn checks_status(ui: &Ui) -> Line<'static> {
         .count();
     match &queue.runner {
         Some(r) => {
-            let mut status = format!(" · pid {}", r.pid);
-            if let Some(host) = &r.host {
-                status.push_str(&format!(" on {host}"));
-            }
+            let mut status = format!(" · pid={}", r.pid);
             if let Some(id) = &r.current_issue_id {
                 status.push_str(&format!(" · running {id}"));
                 if let Some(s) = r
@@ -1100,6 +1125,10 @@ fn disclosure(
         style.add_modifier(Modifier::BOLD)
     } else {
         style
+    };
+    let label_style = match key {
+        Focus::Section(Group::Blocked) => label_style.fg(Color::Red),
+        _ => label_style,
     };
     let line = Line::from(vec![
         Span::styled(prefix, style),
@@ -1334,9 +1363,14 @@ fn field(label: &str, value: impl Into<String>) -> Line<'static> {
 }
 
 fn section(title: &str) -> Line<'static> {
+    let color = if title == "BLOCKED" {
+        Color::Red
+    } else {
+        Color::Blue
+    };
     Line::from(Span::styled(
         title.to_string(),
-        Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
+        Style::new().fg(color).add_modifier(Modifier::BOLD),
     ))
 }
 
@@ -1468,7 +1502,11 @@ fn detail_lines(
                 format!(
                     "{} {}",
                     group_glyph(i.group),
-                    i.group.label().to_lowercase()
+                    if i.group == Group::Running {
+                        "WIP".into()
+                    } else {
+                        i.group.label().to_lowercase()
+                    }
                 ),
                 Style::new().fg(group_color(i.group)),
             ),
@@ -1503,8 +1541,8 @@ fn detail_lines(
     out.push(field(
         "blockers",
         match i.blocker_mode {
-            trk_core::model::BlockerMode::All => "all — every blocker must finish as done",
-            trk_core::model::BlockerMode::Any => "any — one blocker must finish as done",
+            trk_core::model::BlockerMode::All => "all",
+            trk_core::model::BlockerMode::Any => "any",
         },
     ));
     for why in &i.attention {
@@ -2227,6 +2265,9 @@ fn hints(ui: &Ui) -> String {
         .into();
     }
     let mut keys = vec!["w Automation", "j/k move", "T filter tags"];
+    if ui.attention.is_some() {
+        keys.insert(0, "! attention");
+    }
     if ui.issue().is_some() {
         keys.push("t edit tags");
     }
@@ -2668,6 +2709,7 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
         automation(frame, body, ui);
         footer(frame, bottom, ui);
         overlay(frame, ui);
+        highlight_ids(frame, &ui.id_prefix, ui.light);
         return;
     }
     let activity_height = match area.height {
@@ -2691,7 +2733,16 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
         Constraint::Length(footer_height),
     ])
     .areas(area);
-    frame.render_widget(Paragraph::new(vec![header(ui), checks_status(ui)]), top);
+    let status = match &ui.attention {
+        Some(attention) if !attention.summary.is_empty() => Line::from(format!(
+            " {} · ! attention · w Automation",
+            attention.summary
+        ))
+        .style(Style::new().fg(Color::Yellow)),
+        _ if ui.attention_only => Line::from(" Attention only · ! or Esc to show all").style(dim()),
+        _ => checks_status(ui),
+    };
+    frame.render_widget(Paragraph::new(vec![header(ui), status]), top);
     if ui.zoom {
         detail(frame, body, ui);
     } else {
@@ -2702,6 +2753,112 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
     }
     footer(frame, bottom, ui);
     overlay(frame, ui);
+    highlight_ids(frame, &ui.id_prefix, ui.light);
+}
+
+/// Color the final cells, including IDs split across spans, without changing
+/// wrapping, hit targets, cursor positions, or the styles of neighboring text.
+fn highlight_ids(frame: &mut Frame, prefix: &str, light: bool) {
+    let mint = Color::Rgb(190, 245, 221);
+    let teal = Color::Rgb(13, 67, 62);
+    let (fg, bg) = if light { (teal, mint) } else { (mint, teal) };
+    let style = Style::new()
+        .fg(fg)
+        .bg(bg)
+        .remove_modifier(Modifier::REVERSED | Modifier::DIM | Modifier::HIDDEN);
+    let width = frame.area().width as usize;
+    if width == 0 || prefix.is_empty() {
+        return;
+    }
+    let word = |symbol: &str| {
+        symbol
+            .chars()
+            .any(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    };
+    for row in frame.buffer_mut().content.chunks_mut(width) {
+        let mut start = 0;
+        while start < row.len() {
+            if start > 0 && word(row[start - 1].symbol()) {
+                start += 1;
+                continue;
+            }
+            let mut rest = prefix;
+            let mut end = start;
+            while end < row.len() && !rest.is_empty() {
+                let Some(tail) = rest.strip_prefix(row[end].symbol()) else {
+                    break;
+                };
+                rest = tail;
+                end += 1;
+            }
+            if !rest.is_empty() || end == row.len() || row[end].symbol() != "-" {
+                start += 1;
+                continue;
+            }
+            end += 1;
+            let suffix = end;
+            while end < row.len()
+                && row[end].symbol().len() == 1
+                && b"0123456789abcdefghjkmnpqrstvwxyz".contains(&row[end].symbol().as_bytes()[0])
+            {
+                end += 1;
+            }
+            if (3..=8).contains(&(end - suffix)) && (end == row.len() || !word(row[end].symbol())) {
+                for cell in &mut row[start..end] {
+                    cell.set_style(style);
+                }
+            }
+            start = end.max(start + 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn themes_preserve_selection_text_and_punctuation() {
+        for light in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(100, 2)).unwrap();
+            let text = "界 (customprojx-5xp),customprojx-5xp! trk-5xp xcustomprojx-5xp customprojx-5xp_more";
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Paragraph::new(Line::from(vec![
+                            Span::raw("界 (customp"),
+                            Span::raw(&text["界 (customp".len()..]),
+                        ]))
+                        .style(Style::new().add_modifier(Modifier::REVERSED)),
+                        frame.area(),
+                    );
+                    highlight_ids(frame, "customprojx", light);
+                })
+                .unwrap();
+            let row = &terminal.backend().buffer().content[..100];
+            let rendered: String = row.iter().map(|c| c.symbol()).collect();
+            // A wide glyph has a trailing buffer cell, but no characters move.
+            assert_eq!(rendered.trim_end(), text.replacen("界", "界 ", 1));
+            let (fg, bg) = if light {
+                (Color::Rgb(13, 67, 62), Color::Rgb(190, 245, 221))
+            } else {
+                (Color::Rgb(190, 245, 221), Color::Rgb(13, 67, 62))
+            };
+            for (column, cell) in row.iter().enumerate() {
+                if (4..19).contains(&column) || (21..36).contains(&column) {
+                    assert_eq!((cell.fg, cell.bg), (fg, bg), "{column}");
+                    assert!(!cell.modifier.contains(Modifier::REVERSED));
+                } else {
+                    assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "{column}");
+                    // Ratatui resets the continuation cell of a wide glyph.
+                    if column != 1 {
+                        assert!(cell.modifier.contains(Modifier::REVERSED), "{column}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
