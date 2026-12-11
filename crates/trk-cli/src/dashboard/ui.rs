@@ -1519,7 +1519,7 @@ fn detail_lines(
     out.push(Line::default());
     out.push(section("Tags"));
     if i.tags.is_empty() {
-        out.push(field("tags", "[unset] — no assigned tags"));
+        out.push(field("tags", "[unset]"));
     } else {
         for tag in &i.tags {
             out.push(field("tag", tag.clone()));
@@ -1533,10 +1533,6 @@ fn detail_lines(
             }
         }
     }
-    out.push(Line::from(Span::styled(
-        "  t edit tags · T filter tags",
-        dim(),
-    )));
     out.push(Line::default());
     out.push(field(
         "blockers",
@@ -2541,7 +2537,7 @@ fn tag_picker(
                 tags.contains(name)
             };
             let label = if filter && n == 0 {
-                "[unset] — no assigned tags".to_string()
+                "[unset]".to_string()
             } else if !ui.snap.tags.contains_key(name) {
                 format!("{name} (definition removed)")
             } else {
@@ -3566,7 +3562,9 @@ mod tag_tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(details.contains("[unset] — no assigned tags"));
+        assert!(details.contains("[unset]"));
+        assert!(!details.contains("no assigned tags"));
+        assert!(!details.contains("t edit tags"));
         assert!(!details.contains("Definition removed"));
     }
 
