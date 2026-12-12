@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn close_output() {
+    let e = Env::new();
+    for (flags, reason) in [(&[][..], "done"), (&["--abandoned"][..], "abandoned")] {
+        let id = e.create(&["Issue title must not appear in the confirmation"]);
+        e.cmd()
+            .args(["--format", "pretty", "close", &id])
+            .args(flags)
+            .assert()
+            .success()
+            .stdout(format!("Closed {id} as {reason}.\n"))
+            .stderr("");
+        let rejected = e
+            .cmd()
+            .args(["--format", "pretty", "close", &id])
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&rejected.get_output().stderr);
+        assert!(stderr.contains("already closed"), "{stderr}");
+        assert!(!stderr.contains("Issue title must not appear"), "{stderr}");
+    }
+
+    let id = e.create(&["JSON close"]);
+    e.cmd()
+        .args(["--format", "pretty", "close", &id, "--dry-run"])
+        .assert()
+        .success()
+        .stdout(format!("Would close {id} as done.\n"))
+        .stderr("");
+    assert_eq!(e.ok(&["show", &id])["state"], "open");
+    let closed = e.ok(&["close", &id, "-m", "Verified"]);
+    assert_eq!(closed["id"], id);
+    assert_eq!(closed["title"], "JSON close");
+    assert_eq!(closed["state"], "closed");
+    assert_eq!(closed["close_reason"], "done");
+    let error = e.err(&["close", &id], 4, "invalid_state");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("already closed"), "{message}");
+}
+
+#[test]
 fn issue_agent_flags_are_rejected() {
     let e = Env::new();
     let id = e.create(&["Type-only issue"]);
