@@ -9,6 +9,7 @@ mod env;
 mod gate_view;
 mod gates;
 mod gc;
+mod graph;
 mod herdr;
 mod herdr_ui;
 mod install_source;
@@ -146,6 +147,8 @@ enum Cmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Render a read-only issue dependency subgraph as SVG (requires Graphviz dot)
+    Graph(graph::GraphArgs),
     /// Full issue with derived state
     Show {
         /// Full local IDs or unique prefixes of full IDs or suffixes; path:ID selects another project
@@ -157,6 +160,17 @@ enum Cmd {
         /// Include retained launch plans and detailed routing/content provenance
         #[arg(long)]
         verbose: bool,
+    },
+    /// Block until an exact local issue ID is closed as done (read-only, not a durable wait)
+    Observe {
+        /// Exact local target ID; cross-project qualification is unsupported
+        target: String,
+        /// Positive bounded duration with ms/s/m/h/d/w unit
+        #[arg(long)]
+        timeout: String,
+        /// Exact local observer ID for self/dependency checks (inferred for managed runs)
+        #[arg(long)]
+        observer: Option<String>,
     },
     /// Discover the selected type's required named text fields without filing an issue
     Fields {
@@ -365,12 +379,12 @@ enum Cmd {
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
-    /// Resume the original live waiting session
+    /// Continue a waiting issue with human instructions
     #[command(
         after_help = "A human may authorize a resume from a manual or named-gate wait. An original agent may\n\
         report a genuine, unmarked human chat reply with --chat-reply, only for a manual\n\
-        wait with [wait] chat_resume enabled. Restores the original live session's claim;\n\
-        never starts a replacement. `trk send` alone never restores a claim."
+        wait with [wait] chat_resume enabled. Human resume targets the original session unless\n\
+        --start-if-gone is set and the original is confirmed gone. `trk send` alone never restores a claim."
     )]
     Resume {
         /// Waiting issue ID or unique ID prefix to resume
@@ -394,6 +408,11 @@ enum Cmd {
         /// Human-only: authorize one further successful pass wake for this session
         #[arg(long, conflicts_with = "chat_reply")]
         allow_pass_wake: bool,
+        /// Human-only: start a tracked replacement if the original session is confirmed gone
+        #[arg(long, conflicts_with = "chat_reply")]
+        start_if_gone: bool,
+        #[arg(long, hide = true, conflicts_with = "chat_reply")]
+        expect_wait_id: Option<String>,
     },
     /// Inspect and run the waiting queue
     Queue {
@@ -759,6 +778,15 @@ enum WorkerCmd {
     },
     /// Inspect worker intent, capacity, supervisor and retry diagnostics
     Status { name: String },
+    /// Inspect a worker's durable Rex destination without contacting Rex
+    Destination {
+        name: String,
+        /// Capture the intended live Rex pane's session for new launches (human only)
+        #[arg(long)]
+        rebind: bool,
+    },
+    /// Forget disabled, unconfigured worker diagnostics; retain all run history and resources
+    Forget { name: String },
     /// Internal single supervised admission
     #[command(hide = true)]
     Admit { name: String },
@@ -829,6 +857,15 @@ fn main() {
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::stdout().is_terminal();
     let r = Renderer { format, color };
+    // Graph output is always raw SVG, independent of global JSON/TTY defaults.
+    // Its diagnostics must never contaminate stdout or a redirected image.
+    if let Cmd::Graph(args) = cli.cmd {
+        if let Err(error) = graph::run(&g, args) {
+            eprintln!("{}", error.to_json());
+            std::process::exit(error.exit_code());
+        }
+        return;
+    }
     if let Cmd::Session {
         cmd: SessionCmd::Supervise { issue, actor, argv },
     } = &cli.cmd

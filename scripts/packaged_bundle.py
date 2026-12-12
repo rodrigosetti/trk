@@ -83,6 +83,8 @@ def exercise(binary, root, environment, sources):
                        acceptance_criteria="Verify the packaged workflow")
         spec = plan(repo, issue)
         require(identity(spec, "agent") == "implementer", spec)
+        require(identity(spec, "harness") == "omp" and
+                spec["model"] == "openai-codex/gpt-6.2-sol" and spec["reasoning"] == "medium", spec)
         require(spec["landing_kind"] == ("local_merge" if composition == "local" else "github_pr"), spec)
         require(literal in spec["briefing"], "answers were evaluated or lost")
         require(cli(repo, "show", issue)["title"] == "Packaged title", spec)
@@ -161,6 +163,7 @@ workflow = "std.workflows.repository_change"
     cli(repo, "edit", issue, "--difficulty", "hard")
     spec = plan(repo, issue)
     require(identity(spec, "agent") == "specialist" and identity(spec, "compute") == "incident", spec)
+    require(spec["model"] == "openai-codex/gpt-6.1-sol" and spec["reasoning"] == "high", spec)
     require(spec["difficulty"] == "hard" and spec["landing_kind"] == "github_pr", spec)
     override = plan(repo, issue, "--agent", "std.agents.implementer")
     require(identity(override, "agent") == "implementer", override)

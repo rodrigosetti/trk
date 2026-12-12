@@ -185,6 +185,63 @@ impl Ctx<'_> {
         self.worker_setting(name)
     }
 
+    /// Forget a disabled worker's persisted intent and diagnostics, retaining all history.
+    ///
+    /// The caller must hold lifecycle control, reload configuration and verify that
+    /// the worker is no longer configured. Use [`crate::Store::forget_worker`] for
+    /// a write transaction that does not sweep leases before checking ownership.
+    /// This transaction independently refuses outstanding attempt or run ownership.
+    /// Any attributed actor may forget a worker; enablement remains human-controlled.
+    /// Returns whether a setting row was deleted, auditing only an actual deletion.
+    pub(crate) fn forget_worker(&self, name: &str) -> Result<bool> {
+        if name.trim().is_empty() {
+            return Err(bad_args("worker name must not be blank"));
+        }
+        if self.actor.is_none() {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "an attributed actor is required to forget a worker",
+            ));
+        }
+        let enabled: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_setting WHERE name = ?1 AND enabled = 1)",
+            [name],
+            |row| row.get(0),
+        )?;
+        if enabled {
+            return Err(Error::new(
+                Code::InvalidState,
+                format!("cannot forget enabled worker '{name}'"),
+            )
+            .with_hint("ask the human to disable the worker before forgetting it"));
+        }
+        let occupied: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended')
+                 OR EXISTS(SELECT 1 FROM run WHERE worker = ?1 AND phase <> 'ended')",
+            [name],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(Error::new(
+                Code::Busy,
+                format!("cannot forget worker '{name}' while attempt or run ownership remains"),
+            )
+            .with_hint("finish the worker's sessions before forgetting it"));
+        }
+        let deleted = self
+            .conn
+            .execute("DELETE FROM worker_setting WHERE name = ?1", [name])?
+            != 0;
+        if deleted {
+            self.event(
+                None,
+                "set",
+                json!({"worker": {"name": name, "forgotten": true}}),
+            )?;
+        }
+        Ok(deleted)
+    }
+
     /// Keep the most recent worker failure without changing enablement or attribution.
     pub fn record_worker_failure(&self, name: &str, failure: &QueueFailure) -> Result<()> {
         self.conn.execute(
@@ -408,5 +465,23 @@ impl Ctx<'_> {
             )
             .optional()?
             .ok_or_else(|| not_found("worker attempt", id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Code, Store, StoreOpts};
+
+    #[test]
+    fn forgetting_requires_an_attributed_context_even_when_the_setting_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.forget_worker("absent"))
+                .unwrap_err()
+                .code(),
+            Code::NotPermitted
+        );
     }
 }

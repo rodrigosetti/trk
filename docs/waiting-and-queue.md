@@ -16,6 +16,67 @@ acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
 
+### Blocking on another issue
+
+Use `observe` when an existing session needs to block until another local issue
+finishes successfully, without model polling or a shell watcher:
+
+```sh
+trk observe orch-4kq --timeout 20m --json
+# An unmanaged caller may identify its own issue explicitly:
+trk observe orch-4kq --timeout 20m --observer orch-7ab --json
+```
+
+`--timeout` is required: a positive integer with unit `ms`, `s`, `m`, `h`, `d`
+or `w` (not bare seconds). Both issue arguments
+require exact full local IDs: prefixes are not expanded, and any `:` qualification
+is rejected as unsupported cross-project observation. The selected tracker's
+canonical database path and file identity are pinned; removal or replacement is
+an error, not permission to follow a different tracker.
+
+This is a read-only, blocking CLI operation, not a durable wait or a new gate.
+It samples current state and lifecycle revision together about every 50 ms.
+Open, claimed and waiting targets remain pending; an already-closed `done`
+target succeeds immediately. It does not execute a handler, need a queue runner,
+change either issue's lifecycle, release or renew a claim, or register a
+persistent observation/dependency edge. Use `--blocked-by` for durable readiness
+constraints, a manual `wait` for a human decision, or a named-gate `wait` for a
+durable checked condition and its authorized continuation.
+
+Success exits 0 with JSON `data` containing `issue`, `tracker` (the canonical
+database path), `revision`, `close_reason: "done"` and `observed_at`. Check the
+exit status before using the result:
+
+| Condition | Error / exit |
+| --- | --- |
+| Missing target or explicit observer | `not_found` / 3; no prefix lookup |
+| Missing/nonpositive/invalid timeout or qualified ID | `bad_args` / 2 |
+| Explicit observer differs from the issue bound to inherited `TRK_RUN_ID`, or its pinned claim expires, ends or is replaced | `not_permitted` / 5 |
+| Observer is the target, or an existing dependency path makes the observer block the target transitively | `cycle` / 4 |
+| Target closed as abandoned | `invalid_state` / 4, error detail `outcome: "abandoned"` |
+| Deadline expires | `invalid_state` / 4, error detail `outcome: "timeout"` |
+| SIGINT, SIGTERM or SIGHUP | `invalid_state` / 4, error detail `outcome: "cancelled"` |
+| Selected database disappears, is replaced or cannot be revalidated | `invalid_state` / 4, error detail `outcome: "tracker_changed"` |
+
+Managed runs automatically supply their bound issue as observer; `--observer`
+cannot override it. They require the original run's active claim and pin its claim
+ID and authority generation throughout observation. Without a managed run, the
+observer is optional and supplies only self/dependency context, not claim authority.
+Cycle checks use existing dependency edges, not ephemeral observations. Duplicate
+or concurrent observers are independent, timeout-bounded readers; simultaneous
+mutual observations are not globally cycle-detected. They never register edges,
+wake twice, restore claims or close observer work.
+
+The operation works while the queue is offline, but does not survive its own
+process exit or host restart. Start a new bounded observation after interruption;
+there is no durable registration or missed-event replay. A reopen before the
+successful sample leaves the target pending. A reopen after success makes the
+returned revision historical evidence, not proof that the target is still done.
+Observation never grants, restores or extends authority. Before continuing work,
+run `trk whoami --json` and `trk show OBSERVER --with runs,claims --json` and
+verify your exact current claim and authority generation; stop if it expired,
+ended or was replaced.
+
 ### Reading evidence and recovering work
 
 `trk show ID` identifies the wait kind, selected gate, queue state and due time,
@@ -54,8 +115,9 @@ Then follow the current state, not an older successful wait:
 | --- | --- |
 | Claimed by the restored original session | That claimant inspects the exact result, repairs the reported problem or finishes pending work, then accepts a new wait or closes when actually done. Other sessions must coordinate, not take over. |
 | Waiting; original session can continue | A human runs `trk resume orch-4kq --message "Inspect the recorded result and continue" --json`. This restores the claim before delivery; it does not rerun the gate. |
-| Waiting; original session is unavailable | A human runs `trk reopen orch-4kq -m "Recover the recorded result and pending work"`, then `trk run orch-4kq --json` for a tracked replacement. |
-| Open after failed delivery or restored-lease expiry | A human runs `trk run orch-4kq --json`; do not use resume on an open issue. |
+| Waiting; original session is confirmed gone locally | A human can add `--start-if-gone` to resume and supply instructions for a fresh tracked session. Without that opt-in, resume does not start anything. |
+| Waiting; original session cannot be verified | Inspect the recorded run and launcher. Do not treat unknown as gone. Once it is safe to restart, a human can explicitly reopen and run the issue. |
+| Open after failed delivery, replacement launch failure or restored-lease expiry | A human can run `trk run orch-4kq --json` once any uncertain launch is resolved; do not use resume on an open issue. |
 | Closed | Review the completion evidence; reopen only if work remains, then start a replacement. |
 
 An agent that is waiting has no active claim and cannot resume itself, replace its
@@ -179,11 +241,11 @@ enter a manual decision wait; only a human can explicitly grant one further wake
 trk resume orch-4kq --allow-pass-wake --message "Inspect the report once more" --json
 ```
 
-That authorization is recorded separately and consumed atomically by the next
-successful pass-wake restoration. Ordinary human resume and chat-report resume
-never replenish the allowance; pending observations and failure wakes do not
-consume it. Delivery failure or restored-lease expiry reopens pending work, not
-completion.
+That authorization is recorded separately for the original session and consumed
+atomically by its next successful pass-wake restoration. It is not granted to a
+replacement. Ordinary resume and chat-report resume do not replenish the
+allowance; pending observations and failure wakes do not consume it. Delivery
+failure or restored-lease expiry reopens pending work, not completion.
 
 ### Opt-in isolated production observations
 
@@ -732,25 +794,41 @@ when execution starts or the condition is rescheduled.
 
 ### Human-authorized resume
 
-A human can continue the original live waiting session, with or without a condition:
+A human can continue a manual or gated wait by resuming the original live session:
 
 ```sh
 trk resume orch-4kq --message "Use SQLite; continue the implementation" --json
 ```
 
-The `--message` value is required and must contain non-whitespace text. Resume restores the latest waiting
-session's actor, worktree, host, agent and terminal in a fresh claim with a new lease **before**
-sending the message. It never launches a replacement.
-Human resume neither consumes nor resets the automatic `wake_count` or `[queue] max_wakes`
-budget. The timeline records the human's authorization, message and delivery outcome.
+Instructions are required and must contain non-whitespace text. By default,
+resume only restores the original live session: it gives the original actor a fresh
+claim and lease before sending the message. It does not rerun the gate. Restoring
+the original session preserves the automatic wake budget; the timeline records
+the human's authorization, message and delivery outcome.
 
 Native OMP, Claude, Codex and pi on Rex use the recorded endpoint and block for
 terminal text plus Enter, as do later sends and condition wakes. This preserves
 the original session, not today's launcher configuration.
 
-For native Rex and legacy launchers, success contains `issue`, `actor`,
-`terminal`, `claim`, `resumed_from`, `message` and `delivered: true`: this confirms
-launcher delivery, not that the agent read or completed the request.
+If you also want a fresh session when the original is confirmed gone on this
+machine, explicitly opt in:
+
+```sh
+trk resume orch-4kq --message "Inspect the recorded result and continue" --start-if-gone --json
+```
+
+If the original is live, it still resumes normally. A replacement follows ordinary
+launch rules and readiness checks, preserves existing issue work, starts a new
+tracked run and includes the human's instructions in its initial briefing. The
+handoff is recorded in issue history. `--allow-pass-wake` only grants a further
+wake to the original session when it is restored. Neither chat resume nor
+automatic wakes can start a replacement.
+
+JSON `data.outcome` is `resumed` for original-session restoration and
+`replacement_started` for a newly launched run. For the original session,
+`delivered: true` confirms launcher delivery, not that the agent read or completed
+the request. The [terminal dashboard](sessions.md) offers the same choice through
+`v` Resume.
 Historical pi-host runs and inbox receipts remain readable, but the removed
 runtime cannot resume or accept delivery. These sessions never fall back to
 terminal input.
@@ -759,12 +837,36 @@ CLI resume refuses agent actors with `not_permitted`; agents must request human
 authorization for this path, never impersonate a human. Empty messages return `bad_args`.
 A busy waiting queue returns `invalid_state`: retry after it finishes. For a stale holder,
 use the human-only recovery procedure below, never clear a potentially running condition.
-A gone or unknown terminal/session (including a remote or unknown host), missing
-terminal or missing send configuration also returns `invalid_state`. A human can instead run
-`trk reopen orch-4kq -m "Restart with the decision"` then `trk run orch-4kq`.
-If delivery fails after restoration, resume returns
-nonzero `internal`, ends only that exact restored claim to open and records a failure
-note without overriding subsequent session actions. Inspect `trk show` before recovery.
+Unknown liveness (including a remote or unknown host), missing terminal or launcher
+configuration, an in-flight check and a failed send are not evidence that the
+original session is gone. None starts a replacement. If delivery fails after
+restoration, trk ends only that exact restored claim, opens pending work and records
+the failure without overriding subsequent session actions.
+
+If resume or replacement launch fails, inspect the error and
+`trk show orch-4kq --with runs,claims --json` before recovery. A replacement that
+fails after claiming the issue may leave it open or leave a launch pending.
+If it is open with no pending launch, use ordinary `trk run`; if the launch is
+pending, resolve it before trying another start. If the issue is still waiting and
+resume is unavailable, a human can explicitly reopen and run it once it is safe
+to start another session.
+[docs/sessions.md#ED4B]
+PUT 108.=115:
++In the terminal dashboard, select a waiting issue (including one under **Needs
++you**) and press `v` to **Resume**. Enter nonblank instructions. **Start
++replacement if original is gone** is off by default; `Tab` toggles it without
++changing the draft. Press `Enter` to submit or `Esc` to cancel without changes.
++Resume is human-only and runs in the background. The footer distinguishes a
++resumed original session from a newly started replacement; neither means the
++agent completed the work. If it fails, inspect the error and current issue/run
++state before trying again. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume)
++for replacement and recovery rules. `s` **Send** never restores a claim; `x`
++**Close** and `o` **Reopen** are separate actions. `?` lists the keys.
+PUT 293.=295:
++missing/empty operation mean unknown. Unknown sessions are not woken, resumed,
++replaced by resume or reaped; a failed condition instead reopens. Wakes and
++human resume require the pinned profile's `send`. CLI chat resume does not probe
++terminal liveness.
 
 ### Same-session chat resume
 

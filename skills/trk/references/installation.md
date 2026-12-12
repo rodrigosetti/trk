@@ -61,15 +61,22 @@ history and custom resources remain intact; do not invent answers or rewrite
 historical content to repair configuration. Vendor a reviewed complete bundle
 when exact contents are needed.
 
-The generated `.agents/skills/trk/SKILL.md` can lag the embedded
-`skills/trk/SKILL.md` in a checkout. `whoami`'s `skill: current` compares against
-the invoked binary, not checkout source. Check `command -v trk` and `trk --version`;
-use the intended version-matched binary to refresh with ordinary `trk install`
-after backup and upgrade review. Never hand-edit generated guidance, use `--force`
-just to refresh it, or mutate an active primary installation to repair a checkout
-copy. Installation can migrate SQLite and refresh installed Herdr mods too.
-Managed launches refresh their launch-directory skill; configured symlinks are
-left alone and disabled skill paths stay disabled.
+Release installs link the configured project skill path to the skill shipped
+beside the binary. Package upgrades update that link's contents without opening
+the project. Standalone binaries use an embedded copy instead. To pin guidance
+and binary together, use a separate release `--bin-dir` for project setup and
+managed runs rather than upgrading that directory.
+
+`trk whoami` reports `package` for a matching release link and `current` for a
+matching embedded copy. These refer to the invoked binary, not checkout source.
+Check `command -v trk` and `trk --version`. A `package-missing` or `package-outdated`
+link is left alone; reinstall the matching package in its original directory.
+After backup and upgrade review, ordinary `trk install` can migrate an exact
+known shipped copy, apply database migrations and refresh installed Herdr mods.
+Never use `--force` to refresh guidance. Unknown or changed directories, extra
+files, custom symlinks (including harness aliases), and disabled paths are
+preserved by both install and managed launch.
+
 Correct stale custom instructions separately: replace `wait --condition` / `-c`
 with eligible named gates discovered by `trk gates --issue ID --json`, or a manual
 wait for a human decision; replace preset flags with bundle flags and directory

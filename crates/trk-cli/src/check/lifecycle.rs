@@ -59,6 +59,7 @@ fn exclude_runtime(env: &Env) -> Result<()> {
         "queue-control.lock",
         "queue-supervisor.lock",
         "worker-dispatch.lock",
+        "worker-retirement.lock",
     ] {
         if let Ok(path) = env.dir.join(name).strip_prefix(&env.root) {
             git_exclude(&env.root, &format!("/{}", path.display()))?;
@@ -99,6 +100,29 @@ fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
         }
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
+        }
+    }
+}
+
+/// Admissions may overlap; retirement must wait for all dispatch diagnostics.
+/// This is separate from control so human stop never waits for a launcher.
+pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
+    exclude_runtime(env)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(env.dir.join("worker-retirement.lock"))?;
+    loop {
+        match if shared {
+            file.lock_shared()
+        } else {
+            file.lock()
+        } {
+            Ok(()) => return Ok(file),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
         }
     }
 }

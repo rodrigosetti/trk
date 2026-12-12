@@ -28,6 +28,7 @@ TARGETS = {
     },
 }
 DIST = Path("dist")
+SKILL = Path("skills/trk")
 
 
 def run(*args, **kwargs):
@@ -68,7 +69,7 @@ def plan(tag):
         + "\n\nGit is required for the scratch-repo trial. Rust, Node.js, an agent harness, "
         "and Herdr are not required for tracker-only use.\n\n"
         "Use the release's `install-release.sh --version " + version + "` for a verified "
-        "per-user binary install, or verify your archive against `SHA256SUMS` before "
+        "per-user binary and skill install, or verify your archive against `SHA256SUMS` before "
         "extracting it manually. Project setup is separate: run `trk install` deliberately. "
         "Finish active sessions and follow the [upgrade procedure](https://rodrigosetti.github.io/trk/install-upgrade.html) "
         "before upgrading. Source contributors can continue to use `./install.sh`.\n"
@@ -92,6 +93,24 @@ def read_plan():
     return json.loads((DIST / "plan.json").read_text())
 
 
+def skill_inventory():
+    return "skill/SKILL.md\n" + "".join(
+        f"skill/references/{path.name}\n" for path in sorted((SKILL / "references").glob("*.md"))
+    )
+
+
+def verify_skill_tree(packaged):
+    expected = {path.relative_to(SKILL): path for path in SKILL.rglob("*")}
+    actual = {path.relative_to(packaged): path for path in packaged.rglob("*")}
+    require(expected.keys() == actual.keys(), "packaged skill is incomplete or has extra entries")
+    for name, source in expected.items():
+        path = actual[name]
+        require(not path.is_symlink()
+                and (path.is_dir() if source.is_dir()
+                     else path.is_file() and path.read_bytes() == source.read_bytes()),
+                f"packaged skill differs from source at {name}")
+
+
 def smoke(archive, data):
     # Never run the checkout binary or read project/user configuration.
     with tempfile.TemporaryDirectory(prefix="trk-release-", dir=DIST.resolve()) as temporary:
@@ -99,9 +118,17 @@ def smoke(archive, data):
         unpacked = root / "unpacked"
         with tarfile.open(archive) as package:
             package.extractall(unpacked, filter="data")
-        binaries = list(unpacked.glob("*/trk"))
-        require(len(binaries) == 1, "archive must contain exactly one trk binary")
-        binary = binaries[0].resolve()
+        package_root = unpacked / archive.name.removesuffix(".tar.gz")
+        binary = package_root / "trk"
+        require(binary.is_file() and not binary.is_symlink(), "archive must contain a regular trk binary")
+        skill = package_root / "skill"
+        require(not skill.is_symlink() and (package_root / "SKILLFILES").read_text() == skill_inventory(),
+                "archive has an invalid skill inventory")
+        verify_skill_tree(skill)
+        package_dir = package_root / ".trk-package"
+        package_dir.mkdir()
+        packaged_skill = package_dir / "skill"
+        packaged_skill.symlink_to("../skill", target_is_directory=True)
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("TRK_", "GIT_", "XDG_"))}
         home = root / "home"
@@ -127,8 +154,10 @@ def smoke(archive, data):
 
         installed = cli("install", "--prefix", "trial")
         require(installed["db_created"], "install did not create a database")
-        require((repo / ".agents/skills/trk/SKILL.md").is_file(),
-                "packaged installation did not materialize the embedded skill")
+        project_skill = repo / ".agents/skills/trk"
+        require(project_skill.is_symlink() and os.readlink(project_skill) == str(packaged_skill),
+                "project not linked to the stable packaged skill path")
+        verify_skill_tree(project_skill)
         title = "Packaged release trial"
         created = cli("create", title, "--field", "scope=Packaged release trial",
                       "--field", "acceptance_criteria=Issue appears in list")
@@ -136,7 +165,7 @@ def smoke(archive, data):
         require([(row["id"], row["title"]) for row in listed]
                 == [(created["id"], title)], "created issue not returned by list")
         exercise_bundle(binary, root, env, Path.cwd().resolve())
-        print(f"PASS {archive.name}: {actual}; scratch install/create/list")
+        print(f"PASS {archive.name}: {actual}; scratch install/skill link/create/list")
 
 
 def build(target):
@@ -157,6 +186,8 @@ def build(target):
         stage.mkdir()
         shutil.copy2(Path("target") / target / "release/trk", stage / "trk")
         shutil.copy2("LICENSE", stage / "LICENSE")
+        shutil.copytree(SKILL, stage / "skill")
+        (stage / "SKILLFILES").write_text(skill_inventory())
         (stage / "RELEASE.json").write_text(json.dumps(metadata(data, target), indent=2) + "\n")
         with tarfile.open(archive, "w:gz") as package:
             package.add(stage, arcname=stage.name)

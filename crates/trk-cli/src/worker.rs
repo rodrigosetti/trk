@@ -67,7 +67,15 @@ pub fn tick(env: &Env, name: &str, dry_run: bool) -> Result<Out> {
 }
 
 fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<Out> {
-    let worker = env.user.workers.get(name).ok_or_else(|| {
+    // Concurrent admissions share this lock through their final diagnostics;
+    // retirement excludes them. Reload after waiting for a retiring invocation.
+    let _control = if dry_run {
+        None
+    } else {
+        Some(crate::check::lifecycle::worker_records(env, true)?)
+    };
+    let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+    let worker = current.workers.get(name).ok_or_else(|| {
         Error::new(Code::NotFound, format!("no project worker '{name}'"))
             .with_hint("define [workers.NAME] with query and positive slots in project config.toml")
     })?;
@@ -323,6 +331,20 @@ pub(crate) fn start(
         })?;
     }
     drop(validation);
+    let config = crate::schema2::Schema2::from_text(&env.config, &text)?;
+    let launcher = crate::launcher::selected(&config)?;
+    let mut store = env.store()?;
+    if let Some(launcher) = launcher.filter(|launcher| launcher.is_rex()) {
+        let server = launcher.profile.server.as_deref().ok_or_else(|| {
+            Error::new(
+                Code::ConfigInvalid,
+                "Rex launcher requires an explicit server",
+            )
+        })?;
+        for name in names {
+            crate::rex::bind_worker(&mut store, actor, name, server, false)?;
+        }
+    }
     if let Some(proposed) = proposed {
         let mut file = tempfile::NamedTempFile::new_in(&env.dir)?;
         file.as_file()
@@ -332,7 +354,6 @@ pub(crate) fn start(
         file.persist(&path).map_err(|error| error.error)?;
         std::fs::File::open(&env.dir)?.sync_all()?;
     }
-    let mut store = env.store()?;
     let workers = store.write(actor, false, |c| {
         names
             .iter()
@@ -374,6 +395,37 @@ pub(crate) fn stop(env: &Env, mut names: Vec<String>, all: bool) -> Result<Out> 
             names.join(", ")
         ),
         json!({"workers": workers}),
+    ))
+}
+
+/// Remove only retired intent/diagnostics, never sessions or historical attempts.
+pub(crate) fn forget(env: &Env, name: &str) -> Result<Out> {
+    let actor = env.actor()?;
+    let _control = crate::check::lifecycle::control(env)?;
+    let _admissions = crate::check::lifecycle::worker_records(env, false)?;
+    let mut store = env.store()?;
+    let removed = store.forget_worker(actor, name, || {
+        // Read configuration after both lifecycle and database synchronization.
+        let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+        if current.workers.contains_key(name) {
+            return Err(Error::new(
+                Code::InvalidState,
+                format!("worker '{name}' is still configured"),
+            )
+            .with_hint("cleanup requires a disabled, unconfigured worker with no retained ownership; remove its project definition explicitly first"));
+        }
+        Ok(())
+    })?;
+    let status = if removed { "forgotten" } else { "absent" };
+    Ok(Out::Text(
+        format!(
+            "Worker {name}: {status}; intent, last failure and last dispatch removed; run history and resources retained."
+        ),
+        json!({
+            "worker": name, "status": status, "removed": removed, "actor": actor,
+            "metadata": ["intent", "last_failure", "last_dispatch"],
+            "history_retained": true, "resources_retained": true,
+        }),
     ))
 }
 
@@ -445,7 +497,11 @@ pub(crate) fn snapshot(
         {
             action.to_owned()
         } else if worker.is_none() {
-            format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+            if !setting.enabled && attempts.is_empty() {
+                format!("Retire unused diagnostics with `trk worker forget {name}`; history and resources are retained.")
+            } else {
+                format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+            }
         } else if selection.error.is_some() {
             format!("Fix worker {name}'s query or saved view; inspect selection.error.")
         } else if status == "down" {
@@ -614,6 +670,71 @@ pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
     let mut data = serde_json::to_value(&worker)?;
     data["queue"] = serde_json::to_value(queue)?;
     Ok(Out::Text(text, data))
+}
+
+fn destination_output(name: &str, target: Option<trk_core::rex::RexTarget>) -> Out {
+    let text = match &target {
+        Some(target) => format!(
+            "worker: {name}\nRex destination session: {}\nendpoint: {}\nhost ID: {}\nserver instance ID: {}",
+            target.session_id, target.endpoint, target.host_id, target.instance_id,
+        ),
+        None => format!(
+            "worker: {name}\nRex destination: not bound\nAsk a human to `trk worker destination {name} --rebind` from a live Rex pane on the configured server."
+        ),
+    };
+    Out::Text(text, json!({"worker": name, "destination": target}))
+}
+
+pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
+    if !rebind {
+        let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+        let target = store.read(None, |c| {
+            let target = c.worker_rex_destination(name)?;
+            if target.is_none()
+                && !env.user.workers.contains_key(name)
+                && !c.worker_names()?.iter().any(|worker| worker == name)
+            {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!("no project worker '{name}'"),
+                ));
+            }
+            Ok(target)
+        })?;
+        return Ok(destination_output(name, target));
+    }
+
+    let actor = crate::check::lifecycle::human(env)?;
+    let _control = crate::check::lifecycle::control(env)?;
+    let config = crate::schema2::Schema2::load(&env.config)?;
+    if !config
+        .catalog
+        .settings
+        .workers
+        .keys()
+        .any(|worker| worker.as_str() == name)
+    {
+        return Err(Error::new(
+            Code::NotFound,
+            format!("no project worker '{name}'"),
+        ));
+    }
+    let Some(launcher) = crate::launcher::selected(&config)?.filter(|launcher| launcher.is_rex())
+    else {
+        return Err(
+            Error::new(Code::NotPermitted, "the selected launcher is not Rex")
+                .with_hint("select the intended Rex profile in [launcher] use before rebinding"),
+        );
+    };
+    let server = launcher.profile.server.as_deref().ok_or_else(|| {
+        Error::new(
+            Code::ConfigInvalid,
+            "Rex launcher requires an explicit server",
+        )
+    })?;
+    let mut store = env.store()?;
+    let target = crate::rex::bind_worker(&mut store, actor, name, server, true)?;
+    Ok(destination_output(name, Some(target)))
 }
 
 /// One automatic admission, separately serialized from waiting conditions.

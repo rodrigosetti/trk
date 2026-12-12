@@ -6,7 +6,9 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 
 ### Added
 
+- Added blocking, read-only `trk observe TARGET --timeout DURATION [--observer ID] --json` for another exact local issue's successful completion, with bounded timeout/cancellation, explicit abandonment errors and revision-bound evidence. Observation does not create durable waits, dependency edges or continuation authority.
 - The terminal dashboard keeps a plain trk/project header; the reusable monochrome track-switch artwork is available in `docs/media/trk-mark.svg`. Custom Rex tab artwork requires an icon API not exposed by Rex 1.0.1.
+- Closing an issue from its terminal dashboard details returns to the issue list instead of opening another issue's details.
 - Added an explicit, backed-up schema-25 migration tool for schema-28 dashboards. Legacy wait definitions and results remain immutable, non-executable history; validation copies retain and seal ownership, while offline cutover refuses active ownership and pending executable waits.
 - The terminal dashboard highlights issue IDs, including inline references, in mint and teal adapted to the terminal's light or dark background; selected rows retain their selection and plain CLI output is unchanged.
 - Standard launch briefings render original filed answers or legacy descriptions once, including agent overrides, while retaining type-specific completion evidence and custom-template inputs.
@@ -28,6 +30,7 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.
+- `trk graph ID -o release.svg` renders read-only dependency neighborhoods through Graphviz, with query selection, bounded upstream/downstream traversal, full-tracker readiness and ALL/ANY counts, and atomic SVG output.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Durable managed run IDs survive tracker restarts and wait/wake cycles, with fresh claim authority on resume, separate worker ownership, retained outcomes and offline history. Replacements get new IDs; manual claims stay unbound and legacy launcher/host evidence is preserved.
 - Durable local Rex admission and historical lifecycle handling use explicit server identity, shared project sessions and one-shot run registration that retains uncertain claims and capacity after lost replies or bootstrap crashes.
@@ -84,6 +87,7 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 
 ### Changed
 
+- Release packages ship the full trk agent skill. Default project installs follow the package's skill across upgrades; install and managed launch preserve custom guidance, and separate bin directories support version pins.
 - Field discovery now returns only the selected type and ordered required fields; use `trk fields --verbose` for full provenance. JSON schema 10 removes default `fields.origin`; consumers needing it must request `--verbose`. Agent gate briefings omit provenance and empty schema diagnostics; `trk gates --issue ID` retains full details.
 - Fresh built-in installs prefer qualified local Rex for a detected native harness when no launcher choice exists, preserving shared choices and ordinary-upgrade profile order. tmux and hc remain selectable for new CLI, batch, worker and dashboard runs. Added an optional first-managed-run guide covering authentication, headless prerequisites, launcher limits and verified local landing.
 - Managed and unmanaged agents now share the skill and CLI. Assigned issues are responsibilities, not permissions boundaries; cross-issue work retains agent attribution and ordinary claim ownership checks. Live harness processes renew leases without tracker traffic, and dead sessions release or expire normally. Original agents can report eligible conditionless-wait chat replies with `trk resume ID --chat-reply --message "reply"`; human resume also accepts `--message`.

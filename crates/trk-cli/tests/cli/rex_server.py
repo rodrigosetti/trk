@@ -64,7 +64,7 @@ if 'whoami' in args:
     emit({'api_revision': 30 if mode == 'old-api' else 31,
           'endpoint': 'unix:///wrong.sock' if mode == 'wrong-server' else endpoint,
           'host_id': '99999999-9999-4999-8999-999999999999' if mode == 'wrong-host' else '11111111-1111-4111-8111-111111111111',
-          'instance_id': '33333333-3333-4333-8333-333333333333' if restarted else '22222222-2222-4222-8222-222222222222',
+          'instance_id': '33333333-3333-4333-8333-333333333333' if restarted or mode == 'wrong-instance' else '22222222-2222-4222-8222-222222222222',
           'principal': {'kind': 'peer', 'transport': 'unix', 'uid': os.getuid()}})
 elif 'describe' in args:
     method = args[args.index('describe') + 1]
@@ -171,8 +171,9 @@ elif 'call' in args:
         emit({})
     elif method == 'session.new_window':
         state = json.loads((root / 'state').read_text())
-        caller = state['caller_target']
-        assert payload['session_id'] == caller['session_id'], payload
+        sessions = [target['session_id'] for target in state.get('session_targets', [])]
+        sessions.extend(session['id'] for session in state['sessions'])
+        assert payload['session_id'] in sessions, payload
         if mode == 'missing-target':
             sys.stderr.write('session not found\n')
             sys.exit(1)
@@ -211,22 +212,34 @@ elif 'call' in args:
         if mode == 'missing-resolve-rpc':
             sys.stderr.write('target.resolve RPC unavailable\n')
             sys.exit(1)
-        # Full block identity is global: never scope by an old session or context.
+        # Full stable identity is global: never scope by a caller or display name.
         assert set(payload) == {'kinds', 'queries'}, payload
-        assert payload['kinds'] == ['block'], payload
+        assert payload['kinds'] in (['block'], ['session']), payload
         assert len(payload['queries']) == 1, payload
+        kind = payload['kinds'][0]
         query = payload['queries'][0]
-        assert query.startswith('block:') and str(uuid.UUID(query[6:])) == query[6:], query
+        prefix = kind + ':'
+        assert query.startswith(prefix) and str(uuid.UUID(query[len(prefix):])) == query[len(prefix):], query
         if mode == 'malformed-resolve':
             emit({'results': None})
         elif mode == 'ambiguous-resolve':
             emit({'results': [{'query': query, 'status': 'ambiguous', 'candidates': []}]})
+        elif mode == 'duplicate-resolve':
+            emit({'results': [{'query': query, 'status': 'resolved',
+                               'target': {'kind': kind, 'session_id': query}}] * 2})
         else:
             state = json.loads((root / 'state').read_text())
-            matches = [block for block in state['blocks'] if block['block_id'] == query]
-            caller = state.get('caller_target')
-            if caller and caller['block_id'] == query:
-                matches.append(caller)
+            if kind == 'session':
+                matches = [target for target in state.get('session_targets', [])
+                           if target['session_id'] == query]
+                matches.extend({'kind': 'session', 'session_id': session['id'],
+                                'label': session['payload'].get('label', '')}
+                               for session in state['sessions'] if session['id'] == query)
+            else:
+                matches = [block for block in state['blocks'] if block['block_id'] == query]
+                caller = state.get('caller_target')
+                if caller and caller['block_id'] == query:
+                    matches.append(caller)
             if not matches:
                 emit({'results': [{'query': query, 'status': 'not_found'}]})
             else:
@@ -242,6 +255,8 @@ elif 'call' in args:
                     target.pop('window_id')
                 elif mode == 'invalid-session':
                     target['session_id'] = 'session:cccccccc'
+                elif mode == 'wrong-session':
+                    target['session_id'] = ident('session')
                 elif mode == 'invalid-window':
                     target['window_id'] = 'window:dddddddd'
                 emit({'results': [{'query': 'different' if mode == 'wrong-query' else query,

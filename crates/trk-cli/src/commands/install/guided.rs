@@ -429,7 +429,10 @@ impl Setup {
         if user.skill.path.is_empty() {
             println!("  skill disabled");
         } else {
-            println!("  refresh skill {}", root.join(&user.skill.path).display());
+            println!(
+                "  set up skill (preserve custom paths) {}",
+                root.join(&user.skill.path).display()
+            );
             for link in &user.skill.links {
                 println!("  skill link {}", root.join(link).display());
             }

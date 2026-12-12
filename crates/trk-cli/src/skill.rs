@@ -1,20 +1,25 @@
 //! The shared agent skill that teaches managed and unmanaged sessions to use the
 //! trk CLI, installed by `trk install` and at managed launch working directories.
-//! Embedded files keep the skill matched to the installed binary.
+//! Release installs link to the adjacent package; standalone builds embed a copy.
 //!
 //! Its directory and symlinks come from `[skill]`. In a git repository these
 //! paths are added to `.git/info/exclude` to keep generated copies out of commits.
 
-use std::path::Path;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use trk_core::config::SkillSection;
 use trk_core::error::Result;
 
 use crate::env::git_exclude;
 
 /// The skill's files, relative to its directory.
-pub const FILES: &[(&str, &str)] = &[
+const FILES: &[(&str, &str)] = &[
     ("SKILL.md", include_str!("../../../skills/trk/SKILL.md")),
     (
         "references/reference.md",
@@ -61,42 +66,134 @@ pub fn paths(config: &SkillSection) -> impl Iterator<Item = &str> {
         .filter(|_| !config.path.is_empty())
 }
 
+// Complete embedded trees shipped by v0.1.0 and by the pre-package source build
+// (bec5c0a). Add a fingerprint only when the exact shipped tree is known.
+const LEGACY_TREES: &[&str] = &[
+    "9de475eb14accdb28cb95448c4bdf592e1b1ab3bd698400a480e520374e0b2fb",
+    "eb5127a6e22d54c388c33f816605e3ab5a17d1baaf608b0359a21b4828d8267a",
+];
+
+fn hash_file(tree: &mut Sha256, path: &str, bytes: &[u8]) {
+    tree.update(path);
+    tree.update([0]);
+    tree.update(Sha256::digest(bytes));
+}
+
+static EMBEDDED_TREE: LazyLock<[u8; 32]> = LazyLock::new(|| {
+    let mut files = FILES.to_vec();
+    files.sort_unstable_by_key(|(path, _)| *path);
+    let mut tree = Sha256::new();
+    for (path, content) in files {
+        hash_file(&mut tree, path, content.as_bytes());
+    }
+    tree.finalize().into()
+});
+
+/// Hash the complete tree, not just matching files. Unexpected entry types,
+/// names, extra directories and nested links can never establish ownership.
+fn fingerprint(dir: &Path) -> Option<[u8; 32]> {
+    let mut root = fs::read_dir(dir).ok()?;
+    for _ in 0..2 {
+        let entry = root.next()?.ok()?;
+        match (entry.file_name().to_str()?, entry.file_type().ok()?) {
+            ("SKILL.md", ty) if ty.is_file() => (),
+            ("references", ty) if ty.is_dir() => (),
+            _ => return None,
+        }
+    }
+    if root.next().is_some() {
+        return None;
+    }
+    let mut references = fs::read_dir(dir.join("references"))
+        .ok()?
+        .collect::<std::io::Result<Vec<_>>>()
+        .ok()?;
+    references.sort_unstable_by_key(fs::DirEntry::file_name);
+    let mut tree = Sha256::new();
+    hash_file(&mut tree, "SKILL.md", &fs::read(dir.join("SKILL.md")).ok()?);
+    for entry in references {
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        hash_file(
+            &mut tree,
+            &format!("references/{name}"),
+            &fs::read(entry.path()).ok()?,
+        );
+    }
+    Some(tree.finalize().into())
+}
+
+fn package_path() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+    (executable.file_name()? == "trk").then(|| executable.with_file_name(".trk-package/skill"))
+}
+
+fn matches_embedded(dir: &Path) -> bool {
+    fingerprint(dir) == Some(*EMBEDDED_TREE)
+}
+
 pub fn configured_state(root: &Path, config: &SkillSection) -> &'static str {
     if config.path.is_empty() {
         "disabled"
     } else {
-        state(&root.join(&config.path))
+        state(&root.join(&config.path), package_path().as_deref())
     }
 }
 
-/// "missing", "current", "outdated" or "linked" (a symlink, e.g. a development copy).
-pub fn state(dir: &Path) -> &'static str {
-    if dir.is_symlink() {
-        return "linked";
+fn state(dir: &Path, package: Option<&Path>) -> &'static str {
+    match fs::symlink_metadata(dir) {
+        Err(err) if err.kind() == ErrorKind::NotFound => "missing",
+        Ok(meta) if meta.is_symlink() => match (package, fs::read_link(dir)) {
+            (Some(package), Ok(target)) if target == package => {
+                if matches_embedded(package) {
+                    "package"
+                } else if package.exists() {
+                    "package-outdated"
+                } else {
+                    "package-missing"
+                }
+            }
+            _ => "linked",
+        },
+        Ok(meta) if meta.is_dir() => match fingerprint(dir) {
+            Some(hash) if hash == *EMBEDDED_TREE => "current",
+            Some(hash)
+                if LEGACY_TREES.contains(&data_encoding::HEXLOWER.encode(&hash).as_str()) =>
+            {
+                "outdated"
+            }
+            _ => "custom",
+        },
+        _ => "custom",
     }
-    if !dir.join("SKILL.md").exists() {
-        return "missing";
-    }
-    let current = FILES
-        .iter()
-        .all(|(rel, content)| std::fs::read_to_string(dir.join(rel)).is_ok_and(|s| s == *content));
-    if current { "current" } else { "outdated" }
 }
 
-fn write_files(dir: &Path) -> Result<()> {
-    let mut tmp_name = dir.file_name().unwrap().to_os_string();
-    tmp_name.push(".new");
-    let tmp = dir.with_file_name(tmp_name);
-    let _ = std::fs::remove_dir_all(&tmp);
-    for (rel, content) in FILES {
-        let p = tmp.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(&p, content)?;
+fn replace(dir: &Path, package: Option<&Path>, existing: bool) -> Result<()> {
+    let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
+    let new = stage.path().join("new");
+    if let Some(package) = package {
+        symlink(package, &new)?;
+    } else {
+        for (rel, content) in FILES {
+            let path = new.join(rel);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, content)?;
+        }
     }
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
+    let previous = stage.path().join("previous");
+    if existing {
+        fs::rename(dir, &previous)?;
     }
-    std::fs::rename(&tmp, dir)?;
+    if let Err(err) = fs::rename(new, dir) {
+        if existing && fs::rename(previous, dir).is_err() {
+            // Do not discard the original if an outside writer prevented rollback.
+            let _ = stage.keep();
+        }
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -127,37 +224,44 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
         .write(true)
         .open(&lock_path)?;
     lock.lock()?;
-    if dir.is_symlink() {
-        lines.push(format!(
-            "{} is a symlink (a development copy?); left alone",
-            dir.display()
-        ));
-    } else {
-        let before = state(&dir);
-        if before != "current" {
-            write_files(&dir)?;
+    let package = package_path();
+    let before = state(&dir, package.as_deref());
+    let mut after = before;
+    match before {
+        "missing" | "outdated" | "current" => {
+            let source = package.as_deref().filter(|path| matches_embedded(path));
+            if let Some(source) = source {
+                replace(&dir, Some(source), before != "missing")?;
+                after = "package";
+                lines.push(format!("linked {} to {}", dir.display(), source.display()));
+            } else if before != "current" {
+                replace(&dir, None, before != "missing")?;
+                after = "current";
+                lines.push(format!("installed embedded skill at {}", dir.display()));
+            } else {
+                lines.push(format!("already current at {}", dir.display()));
+            }
         }
-        lines.push(match before {
-            "current" => format!("already current at {}", dir.display()),
-            "missing" => format!("installed at {}", dir.display()),
-            _ => format!("updated at {}", dir.display()),
-        });
+        "package" => lines.push(format!("already linked to package at {}", dir.display())),
+        "package-outdated" | "package-missing" => warnings.push(format!(
+            "{}: package skill missing or not matched to this binary; reinstall the matching package",
+            dir.display()
+        )),
+        "linked" | "custom" => warnings.push(format!("{}: custom skill left alone", dir.display())),
+        _ => unreachable!(),
     }
     let mut links = Vec::with_capacity(config.links.len());
     for rel in &config.links {
         let link = root.join(rel);
-        if link.is_symlink() || !link.exists() {
-            std::fs::create_dir_all(link.parent().unwrap())?;
-            if link.is_symlink() {
-                std::fs::remove_file(&link)?;
+        match fs::symlink_metadata(&link) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                fs::create_dir_all(link.parent().unwrap())?;
+                symlink(&dir, &link)?;
+                lines.push(format!("linked {}", link.display()));
             }
-            std::os::unix::fs::symlink(&dir, &link)?;
-            lines.push(format!("linked {}", link.display()));
-        } else {
-            warnings.push(format!(
-                "{} exists and is not a symlink; left alone",
-                link.display()
-            ));
+            Ok(_) if fs::read_link(&link).is_ok_and(|target| target == dir) => (),
+            Ok(_) => warnings.push(format!("{} exists; left alone", link.display())),
+            Err(err) => return Err(err.into()),
         }
         links.push(json!({"path": link, "linked": link.is_symlink()}));
     }
@@ -176,7 +280,7 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
     }
     let data = json!({
         "path": dir,
-        "state": state(&dir),
+        "state": after,
         "links": links,
     });
     Ok(Installed {

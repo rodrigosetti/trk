@@ -6,54 +6,34 @@ use trk_agent::plan::{
 };
 use trk_core::config_v2::Workspace;
 
-fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Launcher {
-    let defaults = &env.schema2.catalog.settings.launcher;
-    launcher::from_schema2(&candidate.name, &candidate.profile, defaults)
-}
-
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
-    for index in 0..plan.launchers.len() {
-        let profile = launcher_profile(&plan.launchers[index], env);
-        // Rex preflight must follow the durable run/worker reservation.
-        let available = profile.is_rex() || profile.is_available();
-        let decision = if available {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        };
-        plan.launchers[index].availability = decision.clone();
-        for candidate in &mut plan.availability {
-            if matches!(candidate.kind, AvailabilityKind::Launcher)
-                && candidate.name == plan.launchers[index].name
-            {
-                candidate.availability = decision.clone();
+    let mut evaluated = 0;
+    let selected = launcher::select(
+        plan.launchers
+            .iter()
+            .map(|candidate| (candidate.name.as_str(), &candidate.profile)),
+        &env.schema2.catalog.settings.launcher,
+        |name, available| {
+            evaluated += 1;
+            for candidate in &mut plan.availability {
+                if matches!(candidate.kind, AvailabilityKind::Launcher) && candidate.name == name {
+                    candidate.availability = if available {
+                        Availability::Available
+                    } else {
+                        Availability::Unavailable
+                    };
+                }
             }
-        }
-        if available {
-            if !profile.is_herdr()
-                && !profile.is_rex()
-                && profile
-                    .profile
-                    .start
-                    .as_ref()
-                    .is_none_or(|argv| argv.is_empty())
-            {
-                return Err(Error::new(
-                    Code::ConfigInvalid,
-                    format!(
-                        "launcher.{}.start requires a nonempty argv",
-                        plan.launchers[index].name
-                    ),
-                ));
-            }
-            return Ok(profile);
+        },
+    );
+    for candidate in plan.launchers.iter_mut().take(evaluated) {
+        if let Some(decision) = plan.availability.iter().find(|decision| {
+            matches!(decision.kind, AvailabilityKind::Launcher) && decision.name == candidate.name
+        }) {
+            candidate.availability = decision.availability.clone();
         }
     }
-    Err(
-        Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
-            .with_detail("plan", plan.inspection())
-            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher"),
-    )
+    selected.map_err(|error| error.with_detail("plan", plan.inspection()))
 }
 
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {
@@ -164,9 +144,9 @@ pub(super) fn run(
     read_store: &trk_core::Store,
     args: &RunArgs,
     id: &str,
-    title: &str,
     worker: Option<(&str, usize, bool)>,
     selection_query: Option<&str>,
+    replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
     let config = &env.schema2;
     let human = env.actor()?;
@@ -277,6 +257,26 @@ pub(super) fn run(
     if !args.dry_run && !args.print {
         qualify_launch(&harness_name, selected.as_ref())?;
     }
+    if let Some(old) = replacement
+        .as_ref()
+        .and_then(|r| r.previous.worktree.as_deref())
+        && plan
+            .workspace
+            .worktree
+            .as_deref()
+            .map(worktree_identity)
+            .transpose()?
+            != Some(worktree_identity(Path::new(old))?)
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            "replacement launch would use a different worktree",
+        )
+        .with_issue(id)
+        .with_hint(
+            "restore the original issue worktree routing before retrying; no worktree was moved",
+        ));
+    }
     if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
         select_worktree(checkout, worktree, id)?;
     }
@@ -328,6 +328,16 @@ pub(super) fn run(
                     .with_detail("worker_full", true)
                 })?,
             );
+        } else if let Some(replacement) = &replacement {
+            c.claim_replacing_wait(
+                replacement.previous,
+                replacement.wait_id,
+                replacement.revision,
+                args.note
+                    .as_deref()
+                    .expect("replacement briefing instructions"),
+                claim_opts,
+            )?;
         } else {
             c.claim(id, claim_opts)?;
         }
@@ -424,6 +434,7 @@ pub(super) fn run(
     }
     let launcher = selected.expect("background launcher");
     let cwd = plan.workspace.cwd.to_string_lossy().into_owned();
+    let title = issue["title"].as_str().unwrap_or_default();
     let mut vars = BTreeMap::from([
         ("name", terminal.clone()),
         ("cwd", cwd.clone()),
@@ -549,12 +560,18 @@ pub(super) fn run(
     {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
         vars.insert("text", delivery("briefing", human, &plan.briefing));
-        let (ok, output) = send_with_retry(
+        let (ok, output) = match send_with_retry(
             send,
             &vars,
             launcher.send_retries,
             launcher.send_retry_delay,
-        )?;
+        ) {
+            Ok(result) => result,
+            // A replacement already started. Report its identity even when
+            // instructions could not be delivered, so it is not retried.
+            Err(error) if replacement.is_some() => (false, error.to_string()),
+            Err(error) => return Err(error),
+        };
         if !ok {
             eprintln!("warning: sending the briefing failed: {output}");
             warnings.push(format!("sending the briefing failed: {output}"));

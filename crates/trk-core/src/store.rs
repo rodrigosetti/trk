@@ -1,8 +1,8 @@
 //! `Store`: the only code that writes to the database.
 //!
-//! Every mutating command is one `BEGIN IMMEDIATE` transaction: expire
-//! leases, validate, check claims, write rows, append events, commit. Reads
-//! use deferred transactions.
+//! Every mutating command is one `BEGIN IMMEDIATE` transaction. Ordinary
+//! writes expire leases before validating and writing; worker cleanup preserves
+//! leases and ownership. Reads use deferred transactions.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -250,6 +250,36 @@ impl Store {
         Ok(out)
     }
 
+    /// Forget only a disabled, unconfigured worker's persisted setting.
+    ///
+    /// The caller must hold lifecycle control through this call. The validator
+    /// must reload configuration and reject a still-configured worker; it runs
+    /// after acquiring the write transaction. Unlike ordinary writes, cleanup
+    /// never sweeps leases or changes any session's ownership.
+    pub fn forget_worker(
+        &mut self,
+        actor: &str,
+        name: &str,
+        validate_configuration: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        let actor_id = ActorId::parse(actor)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ctx = Ctx {
+            conn: &tx,
+            now: self.opts.now.unwrap_or_else(jiff::Timestamp::now),
+            actor: Some(actor_id),
+            opts: &self.opts,
+        };
+        ctx.ensure_actor(actor, None)?;
+        validate_configuration()?;
+        let deleted = ctx.forget_worker(name)?;
+        drop(ctx);
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// `trk backup`: a consistent copy via `VACUUM INTO`.
     pub fn backup(&self, path: &Path) -> Result<()> {
         if path.exists() {
@@ -452,10 +482,10 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    28
+    29
 }
 
-fn migrations() -> [M<'static>; 28] {
+fn migrations() -> [M<'static>; 29] {
     // Reserved version slots preserve rusqlite_migration's absolute numbering.
     // Admission rejects every pre-floor database; fresh installs use schema.sql.
     // These slots are not an alternate initializer or historical importer.
@@ -488,8 +518,10 @@ fn migrations() -> [M<'static>; 28] {
                 }
                 Ok(())
             })
-        } else {
+        } else if index == 27 {
             M::up(include_str!("migration_v28.sql"))
+        } else {
+            M::up(include_str!("migration_v29.sql"))
         }
     })
 }

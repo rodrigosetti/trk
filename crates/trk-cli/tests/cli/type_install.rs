@@ -168,9 +168,13 @@ fn packaged(e: &Env, args: &[&str]) -> Value {
                 .unwrap()
                 .success()
         );
+        let bin = e.dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
     }
     let output = StdCommand::new(binary)
         .current_dir(e.repo())
+        .env("PATH", e.dir.path().join("bin"))
         .env("TRK_USER_DIR", e.user_dir())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_ACTOR", "human:alice@example.com")
@@ -205,20 +209,10 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
             ],
         );
         let id = created["id"].as_str().unwrap();
-        let spec = packaged(
-            &e,
-            &[
-                "run",
-                id,
-                "--harness",
-                "std.harnesses.omp",
-                "--model",
-                "openai-codex/gpt-6.1-sol",
-                "--dry-run",
-                "--full",
-            ],
-        );
+        let spec = packaged(&e, &["run", id, "--dry-run", "--full"]);
         assert_eq!(spec["harness"]["reference"]["identity"]["name"], "omp");
+        assert_eq!(spec["model"], "openai-codex/gpt-6.2-sol");
+        assert_eq!(spec["reasoning"], "medium");
         let rendered = format!("{}\n{}", spec["instructions"], spec["briefing"]);
         assert!(rendered.contains("first line"), "{spec:#}");
         assert!(rendered.contains("second=value"), "{spec:#}");
@@ -255,6 +249,8 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
                 "--full",
             ],
         );
+        assert_eq!(bug_spec["model"], "openai-codex/gpt-6.1-sol");
+        assert_eq!(bug_spec["reasoning"], "medium");
         let bug_rendered =
             format!("{}\n{}", bug_spec["instructions"], bug_spec["briefing"]).to_lowercase();
         for expected in ["root cause", "regression", "trigger the reported failure"] {

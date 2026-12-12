@@ -1377,6 +1377,72 @@ impl Ctx<'_> {
             .ok_or_else(|| Error::new(Code::Internal, "restored claim vanished"))
     }
 
+    /// Consume the exact wait and claim for a fresh launch in the same write
+    /// transaction. The caller must hold the queue lock and confirm absence.
+    pub fn claim_replacing_wait(
+        &self,
+        previous: &Claim,
+        wait_id: &str,
+        revision: i64,
+        message: &str,
+        opts: ClaimOpts,
+    ) -> Result<Claim> {
+        let id = &previous.issue_id;
+        let authorizer = opts
+            .on_behalf_of
+            .as_deref()
+            .map(ActorId::parse)
+            .transpose()?
+            .filter(|actor| !actor.is_agent())
+            .ok_or_else(|| {
+                Error::new(
+                    Code::NotPermitted,
+                    "only a human may authorize a resume replacement",
+                )
+                .with_issue(id)
+            })?;
+        if message.trim().is_empty() {
+            return Err(bad_args("resume needs a nonempty human message"));
+        }
+        let issue = self.issue(id)?;
+        if issue.state != State::Waiting
+            || self.active_claim(id)?.is_some()
+            || self.issue_revision(id)? != revision
+            || self
+                .accepted_wait(id)?
+                .is_none_or(|wait| wait.wait_id != wait_id)
+            || self
+                .session_claim(id)?
+                .is_none_or(|claim| claim.id != previous.id)
+        {
+            return Err(self.invalid_state(&issue, "waiting session changed; replacement refused"));
+        }
+        let human = Ctx {
+            actor: Some(authorizer),
+            ..*self
+        };
+        human.ensure_actor(&human.actor_str(), None)?;
+        human.reopen(id, None)?;
+        let claim = self.claim(id, opts)?;
+        human.event(
+            Some(id),
+            "note",
+            json!({
+                "body": format!(
+                    "Human authorized a replacement for the confirmed-gone waiting session.\n\n\
+                     Previous wait: {}\n\nInstructions:\n\n{message}",
+                    issue.waiting_reason.as_deref().unwrap_or("(no reason recorded)"),
+                ),
+                "resume": {
+                    "result": "replacement_authorized", "wait_id": wait_id,
+                    "wait_revision": revision, "previous_claim": previous.id,
+                    "previous_run": previous.run_id, "claim": claim.id, "message": message,
+                },
+            }),
+        )?;
+        Ok(claim)
+    }
+
     /// Resume this agent's waiting session without a condition after it reports a human
     /// reply in chat. All ownership guards and restoration run in the write
     /// transaction; no terminal delivery is needed for an already-received reply.

@@ -118,14 +118,41 @@ A missing CLI, unavailable endpoint or unsupported capability is an actionable
 failure, never permission to launch on another server or fall through to another
 profile. `--dry-run` performs no Rex calls and creates no claims, bindings or files.
 
-Each new run resolves the invoking terminal's full `REX_BLOCK` on the configured
-endpoint and opens a background window in the session that currently contains
-that pane. Moving the pane changes where subsequent runs open. No project session
-is created or remembered, and historical project-session bindings are ignored.
-Start CLI runs, dashboards and Rex workers from a live Rex terminal; missing,
-invalid or unavailable caller identity refuses the launch instead of choosing
-another session. Workers inherit their starting pane and follow it while it lives.
-Each run records its own session and block for later lifecycle operations.
+Each new manual or dashboard run resolves the invoking terminal's full `REX_BLOCK`
+on the configured endpoint and opens a background window in the session that
+currently contains that pane. Moving the pane changes where subsequent manual
+runs open. No project session is created or remembered, and historical
+project-session bindings are ignored. Missing, invalid or unavailable caller
+identity refuses these launches instead of choosing another session.
+
+Workers own separate durable destinations. The first human `trk worker start NAME`
+with a selected Rex profile captures the invoking live pane's full session ID,
+endpoint, host ID and server instance ID before enabling admissions. The binding
+lives in the tracker's SQLite database (`.trk/trk.db`), in
+`worker_rex_destination`, not in the pane or shared supervisor environment.
+Restarting a worker validates and reuses its binding without resolving a new
+`REX_BLOCK`. Closing or moving the original pane, renaming the destination, or
+starting another worker from another session does not retarget it.
+
+Inspect the recorded destination without contacting Rex:
+
+```sh
+trk worker destination NAME --json
+```
+
+Only a human can replace it, from a live pane in the intended session on the
+configured Rex server:
+
+```sh
+trk worker destination NAME --rebind --json
+```
+
+Rebind does not start or stop workers or the queue. It changes placement only for
+new launches; existing runs retain their pinned server, session and block.
+Missing sessions, changed server identities and configured-endpoint mismatches
+refuse new worker launches with explicit human rebind guidance, never a name-based
+lookup or silent fallback. Each run records its own session and block for later
+lifecycle operations.
 Both launch preflight and the run-bound bootstrap validate the working directory,
 including nested projects and workflows without a worktree. Rex's fallback to a
 home directory is never accepted.

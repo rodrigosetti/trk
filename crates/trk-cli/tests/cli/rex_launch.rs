@@ -107,6 +107,9 @@ start = ["sh", "-c", "touch \"$TRK_TEST_REX/fallback\"; exit 99"]
         rex.save_state(&json!({
             "calls": [], "sessions": [], "windows": [], "blocks": [],
             "requests": [], "closed_blocks": [],
+            "session_targets": [{
+                "kind": "session", "session_id": CALLER_SESSION, "label": "Worker destination"
+            }],
             "caller_target": {
                 "kind": "block", "block_id": CALLER_BLOCK, "session_id": CALLER_SESSION,
                 "window_id": "window:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
@@ -306,6 +309,19 @@ while True:
     }
 
     pub(super) fn worker(&self) {
+        self.configure_worker();
+        self.ok(&["worker", "destination", "research", "--rebind"]);
+    }
+
+    fn worker_destination(&self) -> Value {
+        let destination = self
+            .store()
+            .read(None, |c| c.worker_rex_destination("research"))
+            .unwrap();
+        serde_json::to_value(destination).unwrap()
+    }
+
+    fn configure_worker(&self) {
         let mut config = std::fs::OpenOptions::new()
             .append(true)
             .open(self.project.join(".trk/config.toml"))
@@ -1966,6 +1982,7 @@ fn rex_native_omp_waits_for_delayed_bootstrap_registration_before_acknowledging_
 #[test]
 fn rex_native_omp_follows_the_callers_current_session_on_every_launch() {
     let rex = Rex::native(false, false, false);
+    rex.worker();
     let first = rex.issue();
     rex.ok(&["run", &first]);
     rex.native_capture();
@@ -1975,6 +1992,12 @@ fn rex_native_omp_follows_the_callers_current_session_on_every_launch() {
     let mut state = rex.state();
     state["caller_target"]["session_id"] = moved_session.into();
     state["caller_target"]["window_id"] = "window:ffffffff-ffff-4fff-8fff-ffffffffffff".into();
+    state["session_targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind": "session", "session_id": moved_session, "label": "Moved invoking pane"
+        }));
     rex.save_state(&state);
     let second = rex.issue();
     rex.ok(&["run", &second]);
@@ -1992,8 +2015,9 @@ fn rex_native_omp_follows_the_callers_current_session_on_every_launch() {
             .iter()
             .filter(|request| request["queries"] == json!([CALLER_BLOCK]))
             .count(),
-        2
+        3
     );
+    assert_eq!(rex.worker_destination()["session_id"], CALLER_SESSION);
     assert!(rex.requests("session.create").is_empty());
 }
 
@@ -2062,59 +2086,42 @@ fn rex_native_omp_missing_invalid_or_unresolved_caller_refuses_without_side_effe
         "invalid-session",
         "invalid-window",
     ] {
-        for worker in [false, true] {
-            let rex = Rex::native(true, true, false);
-            if worker {
-                rex.worker();
+        let rex = Rex::native(true, true, false);
+        let id = rex.issue();
+        let mut command = rex.cmd();
+        match scenario {
+            "missing" => {
+                command.env_remove("REX_BLOCK");
             }
-            let id = rex.issue();
-            let mut command = rex.cmd();
-            match scenario {
-                "missing" => {
-                    command.env_remove("REX_BLOCK");
-                }
-                "empty" => {
-                    command.env("REX_BLOCK", "");
-                }
-                "short-id" => {
-                    command.env("REX_BLOCK", "block:99999999");
-                }
-                "wrong-kind-id" => {
-                    command.env("REX_BLOCK", CALLER_SESSION);
-                }
-                "gone" => {
-                    let mut state = rex.state();
-                    state["caller_target"] = Value::Null;
-                    rex.save_state(&state);
-                }
-                mode => rex.mode(mode),
+            "empty" => {
+                command.env("REX_BLOCK", "");
             }
-            let args = if worker {
-                vec!["--json", "worker", "tick", "research"]
-            } else {
-                vec!["--json", "run", &id]
-            };
-            let output = command.args(args).output().unwrap();
-            assert!(!output.status.success(), "{scenario}: {output:?}");
-            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(response["ok"], false, "{scenario}: {response:#}");
-            let history = rex.history(&id);
-            assert_eq!(history["state"], "open", "{scenario}: {history:#}");
-            assert!(history["claim"].is_null(), "{scenario}: {history:#}");
-            assert!(rex.state()["windows"].as_array().unwrap().is_empty());
-            assert!(rex.requests("session.new_window").is_empty());
-            assert!(rex.requests("session.create").is_empty());
-            assert!(!rex.e.dir.path().join("fallback").exists(), "{scenario}");
-            assert!(rex.executions().is_empty());
-            assert!(rex.terminal_inputs().is_empty());
-            if worker {
-                assert_eq!(
-                    rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
-                    0,
-                    "{scenario}"
-                );
+            "short-id" => {
+                command.env("REX_BLOCK", "block:99999999");
             }
+            "wrong-kind-id" => {
+                command.env("REX_BLOCK", CALLER_SESSION);
+            }
+            "gone" => {
+                let mut state = rex.state();
+                state["caller_target"] = Value::Null;
+                rex.save_state(&state);
+            }
+            mode => rex.mode(mode),
         }
+        let output = command.args(["--json", "run", &id]).output().unwrap();
+        assert!(!output.status.success(), "{scenario}: {output:?}");
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["ok"], false, "{scenario}: {response:#}");
+        let history = rex.history(&id);
+        assert_eq!(history["state"], "open", "{scenario}: {history:#}");
+        assert!(history["claim"].is_null(), "{scenario}: {history:#}");
+        assert!(rex.state()["windows"].as_array().unwrap().is_empty());
+        assert!(rex.requests("session.new_window").is_empty());
+        assert!(rex.requests("session.create").is_empty());
+        assert!(!rex.e.dir.path().join("fallback").exists(), "{scenario}");
+        assert!(rex.executions().is_empty());
+        assert!(rex.terminal_inputs().is_empty());
     }
 }
 
@@ -2235,6 +2242,259 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
 }
 
 #[test]
+fn rex_native_worker_destination_survives_closed_origin_pane() {
+    let rex = Rex::native(false, false, false);
+    rex.worker();
+    // Every command is a fresh CLI process. Reopen SQLite as a restarted worker
+    // would, without ever starting the real background supervisor.
+    let destination = rex.worker_destination();
+    assert_eq!(destination["endpoint"], "unix:///fixture/rex.sock");
+    assert_eq!(destination["session_id"], CALLER_SESSION);
+    let id = rex.issue();
+    let mut state = rex.state();
+    state["caller_target"] = Value::Null;
+    state["session_targets"][0]["label"] = "Renamed destination".into();
+    rex.save_state(&state);
+    let output = rex
+        .cmd()
+        .env("REX_BLOCK", CALLER_BLOCK)
+        .args(["--json", "worker", "tick", "research"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let tick: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(tick["data"]["results"][0]["status"], "started", "{tick:#}");
+    rex.native_capture();
+    assert_eq!(
+        rex.history(&id)["runs"][0]["rex"]["session_id"],
+        CALLER_SESSION
+    );
+    rex.close_claim(&id);
+
+    let other_session = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let other_block = "block:88888888-8888-4888-8888-888888888888";
+    let mut state = rex.state();
+    state["caller_target"] = json!({
+        "kind": "block", "block_id": other_block, "session_id": other_session,
+        "window_id": "window:ffffffff-ffff-4fff-8fff-ffffffffffff",
+        "label": "Unrelated shell"
+    });
+    state["session_targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind": "session", "session_id": other_session, "label": "Unrelated destination"
+        }));
+    rex.save_state(&state);
+    let next = rex.issue();
+    let output = rex
+        .cmd()
+        .env("REX_BLOCK", other_block)
+        .args(["--json", "worker", "tick", "research"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        rex.history(&next)["runs"][0]["rex"]["session_id"],
+        CALLER_SESSION
+    );
+    assert_eq!(rex.worker_destination(), destination);
+    let windows = rex.requests("session.new_window");
+    assert_eq!(windows.len(), 2);
+    assert!(
+        windows
+            .iter()
+            .all(|window| window["session_id"] == CALLER_SESSION)
+    );
+    let resolutions = rex.requests("target.resolve");
+    assert_eq!(
+        resolutions
+            .iter()
+            .filter(|request| request["kinds"] == json!(["block"])
+                && request["queries"] == json!([CALLER_BLOCK]))
+            .count(),
+        1
+    );
+    assert!(
+        !resolutions
+            .iter()
+            .any(|request| request["queries"] == json!([other_block]))
+    );
+    assert!(
+        resolutions
+            .iter()
+            .any(|request| request["kinds"] == json!(["session"])
+                && request["queries"] == json!([CALLER_SESSION]))
+    );
+    assert!(rex.requests("session.create").is_empty());
+}
+
+#[test]
+fn rex_native_worker_destination_invalid_binding_refuses_without_retargeting() {
+    for scenario in [
+        "unbound",
+        "gone",
+        "missing-resolve-rpc",
+        "malformed-resolve",
+        "ambiguous-resolve",
+        "duplicate-resolve",
+        "wrong-query",
+        "wrong-kind",
+        "missing-session",
+        "invalid-session",
+        "wrong-session",
+        "wrong-server",
+        "wrong-host",
+        "wrong-instance",
+        "malformed-whoami",
+        "unavailable",
+        "endpoint-mismatch",
+    ] {
+        let rex = Rex::native(true, true, false);
+        if scenario == "unbound" {
+            rex.configure_worker();
+        } else {
+            rex.worker();
+        }
+        let before = rex.worker_destination();
+        let id = rex.issue();
+        match scenario {
+            "unbound" => {}
+            "gone" => {
+                let mut state = rex.state();
+                state["session_targets"] = json!([]);
+                rex.save_state(&state);
+            }
+            "endpoint-mismatch" => {
+                let path = rex.project.join(".trk/config.toml");
+                let mut config: toml::Value =
+                    toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                config["launcher"]["profiles"]["local-rex"]["server"] =
+                    "unix:///different/rex.sock".into();
+                std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+            }
+            mode => rex.mode(mode),
+        }
+        let (success, response) = rex.response(&["worker", "tick", "research"]);
+        assert!(!success, "{scenario}: {response:#}");
+        assert!(
+            response.to_string().contains(
+                "ask a human to `trk worker destination research --rebind` from a live Rex pane on the configured server"
+            ),
+            "{scenario}: {response:#}"
+        );
+        let history = rex.history(&id);
+        assert_eq!(history["state"], "open", "{scenario}: {history:#}");
+        assert!(history["claim"].is_null(), "{scenario}: {history:#}");
+        assert_eq!(rex.worker_destination(), before, "{scenario}");
+        assert!(rex.requests("session.new_window").is_empty(), "{scenario}");
+        assert!(rex.requests("session.create").is_empty(), "{scenario}");
+        assert!(
+            rex.state()["windows"].as_array().unwrap().is_empty(),
+            "{scenario}"
+        );
+        assert!(!rex.e.dir.path().join("fallback").exists(), "{scenario}");
+        assert!(rex.executions().is_empty(), "{scenario}");
+        assert!(rex.terminal_inputs().is_empty(), "{scenario}");
+        assert_eq!(
+            rex.ok(&["worker", "tick", "research", "--dry-run"])["occupied"],
+            0,
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+fn rex_native_worker_destination_rebind_requires_explicit_human_authority() {
+    let rex = Rex::native(false, false, false);
+    rex.worker();
+    let original = rex.worker_destination();
+    let mut state = rex.state();
+    let replacement = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    state["caller_target"]["session_id"] = replacement.into();
+    state["session_targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind": "session", "session_id": replacement, "label": "Replacement"
+        }));
+    rex.save_state(&state);
+    let output = rex
+        .cmd()
+        .env_remove("REX_BLOCK")
+        .args(["--json", "worker", "destination", "research"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(rex.worker_destination(), original);
+    let calls = rex.state()["calls"].clone();
+    let output = rex
+        .cmd()
+        .env("TRK_ACTOR", "agent:omp:destination-test")
+        .args(["--json", "worker", "destination", "research", "--rebind"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "not_permitted", "{response:#}");
+    assert_eq!(rex.state()["calls"], calls);
+    assert_eq!(rex.worker_destination(), original);
+    rex.mode("wrong-session");
+    assert!(
+        !rex.response(&["worker", "destination", "research", "--rebind"])
+            .0
+    );
+    assert_eq!(rex.worker_destination(), original);
+    rex.mode("");
+    rex.ok(&["worker", "destination", "research", "--rebind"]);
+    let rebound = rex.worker_destination();
+    assert_eq!(rebound["session_id"], replacement);
+    assert_eq!(rebound["endpoint"], "unix:///fixture/rex.sock");
+    assert!(rex.requests("session.new_window").is_empty());
+    assert!(rex.executions().is_empty());
+    let id = rex.issue();
+    rex.ok(&["worker", "tick", "research"]);
+    assert_eq!(
+        rex.history(&id)["runs"][0]["rex"]["session_id"],
+        replacement
+    );
+}
+
+#[test]
+fn rex_native_worker_destination_obeys_selected_launcher_without_fallback() {
+    for available in [true, false] {
+        let rex = Rex::native(false, false, false);
+        rex.configure_worker();
+        let path = rex.project.join(".trk/config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["launcher"]["use"] = toml::Value::try_from(vec!["fallback", "local-rex"]).unwrap();
+        if !available {
+            config["launcher"]["profiles"]["fallback"]
+                .as_table_mut()
+                .unwrap()
+                .insert(
+                    "available".into(),
+                    toml::Value::try_from(vec!["sh", "-c", "exit 1"]).unwrap(),
+                );
+        }
+        std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+        let (success, response) = rex.response(&["worker", "destination", "research", "--rebind"]);
+        assert_eq!(success, !available, "{response:#}");
+        if available {
+            assert!(rex.worker_destination().is_null());
+            assert!(rex.state()["calls"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(rex.worker_destination()["session_id"], CALLER_SESSION);
+        }
+        assert!(rex.requests("session.new_window").is_empty());
+        assert!(rex.requests("session.create").is_empty());
+        assert!(!rex.e.dir.path().join("fallback").exists());
+        assert!(rex.executions().is_empty());
+    }
+}
+
+#[test]
 fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume() {
     let rex = Rex::native(true, true, false);
     rex.worker();
@@ -2276,6 +2536,19 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_eq!(rex.executions(), ["omp"]);
     assert_eq!(rex.state()["windows"].as_array().unwrap().len(), 1);
 
+    // Changing future worker placement must not migrate an already-pinned run.
+    let next_session = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let mut state = rex.state();
+    state["caller_target"]["session_id"] = next_session.into();
+    state["session_targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind": "session", "session_id": next_session, "label": "Next worker destination"
+        }));
+    rex.save_state(&state);
+    rex.ok(&["worker", "destination", "research", "--rebind"]);
+
     let resumed = rex.ok(&[
         "resume",
         launched,
@@ -2287,6 +2560,12 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_eq!(continued["claim"]["actor"], actor);
     assert_eq!(continued["claim"]["terminal"], terminal);
     assert_eq!(continued["runs"][0]["id"], run);
+    assert_eq!(continued["runs"][0]["rex"], history["runs"][0]["rex"]);
+    assert!(
+        rex.terminal_inputs()
+            .iter()
+            .all(|input| input["session_id"] == CALLER_SESSION)
+    );
     assert_eq!(continued["runs"].as_array().unwrap().len(), 1);
     let resumed_tick = rex.ok(&["worker", "tick", "research"]);
     assert_eq!(resumed_tick["occupied"], 1);
@@ -2307,6 +2586,10 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_eq!(rex.history(launched)["state"], "closed");
     assert_eq!(rex.history(other)["state"], "claimed");
     assert_eq!(rex.history(other)["runs"][0]["branch"], other.as_str());
+    assert_eq!(
+        rex.history(other)["runs"][0]["rex"]["session_id"],
+        next_session
+    );
     assert_ne!(next["env"]["TRK_RUN_ID"], capture["env"]["TRK_RUN_ID"]);
     assert_ne!(next["cwd"], capture["cwd"]);
     assert_eq!(rex.executions(), ["omp", "omp"]);

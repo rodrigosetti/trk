@@ -206,6 +206,10 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             });
             [a.join().unwrap(), b.join().unwrap()]
         });
+        assert_eq!(
+            std::fs::read_to_string(e.repo().join(".agents/skills/trk/SKILL.md")).unwrap(),
+            "outdated skill"
+        );
         assert_ne!(
             specs[0]["identity"]["session_dir"],
             specs[1]["identity"]["session_dir"]

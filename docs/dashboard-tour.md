@@ -41,9 +41,10 @@ The recorder applies this privacy-only transformation automatically.
   no-terminal refusal. A claim is not a live harness session. Actual attach/send,
   occupied worker slots, same-session wake and resume require a qualified live
   launcher/harness and are not fabricated here.
-- `v` is advertised by dashboard help for waiting issues, but the current key
-  handler refuses it even when waiting. The detail view supplies the human CLI
-  recovery command. No human resume or agent impersonation is performed.
+- The terminal dashboard's `v` now opens an instructions prompt for waiting
+  issues. Replacement is off by default; the recorder demonstrates the opt-in
+  toggle and cancels without submitting. The checked-in capture predates this
+  prompt and shows the old refusal. No human resume or agent impersonation is performed.
 - Queue health variants requiring a human-enabled watcher (running, restarting,
   down) or a failed supervisor are prerequisites, not staged screens.
 
@@ -102,7 +103,8 @@ PYTHONPATH=target/tour-tools python3 scripts/dashboard_tour_extras.py
 This chapter opens only that local guide through the TUI's first-link key and a
 real mouse click. Stop the server afterward. It also files an issue through
 `c` → `vi` → save, demonstrates the no-occupied-worker-slot prerequisite, and
-shows the current `v` refusal without invoking the human CLI resume path.
+opens the `v` prompt, types a draft, toggles replacement, then cancels without
+authorizing either resume or a new launch.
 
 The recording and chapter index are written to `docs/media/dashboard/`. Render
 the GIF with the start/duration listed in the feature index below:
@@ -156,7 +158,7 @@ the recording does not imply that every alias invokes a separate feature.
 | 04:51 | Current help again, followed by the end of the lifecycle chapters. `q` returns to the shell throughout. |
 | 05:09 | `c` opens the real editor. Enter a complete issue with required answers, save, then inspect the persisted issue detail. |
 | 05:26 | `l` opens the loopback-only fictional guide. At 05:31 a real mouse click on the rendered detail URL opens the same guide. |
-| 05:37 | `v` on a genuinely waiting issue shows the current handler refusal; the human CLI recovery command remains visible in details. |
+| 05:37 | The checked-in capture shows an older build refusing `v` on a waiting issue. Current recordings open and cancel the Resume prompt. |
 | 05:47 | Automation details: left/right select occupied slots; Enter reports the real no-occupied-issue prerequisite rather than inventing an owned session. |
 | 05:57 | Tag picker: Home/End and PgUp/PgDn navigation; `h`/`l` horizontally scroll a deliberately long approved name/instructions. |
 | 06:10 | Ctrl-C exits the dashboard; earlier chapters demonstrate `q`. |

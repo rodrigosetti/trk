@@ -17,6 +17,9 @@ mod restart;
 #[path = "cli/check_watch.rs"]
 mod check_watch;
 
+#[path = "cli/observe.rs"]
+mod observe;
+
 #[path = "cli/resume.rs"]
 mod resume;
 
@@ -139,6 +142,9 @@ mod dashboard_wait;
 
 #[path = "cli/blockers.rs"]
 mod blockers;
+
+#[path = "cli/graph.rs"]
+mod graph;
 
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()

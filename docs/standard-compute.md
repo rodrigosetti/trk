@@ -21,15 +21,17 @@ no extra authority. Operational authorization requirements remain unchanged.
 
 | Adapter | Exported profiles (light / normal / deep) | Models (light / normal / deep) | Reasoning translation |
 | --- | --- | --- | --- |
-| `omp` | `light` / `normal` / `deep` | `openai-codex/gpt-6-luna` / `openai-codex/gpt-6.1-sol` / `openai-codex/gpt-6-astra` | `--thinking low` / `medium` / `high` |
-| `codex` | `light_codex` / `normal_codex` / `deep_codex` | `gpt-6-luna` / `gpt-6.1-sol` / `gpt-6-astra` | `-c model_reasoning_effort="low"` / `"medium"` / `"high"` |
+| `omp` | `light` / `normal` / `deep` | `openai-codex/gpt-6.2-sol` / `openai-codex/gpt-6.2-sol` / `openai-codex/gpt-6.3-astra` | `--thinking low` / `medium` / `high` |
+| `codex` | `light_codex` / `normal_codex` / `deep_codex` | `gpt-6.2-sol` / `gpt-6.2-sol` / `gpt-6.3-astra` | `-c model_reasoning_effort="low"` / `"medium"` / `"high"` |
 | `claude-code` | `light_claude` / `normal_claude` / `deep_claude` | `claude-sonnet-4-6` / `claude-sonnet-4-6` / `claude-opus-4-6` | `--effort low` / `medium` / `high` |
 | `pi` | `light_pi` / `normal_pi` / `deep_pi` | Same provider-qualified IDs as OMP | `--thinking low` / `medium` / `high` |
 | `opencode` | No standard tier binding | Model-only: `openai/gpt-6-luna`, `openai/gpt-6.1-sol`, `openai/gpt-6-astra` | No declared explicit reasoning support for this interactive adapter |
 
-OMP, Codex and Pi also declare `xhigh` for these exact models. Claude's adapter
-conservatively declares only low/medium/high for its two models. No adapter here
-declares `none` or `minimal`; these requests fail, not fall back to a default.
+OMP, Codex and Pi declare low/medium/high/xhigh for their tier models and retain
+the same levels for explicit `gpt-6-luna`, `gpt-6.1-sol`, and `gpt-6-astra` selections
+(provider-qualified for OMP and Pi). Claude's adapter declares only low/medium/high
+for its two models. No adapter here declares `none` or `minimal`; these requests
+fail, not fall back to a default.
 OpenCode stays an interactive, launcher-send adapter: it does not borrow flags from
 `opencode run`, or pretend that an omitted variant enforces the requested effort.
 It can serve a custom compute profile with **no reasoning requirement**, but cannot
@@ -167,7 +169,7 @@ OpenCode 1.18.23, Pi 1.5.2 (`--help`). Model/effort sources:
 [Pi CLI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md),
 [Pi MCP extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#add-servers-from-extensions),
 [OpenCode variants](https://opencode.ai/docs/models/#variants).
-OMP's model catalog confirms low/medium/high/xhigh for the three OpenAI IDs.
+OMP's model catalog confirms low/medium/high/xhigh for both current tier models.
 
 Conformance tests resolve inherited profile values, check capabilities, and render
 representative argv, MCP payloads and literal briefings with the existing renderer.

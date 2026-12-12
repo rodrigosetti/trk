@@ -41,13 +41,14 @@ sh install-release.sh --version "$version"
 ```
 
 It selects the archive's exact entry in the release `SHA256SUMS`, verifies the
-download **before extraction**, then atomically replaces `~/.local/bin/trk`.
+download **before extraction**, then installs `~/.local/bin/trk` and publishes
+the matching agent skill at `~/.local/bin/.trk-package/skill`.
 Requires `curl`, `tar`, and `sha256sum` or `shasum`; Linux must have glibc 2.35+.
 Use `--bin-dir /absolute/per-user/bin` for another destination. It prints the
-destination, shell-only PATH guidance, and the exact binary removal command.
+destination, shell-only PATH guidance, and the exact package removal command.
 It never uses sudo, edits shell rc files, executes `trk`, sets up a project,
-migrates project data, or refreshes Herdr. Failed downloads/checksums leave the
-previous binary intact. Removal deletes only the binary, not project/user data.
+migrates project data, or refreshes Herdr. Failed downloads, checksums or
+incomplete archives leave the previous package intact.
 
 For an update, finish active sessions and follow the backup/upgrade procedure
 below **before** repeating the installer with the new explicit version. The
@@ -56,7 +57,8 @@ boundary; they detect corruption, not an independently authenticated publisher.
 The downloaded installer is code: review it before running. There is no
 unversioned “latest” selection.
 
-Alternatively, install manually in an empty download directory:
+Alternatively, install just the executable manually in an empty download
+directory. A standalone executable uses the embedded skill, not package upgrades:
 
 ```sh
 set -eu
@@ -82,6 +84,7 @@ corruption, not an independently authenticated publisher. Keep `RELEASE.json`
 with the downloaded archive for the build commit and platform floors.
 Put `~/.local/bin` on `PATH`. An upgrade repeats this replacement **after the
 backup procedure below**; it does not run project setup or refresh Herdr.
+For automatic skill upgrades, use the shell installer instead of this procedure.
 
 #### Source / Cargo installation
 
@@ -104,6 +107,7 @@ Select the intended tag or commit before rebuilding; see the
 [release steps](development.md#releasing-010). Use the original Cargo installation
 root if you customized it. Do not install an archive over a Cargo-managed binary:
 remove the old channel's binary first if changing channels.
+Source/Cargo binaries installed this way are standalone and use the embedded copy.
 
 #### Optional Herdr refresh
 
@@ -467,10 +471,10 @@ rewriting existing config. Do not switch minimal/custom projects to standard jus
 to upgrade. SQLite schema migration is separate from configuration grammar and
 semantic apply.
 
-Installation refreshes the skill and installed Herdr mods and preserves existing
-configuration. **Do not use `--force` for an ordinary upgrade**: it is destructive
-reseeding, not migration of issues or resources. Back up first and plan any
-configuration/type conversion explicitly.
+Installation sets up the skill, refreshes installed Herdr mods, and preserves
+existing configuration and custom skills. **Do not use `--force` for an ordinary
+upgrade**: it is destructive reseeding, not migration of issues or resources.
+Back up first and plan any configuration/type conversion explicitly.
 
 Before restarting automation, check a mixed-launcher project deliberately:
 
@@ -810,29 +814,43 @@ issue is a responsibility, not a permissions boundary; use ordinary commands for
 other issues, follow-ups and blockers while keeping agent attribution.
 
 Finish active sessions, preserve uncommitted work and handoff notes, and back up
-project and shared configuration before updating. `trk install` refreshes the skill
+project and shared configuration before updating. `trk install` sets up the skill
 and adds missing files, but preserves existing config and prompt overrides. Do not
 use `--force` on customized configuration just to adopt this change.
 
 #### Refreshing stale generated guidance
 
-`skills/trk/SKILL.md` is the embedded source in a source checkout;
-`.agents/skills/trk/SKILL.md` is normally an ignored generated copy installed by
-a binary. A checkout can therefore contain new source and old generated guidance.
-`trk whoami --json` reports `skill` relative to the **invoked binary's** embedded
-files: `current` does not prove a match to today's checkout. Check `command -v trk`
-and `trk --version`; select the release/build matching the intended source revision
-before refreshing. Do not hand-edit the generated copy or copy a newer skill onto
-an older binary.
+The release package includes `SKILL.md` and all references. On `trk install`,
+the default `.agents/skills/trk` (or your configured `[skill] path`) links to
+the package's stable `.trk-package/skill` path beside the executable. Upgrading
+the release package in the same `--bin-dir` updates what unmanaged and managed
+readers see through that link immediately, without a project command. This only
+updates guidance; project schema and configuration upgrade steps still apply.
 
-After the backup and supported-upgrade checks above, ordinary `trk install`
-refreshes the configured skill path and links without `--force`, preserving existing
-configuration and provenance. It can also migrate the database and refresh installed
-Herdr mods; it is not a skill-only operation. Never run it against an active primary
-installation merely to fix checkout guidance. Managed launches also install the
-version-matched skill at their launch working directory. A configured skill symlink
-is left alone (`linked`); review its source separately. An empty `[skill] path`
-disables installation.
+After backup and upgrade review, run `trk install` once to migrate a legacy
+embedded copy. It replaces a real directory only if its **entire** file tree
+matches a known shipped copy. Modified, incomplete and unknown trees, extra
+files or directories, and custom symlinks (including harness aliases) are left
+alone. Review and move a custom path aside yourself, or choose a new `[skill] path`
+and update aliases if you want to adopt the package. An empty `[skill] path`
+disables skill setup. Managed launch applies the same rules at its working
+directory. No `--force` is needed; ordinary `trk install` can also migrate the
+database and refresh existing Herdr mods.
+
+`trk whoami --json` and install reports distinguish matching `package` links
+and `current` embedded copies from known `outdated` copies, `custom` paths,
+other `linked` paths, `package-outdated`, `package-missing`, `missing`, and
+`disabled`. Comparisons are against the **invoked binary**, not checkout source.
+Check `command -v trk` and `trk --version`. If a package link is missing or
+mismatched, reinstall the intended matching package in its original bin dir.
+
+To keep a project version-matched while your default trk upgrades, install its
+explicit release into a **separate** `--bin-dir` and put that directory first
+on `PATH` for setup and for both managed and unmanaged sessions. A new skill
+path links to that pinned package, not the default package. If an existing link
+points elsewhere, move it aside explicitly or choose a new configured path; trk
+never repoints custom links. A standalone binary uses an embedded copy
+instead. Do not copy a newer skill onto an older binary.
 
 Review stale custom instructions as well as the generated copy:
 
@@ -951,8 +969,8 @@ preserve that copy for inspection first.
    Choose an unused preservation path. Do not overlay the backup onto the migrated
    directory or leave migrated WAL/SHM files beside a restored database.
    Session/worktree paths can be absolute; this is recovery in place, not relocation.
-3. Restore the retained binary to the same channel's installation path (or rebuild
-   its exact recorded source revision). Check its version, then use that executable
+3. Restore the retained release package to the same bin directory (or restore
+   the matching standalone binary). Check its version, then use that executable
    to run `trk show ID` and inspect the restored config before resuming.
    Do not open the restored database with the newer binary: that migrates it again.
 4. Restore separately backed-up shared settings/Herdr resources if they changed.
@@ -969,8 +987,9 @@ configuration compatibility manually. Do not treat this as full project recovery
 
 ### Uninstall
 
-Ordinary uninstall removes the executable, **not project data**. Finish sessions
-and stop the queue first; deleting the file does not stop running servers.
+Ordinary uninstall removes the executable and any package-managed skill,
+**not project data**. Finish sessions and stop the queue first; deleting the
+file does not stop running servers.
 
 If removing the optional Herdr integration too, do it **before** removing trk:
 switch to the stock `main` layout, close trk panels, then run
@@ -979,16 +998,18 @@ preserving personal overrides; see [Herdr cleanup](herdr.md).
 
 | Binary channel | Removal |
 | --- | --- |
-| Release archive at the path above | `rm "$HOME/.local/bin/trk"` |
+| Release shell installer | Use its printed package removal command |
 | Source installed by `./install.sh` / Cargo | `cargo uninstall trk-cli` |
 
-For a custom archive path, remove only that executable; for a custom Cargo root,
+Use the removal command for the exact installed bin directory. If you installed
+just the executable manually, remove only that file. For a custom Cargo root,
 use `cargo uninstall --root /original/install/root trk-cli`. Check `command -v trk`
 for other installed copies. Removing a source checkout is separate and unnecessary.
 
 Keep each project's `.trk/` (including its database, config, sessions and worktrees),
-shared user resources, and generated project agent skills. Reinstalling a compatible
-binary can open that existing state without starting over. No `trk uninstall`
+shared user resources, and project agent skills. Package-linked skills will be
+dangling until the package is reinstalled in the same location. Reinstalling a
+compatible binary can open existing project state without starting over. No `trk uninstall`
 command deletes project data. Removing `.trk/`, shared config, skills, or worktrees
 is a separate, explicit data-deletion decision; back up first and review uncommitted
 work. Do not use `trk gc` as an uninstall step.

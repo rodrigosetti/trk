@@ -18,10 +18,19 @@ use trk_core::worker::WorkerStatus;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Text the person is typing in the footer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
     Note,
     Send,
+}
+
+/// Bound to the waiting lifecycle shown when the person pressed `v`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumePrompt {
+    pub(super) id: String,
+    pub(super) wait_id: String,
+    pub(super) text: String,
+    pub(super) start_if_gone: bool,
 }
 
 /// Something that asks for a yes first.
@@ -48,6 +57,7 @@ pub enum Mode {
         kind: Input,
         text: String,
     },
+    Resume(ResumePrompt),
     Confirm(Confirm),
     CloseReason,
     Priority,
@@ -256,6 +266,48 @@ impl Ui {
             self.detail = None;
             self.zoom = false;
         }
+    }
+
+    pub(super) fn begin_resume(&mut self) -> bool {
+        let Some(issue) = self.issue().filter(|issue| issue.state == State::Waiting) else {
+            return false;
+        };
+        let Some(wait) = issue
+            .waiting
+            .as_ref()
+            .and_then(|wait| wait.accepted.as_ref())
+        else {
+            return false;
+        };
+        self.mode = Mode::Resume(ResumePrompt {
+            id: issue.id.clone(),
+            wait_id: wait.wait_id.clone(),
+            text: String::new(),
+            start_if_gone: false,
+        });
+        true
+    }
+
+    pub(super) fn resume_key(&mut self, code: KeyCode) -> Option<ResumePrompt> {
+        let Mode::Resume(prompt) = &mut self.mode else {
+            return None;
+        };
+        match code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Enter if !prompt.text.trim().is_empty() => {
+                let Mode::Resume(prompt) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+                    unreachable!();
+                };
+                return Some(prompt);
+            }
+            KeyCode::Tab | KeyCode::BackTab => prompt.start_if_gone = !prompt.start_if_gone,
+            KeyCode::Backspace => {
+                prompt.text.pop();
+            }
+            KeyCode::Char(c) => prompt.text.push(c),
+            _ => {}
+        }
+        None
     }
 
     fn is_folded(&self, key: &Focus) -> bool {
@@ -2267,7 +2319,10 @@ fn hints(ui: &Ui) -> String {
     if ui.attention.is_some() {
         keys.insert(0, "! attention");
     }
-    if ui.issue().is_some() {
+    if let Some(i) = ui.issue() {
+        if i.state == State::Waiting {
+            keys.push("v resume");
+        }
         keys.push("t edit tags");
     }
     keys.push(if ui.zoom { "⏎ list" } else { "⏎ details" });
@@ -2291,7 +2346,6 @@ fn hints(ui: &Ui) -> String {
         keys.push("m note");
         keys.push("x close");
         if i.state == State::Waiting {
-            keys.push("v resume");
             keys.push("o reopen");
         }
         if i.state == State::Claimed {
@@ -2304,7 +2358,46 @@ fn hints(ui: &Ui) -> String {
     format!(" {}", keys.join("  "))
 }
 
+fn resume_footer(frame: &mut Frame, area: Rect, prompt: &ResumePrompt) {
+    // Keep the end of the append-only input and its cursor visible.
+    let mut room = usize::from(area.width.saturating_sub(4));
+    let mut start = prompt.text.len();
+    for (index, ch) in prompt.text.char_indices().rev() {
+        let Some(left) = room.checked_sub(ch.width().unwrap_or(0)) else {
+            break;
+        };
+        room = left;
+        start = index;
+    }
+    let text = &prompt.text[start..];
+    let label = if area.width < 44 {
+        " Replacement if gone: "
+    } else {
+        " Start replacement if original is gone: "
+    };
+    let choice = if prompt.start_if_gone { "ON" } else { "OFF" };
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(format!(" Resume {} — instructions (required):", prompt.id)).style(bold()),
+            Line::from(vec![Span::raw(" > "), Span::raw(text)]),
+            Line::from(vec![Span::raw(label), Span::styled(choice, bold())]),
+            Line::from(" Tab toggle · Enter resume · Esc cancel").style(dim()),
+        ]),
+        area,
+    );
+    if area.height >= 2 && area.width > 0 {
+        frame.set_cursor_position(Position::new(
+            area.x + ((3 + text.width()) as u16).min(area.width - 1),
+            area.y + 1,
+        ));
+    }
+}
+
 fn footer(frame: &mut Frame, area: Rect, ui: &Ui) {
+    if let Mode::Resume(prompt) = &ui.mode {
+        resume_footer(frame, area, prompt);
+        return;
+    }
     let prompt = |label: &str, text: &str| -> (Line<'static>, usize) {
         let label = format!(" {label} ");
         let x = label.width() + text.width();
@@ -2335,18 +2428,15 @@ fn footer(frame: &mut Frame, area: Rect, ui: &Ui) {
         ));
         return;
     }
-    let line = match &ui.status {
-        Some(s) => Line::from(Span::styled(
-            format!(" {}", first_line(&s.text)),
-            if s.error {
-                Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(Color::Green)
-            },
-        )),
-        None => Line::from(Span::styled(hints(ui), dim())),
+    let paragraph = match &ui.status {
+        Some(s) if s.error => Paragraph::new(s.text.as_str())
+            .style(Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)),
+        Some(s) => {
+            Paragraph::new(format!(" {}", first_line(&s.text))).style(Style::new().fg(Color::Green))
+        }
+        None => Paragraph::new(hints(ui)).style(dim()),
     };
-    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), area);
+    frame.render_widget(paragraph.wrap(Wrap { trim: false }), area);
 }
 
 fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
@@ -2451,7 +2541,11 @@ const HELP: &[(&str, &str)] = &[
     ("s", "send text only; does not restore a waiting claim"),
     (
         "v",
-        "resume waiting: restore original claim + send instructions",
+        "resume waiting with instructions; original session only by default",
+    ),
+    (
+        "",
+        "Resume: Tab toggles starting a replacement if gone; Esc cancels",
     ),
     ("l", "open link: open the issue's first link in the browser"),
     ("m", "add a note"),
@@ -2719,12 +2813,13 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
     };
     // Leave room for actionable command-error hints rather than clipping
     // them off the right edge of the terminal.
-    let footer_height =
-        if matches!(ui.mode, Mode::Normal) && ui.status.as_ref().is_some_and(|s| s.error) {
+    let footer_height = match &ui.mode {
+        Mode::Resume(_) => 4,
+        Mode::Normal if ui.status.as_ref().is_some_and(|s| s.error) => {
             4.min((area.height / 3).max(1))
-        } else {
-            1
-        };
+        }
+        _ => 1,
+    };
     let [top, body, feed, bottom] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(3),

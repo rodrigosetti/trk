@@ -121,6 +121,15 @@ block dispatch, and full worker slots do not block checks or eligible wakes.
 Worker failures back off from 10s to a 5m cap, independently; diagnostics and retry
 timing survive restart. After supervisor loss, ask a human to start again.
 
+`trk worker forget NAME --json` removes only a disabled, unconfigured worker's
+intent attribution, last failure/retry and last dispatch diagnostics. Agents may
+use it; start/stop remain human-only. Retained active/waiting ownership or uncertain
+launches refuse cleanup. The cleanup actor is journaled; attempts, runs, issues,
+sessions, worktrees, other workers, supervisor and waiting queue are retained.
+Missing/repeated cleanup succeeds (`status: absent`); successful removal reports
+`status: forgotten`. Reads/restarts do not recreate it. Reconfiguring the name
+creates a fresh disabled definition, without restoring removed diagnostics.
+
 Humans can define and start one worker with
 `trk worker start NAME --query QUERY --slots N`. Both flags are required together;
 the validated definition persists in project config for subsequent commands.

@@ -54,6 +54,26 @@ Sort keys: `id`, `state`, `title`, `priority`, `type`, `epic`, `created`, `updat
 
 The `epic` filter accepts curated names, including archived epics, and ordinary text matching (`epic=auth-*`, `epic in (auth-rework,billing)`). Use `epic=""` for no epic and `epic!=""` for any assigned epic. List/ready issue JSON includes `epic` as a name or null.
 
+## Dependency images
+
+Install Graphviz (`brew install graphviz` or `apt install graphviz`), then run
+`trk graph ID -o release.svg`. Embed with `<img src="release.svg" alt="Dependencies">`.
+The command invokes `dot` internally; no DOT file, pipeline or viewer is needed.
+
+Choose exactly one ID/unique prefix or `--query 'epic=release'` (list syntax,
+including `@saved-view` defaults). An ID includes direct prerequisites by default
+(depth 1); a query includes every match, isolated nodes and all edges among matches
+(depth 0). `--depth N` expands up to N hops; 0 keeps seeds only. `--dependents`
+follows downstream without reversing prerequisite → dependent arrows.
+
+Cards separate lifecycle state from readiness and show ALL/ANY done counts.
+Only done, not abandoned, counts. Solid links currently block work; dashed
+links do not, including waiting alternatives to a satisfied ANY join. Cropping
+reports prerequisites outside the view without recomputing readiness or counts.
+Shared issues appear once. Without `-o`, stdout is raw SVG regardless of JSON
+settings; errors go to stderr. Output files are replaced only after successful
+rendering; missing `dot` gives an install hint without clobbering an image.
+
 ## The issue object
 
 `trk show <ID> --json` prints:
@@ -98,7 +118,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk wait <ID> --reason REASON [--gate NAME --param NAME=JSON --on-pass close or wake --every 5m] [--dry-run]` | Accept a manual or named-gate wait; gate-only options are forbidden on manual waits, and validated against the gate contract otherwise. Manual waits alone permit `--force`. |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
 | `trk resume <ID> --chat-reply --message MESSAGE` | Agent reports a genuine same-session human reply for an enabled conditionless wait |
-| `trk resume <ID> --message MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
+| `trk resume <ID> --message MESSAGE [--start-if-gone]` | Human-only: resume the original live waiting session, or opt in to starting a replacement if the original is confirmed gone locally |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
 | `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable and launch a detached watcher, or adopt an existing local watcher; pause defaults to `30s` |
@@ -118,6 +138,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a project `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
 | `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
+| `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
@@ -404,11 +425,28 @@ per issue per run, avoiding repeated watch noise.
 
 Only a human may authorize CLI `trk resume <ID> --message "Continue with this decision" --json`. It works for waits with or without a condition. The `--message` value is required; an empty or whitespace-only message returns `bad_args`. An agent actor receives `not_permitted` and must ask a human to authorize that CLI path, never impersonate a human. The separate CLI chat-report path below does not record human authorization.
 
-Resume requires the original session's nonblank recorded terminal to be confirmed live on its known local claim host and the claim's named launcher profile with `send` configured. Herdr discovers the exact terminal; other profiles need an `exists` operation to confirm liveness. Resume restores the latest waiting claim's actor, worktree, host, agent and terminal in a new claim with a fresh lease before sending the message. It never launches a replacement. The timeline records human authorization, the message and delivery outcome. Human resume preserves `wake_count` unchanged: it neither consumes nor resets the automatic wake budget and does not require remaining `[queue] max_wakes`.
+By default, human resume requires the original session to be confirmed live on
+its recorded local host through its pinned launcher, with delivery configured.
+It restores the latest waiting claim's actor and session with a fresh lease
+before sending the message. Original-session restoration preserves `wake_count`
+and does not require remaining `[queue] max_wakes`. `--allow-pass-wake` grants an
+extra pass-wake only to the restored original. `trk send` never restores a claim.
 
-Success `data` is `{issue, actor, terminal, claim, resumed_from, message, delivered: true}`. Delivery confirms only that the launcher accepted the send, not that the agent read, acted on or finished it. `trk send` never restores a waiting claim.
+With `--start-if-gone`, a live session still resumes normally. Confirmed local
+absence permits a new tracked run under ordinary launch and blocker rules,
+preserving issue work and putting the instructions in its initial briefing.
+Unknown or remote liveness, missing configuration, in-flight checks and send
+failures never trigger replacement. The human's handoff is recorded in history.
 
-An in-flight condition rejects resume with `invalid_state`; retry after it finishes, without clearing the queue lock. A dead, remote or unavailable session, missing terminal or missing send configuration also yields `invalid_state` with recovery guidance: the human runs `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed delivery after restoration returns nonzero `internal` (exit 1), ends only that exact restored claim and opens the issue, and records a failure note without ending a replacement claim or overriding a later session action. Inspect `trk show <ID> --json` before recovery.
+JSON `data.outcome` is `resumed` or `replacement_started`. On `resumed`,
+`delivered: true` confirms only that the launcher accepted the send.
+
+After a failure, inspect `trk show <ID> --with runs,claims --json` before recovery.
+Wait for in-flight checks; do not clear a live queue lock. Failed delivery ends
+only the exact restored claim and opens pending work. A failed replacement launch
+can leave the issue open or a launch pending; resolve uncertain launches before
+trying another start. On an open issue use `trk run`, not resume. See
+[waiting](waiting.md#human-authorized-resume) for details.
 
 ### Same-session chat resume
 
