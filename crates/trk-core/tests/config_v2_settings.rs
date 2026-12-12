@@ -79,6 +79,7 @@ fn ordinary_builtins_match_legacy_without_a_legacy_default_type() {
         Some(queue.timeout.as_str())
     );
     assert_eq!(settings.queue.max_wakes, Some(queue.max_wakes));
+    assert_eq!(settings.queue.start_if_gone, Some(queue.start_if_gone));
     assert_eq!(settings.queue.gc, Some(queue.gc));
     assert_eq!(
         settings.queue.gc_grace.as_deref(),
@@ -233,6 +234,7 @@ chat_resume = false
 interval = ""
 timeout = ""
 max_wakes = 0
+start_if_gone = false
 gc = false
 gc_grace = ""
 [run]
@@ -268,6 +270,7 @@ limit = 0
     assert_eq!(settings.queue.interval.as_deref(), Some(""));
     assert_eq!(settings.queue.timeout.as_deref(), Some(""));
     assert_eq!(settings.queue.max_wakes, Some(0));
+    assert_eq!(settings.queue.start_if_gone, Some(false));
     assert_eq!(settings.queue.gc, Some(false));
     assert_eq!(settings.queue.gc_grace.as_deref(), Some(""));
     assert_eq!(settings.run.worktrees.as_deref(), Some(""));
@@ -355,6 +358,7 @@ shared = "bundle.toml"
     assert_eq!(settings.issues.default_type, None);
     assert_eq!(settings.wait.chat_resume, Some(true));
     assert_eq!(settings.queue.max_wakes, Some(5));
+    assert_eq!(settings.queue.start_if_gone, Some(true));
     assert_eq!(settings.run.verify.as_deref(), Some(""));
     assert_eq!(settings.skill.path.as_deref(), Some(".agents/skills/trk"));
     assert_eq!(settings.launcher.use_profiles, None);

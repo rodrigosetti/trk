@@ -187,6 +187,7 @@ workflow = "workflows.repository_change"
 interval = "5m"
 timeout = "10m"
 max_wakes = 5
+start_if_gone = true
 ```
 
 `.trk/gates/bundle.toml` (relative import anchored at the canonical config directory):
@@ -986,13 +987,18 @@ Example result projection after `report-ready` satisfied:
 ```
 
 A pass wake consumes the independent session guard but not failure `wake_count`,
-even with `max_wakes = 0`. A needs-attention or runner-error restoration increments
-the existing failure counter, including failed delivery; new waits preserve that
-counter. At the cap or without an eligible route/session, reopen with evidence. Do not launch a
-replacement automatically. Eligibility, liveness and launcher checks retain existing
-rules; the gate protocol itself requires no terminal or Rex, and direct completion
-can run headlessly. Wake needs the existing delivery route; unavailable wake opens
-with pending work rather than inventing runtime availability.
+even with `max_wakes = 0`. A needs-attention or runner-error wake increments the
+failure counter at claim restoration or replacement reservation, including failed
+delivery or launch after admission. New waits and automatic replacements preserve
+both budgets. The queue prefers same-session delivery; `[queue] start_if_gone`
+(default `true`) permits a tracked replacement only for a confirmed-gone local
+original. The replacement consumes the exact wait/result in the launch admission
+transaction, retains the issue worktree and worker ownership, and receives a
+queue-attributed briefing. Unknown liveness, missing configuration and failed
+delivery do not authorize a replacement. At the cap or without an eligible path,
+reopen with evidence; an uncertain launch retains ownership to prevent duplicates.
+The gate protocol itself requires no terminal or Rex, and completion can run
+headlessly.
 
 Expiry/delivery failure MUST inspect only the expiring/restored claim's immediate
 cause. If A passed, then B failed, B's restored claim expiring reports **B failed**,

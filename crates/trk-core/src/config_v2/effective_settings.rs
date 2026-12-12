@@ -47,7 +47,15 @@ macro_rules! fields {
         $apply!(issues, prefix, default_type);
         $apply!(claims, agent_lease);
         $apply!(wait, chat_resume);
-        $apply!(queue, interval, timeout, max_wakes, gc, gc_grace);
+        $apply!(
+            queue,
+            interval,
+            timeout,
+            max_wakes,
+            start_if_gone,
+            gc,
+            gc_grace
+        );
         $apply!(run, worktrees, base, verify);
         $apply!(skill, path, links);
         $apply!(launcher, send_delay, send_retries, send_retry_delay);
@@ -96,6 +104,7 @@ impl EffectiveSettings {
                 interval: Some(queue.interval),
                 timeout: Some(queue.timeout),
                 max_wakes: Some(queue.max_wakes),
+                start_if_gone: Some(queue.start_if_gone),
                 gc: Some(queue.gc),
                 gc_grace: Some(queue.gc_grace),
             },

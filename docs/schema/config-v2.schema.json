@@ -2229,6 +2229,12 @@
           "format": "uint32",
           "minimum": 0
         },
+        "start_if_gone": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "gc": {
           "type": [
             "boolean",

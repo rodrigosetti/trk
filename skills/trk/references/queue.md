@@ -19,19 +19,29 @@ gate result's observation or runner-error evidence:
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
 | `pass_woken` | Satisfied gate restored the original claim and delivered continuation. Issue remains claimed for pending work, not closed. |
+| `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
 | `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
 | `woken` | Needs-attention observation or runner error restored the original claim and delivered repair work. |
+| `replaced` | Needs-attention observation or runner error started a tracked replacement for repair. |
+| `replacement_failed` | Replacement was reserved but start was not confirmed. Inspect the run before retrying. |
 | `failed` | Needs-attention observation or runner error reopened work rather than restoring its original session. |
 | `skipped` | Issue changed during the condition or wake delivery. |
 
-Both `woken` and `failed` include a bounded observation summary or runner-error
+Repair results include a bounded observation summary or runner-error
 diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
 are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; these
 are not process exits or substitutes for structured evidence. An actual nonzero
 handler exit, including 75, is a runner error. Historical journal entries remain
 unchanged. Only one `trk queue run` runs at a time (`"busy": true` means another
 is running), so conditions that merge never race.
+
+`[queue] start_if_gone` defaults to `true`, including when omitted. It applies
+to repair and continuation wakes only when the tracked local original is
+confirmed gone. The replacement retains worktree, worker ownership and wake
+budgets. An uncertain launch retains its claim; inspect `trk show ID --with
+notes,runs,claims` and the launcher before attempting another start. Set
+`start_if_gone = false` to reopen rather than replace; human resume is unchanged.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing

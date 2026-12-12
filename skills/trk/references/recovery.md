@@ -11,6 +11,10 @@ the normal reopen/relaunch path; do not create a duplicate or remove unrelated
 resources. Inspect history with `trk show <ID> --with runs,claims --json`,
 `trk log` or `trk inbox` without requiring the old launcher to be online.
 
+For an eligible gate wake, the queue may already have reserved or started a
+replacement (`[queue] start_if_gone`, default `true`). Read the exact gate
+disposition and retained runs before asking a human to start anything.
+
 For a waiting issue whose original session is confirmed gone locally, a human
 can opt in to `trk resume <ID> --message "<instructions>" --start-if-gone --json`.
 This is an ordinary tracked launch, not claim restoration. If launch fails after

@@ -878,6 +878,349 @@ fn resume_replacement_starts_once_and_reuses_the_worktree_for_manual_and_gated_w
     }
 }
 
+fn gone_tmux(tmux: &Tmux) {
+    std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
+}
+
+fn tmux_start_count(tmux: &Tmux) -> usize {
+    tmux.text("trace")
+        .lines()
+        .filter(|line| *line == "new-session")
+        .count()
+}
+
+#[test]
+fn queue_replacement_default_preserves_dirty_branch_and_repair_budget() {
+    let tmux = Tmux::new();
+    tmux.completion_policy();
+    tmux.e.configure(|config| {
+        config["queue"]
+            .as_table_mut()
+            .unwrap()
+            .remove("start_if_gone");
+        config["queue"]["max_wakes"] = 2.into();
+    });
+    let (id, gate) = tmux.launch_with_gate(
+        "if [ -f \"$TRK_REPO/runner-error\" ]; then trap - 0; echo runner-diagnostic >&2; exit 75; fi\n\
+         exit 1 # repair evidence",
+    );
+    let original = tmux.e.ok(&["show", &id]);
+    let path = Path::new(original["claim"]["worktree"].as_str().unwrap());
+    let unfinished = path.join("unfinished.txt");
+    std::fs::write(&unfinished, "uncommitted issue work").unwrap();
+    for (count, exit) in [(1, json!(1)), (2, Value::Null)] {
+        if count == 2 {
+            std::fs::write(tmux.e.repo().join("runner-error"), "").unwrap();
+        }
+        tmux.e
+            .wait_named(&id, &gate, &["--reason", "repair the reported failure"]);
+        gone_tmux(&tmux);
+        let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+        assert_eq!(result["result"], "replaced", "{result}");
+        assert_eq!(result["exit"], exit, "{result}");
+        assert_eq!(result["wake"]["status"], "replacement_started");
+        let issue = tmux.e.ok(&["show", &id, "--with", "runs,claims,notes"]);
+        assert_eq!(issue["wake_count"], count);
+        assert_eq!(issue["claim"]["on_behalf_of"], "agent:trk:queue");
+        assert_eq!(issue["claim"]["worktree"], original["claim"]["worktree"]);
+        assert_ne!(issue["claim"]["run_id"], original["claim"]["run_id"]);
+        assert_eq!(
+            issue["gate_result"]["disposition"]["disposition"],
+            "replaced"
+        );
+        let briefing = tmux.text("shell-command");
+        assert!(briefing.contains("queue-gate-replacement"), "{briefing}");
+        assert!(briefing.contains("agent:trk:queue"), "{briefing}");
+        assert!(
+            briefing.contains("repair the reported failure"),
+            "{briefing}"
+        );
+        assert!(briefing.contains(issue["gate_result"]["result_id"].as_str().unwrap()));
+        let diagnostic = if count == 1 {
+            "repair evidence"
+        } else {
+            "runner-diagnostic"
+        };
+        assert!(result["output"].as_str().unwrap().contains(diagnostic));
+        assert!(briefing.contains(diagnostic));
+        assert_eq!(
+            std::fs::read_to_string(&unfinished).unwrap(),
+            "uncommitted issue work"
+        );
+        assert_eq!(tmux.ok(&["queue", "run"])["results"], json!([]));
+    }
+    tmux.e.wait_named(&id, &gate, &[]);
+    gone_tmux(&tmux);
+    let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+    assert_eq!(result["result"], "failed", "{result}");
+    assert_eq!(result["wake"]["status"], "wake_cap_exhausted");
+    assert_eq!(tmux_start_count(&tmux), 3);
+}
+
+#[test]
+fn queue_replacement_timer_preserves_the_success_allowance_across_repair() {
+    let tmux = Tmux::new();
+    tmux.completion_policy();
+    tmux.e
+        .configure(|config| config["queue"]["max_wakes"] = 0.into());
+    let id = tmux.launch();
+    let timer = [
+        "--param",
+        "after=\"1m\"",
+        "--reason",
+        "inspect deferred work",
+    ];
+    tmux.e.wait_named(&id, "timer", &timer);
+    gone_tmux(&tmux);
+    let preview = &tmux.ok(&["queue", "run", &id, "--dry-run"])["results"][0];
+    assert_eq!(preview["result"], "would_run", "{preview}");
+    let early = &tmux.ok(&["queue", "run", &id])["results"][0];
+    assert_eq!(early["result"], "retry", "{early}");
+    assert_eq!(tmux_start_count(&tmux), 1);
+    let mut due = tmux.cmd();
+    due.env("TRK_NOW", "2026-11-20T10:02:00Z");
+    let result = &resume::success(due, &["queue", "run", &id])["results"][0];
+    assert_eq!(result["result"], "pass_replaced", "{result}");
+    assert_eq!(result["state"], "claimed");
+    assert!(tmux.text("shell-command").contains("inspect deferred work"));
+    assert!(
+        tmux.text("shell-command")
+            .contains("Gate observation: satisfied")
+    );
+    let issue = tmux.e.ok(&["show", &id]);
+    assert!(issue.get("wake_count").is_none(), "{issue}");
+    let actor = issue["claim"]["actor"].as_str().unwrap();
+    let rejected = tmux
+        .cmd()
+        .env("TRK_ACTOR", actor)
+        .args([
+            "--json", "wait", &id, "--gate", "timer", "--param", timer[1], "--reason", "repeat",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("already woke"));
+
+    tmux.e
+        .configure(|config| config["queue"]["max_wakes"] = 1.into());
+    tmux.e.wait_named(&id, "local-merged", &[]);
+    // This completion gate requests repair when the accepted checkout gets dirty.
+    let worktree = Path::new(issue["claim"]["worktree"].as_str().unwrap());
+    std::fs::write(worktree.join("not-accepted"), "pending").unwrap();
+    gone_tmux(&tmux);
+    let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+    assert_eq!(result["result"], "replaced", "{result}");
+    let repaired = tmux.e.ok(&["show", &id]);
+    let rejected = tmux
+        .cmd()
+        .env("TRK_ACTOR", repaired["claim"]["actor"].as_str().unwrap())
+        .args([
+            "--json", "wait", &id, "--gate", "timer", "--param", timer[1], "--reason", "repeat",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("already woke"));
+    assert_eq!(tmux_start_count(&tmux), 3);
+}
+
+#[test]
+fn queue_replacement_respects_wake_eligibility_and_opt_out() {
+    for (mode, status, outcome) in [
+        ("disabled", "gone_terminal", "failed"),
+        ("zero", "wake_cap_exhausted", "failed"),
+        ("live", "delivered", "woken"),
+        ("unknown", "liveness_unknown", "failed"),
+        ("no-send", "send_unavailable", "failed"),
+        ("send-error", "delivery_failed", "failed"),
+        ("blocked", "replacement_failed", "failed"),
+    ] {
+        let tmux = Tmux::new();
+        let (id, gate) = tmux.launch_with_gate("exit 1");
+        tmux.e.wait_named(&id, &gate, &[]);
+        if !matches!(mode, "live" | "send-error") {
+            gone_tmux(&tmux);
+        }
+        match mode {
+            "disabled" => tmux
+                .e
+                .configure(|config| config["queue"]["start_if_gone"] = false.into()),
+            "zero" => tmux
+                .e
+                .configure(|config| config["queue"]["max_wakes"] = 0.into()),
+            "unknown" => std::fs::write(tmux.e.dir.path().join("signal-probe"), "").unwrap(),
+            "no-send" => tmux.e.configure(|config| {
+                config["launcher"]["profiles"]["tmux"]
+                    .as_table_mut()
+                    .unwrap()
+                    .remove("send");
+            }),
+            "send-error" => tmux.e.configure(|config| {
+                config["launcher"]["profiles"]["tmux"]["send"][0] = "missing-send-program".into();
+            }),
+            "blocked" => {
+                let blocker = tmux.e.create(&["New prerequisite"]);
+                tmux.e.ok(&["dep", "add", &blocker, "--blocks", &id]);
+            }
+            _ => {}
+        }
+        let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+        assert_eq!(result["result"], outcome, "{mode}: {result}");
+        assert_eq!(result["wake"]["status"], status, "{mode}: {result}");
+        if mode == "blocked" {
+            assert!(
+                result["wake"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("blocked by")
+            );
+        }
+        assert_eq!(tmux_start_count(&tmux), 1, "{mode}");
+    }
+}
+
+#[test]
+fn queue_replacement_does_not_retry_an_uncertain_start() {
+    let tmux = Tmux::new();
+    let (id, gate) = tmux.launch_with_gate("exit 1");
+    tmux.e.wait_named(&id, &gate, &[]);
+    gone_tmux(&tmux);
+    std::fs::write(tmux.e.dir.path().join("reject-start"), "").unwrap();
+    let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+    assert_eq!(result["result"], "replacement_failed", "{result}");
+    assert_eq!(result["state"], "claimed");
+    let shown = tmux.e.ok(&["show", &id, "--with", "runs,claims,notes"]);
+    assert_eq!(
+        shown["gate_result"]["disposition"]["disposition"],
+        "replacement_failed"
+    );
+    assert!(
+        result["wake"]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("ownership is uncertain")
+    );
+    assert_eq!(tmux.ok(&["queue", "run"])["results"], json!([]));
+    tmux.cmd().args(["run", &id]).assert().failure();
+    assert_eq!(tmux_start_count(&tmux), 2);
+}
+
+#[test]
+fn queue_replacement_serializes_attempts_and_leaves_newer_state_untouched() {
+    for stale in [false, true] {
+        let tmux = Tmux::new();
+        let (id, gate) = tmux.launch_with_gate("exit 1");
+        tmux.e.wait_named(&id, &gate, &[]);
+        gone_tmux(&tmux);
+        let probe = tmux.e.dir.path().join("probing");
+        std::fs::write(tmux.e.dir.path().join("pause-probe"), "").unwrap();
+        let mut first = tmux.std_cmd();
+        let first = first
+            .args(["--json", "queue", "run", &id])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if probe.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(probe.exists(), "original probe did not start");
+        if stale {
+            tmux.e.ok(&["reopen", &id]);
+        }
+        assert_eq!(tmux.ok(&["queue", "run"])["busy"], true);
+        std::fs::remove_file(probe).unwrap();
+        let out = first.wait_with_output().unwrap();
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            result["data"]["results"][0]["result"],
+            if stale { "skipped" } else { "replaced" },
+            "{result}"
+        );
+        assert_eq!(tmux_start_count(&tmux), if stale { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn queue_replacement_needs_a_completion_wake_and_never_runs_manual_waits() {
+    for (policy, expected) in [
+        ("wake", "pass_replaced"),
+        ("close", "passed"),
+        ("manual", ""),
+    ] {
+        let tmux = Tmux::new();
+        tmux.completion_policy();
+        let id = tmux.launch();
+        if policy == "manual" {
+            tmux.e.ok(&["wait", &id, "--force", "-r", "human decision"]);
+        } else {
+            tmux.e
+                .wait_named(&id, "local-merged", &["--on-pass", policy]);
+        }
+        gone_tmux(&tmux);
+        let result = tmux.ok(&["queue", "run", "--no-gc"]);
+        if policy == "manual" {
+            assert_eq!(result["results"], json!([]));
+            assert_eq!(tmux.e.ok(&["show", &id])["state"], "waiting");
+        } else {
+            assert_eq!(result["results"][0]["result"], expected, "{result}");
+        }
+        assert_eq!(
+            tmux_start_count(&tmux),
+            if policy == "wake" { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn queue_replacement_preserves_worker_ownership_and_respects_capacity() {
+    for full in [false, true] {
+        let tmux = Tmux::new();
+        tmux.e.configure(|config| {
+            config.insert(
+                "workers".into(),
+                toml::Value::try_from(json!({
+                    "pool": {"query": "type=research", "slots": if full { 2 } else { 1 }}
+                }))
+                .unwrap(),
+            );
+        });
+        let id = tmux.e.create(&["Worker waits", "--type", "research"]);
+        let gate = tmux.e.gate(&id, "exit 1");
+        tmux.ok(&["worker", "tick", "pool"]);
+        tmux.e.wait_named(&id, &gate, &[]);
+        if full {
+            tmux.e.create(&["Other session", "--type", "research"]);
+            tmux.ok(&["worker", "tick", "pool"]);
+            tmux.e
+                .configure(|config| config["workers"]["pool"]["slots"] = 1.into());
+        }
+        let before = tmux_start_count(&tmux);
+        gone_tmux(&tmux);
+        let result = &tmux.ok(&["queue", "run", &id])["results"][0];
+        let issue = tmux.e.ok(&["show", &id, "--with", "runs"]);
+        if full {
+            assert_eq!(result["result"], "failed", "{result}");
+            assert!(
+                result["wake"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no free replacement slot")
+            );
+            assert_eq!(issue["runs"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(result["result"], "replaced", "{result}");
+            let runs = issue["runs"].as_array().unwrap();
+            assert_eq!(runs[0]["phase"], "ended");
+            assert_eq!(runs[1]["worker"], "pool");
+            assert_eq!(runs[1]["id"], issue["claim"]["run_id"]);
+        }
+        assert_eq!(tmux_start_count(&tmux), before + usize::from(!full));
+    }
+}
+
 #[test]
 fn resume_replacement_refuses_unknown_liveness_and_blockers() {
     let tmux = Tmux::new();

@@ -568,8 +568,14 @@ fn pass_locked(
         if executable.changed()? {
             break;
         }
-        let (current, accepted) =
-            store.read(None, |c| Ok((c.issue(&i.id)?, c.accepted_wait(&i.id)?)))?;
+        let (current, accepted, previous, revision) = store.read(None, |c| {
+            Ok((
+                c.issue(&i.id)?,
+                c.accepted_wait(&i.id)?,
+                c.session_claim(&i.id)?,
+                c.issue_revision(&i.id)?,
+            ))
+        })?;
         let Some(accepted) = accepted else {
             continue;
         };
@@ -664,7 +670,7 @@ fn pass_locked(
             };
             None
         } else if pass_wake || failed {
-            match crate::run::waiting_session(env, &i.id)? {
+            match crate::run::waiting_session(env, &i.id, previous.as_ref()) {
                 Ok(session) => Some(session),
                 Err(problem) => {
                     wake = problem;
@@ -674,11 +680,62 @@ fn pass_locked(
         } else {
             None
         };
-        let (mut result, mut recorded_revision) = store.write(&actor, false, |c| {
-            let result = if let Some(record) = &gate_record {
-                c.restore_gate_result(&i.id, &record.result_id, session.as_ref().map(|s| s.claim))?
+        let replacement = if env.user.check.start_if_gone
+            && wake.status == WakeStatus::GoneTerminal
+            && let Some(previous) = previous.as_ref().filter(|claim| claim.run_id.is_some())
+            && let Some(record) = &gate_record
+        {
+            let request = trk_core::ops::GateReplacement {
+                previous,
+                wait_id: &accepted.wait_id,
+                revision,
+                result_id: &record.result_id,
+                worker: None,
+            };
+            let task = if pass_wake {
+                "Complete the pending work under the selected workflow and delivery policy. \
+                 The issue is not closed and dependents remain blocked."
             } else {
-                CheckResult::Skipped
+                "Repair the reported observation or runner error within the selected workflow's \
+                 authority, then submit the named gate again, or release if you cannot repair it."
+            };
+            let message = format!(
+                "The waiting queue is replacing the confirmed-gone session for {}.\n\
+                 {task}\n\nPending work: {}\n\n{gate_detail}\n\nSummary/diagnostic:\n{}",
+                i.id,
+                accepted.pending_work,
+                run.output.trim_end(),
+            );
+            let (result, disposition) =
+                launch_gate_replacement(env, &store, request, &message, pass_wake);
+            wake = disposition;
+            Some(result)
+        } else {
+            None
+        };
+        let journal_actor = if replacement.is_some() {
+            trk_core::wake::QUEUE_WAKE_ACTOR
+        } else {
+            &actor
+        };
+        let (mut result, mut recorded_revision) = store.write(journal_actor, false, |c| {
+            let current_revision = c.issue_revision(&i.id)?;
+            let result = match (replacement, &gate_record) {
+                (Some(result), Some(record)) => {
+                    if c.record_gate_replacement(&record.result_id, result, &wake.detail)? {
+                        result
+                    } else if current_revision == revision {
+                        c.restore_gate_result(&i.id, &record.result_id, None)?
+                    } else {
+                        CheckResult::Skipped
+                    }
+                }
+                (None, Some(record)) => c.restore_gate_result(
+                    &i.id,
+                    &record.result_id,
+                    session.as_ref().map(|s| s.claim),
+                )?,
+                (_, None) => CheckResult::Skipped,
             };
             Ok((result, c.issue_revision(&i.id)?))
         })?;
@@ -757,8 +814,12 @@ fn pass_locked(
                 )),
             };
         }
-        store.write(&actor, false, |c| {
-            if c.issue_revision(&i.id)? != recorded_revision {
+        store.write(journal_actor, false, |c| {
+            if !matches!(
+                result,
+                CheckResult::Replaced | CheckResult::PassReplaced | CheckResult::ReplacementFailed
+            ) && c.issue_revision(&i.id)? != recorded_revision
+            {
                 wake.status = WakeStatus::Stale;
                 wake.detail
                     .push_str(" Newer lifecycle state was left untouched.");
@@ -789,6 +850,56 @@ fn pass_locked(
     }
     let gc = collect_gc.then(|| sweep(env, a)).flatten();
     Ok(Ok(Pass { results: out, gc }))
+}
+
+fn launch_gate_replacement(
+    env: &Env,
+    store: &trk_core::Store,
+    request: trk_core::ops::GateReplacement<'_>,
+    message: &str,
+    passed: bool,
+) -> (CheckResult, WakeDisposition) {
+    let id = &request.previous.issue_id;
+    match crate::run::replace_gate_session(env, store, request, message) {
+        Ok(launch) => {
+            let briefing_missing = launch["briefing_delivery"] == "not_delivered";
+            let run = launch["run_id"].as_str().expect("started run");
+            let terminal = launch["terminal"].as_str().expect("started terminal");
+            let detail = if briefing_missing {
+                format!(
+                    "Queue started replacement run {run} in {terminal}, but the briefing was not delivered."
+                )
+            } else {
+                format!("Queue started replacement run {run} in {terminal}.")
+            };
+            (
+                if passed { CheckResult::PassReplaced } else { CheckResult::Replaced },
+                WakeDisposition {
+                    status: WakeStatus::ReplacementStarted,
+                    detail,
+                    next_action: briefing_missing.then(|| format!(
+                        "Inspect `trk show {id} --with notes,runs,claims` and deliver the retained briefing to the replacement; do not start another run."
+                    )),
+                },
+            )
+        }
+        Err(error) => (
+            CheckResult::ReplacementFailed,
+            WakeDisposition {
+                status: WakeStatus::ReplacementFailed,
+                detail: format!(
+                    "Queue replacement did not confirm a start: {}",
+                    error.message()
+                ),
+                next_action: Some(format!(
+                    "Inspect `trk show {id} --with notes,runs,claims`. {}",
+                    error.hint().unwrap_or(
+                        "Resolve any pending or uncertain launch before starting work again."
+                    ),
+                )),
+            },
+        ),
+    }
 }
 
 fn delivered_wake() -> WakeDisposition {
@@ -842,6 +953,11 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             r.ready("✓"),
             r.ready("passed → claimed, session woken for post-pass work")
         ),
+        CheckOutcome::PassReplaced(_) => format!(
+            "{} {id}  {}  {title}",
+            r.ready("✓"),
+            r.ready("passed → replacement started for post-pass work")
+        ),
         CheckOutcome::PassReopened(_) => format!(
             "{} {id}  {}  {title}",
             r.warning("!"),
@@ -855,24 +971,31 @@ fn line(v: &CheckView, r: &Renderer) -> String {
                 run.next_check_at.as_deref().map(until).unwrap_or_default()
             ))
         ),
-        CheckOutcome::Failed(run) | CheckOutcome::Woken(run) => format!(
-            "{} {id}  {} → {}, output in a note  {title}",
-            r.failure("✗"),
-            r.failure(&if run.timed_out {
-                "runner error (timed out)".to_string()
-            } else {
-                // Compatibility exits distinguish observation telemetry from
-                // runner errors, not handler process status.
-                match run.exit {
-                    Some(_) => "needs_attention".to_string(),
-                    None => "runner error".to_string(),
+        CheckOutcome::Failed(run) | CheckOutcome::Woken(run) | CheckOutcome::Replaced(run) => {
+            format!(
+                "{} {id}  {} → {}, output in a note  {title}",
+                r.failure("✗"),
+                r.failure(&if run.timed_out {
+                    "runner error (timed out)".to_string()
+                } else {
+                    // Compatibility exits distinguish observation telemetry from
+                    // runner errors, not handler process status.
+                    match run.exit {
+                        Some(_) => "needs_attention".to_string(),
+                        None => "runner error".to_string(),
+                    }
+                }),
+                match &v.outcome {
+                    CheckOutcome::Woken(_) => "claimed, session woken",
+                    CheckOutcome::Replaced(_) => "replacement started for repair",
+                    _ => "open",
                 }
-            }),
-            if matches!(&v.outcome, CheckOutcome::Woken(_)) {
-                "claimed, session woken"
-            } else {
-                "open"
-            }
+            )
+        }
+        CheckOutcome::ReplacementFailed(_) => format!(
+            "{} {id}  {}  {title}",
+            r.warning("!"),
+            r.warning("replacement launch not confirmed")
         ),
         CheckOutcome::Skipped(_) => format!(
             "{} {id}  {}  {title}",
@@ -894,7 +1017,11 @@ fn line(v: &CheckView, r: &Renderer) -> String {
             s
         }
     };
-    if let CheckOutcome::Failed(run) | CheckOutcome::PassReopened(run) = &v.outcome
+    if let CheckOutcome::Failed(run)
+    | CheckOutcome::PassReopened(run)
+    | CheckOutcome::Replaced(run)
+    | CheckOutcome::PassReplaced(run)
+    | CheckOutcome::ReplacementFailed(run) = &v.outcome
         && let Some(wake) = &run.wake
     {
         text.push_str(&format!("\n    {}", wake.detail));

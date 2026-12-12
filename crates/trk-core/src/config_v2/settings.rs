@@ -47,6 +47,8 @@ pub struct Queue {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_wakes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_if_gone: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gc: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gc_grace: Option<String>,

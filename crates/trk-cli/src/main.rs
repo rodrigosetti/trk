@@ -337,10 +337,11 @@ enum Cmd {
         after_help = "Without --gate the issue waits for a human decision; manual waits never execute.\n\
         Named gates accept typed --param NAME=JSON inputs and run later through `trk queue run`.\n\
         Inspect eligible contracts with `trk gates --issue ID`. Gate policy controls scheduling,\n\
-        completion evidence and whether success closes the issue or wakes its original session.\n\
-        [queue] max_wakes caps failure wakes per session (default 5; 0 disables failure waking).\n\
-        Successful follow-up is one-shot and does not consume that budget. Unavailable sessions\n\
-        or failed delivery reopen pending work without changing a replacement claim.\n\
+        completion evidence and whether success closes the issue or requests a wake.\n\
+        [queue] max_wakes caps failure wakes (default 5; 0 disables failure waking).\n\
+        Successful follow-up is one-shot and does not consume that budget. With [queue]\n\
+        start_if_gone (default true), a wake can start a replacement for a confirmed-gone local session.\n\
+        Unavailable routes or failed delivery cannot trigger a replacement.\n\
         On an issue that is already waiting, this replaces its accepted wait."
     )]
     Wait {

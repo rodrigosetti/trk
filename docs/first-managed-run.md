@@ -205,10 +205,11 @@ The real queue pass, not the dry-run, performs verification and the local merge.
 With the standard landing gate, `passed` means matching completion evidence
 closed the issue as done. Confirm the change is now in your primary checkout.
 `woken` means repair work was delivered to the restored original session;
-`failed` means the issue reopened, including when delivery was unavailable.
-Inspect exact evidence and the current claim rather than assuming completion.
-A prerequisite or supported `--on-pass wake` gate instead returns `pass_woken`
-or `pass_reopened`: satisfaction permits remaining work, not closure.
+`replaced` means the queue started a replacement for repair. `failed` means
+the issue reopened. Inspect exact evidence and the current claim rather than
+assuming completion. A prerequisite or supported `--on-pass wake` gate
+instead returns `pass_woken`, `pass_replaced` or `pass_reopened`: satisfaction
+permits remaining work, not closure.
 
 After this first inspected landing, you may opt into automatic queue passes:
 

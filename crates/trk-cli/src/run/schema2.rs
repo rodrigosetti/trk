@@ -63,6 +63,22 @@ fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String
     shell
 }
 
+fn launch_worktree(
+    checkout: &Path,
+    worktree: &Path,
+    id: &str,
+    reuse_only: bool,
+) -> Result<WorktreePlan> {
+    let plan = select_worktree(checkout, worktree, id)?;
+    if reuse_only && matches!(plan, WorktreePlan::Create) {
+        return Err(Error::new(
+            Code::InvalidState,
+            "original issue worktree is no longer registered",
+        ));
+    }
+    Ok(plan)
+}
+
 fn write_files(
     plan: &RunPlan,
     env: &Env,
@@ -70,9 +86,10 @@ fn write_files(
     checkout: Option<&Path>,
     id: &str,
     base: &str,
+    reuse_worktree: bool,
 ) -> Result<Vec<String>> {
     if let (Some(checkout), Some(worktree)) = (checkout, plan.workspace.worktree.as_deref()) {
-        let decision = select_worktree(checkout, worktree, id)?;
+        let decision = launch_worktree(checkout, worktree, id, reuse_worktree)?;
         ensure_worktree(checkout, worktree, id, base, decision)?;
     }
     std::fs::DirBuilder::new()
@@ -149,12 +166,17 @@ pub(super) fn run(
     replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
     let config = &env.schema2;
-    let human = env.actor()?;
+    let queue_replacement = matches!(&replacement, Some(Replacement::Queue(_)));
+    let sponsor = if queue_replacement {
+        trk_core::wake::QUEUE_WAKE_ACTOR
+    } else {
+        env.actor()?
+    };
     // Reuse the caller's selection connection (a private snapshot for dry-run).
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
-    let (mut issue, epics) = read_store.read(Some(human), |c| {
+    let (mut issue, epics) = read_store.read(Some(sponsor), |c| {
         Ok((
             c.show(
                 id,
@@ -259,7 +281,7 @@ pub(super) fn run(
     }
     if let Some(old) = replacement
         .as_ref()
-        .and_then(|r| r.previous.worktree.as_deref())
+        .and_then(|r| r.previous().worktree.as_deref())
         && plan
             .workspace
             .worktree
@@ -277,10 +299,32 @@ pub(super) fn run(
             "restore the original issue worktree routing before retrying; no worktree was moved",
         ));
     }
-    if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
-        select_worktree(checkout, worktree, id)?;
+    let reuse_worktree = queue_replacement && plan.workspace.worktree.is_some();
+    if reuse_worktree
+        && replacement
+            .as_ref()
+            .is_some_and(|r| r.previous().worktree.is_none())
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            "replacement launch would introduce a different workspace",
+        ));
     }
-    let mut identity = json!({"actor": actor, "on_behalf_of": human, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "session_dir": session_dir});
+    if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
+        launch_worktree(checkout, worktree, id, reuse_worktree)?;
+    }
+    if queue_replacement
+        && plan.execution.send_briefing
+        && selected
+            .as_ref()
+            .is_some_and(|l| !l.is_rex() && l.profile.send.as_ref().is_none_or(Vec::is_empty))
+    {
+        return Err(Error::new(
+            Code::ConfigInvalid,
+            "replacement launcher cannot deliver the gate briefing",
+        ));
+    }
+    let mut identity = json!({"actor": actor, "on_behalf_of": sponsor, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "session_dir": session_dir});
     if args.dry_run {
         let data = if args.full {
             let mut snapshot = plan.inspection();
@@ -308,7 +352,7 @@ pub(super) fn run(
             .map(|_| terminal.clone()),
         launcher: selected.as_ref().and_then(|launcher| launcher.name.clone()),
         force: false,
-        on_behalf_of: Some(human.to_owned()),
+        on_behalf_of: Some(sponsor.to_owned()),
     };
     let mut attempt = None;
     let run = store.write(&actor, false, |c| {
@@ -329,15 +373,22 @@ pub(super) fn run(
                 })?,
             );
         } else if let Some(replacement) = &replacement {
-            c.claim_replacing_wait(
-                replacement.previous,
-                replacement.wait_id,
-                replacement.revision,
-                args.note
-                    .as_deref()
-                    .expect("replacement briefing instructions"),
-                claim_opts,
-            )?;
+            let note = args
+                .note
+                .as_deref()
+                .expect("replacement briefing instructions");
+            match replacement {
+                Replacement::Human {
+                    previous,
+                    wait_id,
+                    revision,
+                } => {
+                    c.claim_replacing_wait(previous, wait_id, *revision, note, claim_opts)?;
+                }
+                Replacement::Queue(request) => {
+                    attempt = c.claim_replacing_gate_wait(request, note, claim_opts)?;
+                }
+            }
         } else {
             c.claim(id, claim_opts)?;
         }
@@ -406,8 +457,16 @@ pub(super) fn run(
             Ok(())
         });
     };
-    let mut warnings = write_files(&plan, env, &session_dir, checkout.as_deref(), id, &base)
-        .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
+    let mut warnings = write_files(
+        &plan,
+        env,
+        &session_dir,
+        checkout.as_deref(),
+        id,
+        &base,
+        reuse_worktree,
+    )
+    .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
         let data = if args.full {
             snapshot
@@ -546,7 +605,7 @@ pub(super) fn run(
         let record = store
             .read(None, |c| c.rex_run(&run.id))?
             .expect("started Rex run");
-        match crate::rex::send(&record, &delivery("briefing", human, &plan.briefing)) {
+        match crate::rex::send(&record, &delivery("briefing", sponsor, &plan.briefing)) {
             Ok(()) => sent = true,
             Err(error) => {
                 eprintln!("warning: sending the briefing failed: {error}");
@@ -559,7 +618,7 @@ pub(super) fn run(
         && let Some(send) = &launcher.profile.send
     {
         std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
-        vars.insert("text", delivery("briefing", human, &plan.briefing));
+        vars.insert("text", delivery("briefing", sponsor, &plan.briefing));
         let (ok, output) = match send_with_retry(
             send,
             &vars,

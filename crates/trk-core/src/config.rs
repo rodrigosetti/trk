@@ -166,6 +166,8 @@ pub struct CheckSection {
     /// Maximum failed-condition wakes per session; zero disables waking.
     #[serde(default = "default_max_wakes")]
     pub max_wakes: u32,
+    /// Start an eligible replacement when a queue wake confirms the original is gone.
+    pub start_if_gone: bool,
     /// Clean up resources for closed, done issues after each full queue pass.
     #[serde(default = "default_check_gc")]
     pub gc: bool,
@@ -180,6 +182,7 @@ impl Default for CheckSection {
             interval: default_check_interval(),
             timeout: default_check_timeout(),
             max_wakes: default_max_wakes(),
+            start_if_gone: true,
             gc: default_check_gc(),
             gc_grace: default_gc_grace(),
         }

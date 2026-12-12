@@ -158,13 +158,32 @@ pub enum CheckResult {
     /// The gate needs attention: reopened with its durable evidence.
     Failed,
     /// A gate needing attention restored the waiting session for repair.
-    Woken { claim: i64 },
+    Woken {
+        claim: i64,
+    },
     /// A satisfied gate restored the waiting session for follow-up work.
-    PassWoken { claim: i64 },
+    PassWoken {
+        claim: i64,
+    },
+    /// A fresh run started instead of restoring the original.
+    Replaced,
+    PassReplaced,
+    /// Admission consumed the result, but launch did not confirm a start.
+    ReplacementFailed,
     /// A satisfied wake gate reopened because its session was unavailable.
     PassReopened,
     /// The accepted wait or latest result changed; nothing was restored.
     Skipped,
+}
+
+/// Admission fence for an exact queue wake. The caller holds the queue lock and
+/// has confirmed locally that the tracked original is gone.
+pub struct GateReplacement<'a> {
+    pub previous: &'a Claim,
+    pub wait_id: &'a str,
+    pub revision: i64,
+    pub result_id: &'a str,
+    pub worker: Option<(&'a str, usize)>,
 }
 
 impl CheckResult {
@@ -175,6 +194,9 @@ impl CheckResult {
             CheckResult::Failed => "failed",
             CheckResult::Woken { .. } => "woken",
             CheckResult::PassWoken { .. } => "pass_woken",
+            CheckResult::Replaced => "replaced",
+            CheckResult::PassReplaced => "pass_replaced",
+            CheckResult::ReplacementFailed => "replacement_failed",
             CheckResult::PassReopened => "pass_reopened",
             CheckResult::Skipped => "skipped",
         }
@@ -243,7 +265,11 @@ impl Ctx<'_> {
     ) -> Result<()> {
         let result = match result {
             CheckResult::Passed | CheckResult::PassReopened => "passed",
-            CheckResult::Woken { .. } | CheckResult::PassWoken { .. } => "woken",
+            CheckResult::Woken { .. }
+            | CheckResult::PassWoken { .. }
+            | CheckResult::Replaced
+            | CheckResult::PassReplaced => "woken",
+            CheckResult::ReplacementFailed => "failed",
             other => other.as_str(),
         };
         let output = tail(&run.output, CHECK_OUTPUT_TAIL);
@@ -797,6 +823,15 @@ impl Ctx<'_> {
     }
 
     pub fn claim(&self, id: &str, opts: ClaimOpts) -> Result<Claim> {
+        self.claim_with_lineage(id, opts, None)
+    }
+
+    fn claim_with_lineage(
+        &self,
+        id: &str,
+        opts: ClaimOpts,
+        lineage: Option<(&Claim, u32, &Value)>,
+    ) -> Result<Claim> {
         let id = self.resolve_id(id)?;
         let mut issue = self.issue(&id)?;
         let me = self.actor_str();
@@ -887,7 +922,7 @@ impl Ctx<'_> {
             }
             issue.state = State::Claimed;
         }
-        issue.wake_count = 0;
+        issue.wake_count = lineage.map_or(0, |(_, count, _)| count);
         self.save_issue(&issue)?;
         self.conn.execute(
             "INSERT INTO claim (issue_id, actor, claimed_at, lease_until, worktree, host, agent, terminal, launcher)
@@ -904,6 +939,13 @@ impl Ctx<'_> {
         }
         if let Some(s) = stolen_from {
             p["stolen_from"] = json!(s);
+        }
+        if let Some((previous, _, cause)) = lineage {
+            p["replaced_from"] = json!(previous.id);
+            p["restoration_cause"] = cause.clone();
+            if cause["result"] == "pass_woken" {
+                p["pass_woken"] = cause.clone();
+            }
         }
         self.event(Some(&id), "claim", p)?;
         self.active_claim(&id)?
@@ -1443,6 +1485,210 @@ impl Ctx<'_> {
         Ok(claim)
     }
 
+    /// Admit a queue replacement atomically with the exact result, wake
+    /// allowance, work ownership and normal ready claim.
+    pub fn claim_replacing_gate_wait(
+        &self,
+        request: &GateReplacement<'_>,
+        message: &str,
+        opts: ClaimOpts,
+    ) -> Result<Option<crate::worker::WorkerAttempt>> {
+        use crate::gate::GateOutcome;
+        use crate::waits::{GateEvidence, WaitPayload};
+        use crate::wake::QUEUE_WAKE_ACTOR;
+
+        let id = &request.previous.issue_id;
+        let refused = || {
+            Error::new(
+                Code::InvalidState,
+                "waiting session or gate result changed; replacement refused",
+            )
+            .with_issue(id)
+        };
+        let local = crate::system::hostname();
+        if local.is_none()
+            || self.check_lock()?.is_none_or(|(pid, host, _, pgid)| {
+                pid != i64::from(std::process::id()) || host.as_deref() != local || pgid.is_some()
+            })
+        {
+            return Err(Error::new(
+                Code::Busy,
+                "the local waiting queue no longer owns the wake",
+            )
+            .with_issue(id));
+        }
+        let (accepted, record) = self
+            .current_gate_result(id, request.result_id)?
+            .ok_or_else(refused)?;
+        let WaitPayload::Gated { gate } = &accepted.payload else {
+            return Err(refused());
+        };
+        let previous = self
+            .session_claim(id)?
+            .filter(|claim| {
+                claim.id == request.previous.id
+                    && claim.run_id == request.previous.run_id
+                    && claim.host.as_deref() == local
+                    && claim.terminal == request.previous.terminal
+                    && claim
+                        .terminal
+                        .as_deref()
+                        .is_some_and(|terminal| !terminal.trim().is_empty())
+                    && claim.launcher == request.previous.launcher
+                    && claim.worktree == request.previous.worktree
+                    && claim.released_at.is_some()
+                    && claim.release_reason.as_deref() == Some("waiting")
+            })
+            .ok_or_else(refused)?;
+        if accepted.wait_id != request.wait_id
+            || self.issue_revision(id)? != request.revision
+            || accepted
+                .original_claim
+                .as_ref()
+                .is_none_or(|claim| claim.id != previous.id)
+            || opts.on_behalf_of.as_deref() != Some(QUEUE_WAKE_ACTOR)
+            || opts.force
+        {
+            return Err(refused());
+        }
+        let run = self.run_record(previous.run_id.as_deref().ok_or_else(refused)?)?;
+        if run.actor != previous.actor
+            || run.issue_id != *id
+            || previous.authority_generation != Some(run.authority_generation)
+            || !(run.phase == "waiting" || run.outcome.as_deref() == Some("session_ended"))
+        {
+            return Err(refused());
+        }
+        let issue = self.issue(id)?;
+        let runner_summary;
+        let (passed, outcome, summary) = match &record.evidence {
+            GateEvidence::Observation { observation } => (
+                match observation.outcome {
+                    GateOutcome::Pending => return Err(refused()),
+                    GateOutcome::NeedsAttention => false,
+                    GateOutcome::Satisfied if gate.on_pass == OnPass::Wake => {
+                        crate::receipt::validate(
+                            observation,
+                            &accepted,
+                            gate,
+                            &record.attempt_id,
+                            &record.attestations,
+                        )
+                        .map_err(|error| Error::new(Code::InvalidState, error))?;
+                        true
+                    }
+                    GateOutcome::Satisfied => return Err(refused()),
+                },
+                Some(observation.outcome),
+                observation.summary.as_str(),
+            ),
+            GateEvidence::RunnerError { error } => {
+                runner_summary = format!("{}: {}", error.code, error.diagnostic.text);
+                (false, None, runner_summary.as_str())
+            }
+        };
+        if (passed && self.pass_wake_allowance(id, previous.id)?.0)
+            || (!passed && issue.wake_count >= self.opts.max_wakes)
+        {
+            return Err(
+                Error::new(Code::InvalidState, "automatic wake allowance exhausted").with_issue(id),
+            );
+        }
+        if run.worker.as_deref() != request.worker.map(|(name, _)| name) {
+            return Err(Error::new(
+                Code::InvalidState,
+                "original worker configuration is unavailable",
+            )
+            .with_issue(id));
+        }
+        let foreign_slot: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM worker_attempt WHERE issue = ?1
+             AND phase <> 'ended' AND (run_id IS NOT ?2 OR worker IS NOT ?3))",
+            params![id, run.id, run.worker],
+            |row| row.get(0),
+        )?;
+        if foreign_slot {
+            return Err(refused());
+        }
+        let cause = json!({
+            "kind": "gate_result", "result": if passed { "pass_woken" } else { "failed" },
+            "wait_id": accepted.wait_id, "wait_revision": accepted.revision,
+            "result_id": record.result_id, "reason": accepted.pending_work,
+            "previous_run": run.id,
+            "outcome": outcome, "summary": summary,
+        });
+        let queue = Ctx {
+            actor: Some(ActorId::parse(QUEUE_WAKE_ACTOR)?),
+            ..*self
+        };
+        queue.ensure_actor(QUEUE_WAKE_ACTOR, None)?;
+        // The open transition retires the old run and releases its slot. Neither
+        // is observable unless the new claim and reservation also commit.
+        queue.reopen(id, None)?;
+        let claim = || {
+            self.claim_with_lineage(
+                id,
+                opts,
+                Some((&previous, issue.wake_count + u32::from(!passed), &cause)),
+            )
+        };
+        let attempt = if let Some((name, slots)) = request.worker {
+            Some(
+                self.reserve_worker_with(name, slots, id, claim)?
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::Busy,
+                            format!("worker {name} has no free replacement slot"),
+                        )
+                        .with_issue(id)
+                    })?,
+            )
+        } else {
+            claim()?;
+            None
+        };
+        let claim = self.active_claim(id)?.expect("replacement claim").id;
+        queue.note(id, message, None)?;
+        queue.record_gate_disposition(
+            id,
+            request.result_id,
+            "replacement_reserved",
+            Some(claim),
+            &format!("Inspect `trk show {id} --with notes,runs,claims` before retrying an interrupted launch."),
+        )?;
+        Ok(attempt)
+    }
+
+    /// Finalize the already consumed result without touching any newer claim.
+    pub fn record_gate_replacement(
+        &self,
+        result_id: &str,
+        result: CheckResult,
+        detail: &str,
+    ) -> Result<bool> {
+        let record = self.gate_result(result_id)?;
+        let Some(disposition) = record.disposition else {
+            return Ok(false);
+        };
+        if disposition["disposition"] != "replacement_reserved" {
+            return Ok(false);
+        }
+        let id = &record
+            .accepted
+            .original_claim
+            .as_ref()
+            .expect("reserved original")
+            .issue_id;
+        self.record_gate_disposition(
+            id,
+            result_id,
+            result.as_str(),
+            disposition["claim"].as_i64(),
+            detail,
+        )?;
+        Ok(true)
+    }
+
     /// Resume this agent's waiting session without a condition after it reports a human
     /// reply in chat. All ownership guards and restoration run in the write
     /// transaction; no terminal delivery is needed for an already-received reply.
@@ -1756,17 +2002,19 @@ impl Ctx<'_> {
     /// its later claim marker makes the authorization spent atomically.
     fn pass_wake_allowance(&self, id: &str, claim: i64) -> Result<(bool, Option<i64>)> {
         let (last_pass, authorization): (Option<i64>, Option<i64>) = self.conn.query_row(
-            "WITH RECURSIVE lineage(claim) AS (
-               SELECT ?2
+            "WITH RECURSIVE lineage(claim, same_session) AS (
+               SELECT ?2, 1
                UNION
-               SELECT json_extract(e.payload, '$.resumed_from')
+               SELECT coalesce(json_extract(e.payload, '$.resumed_from'), json_extract(e.payload, '$.replaced_from')),
+                      l.same_session AND json_extract(e.payload, '$.replaced_from') IS NULL
                FROM event e JOIN lineage l ON json_extract(e.payload, '$.claim') = l.claim
                WHERE e.issue_id = ?1 AND e.op = 'claim'
-                 AND json_extract(e.payload, '$.resumed_from') IS NOT NULL
+                 AND (json_extract(e.payload, '$.resumed_from') IS NOT NULL
+                      OR json_extract(e.payload, '$.replaced_from') IS NOT NULL)
              )
              SELECT max(CASE WHEN json_type(e.payload, '$.pass_woken') = 'object'
                              THEN e.seq END),
-                    max(json_extract(e.payload, '$.pass_wake_authorization'))
+                    max(CASE WHEN l.same_session THEN json_extract(e.payload, '$.pass_wake_authorization') END)
              FROM event e JOIN lineage l ON json_extract(e.payload, '$.claim') = l.claim
              WHERE e.issue_id = ?1 AND e.op = 'claim'",
             params![id, claim],
@@ -2380,6 +2628,25 @@ fn check_link_label(label: Option<&str>) -> Result<Option<String>> {
 }
 
 impl Ctx<'_> {
+    fn current_gate_result(
+        &self,
+        id: &str,
+        result_id: &str,
+    ) -> Result<Option<(crate::waits::AcceptedWait, crate::waits::GateResultRecord)>> {
+        let Some(accepted) = self.accepted_wait(id)? else {
+            return Ok(None);
+        };
+        if self.active_claim(id)?.is_some() {
+            return Ok(None);
+        }
+        Ok(self
+            .latest_gate_result(&accepted.wait_id)?
+            .and_then(|record| {
+                (record.result_id == result_id && record.disposition.is_none())
+                    .then_some((accepted, record))
+            }))
+    }
+
     /// Apply an exact gate result. Completion additionally requires the durable
     /// independent capability evidence captured by the trusted runner.
     /// Session liveness is established by the runner before supplying a claim.
@@ -2391,20 +2658,9 @@ impl Ctx<'_> {
     ) -> Result<CheckResult> {
         use crate::gate::GateOutcome;
         use crate::waits::{GateEvidence, WaitPayload};
-        let record = self.gate_result(result_id)?;
-        let Some(accepted) = self.accepted_wait(id)? else {
+        let Some((accepted, record)) = self.current_gate_result(id, result_id)? else {
             return Ok(CheckResult::Skipped);
         };
-        if record.wait_id != accepted.wait_id || self.active_claim(id)?.is_some() {
-            return Ok(CheckResult::Skipped);
-        }
-        if record.disposition.is_some()
-            || self
-                .latest_gate_result(&accepted.wait_id)?
-                .is_none_or(|latest| latest.result_id != result_id)
-        {
-            return Ok(CheckResult::Skipped);
-        }
         let WaitPayload::Gated { gate } = &accepted.payload else {
             return Ok(CheckResult::Skipped);
         };

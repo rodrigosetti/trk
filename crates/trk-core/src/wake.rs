@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const QUEUE_WAKE_ACTOR: &str = "agent:trk:queue";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WakeStatus {
@@ -17,6 +19,8 @@ pub enum WakeStatus {
     LivenessUnknown,
     WakeCapExhausted,
     DeliveryFailed,
+    ReplacementStarted,
+    ReplacementFailed,
     Stale,
 }
 

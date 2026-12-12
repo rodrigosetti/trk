@@ -20,6 +20,9 @@ pub(crate) struct CheckView {
 pub(crate) enum CheckOutcome {
     Passed(CheckExecution),
     PassWoken(CheckExecution),
+    PassReplaced(CheckExecution),
+    Replaced(CheckExecution),
+    ReplacementFailed(CheckExecution),
     PassReopened(CheckExecution),
     Retry(CheckExecution),
     Failed(CheckExecution),
@@ -33,6 +36,9 @@ impl CheckOutcome {
         match result {
             CheckResult::Passed => Self::Passed(execution),
             CheckResult::PassWoken { .. } => Self::PassWoken(execution),
+            CheckResult::PassReplaced => Self::PassReplaced(execution),
+            CheckResult::Replaced => Self::Replaced(execution),
+            CheckResult::ReplacementFailed => Self::ReplacementFailed(execution),
             CheckResult::PassReopened => Self::PassReopened(execution),
             CheckResult::Retry => Self::Retry(execution),
             CheckResult::Failed => Self::Failed(execution),

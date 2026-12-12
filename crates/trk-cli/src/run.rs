@@ -216,10 +216,22 @@ pub struct RunArgs {
     pub full: bool,
 }
 
-struct Replacement<'a> {
-    previous: &'a Claim,
-    wait_id: &'a str,
-    revision: i64,
+enum Replacement<'a> {
+    Human {
+        previous: &'a Claim,
+        wait_id: &'a str,
+        revision: i64,
+    },
+    Queue(trk_core::ops::GateReplacement<'a>),
+}
+
+impl Replacement<'_> {
+    fn previous(&self) -> &Claim {
+        match self {
+            Self::Human { previous, .. } => previous,
+            Self::Queue(request) => request.previous,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1134,7 +1146,7 @@ pub(crate) fn resume(
                     &id,
                     None,
                     None,
-                    Some(Replacement { previous: &previous, wait_id, revision }),
+                    Some(Replacement::Human { previous: &previous, wait_id, revision }),
                 ).map_err(|error| {
                     if error.hint().is_some() {
                         return error;
@@ -1208,6 +1220,63 @@ pub(crate) fn resume(
         ))
     })
 }
+
+pub(crate) fn replace_gate_session(
+    env: &Env,
+    store: &trk_core::Store,
+    request: trk_core::ops::GateReplacement<'_>,
+    message: &str,
+) -> Result<Value> {
+    let previous = request.previous;
+    let id = &previous.issue_id;
+    let run_id = previous.run_id.as_deref().expect("tracked original");
+    let run = store.read(None, |c| c.run_record(run_id))?;
+    if run.branch.as_deref() != previous.worktree.as_ref().map(|_| id.as_str()) {
+        return Err(Error::new(
+            Code::InvalidState,
+            "the original issue branch binding cannot be preserved",
+        ));
+    }
+    let worker = run
+        .worker
+        .as_deref()
+        .map(|name| {
+            env.user
+                .workers
+                .get(name)
+                .map(|worker| (name, worker.slots.get()))
+                .ok_or_else(|| {
+                    Error::new(
+                        Code::ConfigInvalid,
+                        format!("original worker {name} is no longer configured"),
+                    )
+                })
+        })
+        .transpose()?;
+    let request = trk_core::ops::GateReplacement { worker, ..request };
+    let args = RunArgs {
+        note: Some(delivery(
+            "queue-gate-replacement",
+            trk_core::wake::QUEUE_WAKE_ACTOR,
+            message,
+        )),
+        ..Default::default()
+    };
+    let Out::Text(_, data) = schema2::run(
+        env,
+        store,
+        &args,
+        id,
+        None,
+        None,
+        Some(Replacement::Queue(request)),
+    )?
+    else {
+        unreachable!("queue replacement requests a tracked start");
+    };
+    Ok(data)
+}
+
 /// A live original waiting session, selected before restoring its claim.
 pub struct WaitingSession {
     pub claim: i64,
@@ -1452,41 +1521,39 @@ fn routed_session(
     })
 }
 
-pub fn waiting_session(
+pub(super) fn waiting_session(
     env: &Env,
     issue: &str,
-) -> Result<std::result::Result<WaitingSession, WakeDisposition>> {
-    let Some(claim) = waiting_claim(env, issue)? else {
-        return Ok(Err(wake_problem(
+    claim: Option<&Claim>,
+) -> std::result::Result<WaitingSession, WakeDisposition> {
+    let Some(claim) = claim else {
+        return Err(wake_problem(
             issue,
             WakeStatus::MissingTerminal,
             "There is no latest claim that ended for this wait; older sessions are not eligible.",
-        )));
+        ));
     };
     // Diagnose claim metadata before launcher resolution, without falling back
     // to an older claim or the currently configured default launcher.
-    let name = match session_terminal(&claim) {
-        Ok(name) => name,
-        Err(problem) => return Ok(Err(problem)),
-    };
-    let launcher = match session_launcher(env, &claim) {
+    let name = session_terminal(claim)?;
+    let launcher = match session_launcher(env, claim) {
         Ok(Some(launcher)) => launcher,
         Ok(None) => {
-            return Ok(Err(wake_problem(
+            return Err(wake_problem(
                 issue,
                 WakeStatus::LauncherUnavailable,
                 "The latest waiting claim has no pinned launcher profile.",
-            )));
+            ));
         }
         Err(error) => {
-            return Ok(Err(wake_problem(
+            return Err(wake_problem(
                 issue,
                 WakeStatus::LauncherUnavailable,
                 error.to_string(),
-            )));
+            ));
         }
     };
-    Ok(routed_session(env, &claim, launcher, name))
+    routed_session(env, claim, launcher, name)
 }
 
 /// Best-effort Herdr marker after a direct CLI close.

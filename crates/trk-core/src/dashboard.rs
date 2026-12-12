@@ -893,6 +893,7 @@ impl Ctx<'_> {
                             w.status,
                             WakeStatus::NotRequested
                                 | WakeStatus::Delivered
+                                | WakeStatus::ReplacementStarted
                                 | WakeStatus::Queued
                                 | WakeStatus::Stale
                         )

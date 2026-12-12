@@ -87,11 +87,12 @@ provider queries; stale results cannot alter newer waits or claims.
 
 Prerequisites always wake. A completion gate may support `--on-pass wake` for
 remaining work; otherwise valid completion closes. One successful pass-wake is
-allowed per original session across gates, independent of the failure-wake cap.
-Only a human's `trk resume <ID> --allow-pass-wake --message "instructions" --json`
-grants one further successful wake to the restored original session, never to a
-replacement. Ordinary resume and chat resume do not reset it. Unavailable gate
-restoration, failed delivery or restored-lease expiry opens with pending work,
+allowed per original session and its automatic replacements across gates,
+independent of the failure-wake cap. Only a human's
+`trk resume <ID> --allow-pass-wake --message "instructions" --json`
+grants one further successful wake to the restored original session; unused
+human grants do not transfer to a replacement. Ordinary resume and chat resume
+do not reset the allowance. Failed delivery or restored-lease expiry opens with pending work,
 never silently closes. Delivery is not acknowledgement or completion.
 Failed delivery compensates only the exact restored claim: it cannot end a
 replacement claim or overwrite a later session action.
@@ -133,12 +134,17 @@ authorize `trk resume ID --message "Review and resubmit under selected policy"
 contract may require an explicit new launch rather than rebinding. Repair only
 reported problems within your authority when woken; never bypass wake budgets.
 
-Failure restoration requires the original local session confirmed live and its
-pinned launcher's send operation. `[queue] max_wakes` defaults to `5`; `0` disables
-failure wakes, not successful follow-up. The cap check and count increment are
-atomic with restoration, before delivery, so a failed send consumes a wake.
-Waiting preserves that count. An unavailable session or exhausted budget reopens
-with evidence. Inspect the current claim before acting on any delayed delivery.
+The queue prefers waking the original confirmed-live local session via its
+pinned send route. With `[queue] start_if_gone = true` (the default), a
+confirmed-gone tracked local session can instead be replaced for repair or
+successful follow-up. Unknown liveness, missing configuration and failed sends
+do not trigger replacement. A replacement starts with a queue-marked briefing
+and a fresh claim; inspect that claim before working.
+
+`[queue] max_wakes` defaults to `5`; `0` disables failure wakes, not successful
+follow-up. The cap check and increment are atomic with restoration or
+replacement reservation. Waiting and automatic replacement preserve the
+count. An exhausted budget or unavailable route reopens with evidence.
 
 Before acting on any wake or resume, including a delayed message, inspect
 `trk whoami --json` and `trk show <ID> --with runs,claims --json` in the actual

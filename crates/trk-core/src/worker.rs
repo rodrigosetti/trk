@@ -314,11 +314,21 @@ impl Ctx<'_> {
         issue: &str,
         opts: ClaimOpts,
     ) -> Result<Option<WorkerAttempt>> {
-        if slots == 0 {
-            return Err(bad_args("worker slots must be positive"));
-        }
         if opts.force {
             return Err(bad_args("worker reservations cannot force claims"));
+        }
+        self.reserve_worker_with(name, slots, issue, || self.claim(issue, opts))
+    }
+
+    pub(crate) fn reserve_worker_with(
+        &self,
+        name: &str,
+        slots: usize,
+        issue: &str,
+        claim: impl FnOnce() -> Result<crate::model::Claim>,
+    ) -> Result<Option<WorkerAttempt>> {
+        if slots == 0 {
+            return Err(bad_args("worker slots must be positive"));
         }
         let occupied: i64 = self.conn.query_row(
             "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
@@ -337,7 +347,7 @@ impl Ctx<'_> {
                     .with_issue(&issue),
             );
         }
-        let claim = self.claim(&issue, opts)?;
+        let claim = claim()?;
         let run = self.prepare_run(claim.id, crate::run::RunOpts::default())?;
         self.conn.execute(
             "UPDATE run SET worker = ?2 WHERE id = ?1",

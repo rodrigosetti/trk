@@ -120,7 +120,8 @@ The operator must separately enforce the credential-free guest boundary; see
 | --- | --- | --- |
 | `[queue] interval` | `"5m"` | Default interval between repeating gate checks |
 | `[queue] timeout` | `"10m"` | Maximum gate-attempt duration; a gate or isolated executor may impose a lower limit |
-| `[queue] max_wakes` | `5` | Maximum failed-condition wakes per session; `0` disables failure wakes, not successful continuations under their separate allowance |
+| `[queue] max_wakes` | `5` | Maximum failed-condition wakes across a session and its automatic replacements; `0` disables failure wakes, not successful continuations |
+| `[queue] start_if_gone` | `true` | When a gate requests a wake, start a tracked replacement only for a confirmed-gone local session. Set `false` to reopen instead. Does not affect `trk resume`. |
 | `[queue] gc` | `true` | Automatically clean up closed-as-done resources after non-ID passes; `--no-gc` overrides it for a run/watch |
 | `[queue] gc_grace` | `"1h"` | Minimum age since closure for automatic cleanup, not a deadline |
 

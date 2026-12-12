@@ -758,7 +758,7 @@ The optional settings fields are:
 | `issues` | `prefix` string, `default_type` name |
 | `claims` | `agent_lease` string |
 | `wait` | `chat_resume` boolean |
-| `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `gc` boolean |
+| `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |
 | `run` | `worktrees`, `base`, `verify` strings |
 | `skill` | `path` string, `links` strings[] |
 | `views.<name>` | `query`, `sort` strings; `fields` strings[]; `limit` nonnegative platform-sized integer |

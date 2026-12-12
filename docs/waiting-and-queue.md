@@ -522,8 +522,9 @@ check or a handler's assertion.
 
 For pending work after a satisfied gate, select `--on-pass wake` where supported;
 prerequisites always wake. Successful continuation is one-shot per original
-session across gates, independent of `[queue] max_wakes`. Only an explicit human
-`resume --allow-pass-wake` grants another. Exhaustion never turns pending work
+session and its automatic replacements across gates, independent of
+`[queue] max_wakes`. Only an explicit human `resume --allow-pass-wake` grants
+another to the restored original session. Exhaustion never turns pending work
 into completion.
 
 Wake-on-pass admission rejects sessions with no statically routable wake target
@@ -907,12 +908,27 @@ bound worktree. Include dependency setup if required. Empty verification skips
 only verification; any failure prevents publication. Choose verification that
 fits the gate timeout and is safe to repeat before publication.
 
-Automatic restoration requires the original session's terminal confirmed live
-on its known local host and its pinned launcher's send operation. Failure wakes
-are capped by `[queue] max_wakes` (default `5`; `0` disables failure wakes).
-The cap check and increment occur atomically with restoration, before delivery;
-a failed send still consumes that wake. Waiting preserves the count. Successful
-one-shot follow-up uses its separate allowance, not the failure cap.
+The queue prefers the original confirmed-live local session and its pinned
+send route. If the original tracked local session is confirmed gone,
+`[queue] start_if_gone` (default `true`, including existing configs) lets the
+queue start a replacement for repair or successful follow-up. `false` opens
+the issue with evidence instead. Unknown or remote liveness, missing launcher
+configuration, headless waits, and failed delivery do not qualify. Pending
+gates, pass-to-close, manual waits, and dry runs never start a replacement.
+This setting does not affect human or chat resume.
+
+A replacement must pass normal launch and readiness checks, reuse the original
+issue branch/worktree when present, and respect original worker ownership and
+capacity. Its initial briefing identifies the queue, exact result and pending
+work. Failure wakes are capped by `[queue] max_wakes` (default `5`; `0` disables
+failure wakes). The cap check and increment are atomic with claim restoration
+or replacement reservation, before delivery or launch. Waiting and automatic
+replacement preserve both wake budgets; success uses its separate allowance.
+
+If replacement admission is refused, the queue reopens with evidence. If launch
+is uncertain, inspect `trk show ID --with notes,runs,claims` and reconcile the
+launcher before releasing the retained claim or starting another run. An
+undelivered briefing does not undo a confirmed start.
 
 Every result is bound to its accepted wait identity, revision and attempt.
 Stale observations cannot mutate a replacement wait or claim. Restoration

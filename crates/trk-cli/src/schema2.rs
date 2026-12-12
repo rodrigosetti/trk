@@ -158,6 +158,7 @@ impl Schema2 {
                 interval: effective(&settings.queue.interval),
                 timeout: effective(&settings.queue.timeout),
                 max_wakes: effective(&settings.queue.max_wakes),
+                start_if_gone: effective(&settings.queue.start_if_gone),
                 gc: effective(&settings.queue.gc),
                 gc_grace: effective(&settings.queue.gc_grace),
             },

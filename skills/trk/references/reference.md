@@ -182,9 +182,11 @@ not replenish it. Unavailable restoration, failed delivery or restored-lease
 expiry reopens pending work. Compensation can end only the exact restored claim,
 never a replacement claim. Delivery is not acknowledgement or completion.
 
-Queue JSON distinguishes `passed` (closed), `pass_woken` (successful follow-up),
-`pass_reopened` (satisfied but continuation unavailable), `woken` (repair wake),
-`failed` (repair reopened), `retry` and `skipped`. Only gated waits include `on_pass`.
+Queue JSON distinguishes `passed` (closed), `pass_woken` (original continued),
+`pass_replaced` (replacement continued), `pass_reopened` (continuation unavailable),
+`woken` (original woken for repair), `replaced` (replacement started for repair),
+`replacement_failed` (admitted start not confirmed), `failed` (repair reopened),
+`retry` and `skipped`. Only gated waits include `on_pass`.
 
 Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
 
@@ -383,13 +385,16 @@ from the exact gate result's observation or runner-error evidence:
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
 | `pass_woken` | Satisfied gate restored the original claim and fresh lease and delivered continuation. Issue remains claimed for pending work, not closed. |
+| `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; issue reopened with evidence and pending work. |
 | `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
 | `woken` | Needs-attention observation or runner error restored the original claim and delivered repair work. |
+| `replaced` | Attention or runner error started a tracked replacement for repair. |
+| `replacement_failed` | Replacement admission consumed the result, but launch did not confirm a start. |
 | `failed` | Needs-attention observation or runner error reopened work (no eligible live session, wake cap reached or failed delivery). |
 | `skipped` | Issue changed during the condition or wake delivery. |
 
-`woken` and `failed` include a bounded observation summary or runner-error
+Repair results include a bounded observation summary or runner-error
 diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
 are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; they
 are not process exits or substitutes for structured evidence. An actual nonzero
@@ -397,11 +402,16 @@ handler exit, including 75, is a runner error; only a valid `pending` observatio
 schedules a retry. The dashboard journal likewise records bounded summaries or
 diagnostics; historical entries remain unchanged. Its `woken` disposition covers
 both satisfied continuation and attention/error repair wakes, not a process outcome.
-Restoration requires the original session confirmed live on its known local host
-with its pinned launcher send operation. Unknown or remote liveness cannot
-authorize restoration.
+The queue prefers a confirmed-live local original with a pinned send route.
+`[queue] start_if_gone = true` (also when omitted) permits a replacement only for
+a confirmed-gone tracked local original. Missing routes, uncertain liveness and
+send errors do not qualify. Set `false` to reopen instead.
 
-`[queue] max_wakes` caps automatic failed-condition wakes per session: default `5`; `0` disables automatic failure wakes, not successful continuations under their separate one-shot allowance. The cap check and persistent `wake_count` increment happen transactionally with failure claim restoration, before delivery, so a failed send still consumes a wake. Passes, retries and failures without restoration do not increment it. Entering or updating waiting and human resume preserve it. A fresh explicit claim, including `--force`, resets it to zero; an idempotent claim by the current claimant does not. Wake prompts include `wake N of M`. At the cap, a failed condition reopens the issue with `wake cap of M reached` and the command's output in its note.
+`[queue] max_wakes` caps failure wakes (default `5`; `0` disables them, not the
+separate successful continuation). The cap and `wake_count` increment are
+atomic with restoration or automatic replacement admission, before delivery or
+launch. Waiting, human resume and automatic replacement preserve the count.
+An explicit fresh claim resets it; an idempotent claim does not.
 
 After each non-ID pass, including a pass with no due conditions, `trk queue run` cleans up all eligible
 closed-as-done issues, including manual closes; abandoned issues are excluded. `[queue] gc`

@@ -599,10 +599,13 @@ code, queue disposition or delivery status.
 | --- | --- |
 | `passed` | Satisfied gate with valid completion evidence closed the issue as done. |
 | `pass_woken` | Satisfied gate restored the original claim for pending work and delivered the continuation; the issue remains claimed. |
+| `pass_replaced` | Satisfied gate started a tracked replacement for pending work. |
 | `pass_reopened` | Satisfied gate could not restore or deliver continuation; the issue reopened with evidence and pending work. |
 | `retry` | Pending observation leaves the issue waiting for its next scheduled check. |
 | `failed` | Attention or runner error reopened work rather than restoring its original session. |
 | `woken` | Attention or runner error restored the original claim and delivered repair work. |
+| `replaced` | Attention or runner error started a tracked replacement for repair. |
+| `replacement_failed` | Replacement admission consumed the exact result, but launch did not confirm a start. Inspect the retained run and wake diagnostic before retrying. |
 | `skipped` | Concurrent changes made the result inapplicable, so trk did not apply it; this can also occur during wake recovery. |
 
 Normal results include `issue`, `title`, `result`, `exit`, `timed_out`,
@@ -611,8 +614,8 @@ are `75` for pending, `1` for needs attention, `0` for satisfied and `null`
 for runner errors. These are not process exit codes or handler evidence:
 consult the exact structured gate result. Actual nonzero handler exits,
 including 75, are runner errors, never pending observations.
-`failed` and `woken` include a bounded observation summary or runner-error
-diagnostic in `output`. State and schedule are read
+Repair results include a bounded observation summary or runner-error diagnostic
+in `output`. State and schedule are read
 after processing, not a promise that another actor cannot change them.
 
 `--dry-run` returns entries with `result: "would_run"`, `issue`, `title`, `gate`,
@@ -642,18 +645,20 @@ journal was installed are not backfilled.
 Journal `result` uses five values: `passed`, `retry`, `woken`, `failed`, `skipped`.
 Satisfied continuation wakes map to `woken`; satisfied gates that reopen for
 an unavailable continuation map to `passed`. Attention and runner-error repair
-wakes also use `woken`. These are queue dispositions, not evidence outcomes.
+wakes and confirmed replacement starts also use `woken`; the `wake.status`
+distinguishes replacement from delivery to the original. These are queue
+dispositions, not evidence outcomes.
 The compatibility `exit` mapping above is not an actual handler process exit;
 read the exact structured gate result for evidence. One-pass `queue run` results
-retain their more specific `pass_woken` / `pass_reopened` values above. The journal
-reflects the final delivery/recovery outcome, not just the initial lifecycle transition.
+retain the more specific result values above. The journal reflects the final
+delivery/recovery outcome, not just the initial lifecycle transition.
 
 Condition results may also include `wake`; recorded executions always expose nullable
 `wake` (older records are null). It is independent of `result` and contains `status`,
 `detail`, and nullable `next_action`. Status values are `not_requested`, `delivered`, `queued`,
 `missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
 `launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
-`delivery_failed`, and `stale`. Existing result values are unchanged.
+`delivery_failed`, `replacement_started`, `replacement_failed`, and `stale`.
 `queued` is durable inbox intent, never acknowledgement or completion. Inspect
 `inbox ID` for later consumption and settlement; the restored claim still expires.
 Dashboard issues expose nullable `wake` from the latest diagnostic applicable to
