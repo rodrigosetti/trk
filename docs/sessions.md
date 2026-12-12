@@ -499,6 +499,8 @@ trk worker stop backend --json           # human-only: stop new admissions only
 trk worker stop --all --json              # human-only: stop admissions for every enabled worker
 trk worker status backend --json         # inspect intent, occupancy and retry timing
 trk worker list --json                   # all definitions, persisted intent and retained ownership
+trk worker destination backend --json    # read-only stored Rex session and server identity
+trk worker destination backend --rebind --json # human-only: capture intended live Rex session
 ```
 
 To define and start a worker in one human command, without editing config first:
@@ -522,6 +524,26 @@ changing worker or waiting-queue intent; no matches or full capacity succeeds
 with empty `results`. Humans can opt workers into continuous admission with
 `worker start NAME...`; repeating start or stop is idempotent. Intent is stored
 separately from definitions, with the human's attribution and timestamp.
+
+With Rex selected, the first human start captures a durable destination before
+enabling the worker: the invoking live pane's full session ID, configured
+endpoint, host ID and server instance ID. Each worker owns its own row in the
+tracker's SQLite database (`.trk/trk.db`), table `worker_rex_destination`.
+The binding is independent of the shared supervisor and its inherited
+`REX_BLOCK`. Later starts validate and reuse it, without following a different
+invoking pane. Closing or moving the original pane and renaming the destination
+session do not change the binding.
+
+`trk worker destination NAME` shows the stored stable session and server identity
+without contacting Rex or changing state; an unbound worker reports no destination.
+To establish one before a one-shot tick or replace one explicitly, a human runs
+`trk worker destination NAME --rebind` from a live pane in the intended session
+on the configured Rex server. Rebind changes only future launches. It does not
+start or stop workers, enable waiting checks, cancel sessions or reroute existing
+runs. Missing destinations or server/endpoint mismatches require this explicit
+human action; dispatch never guesses by session name or captures the supervisor's
+pane as a replacement. Agent inspection and ticks remain available, while start,
+stop and destination rebind remain human-only.
 
 `worker stop --all` disables every enabled worker in this project, including
 workers whose config entries were removed. Existing active and waiting sessions
@@ -582,8 +604,8 @@ Explicit tmux and hc profiles remain valid choices for new runs; existing runs
 retain their pinned routing. Headless supervisors need executable `trk`, launcher,
 harness and verification tools on their PATH, plus the local user's credentials.
 Interactive shell aliases and a successful dry-run establish neither. Native Rex
-workers require the explicit local Unix endpoint; remote viewing is supported,
-not distributed execution.
+workers require the explicit local Unix endpoint and a validated per-worker
+destination; remote viewing is supported, not distributed execution.
 
 ### Two-worker operator walkthrough
 

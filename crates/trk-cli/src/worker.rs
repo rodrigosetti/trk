@@ -323,6 +323,20 @@ pub(crate) fn start(
         })?;
     }
     drop(validation);
+    let config = crate::schema2::Schema2::from_text(&env.config, &text)?;
+    let launcher = crate::launcher::selected(&config)?;
+    let mut store = env.store()?;
+    if launcher.is_rex() {
+        let server = launcher.profile.server.as_deref().ok_or_else(|| {
+            Error::new(
+                Code::ConfigInvalid,
+                "Rex launcher requires an explicit server",
+            )
+        })?;
+        for name in names {
+            crate::rex::bind_worker(&mut store, actor, name, server, false)?;
+        }
+    }
     if let Some(proposed) = proposed {
         let mut file = tempfile::NamedTempFile::new_in(&env.dir)?;
         file.as_file()
@@ -332,7 +346,6 @@ pub(crate) fn start(
         file.persist(&path).map_err(|error| error.error)?;
         std::fs::File::open(&env.dir)?.sync_all()?;
     }
-    let mut store = env.store()?;
     let workers = store.write(actor, false, |c| {
         names
             .iter()
@@ -614,6 +627,71 @@ pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
     let mut data = serde_json::to_value(&worker)?;
     data["queue"] = serde_json::to_value(queue)?;
     Ok(Out::Text(text, data))
+}
+
+fn destination_output(name: &str, target: Option<trk_core::rex::RexTarget>) -> Out {
+    let text = match &target {
+        Some(target) => format!(
+            "worker: {name}\nRex destination session: {}\nendpoint: {}\nhost ID: {}\nserver instance ID: {}",
+            target.session_id, target.endpoint, target.host_id, target.instance_id,
+        ),
+        None => format!(
+            "worker: {name}\nRex destination: not bound\nAsk a human to `trk worker destination {name} --rebind` from a live Rex pane on the configured server."
+        ),
+    };
+    Out::Text(text, json!({"worker": name, "destination": target}))
+}
+
+pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
+    if !rebind {
+        let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+        let target = store.read(None, |c| {
+            let target = c.worker_rex_destination(name)?;
+            if target.is_none()
+                && !env.user.workers.contains_key(name)
+                && !c.worker_names()?.iter().any(|worker| worker == name)
+            {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!("no project worker '{name}'"),
+                ));
+            }
+            Ok(target)
+        })?;
+        return Ok(destination_output(name, target));
+    }
+
+    let actor = crate::check::lifecycle::human(env)?;
+    let _control = crate::check::lifecycle::control(env)?;
+    let config = crate::schema2::Schema2::load(&env.config)?;
+    if !config
+        .catalog
+        .settings
+        .workers
+        .keys()
+        .any(|worker| worker.as_str() == name)
+    {
+        return Err(Error::new(
+            Code::NotFound,
+            format!("no project worker '{name}'"),
+        ));
+    }
+    let launcher = crate::launcher::selected(&config)?;
+    if !launcher.is_rex() {
+        return Err(
+            Error::new(Code::NotPermitted, "the selected launcher is not Rex")
+                .with_hint("select the intended Rex profile in [launcher] use before rebinding"),
+        );
+    }
+    let server = launcher.profile.server.as_deref().ok_or_else(|| {
+        Error::new(
+            Code::ConfigInvalid,
+            "Rex launcher requires an explicit server",
+        )
+    })?;
+    let mut store = env.store()?;
+    let target = crate::rex::bind_worker(&mut store, actor, name, server, true)?;
+    Ok(destination_output(name, Some(target)))
 }
 
 /// One automatic admission, separately serialized from waiting conditions.

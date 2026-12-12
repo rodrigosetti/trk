@@ -44,6 +44,66 @@ pub(crate) fn from_schema2(
     }
 }
 
+/// Select the first usable profile; a selected Rex endpoint never falls through.
+pub(crate) fn select<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
+    defaults: &settings::Launcher,
+    mut observe: impl FnMut(&str, bool),
+) -> Result<Launcher> {
+    for (name, profile) in candidates {
+        let launcher = from_schema2(name, profile, defaults);
+        // Rex qualification follows reservation for runs, or explicit human binding.
+        let available = launcher.is_rex() || launcher.is_available();
+        observe(name, available);
+        if !available {
+            continue;
+        }
+        if !launcher.is_herdr()
+            && !launcher.is_rex()
+            && launcher
+                .profile
+                .start
+                .as_ref()
+                .is_none_or(|argv| argv.is_empty())
+        {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!("launcher.{name}.start requires a nonempty argv"),
+            ));
+        }
+        return Ok(launcher);
+    }
+    Err(
+        Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
+            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher"),
+    )
+}
+
+/// Select current configuration without requiring an issue or rendering a plan.
+pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Launcher> {
+    let defaults = &config.catalog.settings.launcher;
+    let names = defaults.use_profiles.as_deref().unwrap_or_default();
+    // Like compilation, reject every undefined reference, even after a usable entry.
+    for name in names {
+        if !defaults.profiles.contains_key(name) {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!(
+                    "launcher.use references undefined profile {}",
+                    name.as_str()
+                ),
+            ));
+        }
+    }
+    select(
+        names
+            .iter()
+            .map(|name| (name.as_str(), &defaults.profiles[name])),
+        defaults,
+        |_, _| {},
+    )
+}
+
 /// An unnamed claim has no known launcher ownership, not a default profile.
 pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
     name.filter(|name| !name.is_empty())

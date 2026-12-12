@@ -452,10 +452,10 @@ fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Resu
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    28
+    29
 }
 
-fn migrations() -> [M<'static>; 28] {
+fn migrations() -> [M<'static>; 29] {
     // Reserved version slots preserve rusqlite_migration's absolute numbering.
     // Admission rejects every pre-floor database; fresh installs use schema.sql.
     // These slots are not an alternate initializer or historical importer.
@@ -488,8 +488,10 @@ fn migrations() -> [M<'static>; 28] {
                 }
                 Ok(())
             })
-        } else {
+        } else if index == 27 {
             M::up(include_str!("migration_v28.sql"))
+        } else {
+            M::up(include_str!("migration_v29.sql"))
         }
     })
 }

@@ -759,6 +759,13 @@ enum WorkerCmd {
     },
     /// Inspect worker intent, capacity, supervisor and retry diagnostics
     Status { name: String },
+    /// Inspect a worker's durable Rex destination without contacting Rex
+    Destination {
+        name: String,
+        /// Capture the intended live Rex pane's session for new launches (human only)
+        #[arg(long)]
+        rebind: bool,
+    },
     /// Internal single supervised admission
     #[command(hide = true)]
     Admit { name: String },

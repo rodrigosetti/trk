@@ -574,6 +574,107 @@ fn invoking_session(rex: &Rex<'_>) -> Result<String> {
         })
 }
 
+fn worker_destination_error(name: &str, reason: impl std::fmt::Display) -> Error {
+    invalid(format!(
+        "worker '{name}' Rex destination refused: {reason}; ask a human to `trk worker destination {name} --rebind` from a live Rex pane on the configured server"
+    ))
+}
+
+/// Resolve a full session identity, never a label, contextual pane or first match.
+fn validate_destination(
+    rex: &Rex<'_>,
+    target: &RexTarget,
+    host: &str,
+    instance: &str,
+) -> Result<()> {
+    if target.endpoint != rex.server
+        || target.host_id != host
+        || target.instance_id != instance
+        || !full_id(&target.session_id, "session")
+    {
+        return Err(invalid(
+            "configured endpoint or attested server identity no longer matches the binding",
+        ));
+    }
+    let reply = rex.call(
+        "target.resolve",
+        &json!({
+            "kinds": ["session"], "queries": [&target.session_id],
+        }),
+    )?;
+    let result = reply["results"]
+        .as_array()
+        .filter(|results| results.len() == 1)
+        .and_then(|results| results.first())
+        .ok_or_else(|| invalid("bound Rex session resolution is uncertain"))?;
+    if result["query"].as_str() != Some(target.session_id.as_str())
+        || result["status"] != "resolved"
+        || result["target"]["kind"] != "session"
+        || result["target"]["session_id"].as_str() != Some(target.session_id.as_str())
+    {
+        return Err(invalid(
+            "bound Rex session is missing or its exact identity could not be verified",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_worker_destination(server: &str, target: &RexTarget) -> Result<()> {
+    local_endpoint(server)?;
+    if target.endpoint != server {
+        return Err(invalid(
+            "configured endpoint no longer matches the worker binding",
+        ));
+    }
+    let rex = Rex { server };
+    let (host, instance) = rex.identity()?;
+    validate_destination(&rex, target, &host, &instance)
+}
+
+/// Called only by human worker control, not supervisor startup or dispatch.
+/// Existing bindings are re-attested without consulting the invoking pane.
+pub(crate) fn bind_worker(
+    store: &mut Store,
+    actor: &str,
+    name: &str,
+    server: &str,
+    rebind: bool,
+) -> Result<RexTarget> {
+    if !matches!(
+        trk_core::model::ActorId::parse(actor)?,
+        trk_core::model::ActorId::Human { .. }
+    ) {
+        return Err(Error::new(
+            Code::NotPermitted,
+            "only a human may bind a worker Rex destination",
+        ));
+    }
+    let bind = || -> Result<RexTarget> {
+        if !rebind
+            && let Some(target) = store.read(Some(actor), |ctx| ctx.worker_rex_destination(name))?
+        {
+            validate_worker_destination(server, &target)?;
+            return Ok(target);
+        }
+        local_endpoint(server)?;
+        let rex = Rex { server };
+        let (host_id, instance_id) = rex.identity()?;
+        let target = RexTarget {
+            endpoint: server.to_owned(),
+            host_id,
+            instance_id,
+            session_id: invoking_session(&rex)?,
+        };
+        validate_destination(&rex, &target, &target.host_id, &target.instance_id)?;
+        Ok(target)
+    };
+    let target = bind().map_err(|error| worker_destination_error(name, error))?;
+    store.write(actor, false, |ctx| {
+        ctx.set_worker_rex_destination(name, &target)
+    })?;
+    Ok(target)
+}
+
 fn registered(record: &RexRun) -> Option<String> {
     record
         .block_id
@@ -664,16 +765,49 @@ pub(crate) fn start(
         ));
     }
     let rex = Rex { server };
-    let (host, instance, supports_label) = rex
-        .preflight()
+    let bound = run
+        .worker
+        .as_deref()
+        .map(|name| {
+            store
+                .read(Some(&run.actor), |ctx| ctx.worker_rex_destination(name))?
+                .ok_or_else(|| worker_destination_error(name, "no durable destination is bound"))
+        })
+        .transpose()
         .map_err(|error| failure(run, server, None, error, false))?;
-    let session =
-        invoking_session(&rex).map_err(|error| failure(run, server, None, error, false))?;
-    let target = RexTarget {
-        endpoint: server.to_owned(),
-        host_id: host,
-        instance_id: instance,
-        session_id: session,
+    if let Some(target) = &bound
+        && target.endpoint != server
+    {
+        return Err(failure(
+            run,
+            server,
+            None,
+            worker_destination_error(
+                run.worker.as_deref().unwrap(),
+                "configured endpoint no longer matches the binding",
+            ),
+            false,
+        ));
+    }
+    let worker_error = |error: Error| {
+        let error = match run.worker.as_deref() {
+            Some(name) => worker_destination_error(name, error),
+            None => error,
+        };
+        failure(run, server, None, error, false)
+    };
+    let (host, instance, supports_label) = rex.preflight().map_err(worker_error)?;
+    let target = match bound {
+        Some(target) => {
+            validate_destination(&rex, &target, &host, &instance).map_err(worker_error)?;
+            target
+        }
+        None => RexTarget {
+            endpoint: server.to_owned(),
+            host_id: host,
+            instance_id: instance,
+            session_id: invoking_session(&rex).map_err(worker_error)?,
+        },
     };
     let session = target.session_id.as_str();
     let prepared = store

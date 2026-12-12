@@ -102,12 +102,20 @@ pub(super) fn dispatch(
         } => return herdr_ui::uninstall(&herdr_ui::app_home(), force),
         cmd => cmd,
     };
-    let env = if matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
+    let readonly = matches!(
+        &cmd,
+        Cmd::Gates { .. }
+            | Cmd::Tag { .. }
+            | Cmd::Worker {
+                cmd: crate::WorkerCmd::Destination { rebind: false, .. }
+            }
+    );
+    let env = if readonly {
         Env::new_readonly(g)?
     } else {
         Env::new(g)?
     };
-    if !matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
+    if !readonly {
         // This dispatch is called only by main, before source SQLite connections.
         // Runtime configuration reloads must not take these process-wide file locks.
         show_snapshot::check_upgrade(&env.db)?;
@@ -266,6 +274,9 @@ pub(super) fn dispatch(
         Cmd::Worker {
             cmd: crate::WorkerCmd::Status { name },
         } => crate::worker::status(&env, &name),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Destination { name, rebind },
+        } => crate::worker::destination(&env, &name, rebind),
         Cmd::Worker {
             cmd: crate::WorkerCmd::Admit { name },
         } => crate::worker::admit(&env, &name),
