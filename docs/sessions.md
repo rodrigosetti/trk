@@ -550,6 +550,35 @@ workers whose config entries were removed. Existing active and waiting sessions
 and waiting-queue state are unchanged. It succeeds with no enabled workers or on
 repeated calls. Supply either one or more names or `--all`, never both.
 
+### Retire an unconfigured worker
+
+```sh
+trk worker forget retired-name --json
+```
+
+Forget requires the selected name to be **disabled, unconfigured and free of
+retained ownership**. Ask a human to stop an enabled worker and explicitly remove
+its project definition first. Active/waiting sessions, preparing reservations and
+uncertain launches refuse cleanup; inspect `worker status` and the launcher rather
+than discarding ownership. Agents may forget eligible workers, but start/stop
+remain human-only.
+
+Cleanup removes only that worker's persisted enablement attribution, last failure
+(including retry timing) and last dispatch summary. It records the cleanup actor
+in the global event journal. Historical attempts, issue/run journals, sessions,
+worktrees, resources, other workers, the shared supervisor and waiting queue are
+unchanged. Lifecycle synchronization rechecks configuration, intent and ownership
+and excludes in-flight admissions before deletion.
+
+Pretty output reports `forgotten` or `absent`; JSON includes `worker`, `status`,
+`removed`, `actor`, the removed metadata categories and history/resource retention.
+Missing/repeated cleanup succeeds without adding another cleanup event. Ordinary
+reads and supervisor restarts do not recreate a forgotten name. Intentionally
+configuring that name again creates a fresh, disabled worker with no old runtime
+diagnostics; its historical runs remain available. Configuration alone never
+enables it.
+
+### Supervision and ownership
 One project supervisor serves enabled workers and the independently enabled
 waiting queue. Workers are visited round-robin, admitting at most one issue each
 before any gets another admission. Overlapping selectors still claim each issue

@@ -278,6 +278,9 @@ pub(super) fn dispatch(
             cmd: crate::WorkerCmd::Destination { name, rebind },
         } => crate::worker::destination(&env, &name, rebind),
         Cmd::Worker {
+            cmd: crate::WorkerCmd::Forget { name },
+        } => crate::worker::forget(&env, &name),
+        Cmd::Worker {
             cmd: crate::WorkerCmd::Admit { name },
         } => crate::worker::admit(&env, &name),
         Cmd::Sessions => run::sessions(&env),

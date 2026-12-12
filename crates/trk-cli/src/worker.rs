@@ -67,7 +67,15 @@ pub fn tick(env: &Env, name: &str, dry_run: bool) -> Result<Out> {
 }
 
 fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<Out> {
-    let worker = env.user.workers.get(name).ok_or_else(|| {
+    // Concurrent admissions share this lock through their final diagnostics;
+    // retirement excludes them. Reload after waiting for a retiring invocation.
+    let _control = if dry_run {
+        None
+    } else {
+        Some(crate::check::lifecycle::worker_records(env, true)?)
+    };
+    let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+    let worker = current.workers.get(name).ok_or_else(|| {
         Error::new(Code::NotFound, format!("no project worker '{name}'"))
             .with_hint("define [workers.NAME] with query and positive slots in project config.toml")
     })?;
@@ -390,6 +398,37 @@ pub(crate) fn stop(env: &Env, mut names: Vec<String>, all: bool) -> Result<Out> 
     ))
 }
 
+/// Remove only retired intent/diagnostics, never sessions or historical attempts.
+pub(crate) fn forget(env: &Env, name: &str) -> Result<Out> {
+    let actor = env.actor()?;
+    let _control = crate::check::lifecycle::control(env)?;
+    let _admissions = crate::check::lifecycle::worker_records(env, false)?;
+    let mut store = env.store()?;
+    let removed = store.forget_worker(actor, name, || {
+        // Read configuration after both lifecycle and database synchronization.
+        let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+        if current.workers.contains_key(name) {
+            return Err(Error::new(
+                Code::InvalidState,
+                format!("worker '{name}' is still configured"),
+            )
+            .with_hint("cleanup requires a disabled, unconfigured worker with no retained ownership; remove its project definition explicitly first"));
+        }
+        Ok(())
+    })?;
+    let status = if removed { "forgotten" } else { "absent" };
+    Ok(Out::Text(
+        format!(
+            "Worker {name}: {status}; intent, last failure and last dispatch removed; run history and resources retained."
+        ),
+        json!({
+            "worker": name, "status": status, "removed": removed, "actor": actor,
+            "metadata": ["intent", "last_failure", "last_dispatch"],
+            "history_retained": true, "resources_retained": true,
+        }),
+    ))
+}
+
 /// Read-only selection uses the same ready query, view ordering and capacity as a tick.
 fn selection(env: &Env, c: &trk_core::Ctx<'_>, name: &str, occupied: usize) -> WorkerSelection {
     let Some(worker) = env.user.workers.get(name) else {
@@ -458,7 +497,11 @@ pub(crate) fn snapshot(
         {
             action.to_owned()
         } else if worker.is_none() {
-            format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+            if !setting.enabled && attempts.is_empty() {
+                format!("Retire unused diagnostics with `trk worker forget {name}`; history and resources are retained.")
+            } else {
+                format!("Restore [workers.{name}] or ask a human to `trk worker stop {name}`; existing sessions retain their slots.")
+            }
         } else if selection.error.is_some() {
             format!("Fix worker {name}'s query or saved view; inspect selection.error.")
         } else if status == "down" {
