@@ -232,7 +232,7 @@ To override the model while retaining the standard OMP adapter:
 ```toml
 [compute.profiles.project]
 harness = "std.harnesses.omp"
-model = "openai-codex/gpt-6-astra"
+model = "openai-codex/gpt-6.3-astra"
 
 [compute]
 default = "compute.project"

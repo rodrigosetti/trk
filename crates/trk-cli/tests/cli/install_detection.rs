@@ -265,6 +265,8 @@ fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() 
             &["omp", "claude-code", "codex", "opencode", "pi"],
         ),
         (&["tmux"], &["codex", "pi"]),
+        (&["tmux"], &["pi"]),
+        (&["tmux"], &["claude-code"]),
         (&[], &[]),
         (&[], &["omp"]),
         (&["hc"], &[]),
@@ -310,14 +312,25 @@ fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() 
             assert!(config.get("harness").is_none());
             match harnesses.first().copied() {
                 Some(harness) => {
-                    let profile = match harness {
-                        "omp" => "std.compute.normal",
-                        "claude-code" => "std.compute.normal_claude",
-                        "codex" => "std.compute.normal_codex",
-                        "pi" => "std.compute.normal_pi",
+                    let (profile, model) = match harness {
+                        "omp" => ("std.compute.normal", "openai-codex/gpt-6.2-sol"),
+                        "claude-code" => ("std.compute.normal_claude", "claude-sonnet-4-6"),
+                        "codex" => ("std.compute.normal_codex", "gpt-6.2-sol"),
+                        "pi" => ("std.compute.normal_pi", "openai-codex/gpt-6.2-sol"),
                         _ => unreachable!(),
                     };
                     assert_eq!(config["compute"]["default"].as_str(), Some(profile));
+                    let id = e.create(&[
+                        "Check installed compute",
+                        "--field",
+                        "scope=Inspect the generated default",
+                        "--field",
+                        "acceptance_criteria=Use the detected harness without overrides",
+                    ]);
+                    let plan = install(&e, &bin, &["run", &id, "--dry-run", "--full"]);
+                    assert_eq!(plan["harness"]["reference"]["identity"]["name"], harness);
+                    assert_eq!(plan["model"], model);
+                    assert_eq!(plan["reasoning"], "medium");
                 }
                 None => assert!(config.get("compute").is_none()),
             }
