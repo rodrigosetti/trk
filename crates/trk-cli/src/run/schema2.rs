@@ -554,35 +554,29 @@ pub(super) fn run(
             }
         }
     }
-    if !launcher.is_rex() && plan.execution.send_briefing {
-        let result = if let Some(send) = launcher
-            .profile
-            .send
-            .as_deref()
-            .filter(|send| !send.is_empty())
-        {
-            std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
-            vars.insert("text", delivery("briefing", human, &plan.briefing));
-            match send_with_retry(
-                send,
-                &vars,
-                launcher.send_retries,
-                launcher.send_retry_delay,
-            ) {
-                Ok((true, _)) => Ok(()),
-                Ok((false, output)) => Err(output),
-                Err(error) => Err(error.to_string()),
-            }
-        } else {
-            Err("launcher has no send operation".into())
+    if !launcher.is_rex()
+        && plan.execution.send_briefing
+        && let Some(send) = &launcher.profile.send
+    {
+        std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+        vars.insert("text", delivery("briefing", human, &plan.briefing));
+        let (ok, output) = match send_with_retry(
+            send,
+            &vars,
+            launcher.send_retries,
+            launcher.send_retry_delay,
+        ) {
+            Ok(result) => result,
+            // A replacement already started. Report its identity even when
+            // instructions could not be delivered, so it is not retried.
+            Err(error) if replacement.is_some() => (false, error.to_string()),
+            Err(error) => return Err(error),
         };
-        match result {
-            Ok(()) => sent = true,
-            Err(error) => {
-                eprintln!("warning: sending the briefing failed: {error}");
-                warnings.push(format!("sending the briefing failed: {error}"));
-            }
+        if !ok {
+            eprintln!("warning: sending the briefing failed: {output}");
+            warnings.push(format!("sending the briefing failed: {output}"));
         }
+        sent = ok;
     }
     // Keep potentially large launcher diagnostics recoverable without echoing them
     // in every caller's receipt. Match the plan's environment-value redaction.
