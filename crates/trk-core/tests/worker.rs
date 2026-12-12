@@ -1212,3 +1212,517 @@ fn worker_names_include_outstanding_manual_attempts_but_not_ended_history() {
         ["api", "bugs"]
     );
 }
+
+#[test]
+fn forgetting_disabled_orphan_removes_diagnostics_and_audits_the_actual_actor_once() {
+    let (dir, mut store) = setup();
+    let failure = trk_core::queue::QueueFailure {
+        at: "2026-01-01T00:00:00Z".into(),
+        message: "launcher exited".into(),
+        exit: Some(1),
+        signal: None,
+        consecutive_failures: 2,
+        next_retry_at: Some("2026-01-01T00:00:20Z".into()),
+    };
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_failure("bugs", &failure)?;
+            ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "failed"}))
+        })
+        .unwrap();
+    assert!(store.forget_worker(OTHER, "bugs", || Ok(())).unwrap());
+    assert!(
+        store
+            .read(None, |ctx| ctx.worker_names())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .read(None, |ctx| ctx.worker_settings())
+            .unwrap()
+            .is_empty()
+    );
+    let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+    assert!(!setting.enabled);
+    assert!(setting.set_by.is_none());
+    assert!(setting.set_at.is_none());
+    assert!(setting.last_failure.is_none());
+    assert!(setting.last_dispatch.is_none());
+    let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].actor, OTHER);
+    assert!(events[0].issue_id.is_none());
+    assert_eq!(events[0].op, "set");
+    assert_eq!(
+        events[0].payload,
+        serde_json::json!({"worker": {"name": "bugs", "forgotten": true}})
+    );
+    assert!(!store.forget_worker(HUMAN, "bugs", || Ok(())).unwrap());
+    assert!(
+        !store
+            .forget_worker(OWNER, "never-recorded", || Ok(()))
+            .unwrap()
+    );
+    assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    let opts = store.opts.clone();
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), opts).unwrap();
+    assert!(
+        store
+            .read(None, |ctx| ctx.worker_settings())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+}
+
+#[test]
+fn forgetting_requires_an_actor_and_a_nonblank_literal_name() {
+    let (_dir, mut store) = setup();
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "empty"}))
+        })
+        .unwrap();
+    let before = store.read(None, |ctx| ctx.worker_settings()).unwrap();
+    for name in ["bugs", "absent"] {
+        assert_eq!(
+            store.forget_worker("", name, || Ok(())).unwrap_err().code(),
+            Code::BadArgs
+        );
+    }
+    for name in ["", " ", "\t\n"] {
+        assert_eq!(
+            store
+                .forget_worker(OWNER, name, || Ok(()))
+                .unwrap_err()
+                .code(),
+            Code::BadArgs
+        );
+    }
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_settings()).unwrap(),
+        before
+    );
+    assert!(store.read(None, |ctx| ctx.all_events()).unwrap().is_empty());
+    for name in ["all", "manual", " bugs "] {
+        store
+            .write(OWNER, false, |ctx| {
+                ctx.record_worker_dispatch(name, &serde_json::json!({"decision": "empty"}))
+            })
+            .unwrap();
+        assert!(store.forget_worker(OWNER, name, || Ok(())).unwrap());
+        assert_eq!(
+            store.read(None, |ctx| ctx.worker_settings()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn forgetting_an_enabled_worker_is_refused_without_changing_intent_or_history() {
+    let (_dir, mut store) = setup();
+    store
+        .write(HUMAN, false, |ctx| ctx.set_worker_enabled("bugs", true))
+        .unwrap();
+    let before = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+    let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    for actor in [HUMAN, OWNER] {
+        assert_eq!(
+            store
+                .forget_worker(actor, "bugs", || Ok(()))
+                .unwrap_err()
+                .code(),
+            Code::InvalidState
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+            before
+        );
+        assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    }
+}
+
+#[test]
+fn forgetting_refuses_each_outstanding_attempt_phase_independently_of_run_ownership() {
+    for expected_phase in ["reserved", "launching", "started"] {
+        let (_dir, mut store) = setup();
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        if expected_phase != "reserved" {
+            assert!(phase(&mut store, &attempt, "launching"));
+        }
+        if expected_phase == "started" {
+            assert!(phase(&mut store, &attempt, "started"));
+        }
+        // The attempt's own worker identity must fence deletion independently.
+        store
+            .conn()
+            .execute(
+                "UPDATE run SET worker = 'other-worker' WHERE id = ?1",
+                [&attempt.run_id],
+            )
+            .unwrap();
+        store
+            .write(OWNER, false, |ctx| {
+                ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "selected"}))
+            })
+            .unwrap();
+        let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+        let run = store
+            .read(None, |ctx| ctx.run_record(&attempt.run_id))
+            .unwrap();
+        let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+        assert_eq!(attempts(&store)[0].phase, expected_phase);
+        assert_eq!(
+            store
+                .forget_worker(HUMAN, "bugs", || Ok(()))
+                .unwrap_err()
+                .code(),
+            Code::Busy
+        );
+        assert_eq!(attempts(&store)[0].id, attempt.id);
+        assert_eq!(attempts(&store)[0].phase, expected_phase);
+        assert_eq!(
+            store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+            setting
+        );
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.run_record(&attempt.run_id))
+                .unwrap(),
+            run
+        );
+        assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    }
+}
+
+#[test]
+fn forgetting_refuses_live_runs_even_without_a_setting_or_outstanding_attempt() {
+    for scenario in ["reserved", "launching", "started", "waiting", "uncertain"] {
+        let (_dir, mut store) = setup();
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        if scenario != "reserved" {
+            assert!(phase(&mut store, &attempt, "launching"));
+        }
+        if matches!(scenario, "started" | "waiting") {
+            assert!(phase(&mut store, &attempt, "started"));
+        }
+        if scenario == "waiting" {
+            wait(&mut store, &issue, None);
+        }
+        if scenario == "uncertain" {
+            store
+                .write(OWNER, false, |ctx| {
+                    ctx.run_launch_failed(&attempt.run_id, "launch result is unknown")
+                })
+                .unwrap();
+        }
+        // A historical attempt must not hide independently retained run ownership.
+        store
+            .conn()
+            .execute(
+                "UPDATE worker_attempt SET phase = 'ended' WHERE id = ?1",
+                [&attempt.id],
+            )
+            .unwrap();
+        let run = store
+            .read(None, |ctx| ctx.run_record(&attempt.run_id))
+            .unwrap();
+        assert_eq!(
+            run.phase,
+            if scenario == "uncertain" {
+                "launching"
+            } else {
+                scenario
+            }
+        );
+        assert!(run.ended_at.is_none());
+        assert!(attempts(&store).is_empty());
+        let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+        assert_eq!(
+            store
+                .forget_worker(HUMAN, "bugs", || Ok(()))
+                .unwrap_err()
+                .code(),
+            Code::Busy
+        );
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.run_record(&attempt.run_id))
+                .unwrap(),
+            run
+        );
+        assert!(
+            store
+                .read(None, |ctx| ctx.worker_settings())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    }
+}
+
+#[test]
+fn forgetting_retains_ended_history_and_other_workers_live_ownership() {
+    let (_dir, mut store) = setup();
+    let issue = create(&mut store);
+    let attempt = reserve(&mut store, &issue);
+    assert!(phase(&mut store, &attempt, "launching"));
+    assert!(phase(&mut store, &attempt, "started"));
+    wait(&mut store, &issue, None);
+    store
+        .write(OWNER, false, |ctx| ctx.worker_session_ended())
+        .unwrap();
+    let other_issue = create(&mut store);
+    let other_attempt = store
+        .write(OTHER, false, |ctx| {
+            ctx.reserve_worker("api", 1, &other_issue, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+    store
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_enabled("bugs", true)?;
+            ctx.set_worker_enabled("bugs", false)?;
+            ctx.set_worker_enabled("api", true)?;
+            ctx.set_queue_enabled(true)
+        })
+        .unwrap();
+    let other_setting = store.read(None, |ctx| ctx.worker_setting("api")).unwrap();
+    let history = store.read(None, |ctx| ctx.run_history(&issue)).unwrap();
+    assert_eq!(history[0].phase, "ended");
+    let ended_attempt: (String, String, i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT phase, run_id, claim, actor FROM worker_attempt WHERE id = ?1",
+            [&attempt.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(ended_attempt.0, "ended");
+    let other_run = store
+        .read(None, |ctx| ctx.run_record(&other_attempt.run_id))
+        .unwrap();
+    let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    assert!(store.forget_worker(OWNER, "bugs", || Ok(())).unwrap());
+    assert_eq!(store.read(None, |ctx| ctx.worker_names()).unwrap(), ["api"]);
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("api")).unwrap(),
+        other_setting
+    );
+    assert!(store.read(None, |ctx| ctx.queue_setting()).unwrap().enabled);
+    assert_eq!(
+        store.read(None, |ctx| ctx.run_history(&issue)).unwrap(),
+        history
+    );
+    let retained_attempt: (String, String, i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT phase, run_id, claim, actor FROM worker_attempt WHERE id = ?1",
+            [&attempt.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(retained_attempt, ended_attempt);
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.run_record(&other_attempt.run_id))
+            .unwrap(),
+        other_run
+    );
+    let outstanding = store.read(None, |ctx| ctx.worker_attempts("api")).unwrap();
+    assert_eq!(outstanding[0].id, other_attempt.id);
+    assert_eq!(outstanding[0].phase, other_attempt.phase);
+    let retained_events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    assert_eq!(&retained_events[..events.len()], events.as_slice());
+    assert_eq!(retained_events.len(), events.len() + 1);
+}
+
+#[test]
+fn forgetting_rolls_back_the_setting_if_its_audit_cannot_be_written() {
+    let (_dir, mut store) = setup();
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "empty"}))
+        })
+        .unwrap();
+    let before = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse_cleanup_audit BEFORE INSERT ON event
+             WHEN NEW.issue_id IS NULL
+             BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+        )
+        .unwrap();
+    assert!(store.forget_worker(OWNER, "bugs", || Ok(())).is_err());
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        before
+    );
+    assert!(store.read(None, |ctx| ctx.all_events()).unwrap().is_empty());
+}
+
+#[test]
+fn forgetting_does_not_expire_retained_worker_ownership_to_make_cleanup_succeed() {
+    for outstanding_attempt in [false, true] {
+        let (_dir, mut store) = setup();
+        let issue = create(&mut store);
+        let attempt = reserve(&mut store, &issue);
+        assert!(phase(&mut store, &attempt, "launching"));
+        store
+            .write(OWNER, false, |ctx| {
+                ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "selected"}))
+            })
+            .unwrap();
+        if !outstanding_attempt {
+            store
+                .conn()
+                .execute(
+                    "UPDATE worker_attempt SET phase = 'ended' WHERE id = ?1",
+                    [&attempt.id],
+                )
+                .unwrap();
+        }
+        let run = store
+            .read(None, |ctx| ctx.run_record(&attempt.run_id))
+            .unwrap();
+        let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+        let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+        let claim = store
+            .read(None, |ctx| ctx.active_claim(&issue))
+            .unwrap()
+            .unwrap();
+        assert!(claim.lease_until.is_some());
+        // Prepare everything before advancing time: ordinary writes sweep leases.
+        store.opts.now = Some("2026-01-02T00:00:00Z".parse().unwrap());
+        assert_eq!(
+            store
+                .forget_worker(HUMAN, "bugs", || Ok(()))
+                .unwrap_err()
+                .code(),
+            Code::Busy
+        );
+        assert_eq!(
+            store
+                .read(None, |ctx| ctx.run_record(&attempt.run_id))
+                .unwrap(),
+            run
+        );
+        assert_eq!(
+            store.read(None, |ctx| ctx.issue(&issue)).unwrap().state,
+            State::Claimed
+        );
+        let retained_claim = store
+            .read(None, |ctx| ctx.active_claim(&issue))
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained_claim.id, claim.id);
+        assert_eq!(retained_claim.lease_until, claim.lease_until);
+        assert_eq!(attempts(&store).is_empty(), !outstanding_attempt);
+        assert_eq!(
+            store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+            setting
+        );
+        assert_eq!(store.read(None, |ctx| ctx.all_events()).unwrap(), events);
+    }
+}
+
+#[test]
+fn successful_cleanup_preserves_other_workers_expired_leases_and_ownership() {
+    let (_dir, mut store) = setup();
+    let issue = create(&mut store);
+    let other_attempt = store
+        .write(OTHER, false, |ctx| {
+            ctx.reserve_worker("api", 1, &issue, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "empty"}))
+        })
+        .unwrap();
+    let run = store
+        .read(None, |ctx| ctx.run_record(&other_attempt.run_id))
+        .unwrap();
+    let claim = store
+        .read(None, |ctx| ctx.active_claim(&issue))
+        .unwrap()
+        .unwrap();
+    assert!(claim.lease_until.is_some());
+    let events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    store.opts.now = Some("2026-01-02T00:00:00Z".parse().unwrap());
+    assert!(store.forget_worker(OWNER, "bugs", || Ok(())).unwrap());
+    assert!(!store.forget_worker(OWNER, "bugs", || Ok(())).unwrap());
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.run_record(&other_attempt.run_id))
+            .unwrap(),
+        run
+    );
+    let retained_claim = store
+        .read(None, |ctx| ctx.active_claim(&issue))
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained_claim.id, claim.id);
+    assert_eq!(retained_claim.lease_until, claim.lease_until);
+    assert_eq!(
+        store.read(None, |ctx| ctx.issue(&issue)).unwrap().state,
+        State::Claimed
+    );
+    let outstanding = store.read(None, |ctx| ctx.worker_attempts("api")).unwrap();
+    assert_eq!(outstanding[0].id, other_attempt.id);
+    assert_eq!(outstanding[0].phase, other_attempt.phase);
+    assert!(
+        store
+            .read(None, |ctx| ctx.worker_settings())
+            .unwrap()
+            .is_empty()
+    );
+    let retained_events = store.read(None, |ctx| ctx.all_events()).unwrap();
+    assert_eq!(&retained_events[..events.len()], events.as_slice());
+    assert_eq!(retained_events.len(), events.len() + 1);
+    assert_eq!(retained_events.last().unwrap().actor, OWNER);
+}
+
+#[test]
+fn cleanup_configuration_refusal_rolls_back_actor_registration_and_preserves_settings() {
+    let (_dir, mut store) = setup();
+    store
+        .write(OWNER, false, |ctx| {
+            ctx.record_worker_dispatch("bugs", &serde_json::json!({"decision": "empty"}))
+        })
+        .unwrap();
+    let setting = store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap();
+    let actor = "agent:omp:new-cleanup-session";
+    assert_eq!(
+        store
+            .forget_worker(actor, "bugs", || {
+                Err(trk_core::Error::new(
+                    Code::InvalidState,
+                    "worker is still configured",
+                ))
+            })
+            .unwrap_err()
+            .code(),
+        Code::InvalidState
+    );
+    assert_eq!(
+        store.read(None, |ctx| ctx.worker_setting("bugs")).unwrap(),
+        setting
+    );
+    assert!(store.read(None, |ctx| ctx.all_events()).unwrap().is_empty());
+    let registered: bool = store
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM actor WHERE id = ?1)",
+            [actor],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!registered);
+}

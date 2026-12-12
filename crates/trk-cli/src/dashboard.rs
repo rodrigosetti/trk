@@ -344,7 +344,7 @@ impl App<'_> {
                 self.ui.snap = snap;
                 self.ui.refilter(None);
                 self.ui.restore_focus(keep.clone());
-                self.ui.zoom = zoom && self.ui.issue().is_some();
+                self.ui.zoom = zoom && self.ui.issue().is_some() && self.ui.focus() == keep;
                 if self.ui.focus() != keep
                     && matches!(
                         self.ui.mode,

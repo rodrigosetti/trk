@@ -770,6 +770,8 @@ enum WorkerCmd {
     },
     /// Inspect worker intent, capacity, supervisor and retry diagnostics
     Status { name: String },
+    /// Forget disabled, unconfigured worker diagnostics; retain all run history and resources
+    Forget { name: String },
     /// Internal single supervised admission
     #[command(hide = true)]
     Admit { name: String },
