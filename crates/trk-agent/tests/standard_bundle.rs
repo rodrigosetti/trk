@@ -400,24 +400,24 @@ fn difficulty_sizes_compute_without_changing_task_authority_or_delivery() {
         let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
         let catalog = Catalog::resolve(None, &graph).unwrap();
         for (kind, priority, difficulty, profile, model, effort) in [
-            ("bug", "P0", Some("small"), "light", "gpt-6-luna", "low"),
+            ("bug", "P0", Some("small"), "light", "gpt-6.2-sol", "low"),
             (
                 "refactor",
                 "P3",
                 Some("hard"),
                 "deep",
-                "gpt-6-astra",
+                "gpt-6.3-astra",
                 "high",
             ),
-            ("ops", "P0", Some("small"), "light", "gpt-6-luna", "low"),
-            ("plan", "P3", Some("hard"), "deep", "gpt-6-astra", "high"),
-            ("performance", "P0", None, "normal", "gpt-6.1-sol", "medium"),
+            ("ops", "P0", Some("small"), "light", "gpt-6.2-sol", "low"),
+            ("plan", "P3", Some("hard"), "deep", "gpt-6.3-astra", "high"),
+            ("performance", "P0", None, "normal", "gpt-6.2-sol", "medium"),
             (
                 "performance",
                 "P3",
                 Some("standard"),
                 "normal",
-                "gpt-6.1-sol",
+                "gpt-6.2-sol",
                 "medium",
             ),
         ] {
@@ -431,9 +431,14 @@ fn difficulty_sizes_compute_without_changing_task_authority_or_delivery() {
             assert_eq!(inspected["difficulty"], json!(difficulty));
             assert_eq!(plan.issue["difficulty"], json!(difficulty));
             assert_eq!(plan.compute.reference.identity.name, profile);
-            assert_eq!(
-                plan.model.as_deref(),
-                Some(format!("openai-codex/{model}").as_str())
+            assert_eq!(plan.harness.reference.identity.name, "omp");
+            let model = format!("openai-codex/{model}");
+            assert_eq!(plan.model.as_deref(), Some(model.as_str()));
+            assert!(
+                plan.execution
+                    .argv
+                    .windows(2)
+                    .any(|args| args == ["--model", model.as_str()])
             );
             assert_eq!(inspected["reasoning"], effort);
             assert_eq!(
@@ -528,15 +533,15 @@ fn project_compute_replacements_preserve_other_shipped_difficulty_bindings() {
     let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
     let catalog = Catalog::resolve(None, &graph).unwrap();
     for (difficulty, profile, harness, model) in [
-        (None, "light_pi", "pi", "openai-codex/gpt-6-luna"),
-        (Some("small"), "light", "omp", "openai-codex/gpt-6-luna"),
+        (None, "light_pi", "pi", "openai-codex/gpt-6.2-sol"),
+        (Some("small"), "light", "omp", "openai-codex/gpt-6.2-sol"),
         (
             Some("standard"),
             "normal",
             "omp",
-            "openai-codex/gpt-6.1-sol",
+            "openai-codex/gpt-6.2-sol",
         ),
-        (Some("hard"), "deep_codex", "codex", "gpt-6-astra"),
+        (Some("hard"), "deep_codex", "codex", "gpt-6.3-astra"),
     ] {
         let mut input = issue(&catalog, "plan", false);
         input["difficulty"] = json!(difficulty);

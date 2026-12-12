@@ -75,16 +75,16 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             "",
             "omp",
             [
-                "openai-codex/gpt-6-luna",
-                "openai-codex/gpt-6.1-sol",
-                "openai-codex/gpt-6-astra",
+                "openai-codex/gpt-6.2-sol",
+                "openai-codex/gpt-6.2-sol",
+                "openai-codex/gpt-6.3-astra",
             ],
             "--thinking",
         ),
         (
             "_codex",
             "codex",
-            ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"],
+            ["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.3-astra"],
             "-c",
         ),
         (
@@ -97,9 +97,9 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
             "_pi",
             "pi",
             [
-                "openai-codex/gpt-6-luna",
-                "openai-codex/gpt-6.1-sol",
-                "openai-codex/gpt-6-astra",
+                "openai-codex/gpt-6.2-sol",
+                "openai-codex/gpt-6.2-sol",
+                "openai-codex/gpt-6.3-astra",
             ],
             "--thinking",
         ),
@@ -170,7 +170,7 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
         actual
             .argv
             .windows(2)
-            .any(|pair| pair == ["--model", "openai-codex/gpt-6.1-sol"])
+            .any(|pair| pair == ["--model", "openai-codex/gpt-6.2-sol"])
     );
     assert!(
         actual
@@ -418,25 +418,45 @@ fn unsupported_overrides_fail_instead_of_erasing_reasoning_or_broadening_tools()
         )
         .is_err()
     );
+}
 
-    let mut supported = compute(&manifest, "normal_codex");
-    supported.model = Some("gpt-6-astra".into());
-    supported.reasoning = Some(Reasoning::Xhigh);
-    let actual = render(
-        named(&manifest.harnesses, "codex"),
-        &supported,
-        BTreeMap::new(),
-    );
-    assert!(
-        actual
-            .argv
-            .windows(2)
-            .any(|pair| pair == ["--model", "gpt-6-astra"])
-    );
-    assert!(
-        actual
-            .argv
-            .windows(2)
-            .any(|pair| pair == ["-c", "model_reasoning_effort=\"xhigh\""])
-    );
+#[test]
+fn openai_adapters_accept_explicit_models_at_xhigh() {
+    let manifest = manifest();
+    for (name, profile, prefix, flag, value) in [
+        ("omp", "normal", "openai-codex/", "--thinking", "xhigh"),
+        (
+            "codex",
+            "normal_codex",
+            "",
+            "-c",
+            "model_reasoning_effort=\"xhigh\"",
+        ),
+        ("pi", "normal_pi", "openai-codex/", "--thinking", "xhigh"),
+    ] {
+        let mut selected = compute(&manifest, profile);
+        selected.reasoning = Some(Reasoning::Xhigh);
+        for model in [
+            "gpt-6-luna",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+        ] {
+            let model = format!("{prefix}{model}");
+            selected.model = Some(model.clone());
+            let actual = render(named(&manifest.harnesses, name), &selected, BTreeMap::new());
+            assert!(
+                actual
+                    .argv
+                    .windows(2)
+                    .any(|pair| pair == ["--model", model.as_str()]),
+                "{name}: {model}"
+            );
+            assert!(
+                actual.argv.windows(2).any(|pair| pair == [flag, value]),
+                "{name}: {model}"
+            );
+        }
+    }
 }

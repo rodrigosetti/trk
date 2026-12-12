@@ -896,15 +896,15 @@ fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overri
         )
         .unwrap();
         for (difficulty, profile, model, reasoning) in [
-            (None, "normal", "openai-codex/gpt-6.1-sol", "medium"),
+            (None, "normal", "openai-codex/gpt-6.2-sol", "medium"),
             (
                 Some("standard"),
                 "normal",
-                "openai-codex/gpt-6.1-sol",
+                "openai-codex/gpt-6.2-sol",
                 "medium",
             ),
-            (Some("small"), "deep", "openai-codex/gpt-6-astra", "high"),
-            (Some("hard"), "deep", "openai-codex/gpt-6-astra", "high"),
+            (Some("small"), "deep", "openai-codex/gpt-6.3-astra", "high"),
+            (Some("hard"), "deep", "openai-codex/gpt-6.3-astra", "high"),
         ] {
             if let Some(difficulty) = difficulty {
                 fixture.ok(&["edit", &fixture.id, "--difficulty", difficulty]);
@@ -957,6 +957,15 @@ fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overri
             assert_eq!(
                 compatible["harness"]["reference"]["identity"]["name"],
                 "codex"
+            );
+            assert_eq!(compatible["model"], "gpt-6-astra");
+            let effort = format!("model_reasoning_effort=\"{reasoning}\"");
+            assert!(
+                compatible["execution"]["argv"]
+                    .as_array()
+                    .unwrap()
+                    .windows(2)
+                    .any(|pair| pair == ["-c", effort.as_str()])
             );
             assert_eq!(
                 compatible["provenance"]["overrides"]["model"],

@@ -865,3 +865,91 @@ fn spawn_confirmation_after_fast_completion_does_not_revive_worker_ownership() {
             .is_empty()
     );
 }
+
+#[test]
+fn worker_destination_is_human_owned_durable_and_does_not_rewrite_runs() {
+    let (dir, mut store) = setup();
+    let run = launch(&mut store, OWNER, true);
+    let retained = prepare(&mut store, &run);
+    let mut first = target(SESSION);
+    first.endpoint = "unix:///tmp/rex.sock".into();
+    let mut second = first.clone();
+    second.session_id = SECOND_SESSION.into();
+    store
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_rex_destination("bugs", &first)?;
+            ctx.set_worker_rex_destination("other", &second)?;
+            Ok(())
+        })
+        .unwrap();
+    let denied = store
+        .write(OWNER, false, |ctx| {
+            ctx.set_worker_rex_destination("bugs", &second)
+        })
+        .unwrap_err();
+    assert_eq!(denied.code(), Code::NotPermitted);
+    drop(store);
+    let mut reopened = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    assert_eq!(
+        reopened
+            .read(None, |ctx| ctx.worker_rex_destination("bugs"))
+            .unwrap(),
+        Some(first)
+    );
+    assert_eq!(
+        reopened
+            .read(None, |ctx| ctx.worker_rex_destination("other"))
+            .unwrap(),
+        Some(second.clone())
+    );
+    reopened
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_rex_destination("bugs", &second)
+        })
+        .unwrap();
+    let old_run = reopened
+        .read(None, |ctx| ctx.rex_run(&run.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(old_run.endpoint, retained.endpoint);
+    assert_eq!(old_run.host_id, retained.host_id);
+    assert_eq!(old_run.instance_id, retained.instance_id);
+    assert_eq!(old_run.session_id, retained.session_id);
+    assert!(
+        !reopened
+            .read(None, |ctx| ctx.worker_setting("bugs"))
+            .unwrap()
+            .enabled
+    );
+}
+
+#[test]
+fn v28_migration_does_not_invent_a_worker_destination() {
+    let (dir, store) = setup();
+    drop(store);
+    let path = dir.path().join("trk.db");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("DROP TABLE worker_rex_destination; PRAGMA user_version = 28;")
+        .unwrap();
+    drop(raw);
+    let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+    assert!(
+        store
+            .read(None, |ctx| ctx.worker_rex_destination("bugs"))
+            .unwrap()
+            .is_none()
+    );
+    let mut destination = target(SESSION);
+    destination.endpoint = "unix:///tmp/rex.sock".into();
+    store
+        .write(HUMAN, false, |ctx| {
+            ctx.set_worker_rex_destination("bugs", &destination)
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .read(None, |ctx| ctx.worker_rex_destination("bugs"))
+            .unwrap(),
+        Some(destination)
+    );
+}

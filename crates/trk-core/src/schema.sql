@@ -366,6 +366,14 @@ CREATE TABLE worker_setting (
   CHECK ((set_by IS NULL) = (set_at IS NULL))
 );
 
+-- Each worker owns its destination, not the shared supervisor or starting pane.
+CREATE TABLE worker_rex_destination (
+  worker      TEXT PRIMARY KEY,
+  target      TEXT NOT NULL CHECK (json_valid(target)),
+  set_by      TEXT NOT NULL REFERENCES actor(id),
+  set_at      TEXT NOT NULL
+);
+
 CREATE TRIGGER run_claim_release AFTER UPDATE OF released_at ON claim
 WHEN NEW.run_id IS NOT NULL AND NEW.released_at IS NOT NULL
 BEGIN

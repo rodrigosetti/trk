@@ -2500,13 +2500,7 @@ fn inline_worker_preserves_inline_tables_and_validated_names() {
         "--slots",
         "1",
     ];
-    let (code, result) = e.run(&args);
-    assert_eq!(
-        code,
-        0,
-        "{result}; log: {}",
-        std::fs::read_to_string(e.trk_dir().join("queue.log")).unwrap_or_default()
-    );
+    rex.ok(&args);
     let status = worker_status(e, name);
     assert_eq!(status["query"], "type=research");
     assert_eq!(status["slots"], 1);
@@ -2515,7 +2509,7 @@ fn inline_worker_preserves_inline_tables_and_validated_names() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("# retained"));
     assert!(saved.ends_with(&previous));
-    e.ok(&args);
+    rex.ok(&args);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
     e.ok(&["worker", "stop", name]);
     assert_eq!(worker_status(e, name)["enabled"], false);

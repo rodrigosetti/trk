@@ -36,35 +36,35 @@ hard = "compute.deep"
 [compute.profiles.light]
 description = "Bounded, routine work across eligible task types; no authority change"
 harness = "harnesses.omp"
-model = "openai-codex/gpt-6-luna"
+model = "openai-codex/gpt-6.2-sol"
 reasoning = "low"
 
 [compute.profiles.normal]
 description = "Ordinary moderate-scope work; default when no difficulty is supplied"
 harness = "harnesses.omp"
-model = "openai-codex/gpt-6.1-sol"
+model = "openai-codex/gpt-6.2-sol"
 reasoning = "medium"
 
 [compute.profiles.deep]
 description = "Complex reasoning or investigation; no additional tool authority"
 harness = "harnesses.omp"
-model = "openai-codex/gpt-6-astra"
+model = "openai-codex/gpt-6.3-astra"
 reasoning = "high"
 
 [compute.profiles.light_codex]
 extends = "compute.light"
 harness = "harnesses.codex"
-model = "gpt-6-luna"
+model = "gpt-6.2-sol"
 
 [compute.profiles.normal_codex]
 extends = "compute.normal"
 harness = "harnesses.codex"
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 
 [compute.profiles.deep_codex]
 extends = "compute.deep"
 harness = "harnesses.codex"
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 
 [compute.profiles.light_claude]
 extends = "compute.light"
@@ -236,7 +236,11 @@ export default function (pi: ExtensionAPI) {
 }
 ''' }
 reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
-models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+models."openai-codex/gpt-6.2-sol" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6.3-astra" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"]
 tool_policy = { unrestricted = [] }
 integrations = ["stdio"]
 briefing = "arg"
@@ -267,7 +271,11 @@ args_json = '''[
 args = ["--add-dir", "{{ trk_env.TRK_DIR }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["-c", 'model_reasoning_effort="low"'], medium = ["-c", 'model_reasoning_effort="medium"'], high = ["-c", 'model_reasoning_effort="high"'], xhigh = ["-c", 'model_reasoning_effort="xhigh"'] }
-models = { "gpt-6-luna" = ["low", "medium", "high", "xhigh"], "gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+models."gpt-6.2-sol" = ["low", "medium", "high", "xhigh"]
+models."gpt-6.3-astra" = ["low", "medium", "high", "xhigh"]
+models."gpt-6-luna" = ["low", "medium", "high", "xhigh"]
+models."gpt-6.1-sol" = ["low", "medium", "high", "xhigh"]
+models."gpt-6-astra" = ["low", "medium", "high", "xhigh"]
 tool_policy = { unrestricted = [] }
 integrations = ["stdio"]
 briefing = "arg"
@@ -290,7 +298,11 @@ command = "pi"
 args = ["--extension", "{{ session_dir }}/trk-mcp.js", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["--thinking", "low"], medium = ["--thinking", "medium"], high = ["--thinking", "high"], xhigh = ["--thinking", "xhigh"] }
-models = { "openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"], "openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"] }
+models."openai-codex/gpt-6.2-sol" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6.3-astra" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6-luna" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6.1-sol" = ["low", "medium", "high", "xhigh"]
+models."openai-codex/gpt-6-astra" = ["low", "medium", "high", "xhigh"]
 # Register per-session servers without replacing Pi's user config/auth directory.
 files = { "{{ session_dir }}/trk-mcp.js" = '''export default function (pi) {
 {% for server in mcp_servers %}pi.registerMcpServer({{ server.name | tojson }}, {"command":{{ server.command | tojson }},"args":{{ server.args | tojson }},"env":{{ server.env | tojson }}});
