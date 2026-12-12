@@ -283,7 +283,7 @@ impl Ui {
             id: issue.id.clone(),
             wait_id: wait.wait_id.clone(),
             text: String::new(),
-            start_if_gone: false,
+            start_if_gone: true,
         });
         true
     }
@@ -2541,11 +2541,11 @@ const HELP: &[(&str, &str)] = &[
     ("s", "send text only; does not restore a waiting claim"),
     (
         "v",
-        "resume waiting with instructions; original session only by default",
+        "resume with instructions; start a replacement if confirmed gone",
     ),
     (
         "",
-        "Resume: Tab toggles starting a replacement if gone; Esc cancels",
+        "Resume: replacement is on by default; Tab toggles it; Esc cancels",
     ),
     ("l", "open link: open the issue's first link in the browser"),
     ("m", "add a note"),

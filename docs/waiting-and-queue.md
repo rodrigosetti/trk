@@ -827,8 +827,9 @@ automatic wakes can start a replacement.
 JSON `data.outcome` is `resumed` for original-session restoration and
 `replacement_started` for a newly launched run. For the original session,
 `delivered: true` confirms launcher delivery, not that the agent read or completed
-the request. The [terminal dashboard](sessions.md) offers the same choice through
-`v` Resume.
+the request. In the [terminal dashboard](sessions.md), `v` Resume defaults to
+allowing a replacement if the original is confirmed gone locally. Press `Tab`
+to turn it off for the current submission without changing the draft.
 Historical pi-host runs and inbox receipts remain readable, but the removed
 runtime cannot resume or accept delivery. These sessions never fall back to
 terminal input.
@@ -850,23 +851,6 @@ If it is open with no pending launch, use ordinary `trk run`; if the launch is
 pending, resolve it before trying another start. If the issue is still waiting and
 resume is unavailable, a human can explicitly reopen and run it once it is safe
 to start another session.
-[docs/sessions.md#ED4B]
-PUT 108.=115:
-+In the terminal dashboard, select a waiting issue (including one under **Needs
-+you**) and press `v` to **Resume**. Enter nonblank instructions. **Start
-+replacement if original is gone** is off by default; `Tab` toggles it without
-+changing the draft. Press `Enter` to submit or `Esc` to cancel without changes.
-+Resume is human-only and runs in the background. The footer distinguishes a
-+resumed original session from a newly started replacement; neither means the
-+agent completed the work. If it fails, inspect the error and current issue/run
-+state before trying again. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume)
-+for replacement and recovery rules. `s` **Send** never restores a claim; `x`
-+**Close** and `o` **Reopen** are separate actions. `?` lists the keys.
-PUT 293.=295:
-+missing/empty operation mean unknown. Unknown sessions are not woken, resumed,
-+replaced by resume or reaped; a failed condition instead reopens. Wakes and
-+human resume require the pinned profile's `send`. CLI chat resume does not probe
-+terminal liveness.
 
 ### Same-session chat resume
 

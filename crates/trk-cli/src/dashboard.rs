@@ -2668,7 +2668,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_requires_instructions_and_cancel_discards_an_opted_in_draft() {
+    fn resume_requires_instructions_and_reopens_with_replacement_enabled() {
         use super::KeyCode::{Backspace, Char, Enter, Esc, Tab};
 
         let (_dir, store) = sample();
@@ -2679,7 +2679,7 @@ mod tests {
         assert!(ui.begin_resume());
         let text = screen(&mut ui, 80, 24);
         assert!(text.contains(&format!("Resume {id} — instructions (required):")));
-        assert!(text.contains("Start replacement if original is gone: OFF"));
+        assert!(text.contains("Start replacement if original is gone: ON"));
         assert!(text.contains("Tab toggle · Enter resume · Esc cancel"));
         assert!(ui.resume_key(Char(' ')).is_none());
         assert!(ui.resume_key(Enter).is_none());
@@ -2690,16 +2690,17 @@ mod tests {
         ui.resume_key(Tab);
         let text = screen(&mut ui, 80, 24);
         assert!(text.contains("> Continue with option B"));
-        assert!(text.contains("Start replacement if original is gone: ON"));
+        assert!(text.contains("Start replacement if original is gone: OFF"));
         ui.resume_key(Tab);
         let text = screen(&mut ui, 80, 24);
         assert!(text.contains("> Continue with option B"));
-        assert!(text.contains("Start replacement if original is gone: OFF"));
+        assert!(text.contains("Start replacement if original is gone: ON"));
         ui.resume_key(Tab);
         assert!(ui.resume_key(Esc).is_none());
         assert_eq!(ui.mode, Mode::Normal);
 
         assert!(ui.begin_resume());
+        assert!(screen(&mut ui, 80, 24).contains("Start replacement if original is gone: ON"));
         assert!(
             ui.resume_key(Enter).is_none(),
             "cancelled draft must not submit"
@@ -2707,6 +2708,7 @@ mod tests {
         for ch in "--start-if-gone belongs to these instructions".chars() {
             ui.resume_key(Char(ch));
         }
+        ui.resume_key(Tab);
         let (_, args) = super::resume_command(ui.resume_key(Enter).unwrap());
         assert!(
             args.iter()
@@ -2717,7 +2719,7 @@ mod tests {
 
     #[test]
     fn resume_keeps_the_original_issue_and_wait_identity_after_a_refresh() {
-        use super::KeyCode::{Char, Enter, Tab};
+        use super::KeyCode::{Char, Enter};
 
         let (_dir, mut store) = sample();
         let mut ui = ui_of(&store);
@@ -2737,7 +2739,6 @@ mod tests {
         for ch in "Continue old wait".chars() {
             ui.resume_key(Char(ch));
         }
-        ui.resume_key(Tab);
 
         store
             .write(HUMAN, false, |c| {

@@ -1063,31 +1063,33 @@ fn dashboard_resume_pty_cancels_and_distinguishes_original_from_replacement() {
         terminal.expect_frame("Named launcher issue");
         terminal.send(b"v");
         terminal.expect_frame(&format!("Resume {id}"));
-        terminal.expect_frame("Start replacement if original is gone: OFF");
+        terminal.expect_frame("Start replacement if original is gone: ON");
         terminal.send(b"\r");
         terminal.expect_frame("instructions (required)");
         terminal.send(b"Discard this");
         terminal.expect_frame("Discard this");
+        terminal.send(b"\t");
+        terminal.expect_frame("Start replacement if original is gone: OFF");
         terminal.send(b"\x1b");
         terminal.expect_frame("Named launcher issue");
         assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
 
         terminal.send(b"v");
-        terminal.expect_frame("Start replacement if original is gone: OFF");
+        terminal.expect_frame("Start replacement if original is gone: ON");
         terminal.send(b"-Use option B");
         terminal.expect_frame("-Use option B");
         if gone {
+            terminal.send(b"\t");
+            terminal.expect_frame("Start replacement if original is gone: OFF");
+            terminal.expect_frame("-Use option B");
             terminal.send(b"\r");
             terminal.expect_frame("original waiting session is absent");
             assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
             terminal.send(b"v");
-            terminal.expect_frame("Start replacement if original is gone: OFF");
+            terminal.expect_frame("Start replacement if original is gone: ON");
             terminal.send(b"-Use option B");
             terminal.expect_frame("-Use option B");
         }
-        terminal.send(b"\t");
-        terminal.expect_frame("Start replacement if original is gone: ON");
-        terminal.expect_frame("-Use option B");
         terminal.send(b"\r");
         let after = if gone {
             terminal.expect_frame(&format!("started replacement session for {id}"));

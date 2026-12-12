@@ -107,8 +107,10 @@ are available only in Automation's Waiting checks section. **`w`** returns to is
 
 In the terminal dashboard, select a waiting issue (including one under **Needs
 you**) and press `v` to **Resume**. Enter nonblank instructions. **Start
-replacement if original is gone** is off by default; `Tab` toggles it without
-changing the draft. Press `Enter` to submit or `Esc` to cancel without changes.
+replacement if original is gone** starts on each time the prompt opens. Press
+`Tab` to turn it off for this submission without changing the draft. Press `Enter`
+to submit or `Esc` to cancel without changes. The CLI still requires
+`--start-if-gone` to authorize a replacement.
 Resume is human-only and runs in the background. The footer distinguishes a
 resumed original session from a newly started replacement; neither means the
 agent completed the work. If it fails, inspect the error and current issue/run
