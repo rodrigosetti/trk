@@ -1908,13 +1908,16 @@ fn external_launch_failure_retains_uncertain_slot_and_retry_across_supervisor_re
     assert_eq!(after["enabled"], true);
     assert_eq!(after["last_failure"], before["last_failure"]);
     assert_eq!(after["attempts"], before["attempts"]);
-    let admitted = e.ok(&["worker", "admit", "broken"]);
-    assert_eq!(admitted["skipped"], true, "{admitted:#}");
+    // The healthy worker may hold dispatch serialization here. Both busy and
+    // backoff leave the uncertain attempt and failure unchanged; assert those
+    // consumer-visible invariants below rather than supervisor scheduling.
+    e.ok(&["worker", "admit", "broken"]);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(
         worker_status(&e, "broken")["last_failure"],
         before["last_failure"]
     );
+    assert_eq!(worker_status(&e, "broken")["attempts"], before["attempts"]);
     assert_eq!(
         launches(&e)
             .iter()
@@ -2516,4 +2519,313 @@ fn inline_worker_preserves_inline_tables_and_validated_names() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
     e.ok(&["worker", "stop", name]);
     assert_eq!(worker_status(e, name)["enabled"], false);
+}
+
+fn retired_worker(e: &Env, name: &str) {
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_worker_enabled(name, true)?;
+            c.record_worker_dispatch(name, &json!({"decision": "no_match"}))?;
+            c.record_worker_failure(
+                name,
+                &trk_core::queue::QueueFailure {
+                    at: "2026-11-20T10:00:00Z".into(),
+                    message: "retired definition missing".into(),
+                    exit: None,
+                    signal: None,
+                    consecutive_failures: 1,
+                    next_retry_at: None,
+                },
+            )?;
+            c.set_worker_enabled(name, false)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn worker_forget_removes_only_retired_diagnostics_and_is_idempotent() {
+    let e = Env::new();
+    configure(&e, "[workers.replacement]\nquery = 'type=bug'\nslots = 1\n");
+    retired_worker(&e, "legacy");
+    let issue = e.create(&["Preserved history"]);
+    let before_issue = e.ok(&["show", &issue, "--with", "runs,claims"]);
+    let before_log = e.ok(&["log", &issue]);
+    let queue = e.ok(&["queue", "status"]);
+    let replacement = worker_status(&e, "replacement");
+    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    let resource = e.repo().join("retained-resource");
+    std::fs::write(&resource, "untouched").unwrap();
+    let mut command = e.cmd();
+    command.env("TRK_ACTOR", "agent:test:cleanup");
+    let result = resume::success(command, &["worker", "forget", "legacy"]);
+    assert_eq!(result["status"], "forgotten");
+    assert_eq!(result["removed"], true);
+    assert_eq!(result["actor"], "agent:test:cleanup");
+    assert_eq!(result["history_retained"], true);
+    assert_eq!(worker_status(&e, "replacement"), replacement);
+    assert_eq!(e.ok(&["queue", "status"]), queue);
+    assert_eq!(
+        e.ok(&["show", &issue, "--with", "runs,claims"]),
+        before_issue
+    );
+    assert_eq!(e.ok(&["log", &issue]), before_log);
+    assert_eq!(
+        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(std::fs::read_to_string(resource).unwrap(), "untouched");
+    let list = assert_worker_read_models(&e);
+    assert_eq!(list["workers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        e.run(&["worker", "status", "legacy"]).1["error"]["code"],
+        "not_found"
+    );
+    let log = e.ok(&["log"]);
+    for name in ["legacy", "missing"] {
+        let result = e.ok(&["worker", "forget", name]);
+        assert_eq!(result["status"], "absent");
+        assert_eq!(result["removed"], false);
+    }
+    assert_eq!(e.ok(&["log"]), log);
+    let output = e
+        .std_cmd()
+        .args(["--format", "pretty", "worker", "forget", "legacy"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Worker legacy: absent")
+    );
+    configure(&e, "[workers.legacy]\nquery = 'type=bug'\nslots = 1\n");
+    let reconfigured = worker_status(&e, "legacy");
+    assert_eq!(reconfigured["intent"], "configured");
+    assert_eq!(reconfigured["enabled"], false);
+    assert!(reconfigured["last_failure"].is_null());
+    assert!(reconfigured["last_dispatch"].is_null());
+    retired_worker(&e, "pretty-retired");
+    let output = e
+        .std_cmd()
+        .args(["--format", "pretty", "worker", "forget", "pretty-retired"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Worker pretty-retired: forgotten")
+    );
+}
+
+#[test]
+fn worker_forget_refuses_configured_enabled_and_waiting_workers() {
+    let e = Env::new();
+    configure(&e, "[workers.owned]\nquery = 'type=bug'\nslots = 1\n");
+    assert_eq!(
+        e.run(&["worker", "forget", "owned"]).1["error"]["code"],
+        "invalid_state"
+    );
+    let issue = e.create(&["Waiting ownership", "--type", "bug"]);
+    e.ok(&["worker", "tick", "owned"]);
+    as_actor(
+        &e,
+        &actor(&e, &issue),
+        &["wait", &issue, "--reason", "retain ownership"],
+    );
+    configure(&e, "");
+    retired_worker(&e, "enabled");
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.set_worker_enabled("enabled", true)
+        })
+        .unwrap();
+    drop(store);
+    for (name, code) in [("owned", "busy"), ("enabled", "invalid_state")] {
+        let before = e.ok(&["log"]);
+        let status = worker_status(&e, name);
+        let (exit, error) = e.run(&["worker", "forget", name]);
+        assert_ne!(exit, 0);
+        assert_eq!(error["error"]["code"], code, "{error:#}");
+        assert!(error["error"]["hint"].is_string());
+        assert_eq!(worker_status(&e, name), status);
+        assert_eq!(e.ok(&["log"]), before);
+    }
+}
+
+#[test]
+fn worker_forget_rechecks_lifecycle_changes_and_stale_ticks_cannot_recreate_it() {
+    let e = Env::new();
+    configure(&e, "");
+    for change in ["configure", "enable", "admit"] {
+        retired_worker(&e, "legacy");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(e.trk_dir().join("queue-control.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut child = e
+            .std_cmd()
+            .args(["--json", "worker", "forget", "legacy"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "cleanup must wait for lifecycle lock"
+        );
+        if change == "configure" {
+            configure(&e, "[workers.legacy]\nquery = 'type=bug'\nslots = 1\n");
+        } else {
+            let issue = e.create(&["Concurrent admission", "--type", "bug"]);
+            let mut store =
+                trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+            store
+                .write("human:alice@example.com", false, |c| {
+                    if change == "enable" {
+                        c.set_worker_enabled("legacy", true)?;
+                    } else {
+                        c.reserve_worker("legacy", 1, &issue, Default::default())?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        drop(lock);
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            error["error"]["code"],
+            if change == "admit" {
+                "busy"
+            } else {
+                "invalid_state"
+            }
+        );
+        assert!(worker_status(&e, "legacy")["last_failure"].is_object());
+        configure(&e, "");
+        if change == "enable" {
+            e.ok(&["worker", "stop", "legacy"]);
+        }
+    }
+    // A tick which read configuration before retirement must reload it after
+    // acquiring the same lifecycle lock, rather than repersisting diagnostics.
+    configure(&e, "[workers.stale]\nquery = 'type=bug'\nslots = 1\n");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(e.trk_dir().join("worker-retirement.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut tick = e
+        .std_cmd()
+        .args(["--json", "worker", "tick", "stale"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(tick.try_wait().unwrap().is_none());
+    configure(&e, "");
+    drop(lock);
+    let output = tick.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "not_found");
+    assert_eq!(
+        e.run(&["worker", "status", "stale"]).1["error"]["code"],
+        "not_found"
+    );
+}
+
+#[test]
+fn worker_forget_waits_for_inflight_admission_diagnostics() {
+    let e = Env::new();
+    configure(&e, "");
+    retired_worker(&e, "draining");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(e.trk_dir().join("worker-retirement.lock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    let mut cleanup = e
+        .std_cmd()
+        .args(["--json", "worker", "forget", "draining"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(cleanup.try_wait().unwrap().is_none());
+    // This models final diagnostics written by the admission before it exits.
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            c.record_worker_dispatch("draining", &json!({"decision": "no_match"}))
+        })
+        .unwrap();
+    drop(store);
+    drop(lock);
+    let output = cleanup.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["status"], "forgotten");
+    assert_eq!(
+        e.run(&["worker", "status", "draining"]).1["error"]["code"],
+        "not_found"
+    );
+}
+
+#[test]
+fn worker_forget_stays_absent_across_supervisor_restart() {
+    let e = Env::new();
+    configure(&e, "[workers.replacement]\nquery = 'type=bug'\nslots = 1\n");
+    let _cleanup = SupervisedWorkers {
+        env: &e,
+        names: &["replacement"],
+    };
+    retired_worker(&e, "legacy");
+    e.ok(&["worker", "start", "replacement"]);
+    let supervisor = e.ok(&["queue", "status"])["supervisor"].clone();
+    e.ok(&["worker", "forget", "legacy"]);
+    let after = e.ok(&["queue", "status"])["supervisor"].clone();
+    assert_eq!(after["pid"], supervisor["pid"]);
+    assert_eq!(after["started_at"], supervisor["started_at"]);
+    assert_eq!(worker_status(&e, "replacement")["enabled"], true);
+    kill_worker_supervisor(&e);
+    check_wait_until("supervisor observed down", || {
+        e.ok(&["queue", "status"])["supervisor"].is_null()
+    });
+    e.ok(&["worker", "start", "replacement"]);
+    let list = e.ok(&["worker", "list"]);
+    assert_eq!(list["workers"].as_array().unwrap().len(), 1);
+    assert_eq!(list["workers"][0]["worker"], "replacement");
+    let dashboard = e.ok(&["dashboard"]);
+    assert!(
+        !dashboard["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|worker| worker["worker"] == "legacy")
+    );
+    assert_eq!(
+        e.run(&["worker", "status", "legacy"]).1["error"]["code"],
+        "not_found"
+    );
 }
