@@ -17,6 +17,9 @@ mod restart;
 #[path = "cli/check_watch.rs"]
 mod check_watch;
 
+#[path = "cli/observe.rs"]
+mod observe;
+
 #[path = "cli/resume.rs"]
 mod resume;
 

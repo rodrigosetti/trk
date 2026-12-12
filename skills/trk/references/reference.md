@@ -138,6 +138,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a project `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
 | `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
+| `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |

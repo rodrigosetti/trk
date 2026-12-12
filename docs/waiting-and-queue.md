@@ -16,6 +16,67 @@ acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
 
+### Blocking on another issue
+
+Use `observe` when an existing session needs to block until another local issue
+finishes successfully, without model polling or a shell watcher:
+
+```sh
+trk observe orch-4kq --timeout 20m --json
+# An unmanaged caller may identify its own issue explicitly:
+trk observe orch-4kq --timeout 20m --observer orch-7ab --json
+```
+
+`--timeout` is required: a positive integer with unit `ms`, `s`, `m`, `h`, `d`
+or `w` (not bare seconds). Both issue arguments
+require exact full local IDs: prefixes are not expanded, and any `:` qualification
+is rejected as unsupported cross-project observation. The selected tracker's
+canonical database path and file identity are pinned; removal or replacement is
+an error, not permission to follow a different tracker.
+
+This is a read-only, blocking CLI operation, not a durable wait or a new gate.
+It samples current state and lifecycle revision together about every 50 ms.
+Open, claimed and waiting targets remain pending; an already-closed `done`
+target succeeds immediately. It does not execute a handler, need a queue runner,
+change either issue's lifecycle, release or renew a claim, or register a
+persistent observation/dependency edge. Use `--blocked-by` for durable readiness
+constraints, a manual `wait` for a human decision, or a named-gate `wait` for a
+durable checked condition and its authorized continuation.
+
+Success exits 0 with JSON `data` containing `issue`, `tracker` (the canonical
+database path), `revision`, `close_reason: "done"` and `observed_at`. Check the
+exit status before using the result:
+
+| Condition | Error / exit |
+| --- | --- |
+| Missing target or explicit observer | `not_found` / 3; no prefix lookup |
+| Missing/nonpositive/invalid timeout or qualified ID | `bad_args` / 2 |
+| Explicit observer differs from the issue bound to inherited `TRK_RUN_ID`, or its pinned claim expires, ends or is replaced | `not_permitted` / 5 |
+| Observer is the target, or an existing dependency path makes the observer block the target transitively | `cycle` / 4 |
+| Target closed as abandoned | `invalid_state` / 4, error detail `outcome: "abandoned"` |
+| Deadline expires | `invalid_state` / 4, error detail `outcome: "timeout"` |
+| SIGINT, SIGTERM or SIGHUP | `invalid_state` / 4, error detail `outcome: "cancelled"` |
+| Selected database disappears, is replaced or cannot be revalidated | `invalid_state` / 4, error detail `outcome: "tracker_changed"` |
+
+Managed runs automatically supply their bound issue as observer; `--observer`
+cannot override it. They require the original run's active claim and pin its claim
+ID and authority generation throughout observation. Without a managed run, the
+observer is optional and supplies only self/dependency context, not claim authority.
+Cycle checks use existing dependency edges, not ephemeral observations. Duplicate
+or concurrent observers are independent, timeout-bounded readers; simultaneous
+mutual observations are not globally cycle-detected. They never register edges,
+wake twice, restore claims or close observer work.
+
+The operation works while the queue is offline, but does not survive its own
+process exit or host restart. Start a new bounded observation after interruption;
+there is no durable registration or missed-event replay. A reopen before the
+successful sample leaves the target pending. A reopen after success makes the
+returned revision historical evidence, not proof that the target is still done.
+Observation never grants, restores or extends authority. Before continuing work,
+run `trk whoami --json` and `trk show OBSERVER --with runs,claims --json` and
+verify your exact current claim and authority generation; stop if it expired,
+ended or was replaced.
+
 ### Reading evidence and recovering work
 
 `trk show ID` identifies the wait kind, selected gate, queue state and due time,

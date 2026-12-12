@@ -8,6 +8,7 @@ mod herdr;
 mod history;
 mod install;
 mod list;
+mod observe;
 mod project;
 mod relations;
 mod show;
@@ -102,12 +103,18 @@ pub(super) fn dispatch(
         } => return herdr_ui::uninstall(&herdr_ui::app_home(), force),
         cmd => cmd,
     };
-    let env = if matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
+    let env = if matches!(
+        &cmd,
+        Cmd::Gates { .. } | Cmd::Tag { .. } | Cmd::Observe { .. }
+    ) {
         Env::new_readonly(g)?
     } else {
         Env::new(g)?
     };
-    if !matches!(&cmd, Cmd::Gates { .. } | Cmd::Tag { .. }) {
+    if !matches!(
+        &cmd,
+        Cmd::Gates { .. } | Cmd::Tag { .. } | Cmd::Observe { .. }
+    ) {
         // This dispatch is called only by main, before source SQLite connections.
         // Runtime configuration reloads must not take these process-wide file locks.
         show_snapshot::check_upgrade(&env.db)?;
@@ -120,6 +127,11 @@ pub(super) fn dispatch(
         Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
         Cmd::Show { .. } => show::run(&env, g, cmd),
+        Cmd::Observe {
+            target,
+            timeout,
+            observer,
+        } => observe::run(&env, &target, &timeout, observer.as_deref()),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Fields {
@@ -266,6 +278,9 @@ pub(super) fn dispatch(
         Cmd::Worker {
             cmd: crate::WorkerCmd::Status { name },
         } => crate::worker::status(&env, &name),
+        Cmd::Worker {
+            cmd: crate::WorkerCmd::Forget { name },
+        } => crate::worker::forget(&env, &name),
         Cmd::Worker {
             cmd: crate::WorkerCmd::Admit { name },
         } => crate::worker::admit(&env, &name),

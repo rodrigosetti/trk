@@ -161,6 +161,17 @@ enum Cmd {
         #[arg(long)]
         verbose: bool,
     },
+    /// Block until an exact local issue ID is closed as done (read-only, not a durable wait)
+    Observe {
+        /// Exact local target ID; cross-project qualification is unsupported
+        target: String,
+        /// Positive bounded duration with ms/s/m/h/d/w unit
+        #[arg(long)]
+        timeout: String,
+        /// Exact local observer ID for self/dependency checks (inferred for managed runs)
+        #[arg(long)]
+        observer: Option<String>,
+    },
     /// Discover the selected type's required named text fields without filing an issue
     Fields {
         /// Active issue type (default: [issues] default_type)
@@ -762,6 +773,8 @@ enum WorkerCmd {
     },
     /// Inspect worker intent, capacity, supervisor and retry diagnostics
     Status { name: String },
+    /// Forget disabled, unconfigured worker diagnostics; retain all run history and resources
+    Forget { name: String },
     /// Internal single supervised admission
     #[command(hide = true)]
     Admit { name: String },
