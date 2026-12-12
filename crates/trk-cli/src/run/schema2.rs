@@ -6,54 +6,34 @@ use trk_agent::plan::{
 };
 use trk_core::config_v2::Workspace;
 
-fn launcher_profile(candidate: &trk_agent::plan::LauncherCandidate, env: &Env) -> Launcher {
-    let defaults = &env.schema2.catalog.settings.launcher;
-    launcher::from_schema2(&candidate.name, &candidate.profile, defaults)
-}
-
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
-    for index in 0..plan.launchers.len() {
-        let profile = launcher_profile(&plan.launchers[index], env);
-        // Rex preflight must follow the durable run/worker reservation.
-        let available = profile.is_rex() || profile.is_available();
-        let decision = if available {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        };
-        plan.launchers[index].availability = decision.clone();
-        for candidate in &mut plan.availability {
-            if matches!(candidate.kind, AvailabilityKind::Launcher)
-                && candidate.name == plan.launchers[index].name
-            {
-                candidate.availability = decision.clone();
+    let mut evaluated = 0;
+    let selected = launcher::select(
+        plan.launchers
+            .iter()
+            .map(|candidate| (candidate.name.as_str(), &candidate.profile)),
+        &env.schema2.catalog.settings.launcher,
+        |name, available| {
+            evaluated += 1;
+            for candidate in &mut plan.availability {
+                if matches!(candidate.kind, AvailabilityKind::Launcher) && candidate.name == name {
+                    candidate.availability = if available {
+                        Availability::Available
+                    } else {
+                        Availability::Unavailable
+                    };
+                }
             }
-        }
-        if available {
-            if !profile.is_herdr()
-                && !profile.is_rex()
-                && profile
-                    .profile
-                    .start
-                    .as_ref()
-                    .is_none_or(|argv| argv.is_empty())
-            {
-                return Err(Error::new(
-                    Code::ConfigInvalid,
-                    format!(
-                        "launcher.{}.start requires a nonempty argv",
-                        plan.launchers[index].name
-                    ),
-                ));
-            }
-            return Ok(profile);
+        },
+    );
+    for candidate in plan.launchers.iter_mut().take(evaluated) {
+        if let Some(decision) = plan.availability.iter().find(|decision| {
+            matches!(decision.kind, AvailabilityKind::Launcher) && decision.name == candidate.name
+        }) {
+            candidate.availability = decision.availability.clone();
         }
     }
-    Err(
-        Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
-            .with_detail("plan", plan.inspection())
-            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher"),
-    )
+    selected.map_err(|error| error.with_detail("plan", plan.inspection()))
 }
 
 fn shell_command(plan: &RunPlan, binary: &Path, id: &str, actor: &str) -> String {

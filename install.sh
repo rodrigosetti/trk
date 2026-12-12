@@ -7,8 +7,8 @@
 # trk keeps no global state. Set it up per project with `trk install`, run in
 # the project's root: it creates .trk/ (the database and the default config)
 # and installs the agent skill. After an upgrade, run `trk install` again in
-# each project: it applies schema migrations, refreshes the skill, and lists
-# the config files that differ from the new defaults without overwriting them.
+# each project: it applies schema migrations, sets up the embedded skill without
+# replacing custom guidance, and reports config differences without overwriting them.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -30,5 +30,5 @@ case ":$PATH:" in
 esac
 
 echo "==> next: run \`trk install\` in each project's root directory"
-echo "    (new projects: creates .trk/; existing ones: upgrades the database and the agent skill)"
+echo "    (new projects: creates .trk/; existing ones: upgrades the database and preserves custom skills)"
 echo "    in Herdr: \`trk herdr open\` shows the dashboard as a panel in the current space"

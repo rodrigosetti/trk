@@ -47,6 +47,68 @@ fn full_id(value: &str, kind: &str) -> Result<()> {
 }
 
 impl Ctx<'_> {
+    /// Worker placement survives supervisor replacement independently of run routing.
+    pub fn worker_rex_destination(&self, worker: &str) -> Result<Option<RexTarget>> {
+        let target: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT target FROM worker_rex_destination WHERE worker = ?1",
+                [worker],
+                |row| row.get(0),
+            )
+            .optional()?;
+        target
+            .map(|target| serde_json::from_str(&target).map_err(Into::into))
+            .transpose()
+    }
+
+    /// Only an explicit human control operation may establish or replace placement.
+    /// This never migrates retained runs or enables admissions.
+    pub fn set_worker_rex_destination(&self, worker: &str, target: &RexTarget) -> Result<()> {
+        if !matches!(
+            self.actor.as_ref(),
+            Some(crate::model::ActorId::Human { .. })
+        ) {
+            return Err(Error::new(
+                Code::NotPermitted,
+                "only a human may bind a worker Rex destination",
+            ));
+        }
+        if worker.trim().is_empty()
+            || !target.endpoint.starts_with("unix:///")
+            || target.host_id.is_empty()
+            || target.instance_id.is_empty()
+        {
+            return Err(bad_args(
+                "worker Rex destination requires a worker and local server identity",
+            ));
+        }
+        full_id(&target.session_id, "session")?;
+        let previous = self.worker_rex_destination(worker)?;
+        if previous.as_ref() != Some(target) {
+            self.conn.execute(
+                "INSERT INTO worker_rex_destination (worker, target, set_by, set_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(worker) DO UPDATE SET target = excluded.target,
+                     set_by = excluded.set_by, set_at = excluded.set_at",
+                params![
+                    worker,
+                    serde_json::to_string(target)?,
+                    self.actor_str(),
+                    self.ts()
+                ],
+            )?;
+            self.event(
+                None,
+                "set",
+                serde_json::json!({
+                    "worker_rex_destination": {"worker": worker, "from": previous, "to": target}
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Persist before any window RPC. Only true authorizes that external call;
     /// a repeated attempt cannot launch again, even with identical parameters.
     pub fn rex_prepare(&self, run_id: &str, target: &RexTarget, cwd: &str) -> Result<bool> {

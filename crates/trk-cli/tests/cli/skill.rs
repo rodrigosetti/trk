@@ -1,5 +1,65 @@
 use super::*;
 
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+struct Package {
+    binary: PathBuf,
+    skill: PathBuf,
+}
+
+impl Package {
+    fn new(e: &Env, slot: &str) -> Self {
+        let bin = e.dir.path().canonicalize().unwrap().join(slot);
+        let skill = bin.join(".trk-package/skill");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        let binary = bin.join("trk");
+        let built = assert_cmd::cargo::cargo_bin("trk");
+        fs::hard_link(&built, &binary)
+            .or_else(|_| fs::copy(&built, &binary).map(|_| ()))
+            .unwrap();
+        let initial = bin.join(".trk-package/first");
+        copy_skill(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/trk"),
+            &initial,
+        );
+        symlink(initial, &skill).unwrap();
+        Self { binary, skill }
+    }
+
+    fn cli(&self, e: &Env, args: &[&str]) -> Value {
+        let template = e.std_cmd();
+        let mut cmd = StdCommand::new(&self.binary);
+        cmd.current_dir(e.repo());
+        for (key, value) in template.get_envs() {
+            if let Some(value) = value {
+                cmd.env(key, value);
+            } else {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd.arg("--json").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["ok"], true, "{result:#}");
+        result["data"].clone()
+    }
+}
+
+fn copy_skill(source: &Path, dest: &Path) {
+    fs::create_dir_all(dest.join("references")).unwrap();
+    fs::copy(source.join("SKILL.md"), dest.join("SKILL.md")).unwrap();
+    for entry in fs::read_dir(source.join("references")).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(
+            entry.path(),
+            dest.join("references").join(entry.file_name()),
+        )
+        .unwrap();
+    }
+}
+
 fn configure(e: &Env, path: &str, links: &[&str]) {
     let file = e.trk_dir().join("config.toml");
     let mut config: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -14,7 +74,7 @@ fn configure(e: &Env, path: &str, links: &[&str]) {
 }
 
 #[test]
-fn installed_skill_manuals_and_local_links_survive_refresh() {
+fn installed_skill_has_all_manuals_and_resolvable_local_links() {
     let e = Env::new();
     let skill = e.repo().join(".agents/skills/trk");
     let files = [
@@ -56,24 +116,6 @@ fn installed_skill_manuals_and_local_links_survive_refresh() {
             include_str!("../../../../skills/trk/references/cleanup.md"),
         ),
     ];
-    for (relative, expected) in files {
-        assert_eq!(
-            std::fs::read_to_string(skill.join(relative)).unwrap(),
-            expected,
-            "{relative}"
-        );
-    }
-    // Preserve SKILL.md so missing manuals are treated as an outdated install,
-    // rather than letting the missing-entry-point path hide inventory omissions.
-    for (index, (relative, _)) in files.iter().enumerate().skip(1) {
-        if index % 2 == 0 {
-            std::fs::remove_file(skill.join(relative)).unwrap();
-        } else {
-            std::fs::write(skill.join(relative), "stale manual").unwrap();
-        }
-    }
-    assert_eq!(e.ok(&["whoami"])["skill"], "outdated");
-    assert_eq!(e.ok(&["install"])["skill"]["state"], "current");
     for (relative, expected) in files {
         assert_eq!(
             std::fs::read_to_string(skill.join(relative)).unwrap(),
@@ -132,7 +174,7 @@ fn assert_local_markdown_links(root: &std::path::Path) {
 }
 
 #[test]
-fn custom_skill_path_and_extra_links_are_refreshed_and_excluded() {
+fn custom_skill_path_and_extra_links_are_preserved_and_excluded() {
     let e = Env::new();
     let repo = e.repo().canonicalize().unwrap();
     let path = "custom/skills/issue-tracker";
@@ -171,13 +213,12 @@ fn custom_skill_path_and_extra_links_are_refreshed_and_excluded() {
     let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
     assert!(!exclude.contains(".agents"));
     assert!(!exclude.contains(".claude"));
-    std::fs::write(repo.join(path).join("SKILL.md"), "outdated").unwrap();
-    assert_eq!(e.ok(&["whoami"])["skill"], "outdated");
-    e.ok(&["install"]);
-    assert_eq!(e.ok(&["whoami"])["skill"], "current");
+    std::fs::write(repo.join(path).join("SKILL.md"), "custom").unwrap();
+    assert_eq!(e.ok(&["whoami"])["skill"], "custom");
+    assert_eq!(e.ok(&["install"])["skill"]["state"], "custom");
     assert_eq!(
         std::fs::read_to_string(repo.join(links[1]).join("SKILL.md")).unwrap(),
-        content
+        "custom"
     );
 }
 
@@ -231,4 +272,178 @@ fn install_and_run_report_exclude_read_failures_without_losing_user_data() {
         assert_eq!(std::fs::read(&user_data).unwrap(), b"/.claude/\n/.omp/\n");
     }
     assert!(e.ok(&["show", &id])["claim"].is_null());
+}
+
+#[test]
+fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
+    let e = Env::new();
+    let a = Package::new(&e, "bin");
+    let project = e.repo().join(".agents/skills/trk");
+    assert_eq!(e.ok(&["whoami"])["skill"], "current");
+    for _ in 0..2 {
+        assert_eq!(a.cli(&e, &["install"])["skill"]["state"], "package");
+        assert_eq!(fs::read_link(&project).unwrap(), a.skill);
+    }
+    assert_eq!(a.cli(&e, &["whoami"])["skill"], "package");
+
+    let pinned = Env::new();
+    let pin = Package::new(&pinned, "pin");
+    assert_eq!(pin.cli(&pinned, &["install"])["skill"]["state"], "package");
+    let pinned_skill = pinned.repo().join(".agents/skills/trk");
+    let cases = [
+        ("SKILL.md", "release B skill"),
+        ("references/reference.md", "release B manual"),
+    ];
+    let next = a.skill.with_file_name("next");
+    copy_skill(&a.skill, &next);
+    for (path, content) in cases {
+        fs::write(next.join(path), content).unwrap();
+    }
+    let pointer = a.skill.with_file_name("pointer");
+    symlink(&next, &pointer).unwrap();
+    fs::rename(pointer, &a.skill).unwrap();
+
+    // External readers use the project path installed earlier; neither project
+    // has run a trk command since the package switch.
+    assert_eq!(fs::read_link(&project).unwrap(), a.skill);
+    assert_eq!(fs::read_link(&pinned_skill).unwrap(), pin.skill);
+    for (path, content) in cases {
+        assert_eq!(fs::read_to_string(project.join(path)).unwrap(), content);
+        assert_eq!(
+            fs::read(pinned_skill.join(path)).unwrap(),
+            fs::read(pin.skill.join(path)).unwrap()
+        );
+        assert_ne!(
+            fs::read_to_string(pinned_skill.join(path)).unwrap(),
+            content
+        );
+    }
+    // Invoking version A against B's contents diagnoses the mismatch without
+    // reverting the package link or re-copying version A into the project.
+    assert_eq!(a.cli(&e, &["whoami"])["skill"], "package-outdated");
+    assert_eq!(
+        a.cli(&e, &["install"])["skill"]["state"],
+        "package-outdated"
+    );
+    fs::remove_file(&a.skill).unwrap();
+    assert_eq!(a.cli(&e, &["whoami"])["skill"], "package-missing");
+    assert_eq!(a.cli(&e, &["install"])["skill"]["state"], "package-missing");
+    assert_eq!(fs::read_link(&project).unwrap(), a.skill);
+}
+
+#[test]
+fn packaged_skill_and_alias_use_configured_paths_in_managed_worktree() {
+    let e = Env::new();
+    let package = Package::new(&e, "bin");
+    let path = "custom/skills/trk";
+    let alias = ".claude/skills/trk";
+    configure(&e, path, &[alias]);
+    let id = e.create(&["Worktree skill", "--type", "change"]);
+    let spec = package.cli(&e, &["run", &id, "--print", "--full"]);
+    let cwd = Path::new(spec["workspace"]["cwd"].as_str().unwrap());
+    assert_ne!(cwd, e.repo().canonicalize().unwrap());
+    assert_eq!(fs::read_link(cwd.join(path)).unwrap(), package.skill);
+    assert_eq!(fs::read_link(cwd.join(alias)).unwrap(), cwd.join(path));
+    assert_local_markdown_links(&cwd.join(alias));
+    assert!(!cwd.join(".agents/skills/trk").exists());
+    assert!(!e.repo().join(path).exists());
+}
+
+#[test]
+fn packaged_install_and_managed_launch_preserve_custom_and_disabled_paths() {
+    let e = Env::new();
+    let package = Package::new(&e, "bin");
+    let path = "custom/skills/trk";
+    let alias = ".claude/skills/trk";
+    configure(&e, path, &[alias]);
+    e.configure(|cfg| {
+        cfg["workflows"].as_table_mut().unwrap().insert(
+            "advice".into(),
+            toml::from_str("workspace = 'project_root'\ndeliverable = 'notes'").unwrap(),
+        );
+        cfg["routes"]["research"]["agent"] = "std.agents.researcher".into();
+        cfg["routes"]["research"]["workflow"] = "workflows.advice".into();
+    });
+    let project = e.repo().join(path);
+    let project_alias = e.repo().join(alias);
+    fs::create_dir_all(project_alias.parent().unwrap()).unwrap();
+    let dangling_target = e.repo().join("missing");
+    symlink(&dangling_target, &project_alias).unwrap();
+    let available = [
+        "extra",
+        "modified",
+        "incomplete",
+        "nested-link",
+        "custom-link",
+        "unknown",
+        "disabled",
+    ];
+    for case in available {
+        if project.is_symlink() {
+            fs::remove_file(&project).unwrap();
+        } else if project.exists() {
+            fs::remove_dir_all(&project).unwrap();
+        }
+        fs::create_dir_all(project.parent().unwrap()).unwrap();
+        let assert_preserved: Box<dyn Fn()> = match case {
+            "custom-link" => {
+                symlink(&dangling_target, &project).unwrap();
+                Box::new(|| assert_eq!(fs::read_link(&project).unwrap(), dangling_target))
+            }
+            "unknown" => {
+                fs::create_dir(&project).unwrap();
+                fs::write(project.join("private"), b"mine").unwrap();
+                Box::new(|| assert_eq!(fs::read(project.join("private")).unwrap(), b"mine"))
+            }
+            "disabled" => {
+                e.configure(|cfg| cfg["skill"]["path"] = "".into());
+                Box::new(|| assert!(!project.exists()))
+            }
+            case => {
+                copy_skill(&package.skill, &project);
+                let reference = project.join("references/reference.md");
+                match case {
+                    "extra" => fs::create_dir(project.join("empty")).unwrap(),
+                    "modified" => fs::write(&reference, b"mine").unwrap(),
+                    "incomplete" => fs::remove_file(&reference).unwrap(),
+                    "nested-link" => {
+                        fs::remove_file(&reference).unwrap();
+                        symlink(package.skill.join("references/reference.md"), &reference).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                Box::new(move || {
+                    assert!(!reference.parent().unwrap().parent().unwrap().is_symlink());
+                    match case {
+                        "extra" => {
+                            assert!(reference.parent().unwrap().with_file_name("empty").is_dir())
+                        }
+                        "modified" => assert_eq!(fs::read(&reference).unwrap(), b"mine"),
+                        "incomplete" => assert!(!reference.exists()),
+                        "nested-link" => assert!(reference.is_symlink()),
+                        _ => unreachable!(),
+                    }
+                })
+            }
+        };
+        let state = match case {
+            "disabled" => "disabled",
+            "custom-link" => "linked",
+            _ => "custom",
+        };
+        assert_eq!(
+            package.cli(&e, &["install"])["skill"]["state"],
+            state,
+            "{case}"
+        );
+        assert_preserved();
+        let id = e.create(&[case, "--type", "research"]);
+        let spec = package.cli(&e, &["run", &id, "--print", "--full"]);
+        assert_eq!(
+            spec["workspace"]["cwd"],
+            json!(e.repo().canonicalize().unwrap())
+        );
+        assert_preserved();
+        assert_eq!(fs::read_link(&project_alias).unwrap(), dangling_target);
+    }
 }

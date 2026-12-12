@@ -10,11 +10,12 @@ an agent's inherited `TRK_ACTOR` environment.
 
 - Install [trk](install-upgrade.md), Git, Rex with its `rex` CLI, and `omp`.
   Start Rex on this machine and run the following commands from a live Rex
-  terminal. New runs open in the session containing that terminal; dashboards and
-  workers use their inherited `REX_BLOCK`. Native Rex requires API revision 31 or
-  later, window idempotency keys, background focus, and terminal
-  command/cwd/environment support. It does not support arbitrary harness commands
-  or shell wrappers.
+  terminal. New manual runs open in the session containing that terminal;
+  dashboards use their inherited `REX_BLOCK`. A worker's first human start
+  captures that session as its durable destination; later starts reuse it.
+  Native Rex requires API revision 31 or later, window idempotency keys,
+  background focus, and terminal command/cwd/environment support. It does not
+  support arbitrary harness commands or shell wrappers.
 - Use a trusted Git repository with an existing commit and configured
   `user.name` and `user.email`. Keep the primary checkout clean and on the base
   branch that will receive the change. Local landing is not a PR review gate.
@@ -230,7 +231,15 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
   dashboard starts use the same configured launcher selection. Before enabling
   [workers](sessions.md#named-workers), check their headless environment and
   preview selection with `trk worker tick NAME --dry-run --json`. A worker
-  preview is not a launcher/authentication test.
+  preview is not a launcher/authentication test. With Rex selected, the first
+  human `trk worker start NAME` captures the intended live pane's session in
+  the tracker's SQLite `worker_rex_destination` table. Each worker owns its
+  destination independently of the shared supervisor; restarts reuse it even
+  after the original pane closes. Inspect with `trk worker destination NAME --json`.
+  To change only future launches, run `trk worker destination NAME --rebind --json`
+  from a live pane in the intended session on the configured server. Rebind is
+  human-only, does not enable or disable workers or queue checks, and leaves
+  existing runs unchanged. Ordinary manual runs still follow their invoking pane.
 - **Explicit tmux or hc remains valid for new runs:** retain the corresponding
   `[launcher.profiles.tmux]` / `[launcher.profiles.hc]` definitions and deliberately
   set `[launcher] use = ["tmux"]` or `["hc"]`. This is not recovery by rerouting an
