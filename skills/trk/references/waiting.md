@@ -2,6 +2,52 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
+## Blocking observation
+
+Use `trk observe TARGET --timeout 20m --json` to block the current CLI process
+until another local issue closes as `done`, without model polling or a shell
+watcher. The timeout is required: a positive integer with unit `ms`, `s`, `m`,
+`h`, `d` or `w`, not bare seconds. `TARGET` and optional `--observer ID`
+require exact full local IDs; no prefix expansion is performed,
+and `:` qualifications are unsupported (`bad_args`, exit 2). The canonical
+tracker database path and file identity stay pinned; removal/replacement errors
+do not silently switch trackers.
+
+Open, claimed and waiting targets remain pending; already-done succeeds.
+Current state and revision are sampled atomically about every 50 ms. Success
+exits 0 with JSON `data` fields `issue`, `tracker` (canonical database path),
+`revision`, `close_reason: "done"` and `observed_at`. Missing target or explicit
+observer is `not_found` (exit 3). Invalid/missing/nonpositive timeout is
+`bad_args` (exit 2). Abandonment, timeout and SIGINT/SIGTERM/SIGHUP cancellation
+are `invalid_state` (exit 4), with error detail `outcome` respectively
+`abandoned`, `timeout` or `cancelled`; none counts as completion.
+
+Inherited `TRK_RUN_ID` supplies the managed run's issue as observer; an explicit
+mismatch is `not_permitted` (exit 5). Managed observation requires the original
+run's active claim, pinning claim ID and authority generation throughout; expiry,
+release or replacement also returns `not_permitted` (exit 5). Otherwise
+`--observer` is optional and supplies only self/dependency context, not authority.
+Self-observation or an existing dependency path where the observer transitively
+blocks the target is `cycle` (exit 4). Concurrent/duplicate observations are
+independent bounded readers, not registered edges; simultaneous mutual
+observations are not globally cycle-detected. They cannot wake twice, restore
+authority or close unfinished observer work.
+
+This is blocking-only, read-only execution, not a durable gate. It neither
+releases nor renews claims, changes lifecycle, nor stores observation edges.
+Use `--blocked-by` for durable readiness constraints, manual `wait` for a human
+decision, and named-gate `wait` for durable checked conditions and authorized
+continuation. No queue runner is needed; queue downtime does not stop local
+observation. Process exit or host restart loses the observation: rerun with a
+new bounded timeout, with no durable registration or event replay.
+
+A reopen before sampling `done` remains pending; one after success makes the
+returned revision historical evidence only. Observation grants no authority.
+Before continuing, run `trk whoami --json` and
+`trk show <YOUR-ID> --with runs,claims --json` in the actual execution path.
+Verify the original actor/run's exact current claim and authority generation;
+if ended, expired or replaced, stop rather than reclaiming or writing.
+
 ## Waiting
 
 Use `wait` instead of `close` when your part is finished but the issue is not done until something else happens. It ends your claim.

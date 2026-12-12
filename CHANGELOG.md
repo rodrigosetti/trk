@@ -6,6 +6,7 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 
 ### Added
 
+- Added blocking, read-only `trk observe TARGET --timeout DURATION [--observer ID] --json` for another exact local issue's successful completion, with bounded timeout/cancellation, explicit abandonment errors and revision-bound evidence. Observation does not create durable waits, dependency edges or continuation authority.
 - The terminal dashboard keeps a plain trk/project header; the reusable monochrome track-switch artwork is available in `docs/media/trk-mark.svg`. Custom Rex tab artwork requires an icon API not exposed by Rex 1.0.1.
 - Closing an issue from its terminal dashboard details returns to the issue list instead of opening another issue's details.
 - Added an explicit, backed-up schema-25 migration tool for schema-28 dashboards. Legacy wait definitions and results remain immutable, non-executable history; validation copies retain and seal ownership, while offline cutover refuses active ownership and pending executable waits.

@@ -8,6 +8,7 @@ mod herdr;
 mod history;
 mod install;
 mod list;
+mod observe;
 mod project;
 mod relations;
 mod show;
@@ -106,6 +107,7 @@ pub(super) fn dispatch(
         &cmd,
         Cmd::Gates { .. }
             | Cmd::Tag { .. }
+            | Cmd::Observe { .. }
             | Cmd::Worker {
                 cmd: crate::WorkerCmd::Destination { rebind: false, .. }
             }
@@ -128,6 +130,11 @@ pub(super) fn dispatch(
         Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
         Cmd::Show { .. } => show::run(&env, g, cmd),
+        Cmd::Observe {
+            target,
+            timeout,
+            observer,
+        } => observe::run(&env, &target, &timeout, observer.as_deref()),
         Cmd::Create { .. } => create::run(&env, cmd),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Fields {
