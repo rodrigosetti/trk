@@ -96,7 +96,7 @@ A commit or PR alone is not landed delivery. Use the selected landing's actual g
 
 ### Resume boundary
 
-Human CLI resume must be run by the human: `trk resume <ID> --message "decision or instructions" --json`. Never autonomously invoke this path or `--allow-pass-wake`. Gated waits require human CLI resume for a human-directed continuation; chat cannot bypass gates or wake safeguards.
+Human CLI resume must be run by the human: `trk resume <ID> --message "decision or instructions" --json`. This resumes only the original live session by default. Only a human may opt in to `--start-if-gone`, and only confirmed local absence permits a replacement. Never autonomously invoke human resume or grant `--allow-pass-wake`. Gated waits require human authorization for a human-directed continuation; chat cannot bypass gates or wake safeguards.
 
 For a **manual (conditionless) wait only**, when the original session's human directly replies in this chat with an instruction such as “go ahead and continue,” act on that instruction instead of asking the human to run the CLI: preserve the exact, unmarked human message and report it with `trk resume <ID> --chat-reply --message "verbatim human reply" --json`. Do not paraphrase it, and do not write or continue assigned work until the command succeeds and `trk whoami --json` plus `trk show <ID> --with runs,claims --json` confirm the exact restored claim and generation are still current for this original actor/run.
 

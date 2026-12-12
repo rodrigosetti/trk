@@ -89,9 +89,10 @@ Prerequisites always wake. A completion gate may support `--on-pass wake` for
 remaining work; otherwise valid completion closes. One successful pass-wake is
 allowed per original session across gates, independent of the failure-wake cap.
 Only a human's `trk resume <ID> --allow-pass-wake --message "instructions" --json`
-grants one further successful wake. Ordinary resume and chat resume do not reset
-it. Unavailable restoration, failed delivery or restored-lease expiry opens with
-pending work, never silently closes. Delivery is not acknowledgement or completion.
+grants one further successful wake to the restored original session, never to a
+replacement. Ordinary resume and chat resume do not reset it. Unavailable gate
+restoration, failed delivery or restored-lease expiry opens with pending work,
+never silently closes. Delivery is not acknowledgement or completion.
 Failed delivery compensates only the exact restored claim: it cannot end a
 replacement claim or overwrite a later session action.
 
@@ -158,17 +159,29 @@ For a manual wait, the issue waits until a human closes it if nothing remains, r
 
 Have the human run `trk resume <ID> --message "Use SQLite; continue implementation" --json` to resume the original live waiting session, whether or not it has a condition. The message is required and must not be empty after trimming. Do not autonomously use CLI resume for yourself or another session, impersonate a human, or change actor settings to bypass `not_permitted`; ask the human to authorize this path. The separate conditionless CLI chat-report path is described below.
 
-Resume requires the original local session to remain available. Native Rex
-uses its pinned endpoint/block; legacy launchers require their pinned `send`.
-It restores the original actor and session with a fresh claim and lease, never a
-replacement, preserving `wake_count` and the automatic wake budget.
-Success reports `delivered: true`, meaning launcher delivery only, not harness
+By default, human resume only restores the original live session with a fresh
+claim and lease, preserving `wake_count`. Native Rex uses its pinned
+endpoint/block; legacy launchers require their pinned `send`. The `resumed`
+outcome reports `delivered: true`, meaning launcher delivery only, not harness
 acknowledgement or completion. Historical pi-host sessions cannot resume through
 the removed runtime and never fall back to terminal input.
 `trk inbox ID --json` inspects retained historical message state and provenance;
 queued, acknowledged and completed remain distinct historical facts.
 
-An empty message is `bad_args`; an agent actor is `not_permitted`. `invalid_state` for an in-flight condition means retry after it finishes, never delete the queue lock. A gone or unknown terminal/session (including a remote or unknown host), missing terminal or missing send configuration is also `invalid_state`: ask the human to run `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed send after restoration returns nonzero `internal`, ends only that exact restored claim and opens the issue, and records a failure note without overriding later session actions; inspect `trk show <ID> --json` before recovery.
+Only the human can add `--start-if-gone`. The original still resumes normally
+if live. Only confirmed local absence permits a new tracked run under ordinary
+launch rules, retaining issue work and briefing the new agent with the human's
+instructions (`outcome: replacement_started`). Unknown or remote liveness,
+missing probe or send configuration, an in-flight condition and a failed send
+never trigger replacement. For an in-flight condition, retry after it finishes;
+never delete its lock.
+
+After an error, inspect `trk show <ID> --with runs,claims --json`. A failed send
+ends only the exact restored claim and opens pending work. A replacement launch
+failure after claiming can leave the issue open or a launch pending. Use `trk run`
+on an open issue only after resolving any uncertain launch; do not start a second
+session while a launch is pending. If the issue is still waiting and cannot resume,
+a human can explicitly reopen and run it once a new launch is safe.
 
 ### Conditionless chat resume
 

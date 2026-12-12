@@ -11,6 +11,13 @@ the normal reopen/relaunch path; do not create a duplicate or remove unrelated
 resources. Inspect history with `trk show <ID> --with runs,claims --json`,
 `trk log` or `trk inbox` without requiring the old launcher to be online.
 
+For a waiting issue whose original session is confirmed gone locally, a human
+can opt in to `trk resume <ID> --message "<instructions>" --start-if-gone --json`.
+This is an ordinary tracked launch, not claim restoration. If launch fails after
+claiming, inspect the current issue and run before retrying: it may be open or a
+launch may still be pending. Resolve pending or uncertain launches before starting
+another session.
+
 Session liveness comes from the recorded terminal. `trk reap` leaves unknown
 sessions alone. Terminal liveness does not prevent normal claim lease expiry;
 use `trk renew <ID> --json` when a long-running task needs its lease extended.

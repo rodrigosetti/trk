@@ -48,6 +48,7 @@ case "$1" in
     printf 'tmux fake\n'
     ;;
 new-session)
+    [ ! -f reject-start ] || exit 8
     shift
     generated=''
     while [ "$#" -gt 0 ]; do
@@ -72,6 +73,15 @@ new-session)
     ;;
 has-session)
     [ "$2" = -t ]
+    if [ -f signal-probe ]; then kill -TERM "$$"; fi
+    if [ -f pause-probe ]; then
+        : > probing
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            [ ! -f probing ] && break
+            sleep 0.1
+        done
+        [ ! -f probing ] || kill -TERM "$$"
+    fi
     [ -f "sessions/$3" ] || exit 4
     ;;
 attach-session|switch-client)
@@ -103,13 +113,13 @@ esac
         Self { e, bin }
     }
 
-    fn cmd(&self) -> Command {
+    fn std_cmd(&self) -> StdCommand {
         let path = std::env::join_paths(
             std::iter::once(self.bin.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let mut cmd = self.e.cmd();
+        let mut cmd = self.e.std_cmd();
         cmd.env("PATH", path)
             .env("TRK_TEST_LAUNCHER", self.e.dir.path())
             .env("TRK_TEST_START", "normal")
@@ -117,6 +127,10 @@ esac
             .env_remove("TMUX")
             .env_remove("TMUX_PANE");
         cmd
+    }
+
+    fn cmd(&self) -> Command {
+        Command::from_std(self.std_cmd())
     }
 
     fn ok(&self, args: &[&str]) -> Value {
@@ -780,6 +794,326 @@ fn named_exists_nonzero_means_gone_and_prevents_resume() {
     assert_eq!(result["error"]["code"], "invalid_state");
     assert_eq!(tmux.e.ok(&["show", &id])["state"], "waiting");
     assert_eq!(tmux.text("messages"), "");
+}
+
+#[test]
+fn resume_replacement_starts_once_and_reuses_the_worktree_for_manual_and_gated_waits() {
+    for gated in [false, true] {
+        let tmux = Tmux::new();
+        tmux.completion_policy();
+        let id = tmux.launch();
+        let before = tmux.e.ok(&["show", &id, "--with", "runs"]);
+        let old_run = &before["runs"][0]["id"];
+        let worktree = Path::new(before["claim"]["worktree"].as_str().unwrap());
+        let dirty = worktree.join("unfinished.txt");
+        tmux.e.ok(&["note", &id, "Existing review evidence."]);
+        if gated {
+            tmux.e.wait_named(&id, "local-merged", &[]);
+        } else {
+            tmux.e
+                .ok(&["wait", &id, "--force", "-r", "Choose a design"]);
+        }
+        std::fs::write(&dirty, "uncommitted issue work").unwrap();
+        let waiting = tmux.e.ok(&["show", &id]);
+        let wait_id = waiting["waiting"]["wait_id"].as_str().unwrap();
+        std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
+
+        let message = "Use option B, preserve {text} and {{ issue }}.\nKeep unfinished work.";
+        let args = ["resume", &id, "--start-if-gone", "--message", message];
+        let started = tmux.ok(&args);
+        assert_eq!(started["outcome"], "replacement_started");
+        assert_eq!(started["status"], "started");
+        assert_eq!(started["replaced_run"], *old_run);
+        assert_ne!(started["run_id"], *old_run);
+        assert_ne!(started["actor"], before["claim"]["actor"]);
+        assert_eq!(started["worktree"], before["claim"]["worktree"]);
+        assert_eq!(
+            std::fs::read_to_string(dirty).unwrap(),
+            "uncommitted issue work"
+        );
+        let briefing = std::fs::read_to_string(
+            Path::new(started["session_dir"].as_str().unwrap()).join("briefing.md"),
+        )
+        .unwrap();
+        assert!(briefing.contains(message), "{briefing}");
+        assert!(tmux.text("shell-command").contains("Use option B"));
+
+        let after = tmux.e.ok(&["show", &id, "--with", "all"]);
+        assert_eq!(after["state"], "claimed");
+        assert!(after["waiting"].is_null());
+        assert_eq!(after["claim"]["run_id"], started["run_id"]);
+        assert_eq!(after["runs"].as_array().unwrap().len(), 2);
+        let replaced = after["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["id"] == *old_run)
+            .unwrap();
+        assert_eq!(replaced["phase"], "ended");
+        let events = after["events"].as_array().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event["actor"] == "human:alice@example.com"
+                    && event["payload"]["resume"]["wait_id"] == wait_id
+                    && event["payload"]["resume"]["message"] == message),
+            "{after:#}"
+        );
+        assert!(
+            after["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note["body"] == "Existing review evidence.")
+        );
+        tmux.cmd().args(args).assert().failure();
+        assert_eq!(
+            tmux.text("trace")
+                .lines()
+                .filter(|line| *line == "new-session")
+                .count(),
+            2
+        );
+        assert_eq!(tmux.text("messages"), "");
+    }
+}
+
+#[test]
+fn resume_replacement_refuses_unknown_liveness_and_blockers() {
+    let tmux = Tmux::new();
+    let id = tmux.launch();
+    tmux.e.ok(&["wait", &id, "--force", "-r", "decision"]);
+    std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
+    let signal = tmux.e.dir.path().join("signal-probe");
+    std::fs::write(&signal, "").unwrap();
+    let before = tmux.e.ok(&["show", &id, "--with", "all"]);
+    tmux.cmd()
+        .args(["--json", "resume", &id, "--start-if-gone", "Continue"])
+        .assert()
+        .code(4);
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), before);
+    std::fs::remove_file(signal).unwrap();
+    let mut probe = toml::Value::try_from(["missing-resume-probe"]).unwrap();
+    let mut swap_probe = |config: &mut toml::Table| {
+        std::mem::swap(
+            &mut config["launcher"]["profiles"]["tmux"]["exists"],
+            &mut probe,
+        );
+    };
+    tmux.e.configure(&mut swap_probe);
+    tmux.cmd()
+        .args(["--json", "resume", &id, "--start-if-gone", "Continue"])
+        .assert()
+        .code(4);
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), before);
+    tmux.e.configure(swap_probe);
+
+    let blocker = tmux.e.create(&["Unfinished prerequisite"]);
+    tmux.e.ok(&["dep", "add", &blocker, "--blocks", &id]);
+    let before = tmux.e.ok(&["show", &id, "--with", "all"]);
+    let result = tmux
+        .cmd()
+        .args(["--json", "resume", &id, "--start-if-gone", "Continue"])
+        .output()
+        .unwrap();
+    let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(!result.status.success());
+    assert_eq!(error["error"]["code"], "blocked");
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), before);
+    assert_eq!(
+        tmux.text("trace")
+            .lines()
+            .filter(|line| *line == "new-session")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn resume_replacement_rechecks_wait_identity_after_absence_probe() {
+    let tmux = Tmux::new();
+    let id = tmux.launch();
+    tmux.e
+        .ok(&["wait", &id, "--force", "-r", "Original decision"]);
+    let original = tmux.e.ok(&["show", &id]);
+    let old_wait = original["waiting"]["wait_id"].as_str().unwrap();
+    let root = tmux.e.dir.path();
+    std::fs::remove_file(root.join("sessions/$41")).unwrap();
+    std::fs::write(root.join("pause-probe"), "").unwrap();
+
+    let running = tmux
+        .std_cmd()
+        .args([
+            "--json",
+            "resume",
+            &id,
+            "--start-if-gone",
+            "Obsolete instructions",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !root.join("probing").exists() {
+        assert!(std::time::Instant::now() < deadline, "resume did not probe");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    tmux.cmd()
+        .args([
+            "--json",
+            "resume",
+            &id,
+            "--start-if-gone",
+            "Concurrent resume",
+        ])
+        .assert()
+        .code(4);
+    tmux.e.ok(&["wait", &id, "--force", "-r", "New decision"]);
+    std::fs::remove_file(root.join("probing")).unwrap();
+    let result = running.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("waiting session changed"));
+    let after = tmux.e.ok(&["show", &id, "--with", "all"]);
+    assert_eq!(after["waiting"]["pending_work"], "New decision");
+    assert_ne!(after["waiting"]["wait_id"], old_wait);
+    tmux.cmd()
+        .args([
+            "--json",
+            "resume",
+            &id,
+            "--start-if-gone",
+            "--expect-wait-id",
+            old_wait,
+            "Stale dashboard",
+        ])
+        .assert()
+        .code(4);
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), after);
+    assert_eq!(
+        tmux.text("trace")
+            .lines()
+            .filter(|line| *line == "new-session")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn resume_replacement_keeps_wait_on_preflight_failure_and_claim_on_uncertain_start() {
+    let tmux = Tmux::new();
+    let id = tmux.launch();
+    tmux.e.ok(&["wait", &id, "--force", "-r", "decision"]);
+    let root = tmux.e.dir.path();
+    std::fs::remove_file(root.join("sessions/$41")).unwrap();
+    let before = tmux.e.ok(&["show", &id, "--with", "all"]);
+    let args = [
+        "--json",
+        "resume",
+        &id,
+        "--start-if-gone",
+        "Keep this decision",
+    ];
+    tmux.pin_to_other_selection();
+    tmux.cmd().args(args).assert().failure();
+    assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), before);
+    tmux.e.configure(|config| {
+        config["launcher"]["use"] = toml::Value::try_from(["tmux"]).unwrap();
+    });
+    std::fs::write(root.join("reject-start"), "").unwrap();
+    let result = tmux.cmd().args(args).output().unwrap();
+    let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(!result.status.success());
+    assert!(
+        error["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("launch ownership is uncertain")
+    );
+    let after = tmux.e.ok(&["show", &id, "--with", "all"]);
+    assert_eq!(after["state"], "claimed");
+    assert_ne!(after["claim"]["run_id"], before["runs"][0]["id"]);
+    assert!(after["notes"].as_array().unwrap().iter().any(|note| {
+        note["body"]
+            .as_str()
+            .unwrap()
+            .contains("Keep this decision")
+    }));
+    tmux.cmd().args(args).assert().code(4);
+    assert_eq!(
+        tmux.text("trace")
+            .lines()
+            .filter(|line| *line == "new-session")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn dashboard_resume_pty_cancels_and_distinguishes_original_from_replacement() {
+    for gone in [false, true] {
+        let tmux = Tmux::new();
+        let id = tmux.launch();
+        tmux.e
+            .ok(&["wait", &id, "--force", "-r", "Human decision needed"]);
+        let original = tmux.e.ok(&["show", &id, "--with", "runs"]);
+        if gone {
+            std::fs::remove_file(tmux.e.dir.path().join("sessions/$41")).unwrap();
+        }
+        let mut terminal = queue::DashboardTerminal::with_command(tmux.std_cmd(), 120, 36);
+        terminal.expect_frame("Named launcher issue");
+        terminal.send(b"v");
+        terminal.expect_frame(&format!("Resume {id}"));
+        terminal.expect_frame("Start replacement if original is gone: OFF");
+        terminal.send(b"\r");
+        terminal.expect_frame("instructions (required)");
+        terminal.send(b"Discard this");
+        terminal.expect_frame("Discard this");
+        terminal.send(b"\x1b");
+        terminal.expect_frame("Named launcher issue");
+        assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
+
+        terminal.send(b"v");
+        terminal.expect_frame("Start replacement if original is gone: OFF");
+        terminal.send(b"-Use option B");
+        terminal.expect_frame("-Use option B");
+        if gone {
+            terminal.send(b"\r");
+            terminal.expect_frame("original waiting session is absent");
+            assert_eq!(tmux.e.ok(&["show", &id, "--with", "runs"]), original);
+            terminal.send(b"v");
+            terminal.expect_frame("Start replacement if original is gone: OFF");
+            terminal.send(b"-Use option B");
+            terminal.expect_frame("-Use option B");
+        }
+        terminal.send(b"\t");
+        terminal.expect_frame("Start replacement if original is gone: ON");
+        terminal.expect_frame("-Use option B");
+        terminal.send(b"\r");
+        let after = if gone {
+            terminal.expect_frame(&format!("started replacement session for {id}"));
+            let after = tmux.e.ok(&["show", &id, "--with", "notes,runs"]);
+            assert_ne!(after["claim"]["run_id"], original["runs"][0]["id"]);
+            assert!(
+                after["notes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|note| note["body"].as_str().unwrap().contains("-Use option B"))
+            );
+            after
+        } else {
+            terminal.expect_frame(&format!("resumed original session for {id}"));
+            let after = tmux.e.ok(&["show", &id, "--with", "runs"]);
+            assert_eq!(after["claim"]["run_id"], original["runs"][0]["id"]);
+            assert!(tmux.text("messages").contains("-Use option B"));
+            after
+        };
+        assert_eq!(after["state"], "claimed");
+        assert_eq!(
+            after["runs"].as_array().unwrap().len(),
+            if gone { 2 } else { 1 }
+        );
+    }
 }
 
 #[test]

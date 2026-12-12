@@ -201,6 +201,7 @@ fn send_with_retry(
     Ok(last)
 }
 
+#[derive(Default)]
 pub struct RunArgs {
     pub id: Option<String>,
     pub note: Option<String>,
@@ -213,6 +214,12 @@ pub struct RunArgs {
     pub print: bool,
     pub dry_run: bool,
     pub full: bool,
+}
+
+struct Replacement<'a> {
+    previous: &'a Claim,
+    wait_id: &'a str,
+    revision: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -634,7 +641,6 @@ pub(crate) fn run_one(
 ) -> Result<Out> {
     let IssueView {
         id,
-        title,
         state,
         claim,
         derived,
@@ -666,7 +672,7 @@ pub(crate) fn run_one(
         }
         return Err(e);
     }
-    schema2::run(env, store, a, &id, &title, worker, selection_query)
+    schema2::run(env, store, a, &id, worker, selection_query, None)
 }
 
 /// Recorded-launcher terminal presence, not harness readiness or claim authority.
@@ -1046,7 +1052,14 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     ))
 }
 
-pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Result<Out> {
+pub(crate) fn resume(
+    env: &Env,
+    id: &str,
+    message: &str,
+    allow_pass_wake: bool,
+    start_if_gone: bool,
+    expect_wait_id: Option<&str>,
+) -> Result<Out> {
     let actor = env.actor()?.to_string();
     if ActorId::parse(&actor)?.is_agent() {
         return Err(Error::new(Code::NotPermitted, "only a human may authorize trk resume")
@@ -1059,7 +1072,7 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
     }
     crate::check::with_queue_lock(env, || {
         let mut store = env.store()?;
-        let (id, revision, previous) = store.read(None, |c| {
+        let (id, revision, wait_id, previous) = store.read(None, |c| {
             let id = c.resolve_id(id)?;
             let issue = c.issue(&id)?;
             if issue.state != State::Waiting || c.active_claim(&id)?.is_some() {
@@ -1073,12 +1086,21 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
                 .with_issue(&id));
             }
             let previous = c.session_claim(&id)?;
-            Ok((id.clone(), c.issue_revision(&id)?, previous))
+            let wait_id = c.accepted_wait(&id)?.map(|wait| wait.wait_id);
+            if expect_wait_id.is_some() && expect_wait_id != wait_id.as_deref() {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "waiting session changed; resume refused",
+                )
+                .with_issue(&id));
+            }
+            let revision = c.issue_revision(&id)?;
+            Ok((id, revision, wait_id, previous))
         })?;
         let unavailable = || {
             Error::new(Code::InvalidState, format!("{id}: original waiting session is absent, not live locally, or cannot receive instructions"))
                 .with_issue(&id)
-                .with_hint(format!("if the original session is gone, a human must run `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`; otherwise restore local session/terminal/send access and retry resume"))
+                .with_hint(format!("restore local session/terminal/send access and retry resume; only if you independently confirm it is gone, use `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`"))
         };
         let previous = previous.ok_or_else(unavailable)?;
         if !ActorId::parse(&previous.actor)?.is_agent()
@@ -1095,7 +1117,57 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
             return Err(unsupported_rex_harness().with_issue(&id));
         }
         let launcher = session_launcher(env, &previous)?.ok_or_else(unavailable)?;
-        let session = live_waiting_session(env, &previous, launcher).ok_or_else(unavailable)?;
+        let session = match session_terminal(&previous)
+            .and_then(|name| routed_session(env, &previous, launcher, name))
+        {
+            Ok(session) => session,
+            Err(problem) if start_if_gone && problem.status == WakeStatus::GoneTerminal => {
+                let wait_id = wait_id.as_deref().ok_or_else(unavailable)?;
+                let args = RunArgs {
+                    note: Some(message.to_owned()),
+                    ..Default::default()
+                };
+                let launch = schema2::run(
+                    env,
+                    &store,
+                    &args,
+                    &id,
+                    None,
+                    None,
+                    Some(Replacement { previous: &previous, wait_id, revision }),
+                ).map_err(|error| {
+                    if error.hint().is_some() {
+                        return error;
+                    }
+                    let error = match error {
+                        Error::Coded(_) => error,
+                        _ => Error::new(error.code(), error.to_string()),
+                    };
+                    error.with_issue(&id).with_hint(format!(
+                        "inspect `trk show {id} --with notes,runs,claims`; retry resume only if still waiting, or use `trk run {id}` if open"
+                    ))
+                })?;
+                let Out::Text(_, mut data) = launch else {
+                    unreachable!("a replacement requests a normal tracked start");
+                };
+                let terminal = data["terminal"].as_str().expect("started terminal");
+                let mut text = format!("started a replacement session for {id} in {terminal}");
+                if data["briefing_delivery"] == "not_delivered" {
+                    text.push_str("; initial briefing was not delivered");
+                }
+                data["outcome"] = json!("replacement_started");
+                data["allow_pass_wake"] = json!(false);
+                data["replaced_claim"] = json!(previous.id);
+                data["replaced_run"] = json!(previous.run_id);
+                return Ok(Out::Text(text, data));
+            }
+            Err(problem) if problem.status == WakeStatus::GoneTerminal => {
+                return Err(unavailable().with_hint(format!(
+                    "retry with `trk resume {id} --start-if-gone --message \"instructions\"` to authorize a replacement, or use `trk reopen {id} -m \"start a replacement\"` then `trk run {id}`"
+                )));
+            }
+            Err(problem) => return Err(unavailable().with_detail("liveness", json!(problem))),
+        };
         let pass_policy = if allow_pass_wake {
             "The human explicitly authorized one further successful pass wake for this session."
         } else {
@@ -1126,8 +1198,11 @@ pub fn resume(env: &Env, id: &str, message: &str, allow_pass_wake: bool) -> Resu
         }
         store.write(&actor, false, |c| c.resume_delivered(&id, claim.id))?;
         Ok(Out::Text(
-            format!("resumed {id} in {}", session.terminal),
-            json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal,
+            format!(
+                "resumed the original session for {id} in {}",
+                session.terminal
+            ),
+            json!({"issue": id, "actor": claim.actor, "terminal": claim.terminal, "outcome": "resumed",
                    "claim": claim.id, "resumed_from": previous.id, "message": message,
                    "delivered": true, "allow_pass_wake": allow_pass_wake}),
         ))
@@ -1327,14 +1402,14 @@ fn routed_session(
     {
         match crate::rex::alive(&record) {
             Some(true) => {}
-            Some(false) => {
+            Some(false) if record.registered => {
                 return Err(wake_problem(
                     issue,
                     WakeStatus::GoneTerminal,
                     "The owned Rex block is gone.",
                 ));
             }
-            None => {
+            _ => {
                 return Err(wake_problem(
                     issue,
                     WakeStatus::LivenessUnknown,
@@ -1375,10 +1450,6 @@ fn routed_session(
         launcher,
         rex: None,
     })
-}
-
-fn live_waiting_session(env: &Env, claim: &Claim, launcher: Launcher) -> Option<WaitingSession> {
-    routed_session(env, claim, launcher, session_terminal(claim).ok()?).ok()
 }
 
 pub fn waiting_session(
@@ -1466,7 +1537,8 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     }
     // Historical unsupported Rex runs never receive terminal input.
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
-        && let Some(session) = live_waiting_session(env, &claim, launcher)
+        && let Ok(name) = session_terminal(&claim)
+        && let Ok(session) = routed_session(env, &claim, launcher, name)
     {
         session.send("gate-notification", env.actor()?, text)?;
     }

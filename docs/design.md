@@ -148,8 +148,8 @@ A restored claim has a fresh lease and preserves actor, worktree, host, agent,
 terminal and launcher. Failed-condition restoration increments persistent `wake_count`,
 even if message delivery fails; successful pass wake does not. Waiting preserves the
 count; a fresh explicit claim, including stealing, resets it; an idempotent claim by
-its claimant does not. Human-authorized CLI resume and agent-reported chat resume
-neither increment nor reset it. Failed delivery ends
+its claimant does not. Human-authorized CLI resume of the original session and
+agent-reported chat resume neither increment nor reset it. Failed delivery ends
 only the exact restored claim, never a replacement claim or subsequent session
 state. Successful delivery is not proof that an agent read or executed a request.
 

@@ -33,7 +33,7 @@ use trk_core::{State, Store};
 use crate::env::Env;
 use crate::render::Out;
 use crate::run;
-use ui::{AutomationFocus, Confirm, Input, Mode, Status, Ui};
+use ui::{AutomationFocus, Confirm, Input, Mode, ResumePrompt, Status, Ui};
 
 /// Events shown in the activity pane.
 const ACTIVITY: usize = 30;
@@ -101,6 +101,12 @@ struct Job {
     label: String,
     preview_worker: Option<String>,
     result: std::result::Result<String, String>,
+}
+
+enum JobReport {
+    Message(String),
+    Resume(String),
+    Preview(String),
 }
 
 struct App<'a> {
@@ -345,6 +351,7 @@ impl App<'_> {
                 self.ui.refilter(None);
                 self.ui.restore_focus(keep.clone());
                 self.ui.zoom = zoom && self.ui.issue().is_some() && self.ui.focus() == keep;
+                // Resume owns its target rather than acting on the current selection.
                 if self.ui.focus() != keep
                     && matches!(
                         self.ui.mode,
@@ -444,7 +451,7 @@ impl App<'_> {
             self.quit = true;
             return Ok(());
         }
-        match self.ui.mode.clone() {
+        match &mut self.ui.mode {
             Mode::Normal => self.normal_key(key, terminal)?,
             Mode::Help => self.ui.mode = Mode::Normal,
             Mode::Filter => match key.code {
@@ -480,9 +487,11 @@ impl App<'_> {
                 }
                 self.load_detail();
             }
-            Mode::Input { kind, mut text } => match key.code {
+            Mode::Input { kind, text } => match key.code {
                 KeyCode::Esc => self.ui.mode = Mode::Normal,
                 KeyCode::Enter => {
+                    let kind = *kind;
+                    let text = std::mem::take(text);
                     self.ui.mode = Mode::Normal;
                     if !text.trim().is_empty() {
                         self.submit(kind, text);
@@ -490,17 +499,23 @@ impl App<'_> {
                 }
                 KeyCode::Backspace => {
                     text.pop();
-                    self.ui.mode = Mode::Input { kind, text };
                 }
                 KeyCode::Char(c) => {
                     text.push(c);
-                    self.ui.mode = Mode::Input { kind, text };
                 }
                 _ => {}
             },
+            Mode::Resume(_) => {
+                if let Some(prompt) = self.ui.resume_key(key.code) {
+                    let (id, args) = resume_command(prompt);
+                    self.background_command(format!("resuming {id}"), args, JobReport::Resume(id));
+                }
+            }
             Mode::Confirm(what) => {
+                let accepted = matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter);
+                let what = accepted.then(|| what.clone());
                 self.ui.mode = Mode::Normal;
-                if matches!(key.code, KeyCode::Char('y' | 'Y') | KeyCode::Enter) {
+                if let Some(what) = what {
                     self.confirmed(what);
                 }
             }
@@ -680,6 +695,13 @@ impl App<'_> {
                         }
                     }
                     KeyCode::Char('a' | 's') => self.fail(format!("{id} has no session terminal")),
+                    KeyCode::Char('v') if state == State::Waiting => {
+                        if self.ui.busy.contains(&format!("resuming {id}")) {
+                            self.fail(format!("resume already in progress for {id}"));
+                        } else if !self.ui.begin_resume() {
+                            self.fail(format!("{id} has no accepted wait to resume"));
+                        }
+                    }
                     KeyCode::Char('v') => {
                         self.fail(format!("{id} is {state}: only waiting issues can resume"))
                     }
@@ -757,8 +779,7 @@ impl App<'_> {
                                 name.clone(),
                                 "--dry-run".into(),
                             ],
-                            String::new(),
-                            Some(name),
+                            JobReport::Preview(name),
                         );
                     }
                 }
@@ -915,16 +936,10 @@ impl App<'_> {
 
     /// Run `trk <args> --json` off the UI thread and report how it went.
     fn background(&mut self, label: String, args: Vec<String>, done: String) {
-        self.background_command(label, args, done, None);
+        self.background_command(label, args, JobReport::Message(done));
     }
 
-    fn background_command(
-        &mut self,
-        label: String,
-        args: Vec<String>,
-        done: String,
-        preview_worker: Option<String>,
-    ) {
+    fn background_command(&mut self, label: String, args: Vec<String>, mut report: JobReport) {
         let mut cmd = self.trk();
         cmd.args(&args)
             .arg("--json")
@@ -934,57 +949,13 @@ impl App<'_> {
         self.ui.busy.push(label.clone());
         let tx = self.jobs_tx.clone();
         std::thread::spawn(move || {
+            let preview_worker = match &mut report {
+                JobReport::Preview(worker) => Some(std::mem::take(worker)),
+                _ => None,
+            };
             let result = match cmd.output() {
                 Err(e) => Err(format!("cannot run trk: {e}")),
-                Ok(out) => {
-                    let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-                    if out.status.success() && reply["ok"] == true {
-                        if preview_worker.is_some() {
-                            let data = &reply["data"];
-                            let mut text = format!(
-                                "Decision: {}\nSelected IDs/results:\n",
-                                data["decision"].as_str().unwrap_or("?"),
-                            );
-                            if let Some(results) = data["results"].as_array() {
-                                if results.is_empty() {
-                                    text.push_str("(none)\n");
-                                }
-                                for result in results {
-                                    text.push_str(&format!(
-                                        "{}: {}",
-                                        result["issue"].as_str().unwrap_or("?"),
-                                        result["status"].as_str().unwrap_or("?"),
-                                    ));
-                                    if let Some(error) = result.get("error") {
-                                        text.push_str(&format!(" · {error}"));
-                                    }
-                                    text.push('\n');
-                                }
-                            }
-                            text.push_str(&format!(
-                                "{} occupied · {} available · {} slots",
-                                data["occupied"], data["available"], data["slots"],
-                            ));
-                            Ok(text)
-                        } else {
-                            match reply["data"]["warnings"][0].as_str() {
-                                Some(w) => Ok(format!("{done} (warning: {w})")),
-                                None => Ok(done),
-                            }
-                        }
-                    } else {
-                        let e = &reply["error"];
-                        Err(match (e["message"].as_str(), e["hint"].as_str()) {
-                            (Some(m), Some(h)) => format!("{m} ({h})"),
-                            (Some(m), None) => m.to_string(),
-                            _ => String::from_utf8_lossy(&out.stderr)
-                                .lines()
-                                .last()
-                                .unwrap_or("trk failed")
-                                .to_string(),
-                        })
-                    }
-                }
+                Ok(out) => command_result(out.status.success(), &out.stdout, &out.stderr, report),
             };
             let _ = tx.send(Job {
                 label,
@@ -1054,6 +1025,99 @@ impl App<'_> {
         }
         self.refresh();
         Ok(())
+    }
+}
+
+fn resume_command(prompt: ResumePrompt) -> (String, Vec<String>) {
+    let ResumePrompt {
+        id,
+        wait_id,
+        text,
+        start_if_gone,
+    } = prompt;
+    let mut args = Vec::with_capacity(5 + usize::from(start_if_gone));
+    args.extend([
+        "resume".into(),
+        id.clone(),
+        format!("--message={text}"),
+        "--expect-wait-id".into(),
+        wait_id,
+    ]);
+    if start_if_gone {
+        args.push("--start-if-gone".into());
+    }
+    (id, args)
+}
+
+fn command_result(
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+    report: JobReport,
+) -> std::result::Result<String, String> {
+    let reply: Value = serde_json::from_slice(stdout).unwrap_or(Value::Null);
+    if !success || reply["ok"] != true {
+        let e = &reply["error"];
+        return Err(match (e["message"].as_str(), e["hint"].as_str()) {
+            (Some(m), Some(h)) => format!("{m} ({h})"),
+            (Some(m), None) => m.to_string(),
+            _ => String::from_utf8_lossy(stderr)
+                .lines()
+                .last()
+                .unwrap_or("trk failed")
+                .to_string(),
+        });
+    }
+    let data = &reply["data"];
+    let done = match report {
+        JobReport::Message(done) => done,
+        JobReport::Resume(id) => match data["outcome"].as_str() {
+            Some("resumed") => format!("resumed original session for {id}"),
+            Some("replacement_started") => {
+                let warning = if data["briefing_delivery"] == "not_delivered" {
+                    " (instructions not delivered)"
+                } else {
+                    ""
+                };
+                format!("started replacement session for {id}{warning}")
+            }
+            _ => {
+                return Err(format!(
+                    "trk resume returned an unknown outcome for {id}; inspect `trk show {id}`"
+                ));
+            }
+        },
+        JobReport::Preview(_) => {
+            let mut text = format!(
+                "Decision: {}\nSelected IDs/results:\n",
+                data["decision"].as_str().unwrap_or("?"),
+            );
+            if let Some(results) = data["results"].as_array() {
+                if results.is_empty() {
+                    text.push_str("(none)\n");
+                }
+                for result in results {
+                    text.push_str(&format!(
+                        "{}: {}",
+                        result["issue"].as_str().unwrap_or("?"),
+                        result["status"].as_str().unwrap_or("?"),
+                    ));
+                    if let Some(error) = result.get("error") {
+                        text.push_str(&format!(" · {error}"));
+                    }
+                    text.push('\n');
+                }
+            }
+            text.push_str(&format!(
+                "{} occupied · {} available · {} slots",
+                data["occupied"], data["available"], data["slots"],
+            ));
+            return Ok(text);
+        }
+    };
+    match data["warnings"][0].as_str() {
+        Some(w) => Ok(format!("{done} (warning: {w})")),
+        None => Ok(done),
     }
 }
 
@@ -2604,11 +2668,160 @@ mod tests {
     }
 
     #[test]
+    fn resume_requires_instructions_and_cancel_discards_an_opted_in_draft() {
+        use super::KeyCode::{Backspace, Char, Enter, Esc, Tab};
+
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        let waiting = ui.snap.issues.iter().find(|i| i.waiting.is_some()).unwrap();
+        let id = waiting.id.clone();
+        ui.refilter(Some(&id));
+        assert!(ui.begin_resume());
+        let text = screen(&mut ui, 80, 24);
+        assert!(text.contains(&format!("Resume {id} — instructions (required):")));
+        assert!(text.contains("Start replacement if original is gone: OFF"));
+        assert!(text.contains("Tab toggle · Enter resume · Esc cancel"));
+        assert!(ui.resume_key(Char(' ')).is_none());
+        assert!(ui.resume_key(Enter).is_none());
+        assert!(ui.resume_key(Backspace).is_none());
+        for ch in "Continue with option B".chars() {
+            ui.resume_key(Char(ch));
+        }
+        ui.resume_key(Tab);
+        let text = screen(&mut ui, 80, 24);
+        assert!(text.contains("> Continue with option B"));
+        assert!(text.contains("Start replacement if original is gone: ON"));
+        ui.resume_key(Tab);
+        let text = screen(&mut ui, 80, 24);
+        assert!(text.contains("> Continue with option B"));
+        assert!(text.contains("Start replacement if original is gone: OFF"));
+        ui.resume_key(Tab);
+        assert!(ui.resume_key(Esc).is_none());
+        assert_eq!(ui.mode, Mode::Normal);
+
+        assert!(ui.begin_resume());
+        assert!(
+            ui.resume_key(Enter).is_none(),
+            "cancelled draft must not submit"
+        );
+        for ch in "--start-if-gone belongs to these instructions".chars() {
+            ui.resume_key(Char(ch));
+        }
+        let (_, args) = super::resume_command(ui.resume_key(Enter).unwrap());
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--message=--start-if-gone belongs to these instructions")
+        );
+        assert!(!args.iter().any(|arg| arg == "--start-if-gone"));
+    }
+
+    #[test]
+    fn resume_keeps_the_original_issue_and_wait_identity_after_a_refresh() {
+        use super::KeyCode::{Char, Enter, Tab};
+
+        let (_dir, mut store) = sample();
+        let mut ui = ui_of(&store);
+        let waiting = ui.snap.issues.iter().find(|i| i.waiting.is_some()).unwrap();
+        let id = waiting.id.clone();
+        let wait_id = waiting
+            .waiting
+            .as_ref()
+            .unwrap()
+            .accepted
+            .as_ref()
+            .unwrap()
+            .wait_id
+            .clone();
+        ui.refilter(Some(&id));
+        assert!(ui.begin_resume());
+        for ch in "Continue old wait".chars() {
+            ui.resume_key(Char(ch));
+        }
+        ui.resume_key(Tab);
+
+        store
+            .write(HUMAN, false, |c| {
+                c.wait(
+                    &id,
+                    WaitOpts {
+                        reason: Some("New wait".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        ui.snap = store
+            .read(None, |c| c.dashboard(super::ACTIVITY, &|_, _, _| None))
+            .unwrap();
+        ui.filter = "Lay the foundation".into();
+        ui.refilter(None);
+        assert_ne!(ui.issue().unwrap().id, id);
+
+        let (target, args) = super::resume_command(ui.resume_key(Enter).unwrap());
+        assert_eq!(target, id);
+        assert_eq!(
+            args,
+            [
+                "resume",
+                &id,
+                "--message=Continue old wait",
+                "--expect-wait-id",
+                &wait_id,
+                "--start-if-gone",
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_reports_the_returned_resume_outcome() {
+        let (_dir, store) = sample();
+        let mut ui = ui_of(&store);
+        for (outcome, briefing_delivery, expected) in [
+            ("resumed", None, "resumed original session for t-123"),
+            (
+                "replacement_started",
+                Some("delivered"),
+                "started replacement session for t-123",
+            ),
+            (
+                "replacement_started",
+                Some("not_delivered"),
+                "started replacement session for t-123 (instructions not delivered)",
+            ),
+        ] {
+            let stdout = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "data": {"issue": "t-123", "outcome": outcome, "briefing_delivery": briefing_delivery}
+            }))
+            .unwrap();
+            ui.status = Some(ui::Status {
+                text: super::command_result(
+                    true,
+                    &stdout,
+                    b"",
+                    super::JobReport::Resume("t-123".into()),
+                )
+                .unwrap(),
+                error: false,
+            });
+            let screen = screen(&mut ui, 80, 24);
+            let status = screen.lines().last().unwrap().trim();
+            assert_eq!(status, expected);
+        }
+    }
+
+    #[test]
     fn command_errors_show_recovery_instructions_on_narrow_terminals() {
         let (_d, s) = sample();
         let mut ui = ui_of(&s);
         ui.status = Some(ui::Status {
-            text: "resume delivery failed: send to exact-original failed: controlled delivery refused (the restored claim ended; a human may run `trk run t-123`)".into(),
+            text: super::command_result(
+                false,
+                br#"{"ok":false,"error":{"message":"resume delivery failed:\nsend to exact-original failed: controlled delivery refused","hint":"the restored claim ended; a human may run `trk run t-123`"}}"#,
+                b"",
+                super::JobReport::Resume("t-123".into()),
+            )
+            .unwrap_err(),
             error: true,
         });
         for width in [80, 140] {

@@ -116,8 +116,10 @@ For a conditionless wait on a decision, the same session can continue after repo
 actual human chat reply; [chat resume](docs/waiting-and-queue.md#same-session-chat-resume)
 is enabled by default and can be disabled with `[wait] chat_resume = false`.
 
-Without a condition, a human can also close the issue, reopen it for a new session,
-or run `trk resume <ID> --message "<your decision>"` to continue the live waiting session.
+For manual and gated waits, a human can run `trk resume <ID> --message "<your decision>"`
+to continue the original live session. Add `--start-if-gone` only if you want a
+new tracked session when the original is confirmed gone on this machine. See
+[human-authorized resume](docs/waiting-and-queue.md#human-authorized-resume).
 When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.

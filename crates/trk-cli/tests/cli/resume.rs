@@ -206,7 +206,12 @@ fn human_resume_restores_the_original_claim_with_a_fresh_lease() {
             .env("TRK_NOW", "2026-11-20T10:05:00Z")
             .env("TRK_TEST_BINARY", env!("CARGO_BIN_EXE_trk"))
             .env("TRK_TEST_ISSUE", &id);
-        let result = success(command, &["resume", &id, "  Continue with option B.  "]);
+        let mut args = vec!["resume", &id, "  Continue with option B.  "];
+        if check.is_some() {
+            args.push("--start-if-gone");
+        }
+        let result = success(command, &args);
+        assert_eq!(result["outcome"], "resumed");
         assert_eq!(result["issue"], id);
         assert_eq!(result["actor"], original.actor);
         assert_eq!(result["terminal"], "exact-origin");
@@ -321,7 +326,12 @@ fn agents_cannot_authorize_resume() {
     let before = ui.e.ok(&["show", &id, "--with", "all"]);
     let mut command = ui.cmd();
     command.env("TRK_ACTOR", format!("agent:omp:{id}-exact-origin"));
-    let error = failure(command, &["resume", &id, "Continue"], 5, "not_permitted");
+    let error = failure(
+        command,
+        &["resume", &id, "--start-if-gone", "Continue"],
+        5,
+        "not_permitted",
+    );
     let hint = error["hint"].as_str().unwrap().to_lowercase();
     assert!(hint.contains("human"), "{error:#}");
     for impersonation in ["--as", "trk_actor", "human:"] {
@@ -342,6 +352,13 @@ fn resume_requires_a_nonempty_message() {
     for args in [
         vec!["resume", id.as_str(), ""],
         vec!["resume", id.as_str(), " \t\n "],
+        vec![
+            "resume",
+            id.as_str(),
+            "--start-if-gone",
+            "--message",
+            " \t\n ",
+        ],
     ] {
         failure(ui.cmd(), &args, 2, "bad_args");
     }
@@ -417,7 +434,12 @@ fn resume_refuses_unavailable_original_sessions_without_replacement() {
         let before = ui.e.ok(&["show", &id, "--with", "all"]);
         let mut command = ui.cmd();
         command.env("TRK_TEST_UI_FAILURE", mode);
-        let error = failure(command, &["resume", &id, "Continue"], 4, "invalid_state");
+        let args = if mode == "missing" {
+            vec!["resume", id.as_str(), "Continue"]
+        } else {
+            vec!["resume", id.as_str(), "--start-if-gone", "Continue"]
+        };
+        let error = failure(command, &args, 4, "invalid_state");
         recovery_hint(&error, &id);
         assert_eq!(ui.e.ok(&["show", &id, "--with", "all"]), before, "{mode}");
         assert_eq!(ui.text("messages"), "", "{mode}");
@@ -463,7 +485,7 @@ fn resume_serializes_with_live_checks_and_recovers_a_stale_runner() {
         );
         failure(
             ui.cmd(),
-            &["resume", &id, "Not while checking"],
+            &["resume", &id, "--start-if-gone", "Not while checking"],
             4,
             "invalid_state",
         );
@@ -511,7 +533,7 @@ fn resume_send_failure_releases_the_restored_claim_and_records_the_failure() {
         });
         failure(
             ui.cmd(),
-            &["resume", &id, "Continue after approval"],
+            &["resume", &id, "--start-if-gone", "Continue after approval"],
             1,
             "internal",
         );

@@ -899,10 +899,14 @@ close (done or abandoned under existing policy), reopen for new work, guarded hu
 CLI resume, or an eligible same-session chat-reply report. A note, send, notification
 or mere receipt of text restores nothing.
 
-Human CLI resume remains human-authorized, requires an actual nonblank message and
-the existing original-session liveness/launcher/delivery checks, and may resume
-either wait kind subject to in-flight-operation guards. Agents MUST NOT invoke that
-authorization path autonomously. For manual waits only, when `[wait] chat_resume`
+Human CLI resume remains human-authorized and requires an actual nonblank
+message. It may restore the original for either wait kind, subject to its local
+liveness, launcher, delivery and in-flight-operation checks. Explicit human
+`--start-if-gone` may instead start a fresh run through ordinary launch rules
+if the original is confirmed gone locally. Unknown liveness, missing launcher
+configuration, an in-flight check and a failed send do not authorize replacement.
+Agents MUST NOT invoke either mode of human resume autonomously.
+For manual waits only, when `[wait] chat_resume`
 permits it, the same original waiting agent may report an actual unmarked human
 reply received in that chat, verbatim. This is an agent-attributed report, not human
 CLI authorization; it retains existing same-agent/no-active-claim safeguards and

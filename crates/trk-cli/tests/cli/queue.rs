@@ -1690,11 +1690,14 @@ impl DashboardOutput {
         self.parser.process(bytes);
         let previous_len = self.bytes.len();
         self.bytes.extend_from_slice(bytes);
-        // Ratatui ends a draw with HideCursor, even if the cursor was already hidden.
-        const FRAME_END: &[u8] = b"\x1b[?25l";
-        self.fresh_frame |= self.bytes[previous_len.saturating_sub(FRAME_END.len() - 1)..]
-            .windows(FRAME_END.len())
-            .any(|window| window == FRAME_END);
+        // Ratatui emits cursor visibility after rendering the frame.
+        const CURSOR_PREFIX: &[u8] = b"\x1b[?25";
+        self.fresh_frame |= self.bytes[previous_len.saturating_sub(CURSOR_PREFIX.len())..]
+            .windows(CURSOR_PREFIX.len() + 1)
+            .any(|window| {
+                window.starts_with(CURSOR_PREFIX)
+                    && matches!(window[CURSOR_PREFIX.len()], b'l' | b'h')
+            });
 
         let mut queries = 0;
         const QUERY: &[u8] = b"\x1b[6n";

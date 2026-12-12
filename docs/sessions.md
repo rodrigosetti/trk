@@ -105,14 +105,16 @@ selected IDs without launching. Pending actions are not reported as successful
 until the command returns; errors and hints appear in the footer. Queue controls
 are available only in Automation's Waiting checks section. **`w`** returns to issues.
 
-In the dashboard, select a waiting / needs-you issue and press `v` to **Resume** the
-original session, including when it has no condition. Enter a nonempty resume message
-(for example, `SSH unlocked; continue`) and press Enter; Esc cancels without changes.
-Resume runs in the background; success confirms claim restoration and instruction delivery,
-not completion by the agent. The row refreshes from the database on success or error.
-`s` **Send** delivers text only and never restores a claim; `x` **Close** and `o` **Reopen**
-remain separate actions. `?` lists the keys. If Resume fails, inspect the error and current
-state; restore session access and retry, or reopen and run a replacement as described above.
+In the terminal dashboard, select a waiting issue (including one under **Needs
+you**) and press `v` to **Resume**. Enter nonblank instructions. **Start
+replacement if original is gone** is off by default; `Tab` toggles it without
+changing the draft. Press `Enter` to submit or `Esc` to cancel without changes.
+Resume is human-only and runs in the background. The footer distinguishes a
+resumed original session from a newly started replacement; neither means the
+agent completed the work. If it fails, inspect the error and current issue/run
+state before trying again. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume)
+for replacement and recovery rules. `s` **Send** never restores a claim; `x`
+**Close** and `o` **Reopen** are separate actions. `?` lists the keys.
 
 Omitting the ID selects ready issues ordered by priority (P0–P3), then oldest
 creation time, then ID, matching `trk ready`. The default is one session;
@@ -290,9 +292,10 @@ cannot use launcher-based attach, send, CLI resume or automatic wakes;
 trk never assigns them today's launcher. The Herdr driver discovers exact terminals;
 other profiles use optional `exists` argv: exit 0 means live, a nonzero exit means gone,
 and command errors or a
-missing/empty operation mean unknown. Unknown sessions are neither automatically
-woken nor CLI-resumed or reaped; a failed condition instead reopens. Wakes and CLI
-resume require the pinned profile's `send`. CLI chat resume does not probe terminal liveness.
+missing/empty operation mean unknown. Unknown sessions are not woken, resumed,
+replaced by resume or reaped; a failed condition instead reopens. Wakes and
+human resume require the pinned profile's `send`. CLI chat resume does not probe
+terminal liveness.
 For native Rex, liveness and delivery instead use the recorded local endpoint
 and registered owned block. Neither that address nor successful terminal delivery
 proves harness conversation identity or receipt. Resolve harness onboarding,

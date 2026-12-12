@@ -20,7 +20,9 @@ Use these terms consistently in commands, prompts and discussion:
 | **Composition** | An explicitly selected type catalog, routes and bindings. Imports expose names; `use` activates a composition. |
 | **Turn** | One period of agent work ending in a tracker action such as close, wait or release. |
 
-Wake and resume continue an existing live session; neither starts a new one.
+Wake and resume normally continue an existing session. Only a human opting in
+with `trk resume --start-if-gone` can start a replacement through resume, and
+only when the original session is confirmed gone locally.
 
 ## Distinctions in practice
 

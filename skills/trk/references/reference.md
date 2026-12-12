@@ -118,7 +118,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk wait <ID> --reason REASON [--gate NAME --param NAME=JSON --on-pass close or wake --every 5m] [--dry-run]` | Accept a manual or named-gate wait; gate-only options are forbidden on manual waits, and validated against the gate contract otherwise. Manual waits alone permit `--force`. |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
 | `trk resume <ID> --chat-reply --message MESSAGE` | Agent reports a genuine same-session human reply for an enabled conditionless wait |
-| `trk resume <ID> --message MESSAGE` | Human-authorized waiting → claimed for the original live session, then deliver the required message |
+| `trk resume <ID> --message MESSAGE [--start-if-gone]` | Human-only: resume the original live waiting session, or opt in to starting a replacement if the original is confirmed gone locally |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
 | `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable and launch a detached watcher, or adopt an existing local watcher; pause defaults to `30s` |
@@ -425,11 +425,28 @@ per issue per run, avoiding repeated watch noise.
 
 Only a human may authorize CLI `trk resume <ID> --message "Continue with this decision" --json`. It works for waits with or without a condition. The `--message` value is required; an empty or whitespace-only message returns `bad_args`. An agent actor receives `not_permitted` and must ask a human to authorize that CLI path, never impersonate a human. The separate CLI chat-report path below does not record human authorization.
 
-Resume requires the original session's nonblank recorded terminal to be confirmed live on its known local claim host and the claim's named launcher profile with `send` configured. Herdr discovers the exact terminal; other profiles need an `exists` operation to confirm liveness. Resume restores the latest waiting claim's actor, worktree, host, agent and terminal in a new claim with a fresh lease before sending the message. It never launches a replacement. The timeline records human authorization, the message and delivery outcome. Human resume preserves `wake_count` unchanged: it neither consumes nor resets the automatic wake budget and does not require remaining `[queue] max_wakes`.
+By default, human resume requires the original session to be confirmed live on
+its recorded local host through its pinned launcher, with delivery configured.
+It restores the latest waiting claim's actor and session with a fresh lease
+before sending the message. Original-session restoration preserves `wake_count`
+and does not require remaining `[queue] max_wakes`. `--allow-pass-wake` grants an
+extra pass-wake only to the restored original. `trk send` never restores a claim.
 
-Success `data` is `{issue, actor, terminal, claim, resumed_from, message, delivered: true}`. Delivery confirms only that the launcher accepted the send, not that the agent read, acted on or finished it. `trk send` never restores a waiting claim.
+With `--start-if-gone`, a live session still resumes normally. Confirmed local
+absence permits a new tracked run under ordinary launch and blocker rules,
+preserving issue work and putting the instructions in its initial briefing.
+Unknown or remote liveness, missing configuration, in-flight checks and send
+failures never trigger replacement. The human's handoff is recorded in history.
 
-An in-flight condition rejects resume with `invalid_state`; retry after it finishes, without clearing the queue lock. A dead, remote or unavailable session, missing terminal or missing send configuration also yields `invalid_state` with recovery guidance: the human runs `trk reopen <ID> -m "Restart with the decision" --json`, then `trk run <ID> --json`. A failed delivery after restoration returns nonzero `internal` (exit 1), ends only that exact restored claim and opens the issue, and records a failure note without ending a replacement claim or overriding a later session action. Inspect `trk show <ID> --json` before recovery.
+JSON `data.outcome` is `resumed` or `replacement_started`. On `resumed`,
+`delivered: true` confirms only that the launcher accepted the send.
+
+After a failure, inspect `trk show <ID> --with runs,claims --json` before recovery.
+Wait for in-flight checks; do not clear a live queue lock. Failed delivery ends
+only the exact restored claim and opens pending work. A failed replacement launch
+can leave the issue open or a launch pending; resolve uncertain launches before
+trying another start. On an open issue use `trk run`, not resume. See
+[waiting](waiting.md#human-authorized-resume) for details.
 
 ### Same-session chat resume
 

@@ -379,12 +379,12 @@ enum Cmd {
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
-    /// Resume the original live waiting session
+    /// Continue a waiting issue with human instructions
     #[command(
         after_help = "A human may authorize a resume from a manual or named-gate wait. An original agent may\n\
         report a genuine, unmarked human chat reply with --chat-reply, only for a manual\n\
-        wait with [wait] chat_resume enabled. Restores the original live session's claim;\n\
-        never starts a replacement. `trk send` alone never restores a claim."
+        wait with [wait] chat_resume enabled. Human resume targets the original session unless\n\
+        --start-if-gone is set and the original is confirmed gone. `trk send` alone never restores a claim."
     )]
     Resume {
         /// Waiting issue ID or unique ID prefix to resume
@@ -408,6 +408,11 @@ enum Cmd {
         /// Human-only: authorize one further successful pass wake for this session
         #[arg(long, conflicts_with = "chat_reply")]
         allow_pass_wake: bool,
+        /// Human-only: start a tracked replacement if the original session is confirmed gone
+        #[arg(long, conflicts_with = "chat_reply")]
+        start_if_gone: bool,
+        #[arg(long, hide = true, conflicts_with = "chat_reply")]
+        expect_wait_id: Option<String>,
     },
     /// Inspect and run the waiting queue
     Queue {

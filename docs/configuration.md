@@ -250,8 +250,9 @@ Keep the original named launcher profiles for retained attempts.
 Set `chat_resume = false` under `[wait]` in `.trk/config.toml` to require human
 CLI resume instead of allowing the waiting agent to report an actual human chat
 reply. This applies only to conditionless waits; condition waits always refuse CLI chat
-resume, preserving the automatic `[queue] max_wakes` defense. Both chat and human
-CLI resume preserve `wake_count`. See [waiting and queue](waiting-and-queue.md#same-session-chat-resume).
+resume, preserving the automatic `[queue] max_wakes` defense. Restoring the
+original claim through either path preserves `wake_count`. See
+[waiting and queue](waiting-and-queue.md#same-session-chat-resume).
 
 
 There is no cross-project view: `trk list`, `trk sessions` and `trk queue run --watch` act on the

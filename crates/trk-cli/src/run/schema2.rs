@@ -164,9 +164,9 @@ pub(super) fn run(
     read_store: &trk_core::Store,
     args: &RunArgs,
     id: &str,
-    title: &str,
     worker: Option<(&str, usize, bool)>,
     selection_query: Option<&str>,
+    replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
     let config = &env.schema2;
     let human = env.actor()?;
@@ -277,6 +277,26 @@ pub(super) fn run(
     if !args.dry_run && !args.print {
         qualify_launch(&harness_name, selected.as_ref())?;
     }
+    if let Some(old) = replacement
+        .as_ref()
+        .and_then(|r| r.previous.worktree.as_deref())
+        && plan
+            .workspace
+            .worktree
+            .as_deref()
+            .map(worktree_identity)
+            .transpose()?
+            != Some(worktree_identity(Path::new(old))?)
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            "replacement launch would use a different worktree",
+        )
+        .with_issue(id)
+        .with_hint(
+            "restore the original issue worktree routing before retrying; no worktree was moved",
+        ));
+    }
     if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
         select_worktree(checkout, worktree, id)?;
     }
@@ -328,6 +348,16 @@ pub(super) fn run(
                     .with_detail("worker_full", true)
                 })?,
             );
+        } else if let Some(replacement) = &replacement {
+            c.claim_replacing_wait(
+                replacement.previous,
+                replacement.wait_id,
+                replacement.revision,
+                args.note
+                    .as_deref()
+                    .expect("replacement briefing instructions"),
+                claim_opts,
+            )?;
         } else {
             c.claim(id, claim_opts)?;
         }
@@ -424,6 +454,7 @@ pub(super) fn run(
     }
     let launcher = selected.expect("background launcher");
     let cwd = plan.workspace.cwd.to_string_lossy().into_owned();
+    let title = issue["title"].as_str().unwrap_or_default();
     let mut vars = BTreeMap::from([
         ("name", terminal.clone()),
         ("cwd", cwd.clone()),
@@ -543,23 +574,35 @@ pub(super) fn run(
             }
         }
     }
-    if !launcher.is_rex()
-        && plan.execution.send_briefing
-        && let Some(send) = &launcher.profile.send
-    {
-        std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
-        vars.insert("text", delivery("briefing", human, &plan.briefing));
-        let (ok, output) = send_with_retry(
-            send,
-            &vars,
-            launcher.send_retries,
-            launcher.send_retry_delay,
-        )?;
-        if !ok {
-            eprintln!("warning: sending the briefing failed: {output}");
-            warnings.push(format!("sending the briefing failed: {output}"));
+    if !launcher.is_rex() && plan.execution.send_briefing {
+        let result = if let Some(send) = launcher
+            .profile
+            .send
+            .as_deref()
+            .filter(|send| !send.is_empty())
+        {
+            std::thread::sleep(Duration::from_secs(launcher.send_delay.unwrap_or(5)));
+            vars.insert("text", delivery("briefing", human, &plan.briefing));
+            match send_with_retry(
+                send,
+                &vars,
+                launcher.send_retries,
+                launcher.send_retry_delay,
+            ) {
+                Ok((true, _)) => Ok(()),
+                Ok((false, output)) => Err(output),
+                Err(error) => Err(error.to_string()),
+            }
+        } else {
+            Err("launcher has no send operation".into())
+        };
+        match result {
+            Ok(()) => sent = true,
+            Err(error) => {
+                eprintln!("warning: sending the briefing failed: {error}");
+                warnings.push(format!("sending the briefing failed: {error}"));
+            }
         }
-        sent = ok;
     }
     // Keep potentially large launcher diagnostics recoverable without echoing them
     // in every caller's receipt. Match the plan's environment-value redaction.

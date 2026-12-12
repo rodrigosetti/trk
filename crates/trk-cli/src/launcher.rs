@@ -174,7 +174,7 @@ impl Launcher {
                 .stderr(Stdio::null())
                 .status()
                 .ok()?;
-            return Some(status.success());
+            return status.code().map(|code| code == 0);
         }
         self.is_herdr()
             .then(|| crate::herdr::has_terminal(name).ok())
