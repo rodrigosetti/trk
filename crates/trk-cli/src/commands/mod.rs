@@ -120,7 +120,7 @@ pub(super) fn dispatch(
         show_snapshot::check_upgrade(&env.db)?;
     }
     match cmd {
-        Cmd::Install { .. } | Cmd::Upgrade { .. } => unreachable!(),
+        Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) => unreachable!(),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),

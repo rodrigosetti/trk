@@ -143,6 +143,9 @@ mod dashboard_wait;
 #[path = "cli/blockers.rs"]
 mod blockers;
 
+#[path = "cli/graph.rs"]
+mod graph;
+
 fn local_host() -> String {
     trk_core::system::hostname().unwrap().to_owned()
 }
