@@ -9,6 +9,7 @@ mod env;
 mod gate_view;
 mod gates;
 mod gc;
+mod graph;
 mod herdr;
 mod herdr_ui;
 mod install_source;
@@ -146,6 +147,8 @@ enum Cmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Render a read-only issue dependency subgraph as SVG (requires Graphviz dot)
+    Graph(graph::GraphArgs),
     /// Full issue with derived state
     Show {
         /// Full local IDs or unique prefixes of full IDs or suffixes; path:ID selects another project
@@ -829,6 +832,15 @@ fn main() {
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::stdout().is_terminal();
     let r = Renderer { format, color };
+    // Graph output is always raw SVG, independent of global JSON/TTY defaults.
+    // Its diagnostics must never contaminate stdout or a redirected image.
+    if let Cmd::Graph(args) = cli.cmd {
+        if let Err(error) = graph::run(&g, args) {
+            eprintln!("{}", error.to_json());
+            std::process::exit(error.exit_code());
+        }
+        return;
+    }
     if let Cmd::Session {
         cmd: SessionCmd::Supervise { issue, actor, argv },
     } = &cli.cmd

@@ -34,6 +34,12 @@ trk dep remove <BLOCKER> --blocks <BLOCKED> --json
 
 Record material observations, limitations and actual verification without secrets; distinguish inference. Before filing, inspect existing issues and `trk epic list --json`; reuse matches, assign only a genuinely relevant existing active epic, otherwise omit it.
 
+For dependency images, run `trk graph ID -o release.svg` and embed the SVG
+directly. Requires Graphviz `dot` on PATH. Use exactly one ID or `--query QUERY`;
+ID defaults to direct prerequisites, query to matches only. `--depth N` expands
+N hops; `--dependents` expands downstream without reversing arrows. No `-o`
+means raw SVG on stdout, not JSON. See [graph semantics](references/reference.md#dependency-images).
+
 ## Create
 
 Creation requires the selected catalog type's named nonblank text answers

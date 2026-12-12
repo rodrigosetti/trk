@@ -125,3 +125,43 @@ with inline predicates without changing readiness or the default ready ordering.
 Preview the ordered batch with `--dry-run`; invalid queries and empty results never
 fall back to unfiltered work. See [agent sessions](sessions.md) for independent
 claims and partial-failure outcomes.
+
+## Dependency graphs
+
+`trk graph` is a read-only SVG renderer backed by Graphviz `dot`. Install
+Graphviz with `brew install graphviz` (macOS) or `apt install graphviz`
+(Debian/Ubuntu); `dot` must be on `PATH`.
+
+Choose exactly one selection: an issue ID (full or unique prefix) or `--query`
+with the same query/saved-view semantics as `trk list`.
+
+```sh
+trk graph orch-m1 -o release.svg
+trk graph orch-m1 --depth 3 -o prerequisites.svg
+trk graph orch-m1 --depth 0
+trk graph orch-m1 --dependents --depth 2 -o impact.svg
+trk graph --query 'epic=release' -o release.svg
+trk graph --query '@backend state!=closed' --depth 1 -o backend.svg
+```
+
+An ID defaults to depth 1 (direct prerequisites); a query defaults to depth 0
+(every match, including isolated issues, and every declared edge among matches).
+Saved-view limits apply to seeds, just as in `list`. `--depth N` follows up to N
+hops beyond seeds; 0 never expands. `--dependents` expands downstream without
+reversing arrows. Shared prerequisites appear only once.
+
+Arrows always run left to right, prerequisite → dependent. Solid links currently
+block the dependent; dashed links do not hold up work, including unfinished
+alternatives to a satisfied ANY join. Each card separates lifecycle state from
+readiness and shows ALL/ANY done counts when it has prerequisites. Only closed
+as done counts, not abandoned. Cropped cards report prerequisites outside the
+view; readiness and progress always describe the full tracker, not the crop.
+
+Without `-o`, stdout is raw SVG, even with global `--json` or `TRK_FORMAT`.
+With `-o PATH`, the file is replaced atomically only after a successful render;
+stdout is empty. Diagnostics go to stderr. Missing `dot` exits nonzero with an
+install hint, no image bytes and no replaced output file. No viewer is launched.
+
+Agents can run `trk graph ID -o release.svg` and embed the file directly with
+`<img src="release.svg" alt="Release dependencies">`; no DOT authoring, shell
+pipeline or separate rendering step is required.

@@ -54,6 +54,26 @@ Sort keys: `id`, `state`, `title`, `priority`, `type`, `epic`, `created`, `updat
 
 The `epic` filter accepts curated names, including archived epics, and ordinary text matching (`epic=auth-*`, `epic in (auth-rework,billing)`). Use `epic=""` for no epic and `epic!=""` for any assigned epic. List/ready issue JSON includes `epic` as a name or null.
 
+## Dependency images
+
+Install Graphviz (`brew install graphviz` or `apt install graphviz`), then run
+`trk graph ID -o release.svg`. Embed with `<img src="release.svg" alt="Dependencies">`.
+The command invokes `dot` internally; no DOT file, pipeline or viewer is needed.
+
+Choose exactly one ID/unique prefix or `--query 'epic=release'` (list syntax,
+including `@saved-view` defaults). An ID includes direct prerequisites by default
+(depth 1); a query includes every match, isolated nodes and all edges among matches
+(depth 0). `--depth N` expands up to N hops; 0 keeps seeds only. `--dependents`
+follows downstream without reversing prerequisite → dependent arrows.
+
+Cards separate lifecycle state from readiness and show ALL/ANY done counts.
+Only done, not abandoned, counts. Solid links currently block work; dashed
+links do not, including waiting alternatives to a satisfied ANY join. Cropping
+reports prerequisites outside the view without recomputing readiness or counts.
+Shared issues appear once. Without `-o`, stdout is raw SVG regardless of JSON
+settings; errors go to stderr. Output files are replaced only after successful
+rendering; missing `dot` gives an install hint without clobbering an image.
+
 ## The issue object
 
 `trk show <ID> --json` prints:
