@@ -17,18 +17,24 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             dry_run,
         } => {
             let actor = env.actor()?.to_string();
+            let reason = if abandoned { "abandoned" } else { "done" };
             let out = with_open(env, |s| {
                 s.write(&actor, dry_run, |c| {
-                    let reason = if abandoned { "abandoned" } else { "done" };
                     c.close(&id, reason, message.as_deref(), force)?;
                     c.show(&id, SHOWN)
                 })
-                .map(Out::Issue)
             })?;
             if !dry_run {
                 let _ = crate::run::mark_closed_issue(env, &id);
             }
-            Ok(out)
+            let action = if dry_run { "Would close" } else { "Closed" };
+            Ok(Out::Text(
+                format!(
+                    "{action} {} as {reason}.",
+                    out["id"].as_str().unwrap_or(&id)
+                ),
+                out,
+            ))
         }
         Cmd::Wait {
             id,
