@@ -48,8 +48,19 @@ pub(crate) fn from_schema2(
 pub(crate) fn select<'a>(
     candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
     defaults: &settings::Launcher,
-    mut observe: impl FnMut(&str, bool),
+    observe: impl FnMut(&str, bool),
 ) -> Result<Launcher> {
+    select_available(candidates, defaults, observe)?.ok_or_else(|| {
+        Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
+            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher")
+    })
+}
+
+fn select_available<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
+    defaults: &settings::Launcher,
+    mut observe: impl FnMut(&str, bool),
+) -> Result<Option<Launcher>> {
     for (name, profile) in candidates {
         let launcher = from_schema2(name, profile, defaults);
         // Rex qualification follows reservation for runs, or explicit human binding.
@@ -71,16 +82,14 @@ pub(crate) fn select<'a>(
                 format!("launcher.{name}.start requires a nonempty argv"),
             ));
         }
-        return Ok(launcher);
+        return Ok(Some(launcher));
     }
-    Err(
-        Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
-            .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher"),
-    )
+    Ok(None)
 }
 
-/// Select current configuration without requiring an issue or rendering a plan.
-pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Launcher> {
+/// Inspect selection before worker enablement. Unavailable legacy launchers leave
+/// intent admissible; dispatch still reports their ordinary availability failure.
+pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Option<Launcher>> {
     let defaults = &config.catalog.settings.launcher;
     let names = defaults.use_profiles.as_deref().unwrap_or_default();
     // Like compilation, reject every undefined reference, even after a usable entry.
@@ -95,7 +104,7 @@ pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Launcher> {
             ));
         }
     }
-    select(
+    select_available(
         names
             .iter()
             .map(|name| (name.as_str(), &defaults.profiles[name])),

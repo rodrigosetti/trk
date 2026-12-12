@@ -334,7 +334,7 @@ pub(crate) fn start(
     let config = crate::schema2::Schema2::from_text(&env.config, &text)?;
     let launcher = crate::launcher::selected(&config)?;
     let mut store = env.store()?;
-    if launcher.is_rex() {
+    if let Some(launcher) = launcher.filter(|launcher| launcher.is_rex()) {
         let server = launcher.profile.server.as_deref().ok_or_else(|| {
             Error::new(
                 Code::ConfigInvalid,
@@ -719,13 +719,13 @@ pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
             format!("no project worker '{name}'"),
         ));
     }
-    let launcher = crate::launcher::selected(&config)?;
-    if !launcher.is_rex() {
+    let Some(launcher) = crate::launcher::selected(&config)?.filter(|launcher| launcher.is_rex())
+    else {
         return Err(
             Error::new(Code::NotPermitted, "the selected launcher is not Rex")
                 .with_hint("select the intended Rex profile in [launcher] use before rebinding"),
         );
-    }
+    };
     let server = launcher.profile.server.as_deref().ok_or_else(|| {
         Error::new(
             Code::ConfigInvalid,
