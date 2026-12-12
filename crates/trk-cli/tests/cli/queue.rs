@@ -1822,6 +1822,58 @@ fn dashboard_header_renders_plain_counts_in_a_pty() {
 }
 
 #[test]
+fn dashboard_closing_issue_details_returns_to_list() {
+    let e = Env::new();
+    let first = e.create(&["First navigation issue"]);
+    let second = e.create(&["Second navigation issue"]);
+    let mut terminal = DashboardTerminal::new(&e);
+    terminal.expect_frame("First navigation issue");
+    terminal.send(format!("/{first}\r").as_bytes());
+    terminal.expect_frame("⏎ details");
+    terminal.send(b"\x1b");
+    terminal.expect_frame("Second navigation issue");
+    terminal.send(b"\r");
+    terminal.expect_frame("⏎ list");
+    terminal.send(b"x");
+    terminal.expect_frame("abandoned");
+    terminal.send(b"d");
+    terminal.expect_frame("READY");
+    let frame = terminal.output.parser.screen().contents();
+    assert!(!frame.contains("⏎ list"), "{frame}");
+    assert_eq!(e.ok(&["show", &first])["state"], "closed");
+    assert!(terminal.output.parser.screen().contents().contains(&second));
+}
+
+#[test]
+fn dashboard_dismissing_issue_details_preserves_selection() {
+    let e = Env::new();
+    let first = e.create(&["First navigation issue"]);
+    e.create(&["Second navigation issue"]);
+    let mut terminal = DashboardTerminal::new(&e);
+    terminal.expect_frame("Second navigation issue");
+    terminal.send(format!("/{first}\r").as_bytes());
+    terminal.expect_frame("⏎ details");
+    // Clear the filter while preserving the selected issue.
+    terminal.send(b"\x1b");
+    terminal.expect_frame("Second navigation issue");
+    for close in [b"\r".as_slice(), b"\x1b".as_slice()] {
+        terminal.send(b"\r");
+        terminal.expect_frame("⏎ list");
+        terminal.send(close);
+        terminal.expect_frame("⏎ details");
+        let frame = terminal.output.parser.screen().contents();
+        assert!(frame.contains("First navigation issue"), "{frame}");
+        assert!(frame.contains("Second navigation issue"), "{frame}");
+        assert!(!frame.contains("⏎ list"), "{frame}");
+        terminal.send(b"\r");
+        terminal.expect_frame("First navigation issue");
+        terminal.expect_frame("⏎ list");
+        terminal.send(b"\x1b");
+        terminal.expect_frame("⏎ details");
+    }
+}
+
+#[test]
 fn dashboard_queue_keys_are_scoped_to_automation_waiting_checks() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
