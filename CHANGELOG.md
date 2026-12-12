@@ -30,6 +30,7 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 
 - Local, per-project SQLite issue tracking with a CLI and shared agent skill.
 - `trk show path:issue-id` reads another local project's issue without changing directories; relative paths use the primary checkout, `.:ID` selects the current project, and target trackers are never installed or upgraded implicitly.
+- `trk graph ID -o release.svg` renders read-only dependency neighborhoods through Graphviz, with query selection, bounded upstream/downstream traversal, full-tracker readiness and ALL/ANY counts, and atomic SVG output.
 - Agent launching in dedicated Git worktrees, with claims, leases, and session tracking.
 - Durable managed run IDs survive tracker restarts and wait/wake cycles, with fresh claim authority on resume, separate worker ownership, retained outcomes and offline history. Replacements get new IDs; manual claims stay unbound and legacy launcher/host evidence is preserved.
 - Durable local Rex admission and historical lifecycle handling use explicit server identity, shared project sessions and one-shot run registration that retains uncertain claims and capacity after lost replies or bootstrap crashes.
