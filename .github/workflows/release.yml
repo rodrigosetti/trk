@@ -13,6 +13,7 @@ on:
       - 'scripts/test_install_release.py'
       - 'scripts/packaged_bundle.py'
       - 'bundles/standard/**'
+      - 'skills/trk/**'
   workflow_dispatch:
     inputs:
       tag:

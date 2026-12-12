@@ -711,10 +711,10 @@ launches are retained. Inspect per-issue errors and attempt diagnostics before r
 
 ## Agent skill
 
-`trk install` also installs a skill (from [`skills/trk/`](https://github.com/rodrigosetti/trk/blob/main/skills/trk/SKILL.md), embedded in the
-binary) that teaches your interactive agent sessions to use the trk CLI at `.agents/skills/trk`.
-Configure links for other harnesses explicitly. `trk whoami` reports whether the installed
-copy matches the binary; run `trk install` again to refresh it.
+`trk install` sets up the [trk agent skill](install-upgrade.md#refreshing-stale-generated-guidance)
+at `.agents/skills/trk`. Release installations link to the matching package so
+it updates when the package is upgraded; standalone binaries supply an embedded
+copy. Existing custom paths and symlinks are preserved.
 
 Configure its locations in `.trk/config.toml`:
 
@@ -732,7 +732,7 @@ Install JSON reports symlinks in `skill.links` as `{path, linked}` entries.
 
 The same skill is available in managed launch working directories, including issue
 worktrees and nested projects, as in unmanaged sessions. Git excludes keep generated
-skill copies out of commits, not out of agent sessions. Keep shell execution available
+skill paths out of commits, not out of agent sessions. Keep shell execution available
 for the CLI; a harness policy that disables shell access cannot operate the tracker.
 There is no trk MCP server or MCP tool allowlist. User-configured unrelated MCP servers
 remain supported and are not removed by this cutover.

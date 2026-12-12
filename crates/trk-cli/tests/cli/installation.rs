@@ -121,7 +121,7 @@ fn install_writes_the_project_directory_and_the_skill() {
         "--field",
         "acceptance_criteria=Still readable",
     ]);
-    // Again: config is kept, edits are reported, the skill is refreshed.
+    // Again: config, provenance and custom skill contents are kept.
     std::fs::create_dir_all(dir.join("prompts")).unwrap();
     std::fs::write(dir.join("prompts/briefing.md.j2"), "mine").unwrap();
     let provenance = std::fs::read(dir.join("install-source.json")).unwrap();
@@ -133,12 +133,12 @@ fn install_writes_the_project_directory_and_the_skill() {
     )
     .unwrap();
     std::fs::write(skill.join("references/reference.md"), "obsolete reference").unwrap();
-    assert_eq!(e.ok(&["whoami"])["skill"], "outdated");
+    assert_eq!(e.ok(&["whoami"])["skill"], "custom");
     let v = e.ok(&["install"]);
     assert_eq!(v["db_created"], false);
     assert_eq!(v["written"], json!([]));
     assert_eq!(v["differ"], json!([]));
-    assert_eq!(v["skill"]["state"], "current");
+    assert_eq!(v["skill"]["state"], "custom");
     assert_eq!(e.ok(&["show", &id]), issue);
     assert_eq!(e.ok(&["log", &id]), history);
     assert_eq!(
@@ -151,11 +151,11 @@ fn install_writes_the_project_directory_and_the_skill() {
     );
     assert_eq!(
         std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
-        include_str!("../../../../skills/trk/SKILL.md")
+        "obsolete: wait --condition; install --preset; install --from DIR"
     );
     assert_eq!(
         std::fs::read_to_string(skill.join("references/reference.md")).unwrap(),
-        include_str!("../../../../skills/trk/references/reference.md")
+        "obsolete reference"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
