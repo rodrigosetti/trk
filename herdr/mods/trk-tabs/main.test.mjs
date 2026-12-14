@@ -260,7 +260,10 @@ test("deliberate same-tab clicks, Go to session, keyboard and direct native tab 
   follow();
   find(panel.actions({}, { id: "edit-session" }), "edit-edit-session").handlers.click({}, cx);
   view.sync();
-  assert.equal(state.layout.active, "work-body", "Edit reveals its native split");
+  assert.equal(state.layout.active, "trk-dashboard", "The tag editor stays in the dashboard");
+  find(panel.promptBox({}), "prompt-editor").handlers.click({}, cx);
+  view.sync();
+  assert.equal(state.layout.active, "work-body", "Open full editor reveals its native split");
   view.dashboard();
   follow();
   panel.data = { queue: {} };

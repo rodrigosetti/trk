@@ -254,6 +254,7 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
         }
         if !enabled
             && !workers.iter().any(|worker| worker.enabled)
+            && supervisor.child.is_none()
             && supervisor.admission.is_none()
         {
             // Serialize idle exit with start: it must either adopt a supervisor
