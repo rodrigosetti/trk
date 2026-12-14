@@ -20,8 +20,8 @@ use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::*;
 use crate::store::{Ctx, ISSUE_COLS, row_to_issue};
 
-const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
-const MIN_ID_LEN: usize = 5;
+pub(crate) const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
+pub(crate) const MIN_ID_LEN: usize = 5;
 const ID_ATTEMPTS_PER_LENGTH: usize = 8;
 
 pub(crate) fn is_canonical_issue_id(id: &str) -> bool {

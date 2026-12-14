@@ -244,9 +244,9 @@ trk import lookup app-4kq --source api --json
 ```
 
 Lookup reads the immutable import ledger of the selected installation, not the
-source database. Use the exact source token from the import report. Tokens are
-opaque labels that may be chosen during import; they are not filesystem paths or
-checkout basenames. Lookup succeeds without `--source` only when exactly one
+source database. Use the exact opaque token from the [import report](install-upgrade.md#planning-an-offline-import),
+not a filesystem path or checkout basename. Proposed keys in `mappings.json`
+are not live aliases. Lookup succeeds without `--source` only when exactly one
 mapping matches. The JSON result is `{source, old_id, id}`, all strings. Multiple
 matches return `ambiguous_reference` (exit 2) with an `error.candidates` array of
 the same objects; no match returns `not_found` (exit 3) with no fallback. Use

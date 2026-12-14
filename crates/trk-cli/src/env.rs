@@ -250,11 +250,16 @@ fn installed(home: &TrackerHome) -> bool {
 }
 
 /// Ledger and completion reads need neither Git discovery nor catalog policy.
-pub(crate) fn read_installation() -> Result<Store> {
+pub(crate) fn installed_home() -> Result<TrackerHome> {
     let home = tracker_home()?;
     if !installed(&home) {
         return Err(not_installed(&home));
     }
+    Ok(home)
+}
+
+pub(crate) fn read_installation() -> Result<Store> {
+    let home = installed_home()?;
     Store::open_read_only(&home.db, StoreOpts::default())
 }
 

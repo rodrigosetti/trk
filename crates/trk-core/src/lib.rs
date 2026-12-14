@@ -9,6 +9,8 @@ pub mod dashboard;
 pub mod epic;
 pub mod error;
 pub mod gate;
+pub mod import_plan;
+pub mod import_snapshot;
 pub mod inbox;
 pub mod mentions;
 pub mod model;

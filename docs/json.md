@@ -122,6 +122,7 @@ The type of `data` depends on the command:
 | `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
 | `show <ID>` | One issue object from the selected installation. No import mapping is consulted. `path:ID` returns `bad_args` with a `trk import lookup OLD_ID --source TOKEN` hint. |
 | `show <ID> <ID>...` | Array of issue objects. |
+| `import plan SOURCE... --output DIR` | Same object as `DIR/plan.json`: `format`, `status` (`review` or `inspection_only`), `destination`, `sources`, `blockers`, `decisions`, `actions`, `dependencies`, `references`, `ambiguous_issues` (old ID to candidate tokens), `mappings`. Inspect `status` even on success. `DIR/mappings.json` is the `mappings` object keyed by source token, entity kind and exact old string key. See [offline planning](install-upgrade.md#planning-an-offline-import). |
 | `import lookup OLD_ID [--source TOKEN]` | One `{source, old_id, id}` object, all strings, from the immutable import ledger in the selected installation. |
 | `fields [--repo PATH] [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds catalog `origin` and `context`. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |

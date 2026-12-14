@@ -72,6 +72,10 @@ fn historical_id(word: &str) -> Option<(&str, &str)> {
     Some((path, key))
 }
 
+pub(crate) fn historical_references(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    words(text).filter_map(|(_, word)| historical_id(word))
+}
+
 impl Ctx<'_> {
     /// Recognize standalone `#ID` tokens, optionally wrapped in prose
     /// punctuation. A URL, path, Markdown destination or bare ID is not a

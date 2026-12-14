@@ -20,8 +20,8 @@ thiserror.workspace = true
 libc.workspace = true
 schemars = "1"
 url = "2"
+tempfile.workspace = true
 
 [dev-dependencies]
 rusqlite_migration.workspace = true
-tempfile.workspace = true
 jsonschema = { version = "0.37", default-features = false }

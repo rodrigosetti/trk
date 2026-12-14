@@ -6,6 +6,7 @@ mod epic;
 mod fields;
 mod herdr;
 mod history;
+mod import;
 mod install;
 mod list;
 mod observe;
@@ -69,6 +70,12 @@ pub(super) fn dispatch(
 ) -> Result<Out> {
     if matches!(cmd, Cmd::Install { .. }) {
         return install::run(g, cmd);
+    }
+    if let Cmd::Import {
+        cmd: ImportCmd::Plan { sources, output },
+    } = &cmd
+    {
+        return import::plan(sources, output);
     }
     if let Cmd::Import {
         cmd: ImportCmd::Lookup { old_id, source },

@@ -96,6 +96,9 @@ mod filing;
 #[path = "cli/issue_contracts.rs"]
 mod issue_contracts;
 
+#[path = "cli/import_plan.rs"]
+mod import_plan;
+
 #[path = "cli/check_execution.rs"]
 mod check_execution;
 

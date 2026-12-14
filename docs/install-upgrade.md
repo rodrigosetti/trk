@@ -315,8 +315,8 @@ silently rebound to a new policy.
 **Project trackers require offline import, not a binary upgrade.** Keep each
 original binary, project tracker and its resources together. Do not point
 `TRK_HOME` at a project database, copy it into a new home or replace its CLI.
-`trk install` does not find or import projects. Use compatible tools until a
-separate, reviewed offline import is available. Quiesce all writers and retain
+`trk install` does not find or import projects. Planning is available separately;
+it does **not** apply or activate a migration. Quiesce all writers and retain
 consistent SQLite backups and complete archives of sources and destination.
 Review old checkout-local skills for stale instructions; setup won't remove them.
 
@@ -334,6 +334,43 @@ policy. After retiring the legacy setup, move the old configuration aside,
 initialize an empty home, and manually transfer reviewed settings into its
 `config.toml`, preserving resource references. Nothing is inherited or converted
 automatically. Compare effective fields and dry-run plans before launching.
+
+#### Planning an offline import
+
+From a new shell with the per-user CLI and an installed destination:
+
+```sh
+TRK_HOME="$HOME/.trk" trk import plan ~/Code/api ~/Code/web --output ~/trk-review --json
+```
+
+Supply each project root, `.trk` directory or `trk.db` explicitly. No home
+search is performed. A detached database outside `.trk` is archival input,
+not evidence of a checkout. The review directory must be new, outside tracker
+directories, with an existing parent. Keep it private: the report contains
+paths, settings and historical identifiers. Project SQLite versions 26–29 are
+checked against the project layouts. Forward migrations run on private copies
+only, including committed WAL data. Unsupported storage and TOML are separate
+findings; keep the matching binary, never edit a version marker.
+
+Read `plan.json`. `inspection_only` means one or more blockers remain, even
+though the inspection succeeded. Resolve live claims, sessions, supervisors,
+executable waits and interrupted publication with the original tools. Reconcile
+duplicate sources, conflicting identities, nested catalogs, missing checkouts
+and unresolved dependencies. Review type, launcher, worker, verification and
+resource changes; do not archive an entire `.trk` as disposable runtime state.
+No handler runs or automation is enabled. Repeat in a new directory after
+quiescing or changing **any** input. `review` is not permission to cut over.
+
+`mappings.json` indexes exact string keys by source token and entity kind:
+`jq --arg token "$TOKEN" '.[$token].issue["app-4kq"]' ~/trk-review/mappings.json`.
+Never strip a prefix or infer a token from a folder name. Paths in historical
+mentions are resolved relative to their original source; text stays unchanged.
+`trk import lookup app-4kq --source "$TOKEN"` reads **recorded imports only**,
+not proposed mappings. Omitting the token on an ambiguous lookup returns the
+candidates. An unchanged previously imported source keeps its recorded keys;
+changed, copied or relocated sources require reconciliation, not a second import.
+
+#### Upgrading the per-user installation
 
 The following upgrade steps apply only to a **compatible per-user home**.
 

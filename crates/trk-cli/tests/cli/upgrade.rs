@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 // Include empty directories, symlinks, DB/WAL/SHM and historical backups, not just config.
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u8, Vec<u8>)> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u8, Vec<u8>)> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (u8, Vec<u8>)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();

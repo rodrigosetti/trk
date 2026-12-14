@@ -122,7 +122,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// Translate historical issue IDs from the local import ledger
+    /// Plan an offline project import or translate historical issue IDs
     Import {
         #[command(subcommand)]
         cmd: ImportCmd,
@@ -673,6 +673,15 @@ enum RepoCmd {
 
 #[derive(Subcommand)]
 enum ImportCmd {
+    /// Inspect explicit project trackers without changing either installation
+    Plan {
+        /// Project roots, .trk directories or trk.db files (no recursive discovery)
+        #[arg(required = true, value_name = "SOURCE")]
+        sources: Vec<PathBuf>,
+        /// New private review directory outside the trackers
+        #[arg(long, value_name = "DIR")]
+        output: PathBuf,
+    },
     /// Translate an exact old issue ID without opening the source tracker
     Lookup {
         #[arg(value_name = "OLD_ID", allow_hyphen_values = true)]
