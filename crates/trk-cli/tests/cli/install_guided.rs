@@ -16,7 +16,7 @@ impl Project {
         let env = Env::with_install(true);
         // Keep Env's committed repository, but not its installation or skill.
         std::fs::remove_dir_all(env.trk_dir()).unwrap();
-        std::fs::remove_dir_all(env.repo().join(".agents")).unwrap();
+        std::fs::remove_dir_all(env.dir.path().join("home/.agents")).unwrap();
         let bin = env.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         for (name, target) in [("git", "/usr/bin/git"), ("sh", "/bin/sh")] {
@@ -32,7 +32,11 @@ impl Project {
 
     fn command(&self) -> StdCommand {
         let mut command = self.env.std_cmd();
-        command.env("PATH", &self.bin).env("NO_COLOR", "1");
+        command
+            .env("TRK_HOME", self.tracker())
+            .env("TRK_USER_DIR", self.env.user_dir())
+            .env("PATH", &self.bin)
+            .env("NO_COLOR", "1");
         command
     }
 
@@ -56,60 +60,24 @@ impl Project {
     }
 
     fn config(&self) -> toml::Value {
-        toml::from_str(&std::fs::read_to_string(self.env.trk_dir().join("config.toml")).unwrap())
-            .unwrap()
+        let text = std::fs::read_to_string(self.tracker().join("config.toml")).unwrap();
+        toml::from_str(&text).unwrap()
     }
 
-    fn shared_seed(&self) {
-        self.data(&["install"]);
-        std::fs::create_dir_all(self.env.user_dir()).unwrap();
-        let mut config = self.config();
-        config["compute"]["default"] = "compute.shared".into();
-        config["compute"].as_table_mut().unwrap().insert(
-            "profiles".into(),
-            toml::from_str(
-                "[shared]\nextends = 'std.compute.normal'\nharness = 'harnesses.shared'\n",
-            )
-            .unwrap(),
-        );
-        config.as_table_mut().unwrap().insert(
-            "harnesses".into(),
-            toml::from_str("[shared]\nextends = 'std.harnesses.omp'\ncommand = 'omp'\n").unwrap(),
-        );
-        config.as_table_mut().unwrap().insert(
-            "agents".into(),
-            toml::from_str(
-                "[shared]\nextends = 'std.agents.implementer'\ninstructions = ['prompts.shared']\n",
-            )
-            .unwrap(),
-        );
-        config.as_table_mut().unwrap().insert(
-            "prompts".into(),
-            toml::from_str("[shared]\nsource = 'file'\npath = 'prompts/shared.j2'\n").unwrap(),
-        );
-        config.as_table_mut().unwrap().insert("routes".into(), toml::from_str(
-            "[change]\ntype = 'std.types.change'\nagent = 'agents.shared'\nworkflow = 'std.workflows.repository_change'\n"
-        ).unwrap());
-        std::fs::write(
-            self.env.user_dir().join("config.toml"),
-            toml::to_string(&config).unwrap(),
-        )
-        .unwrap();
-        std::fs::create_dir_all(self.env.user_dir().join("prompts")).unwrap();
-        std::fs::write(
-            self.env.user_dir().join("prompts/shared.j2"),
-            "Shared customized instructions {{ issue.id }}",
-        )
-        .unwrap();
-        std::fs::remove_dir_all(self.env.trk_dir()).unwrap();
-        std::fs::remove_dir_all(self.env.repo().join(".agents")).unwrap();
+    fn tracker(&self) -> PathBuf {
+        self.env.dir.path().join("tracker")
+    }
+
+    fn skill(&self) -> PathBuf {
+        self.env.dir.path().join("home/.agents/skills/trk")
     }
 
     fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         for (label, root) in [
             ("project", self.env.repo()),
-            ("shared", self.env.user_dir()),
+            ("legacy", self.env.user_dir()),
+            ("tracker", self.tracker()),
             ("home", self.env.dir.path().join("home")),
         ] {
             snapshot_tree(&root, Path::new(label), &mut files);
@@ -244,10 +212,7 @@ impl Session {
 
     fn answer(&mut self, prompt: &str, answer: &str) -> String {
         let mut text = self.until(prompt);
-        if matches!(
-            prompt,
-            "Setup mode" | "Resource source" | "Harness" | "Launcher" | "Landing"
-        ) {
+        if matches!(prompt, "Setup mode" | "Harness" | "Launcher" | "Landing") {
             let offset = text.find(prompt).unwrap();
             text = self.until_from("Choice [1] (q cancels):", offset);
         }
@@ -302,10 +267,6 @@ fn assert_next_create(text: &str) {
 
 fn agents_to_verification(session: &mut Session, landing: &str) -> String {
     session.answer("Setup mode", "2\n");
-    selections_to_verification(session, landing)
-}
-
-fn selections_to_verification(session: &mut Session, landing: &str) -> String {
     let harness = session.answer("Harness", "1\n");
     assert!(harness.contains("omp"), "{harness}");
     let launcher = session.answer("Launcher", "2\n");
@@ -318,19 +279,22 @@ fn selections_to_verification(session: &mut Session, landing: &str) -> String {
 #[test]
 fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
     let project = Project::fresh();
+    std::fs::remove_file(project.bin.join("omp")).unwrap();
+    std::fs::remove_file(project.bin.join("tmux")).unwrap();
     let before = project.snapshot();
     let mut session = Session::start(&project);
     session.answer("Setup mode", "\n");
     let preview = session.until("Apply setup? [y/N]");
     for target in [
-        "config.toml",
-        "trk.db",
-        ".agents/skills/trk",
-        "install-source.json",
+        project.tracker().join("config.toml"),
+        project.tracker().join("trk.db"),
+        project.skill(),
+        project.tracker().join("install-source.json"),
     ] {
         assert!(
-            preview.contains(target),
-            "preview lacks {target}: {preview}"
+            preview.contains(target.to_str().unwrap()),
+            "preview lacks {}: {preview}",
+            target.display()
         );
     }
     for skipped in [
@@ -349,7 +313,7 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
         before,
         "preview wrote installation files"
     );
-    assert!(!project.env.trk_dir().exists());
+    assert!(!project.tracker().exists());
     session.confirm("yes\n");
     let output = session.success();
     assert_next_create(&output);
@@ -358,18 +322,17 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
         json!({"status": "available", "source": {"kind": "bundle", "name": "builtin:standard@1", "composition": "local"}})
     );
     for relative in ["config.toml", "trk.db"] {
-        assert!(project.env.trk_dir().join(relative).is_file(), "{relative}");
+        assert!(project.tracker().join(relative).is_file(), "{relative}");
     }
     for resource in ["agents", "types", "prompts"] {
-        assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
+        assert!(!project.tracker().join(resource).exists(), "{resource}");
     }
-    assert!(
-        project
-            .env
-            .repo()
-            .join(".agents/skills/trk/SKILL.md")
-            .is_file()
-    );
+    assert!(project.skill().join("SKILL.md").is_file());
+    let after = project.snapshot();
+    let checkout = |path: &&PathBuf| path.starts_with("project");
+    for path in before.keys().chain(after.keys()).filter(checkout) {
+        assert_eq!(before.get(path), after.get(path), "changed {path:?}");
+    }
     let created = project.data(&["create", "Track a real issue"]);
     let id = created["id"].as_str().unwrap();
     assert_eq!(project.data(&["show", id])["title"], "Track a real issue");
@@ -439,7 +402,7 @@ fn github_landing_and_empty_verification_keep_merging_enabled() {
         project.data(&["whoami"])["install_source"],
         json!({"status": "available", "source": {"kind": "bundle", "name": "builtin:standard@1", "composition": "github"}})
     );
-    assert!(!project.env.trk_dir().join("prompts").exists());
+    assert!(!project.tracker().join("prompts").exists());
     let created = project.data(&["create", "Land through review"]);
     let spec = project.data(&[
         "run",
@@ -511,30 +474,25 @@ fn cancellation_at_confirmation_quit_and_terminal_eof_never_install() {
 #[test]
 fn rerun_cancellation_preserves_database_config_custom_prompts_and_stale_skill() {
     let project = Project::fresh();
-    std::fs::create_dir_all(project.env.trk_dir().join("prompts")).unwrap();
     project.data(&["install"]);
     let issue = project.data(&["create", "Keep my database"]);
+    std::fs::create_dir_all(project.tracker().join("prompts")).unwrap();
     std::fs::write(
-        project.env.trk_dir().join("prompts/briefing.md.j2"),
+        project.tracker().join("prompts/briefing.md.j2"),
         "custom briefing\n",
     )
     .unwrap();
-    let config_path = project.env.trk_dir().join("config.toml");
+    let config_path = project.tracker().join("config.toml");
     let mut config = std::fs::read(&config_path).unwrap();
     config.extend_from_slice(b"\n# preserve these exact bytes\n");
     std::fs::write(config_path, config).unwrap();
-    std::fs::write(
-        project.env.repo().join(".agents/skills/trk/SKILL.md"),
-        "custom stale skill\n",
-    )
-    .unwrap();
+    std::fs::write(project.skill().join("SKILL.md"), "custom stale skill\n").unwrap();
     for answer in ["n\n", "q\n", "\x04"] {
         let before = project.snapshot();
         let mut session = Session::start(&project);
         session.answer("Setup mode", "2\n");
         let preview = session.confirm(answer);
         for skipped in [
-            "Resource source",
             "Harness\n",
             "Launcher\n",
             "Landing\n",
@@ -562,7 +520,7 @@ fn rerun_cancellation_preserves_database_config_custom_prompts_and_stale_skill()
 fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
     let project = Project::fresh();
     project.data(&["install"]);
-    let config_path = project.env.trk_dir().join("config.toml");
+    let config_path = project.tracker().join("config.toml");
     let mut config = project.config();
     config["run"]["verify"] = "echo custom verification".into();
     config["use"] = "std.compositions.github".into();
@@ -572,8 +530,8 @@ fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
     )
     .into_bytes();
     std::fs::write(&config_path, &bytes).unwrap();
-    std::fs::create_dir_all(project.env.trk_dir().join("prompts")).unwrap();
-    let prompt_path = project.env.trk_dir().join("prompts/briefing.md.j2");
+    std::fs::create_dir_all(project.tracker().join("prompts")).unwrap();
+    let prompt_path = project.tracker().join("prompts/briefing.md.j2");
     std::fs::write(&prompt_path, "My custom briefing {{ issue.id }}\n").unwrap();
     let issue = project.data(&["create", "Survive confirmed setup"]);
     let mut session = Session::start(&project);
@@ -592,226 +550,25 @@ fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
 }
 
 #[test]
-fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_files() {
-    for source in ["\n", "2\n"] {
-        let project = Project::fresh();
-        project.shared_seed();
-        let before = project.snapshot();
-        let shared_before: BTreeMap<_, _> = before
-            .iter()
-            .filter(|(path, _)| path.starts_with("shared"))
-            .map(|(path, bytes)| (path.clone(), bytes.clone()))
-            .collect();
-        let mut session = Session::start(&project);
-        session.answer("Setup mode", "2\n");
-        let offered = session.answer("Resource source", source);
-        assert!(offered.contains("Built-in bundle"), "{offered}");
-        assert!(offered.contains("Shared inheritance"), "{offered}");
-        if source != "2\n" {
-            selections_to_verification(&mut session, "1\n");
-            session.answer("Verification command (empty skips verification):", "\n");
-        }
-        let preview = session.until("Apply setup? [y/N]");
-        assert!(preview.to_lowercase().contains("unchanged"), "{preview}");
-        let expected_compute = if source == "2\n" { "shared" } else { "normal" };
-        assert!(
-            preview.contains(&format!(
-                "Compute default ([compute] default), resolved profile: {expected_compute}"
-            )),
-            "{preview}"
-        );
-        assert_eq!(project.snapshot(), before, "shared preview wrote files");
-        session.confirm("y\n");
-        assert_next_create(&session.success());
-        let expected_source = if source == "2\n" {
-            json!({"kind": "shared"})
-        } else {
-            json!({"kind": "bundle", "name": "builtin:standard@1", "composition": "local"})
-        };
-        assert_eq!(
-            project.data(&["whoami"])["install_source"]["source"],
-            expected_source
-        );
-        let shared_after: BTreeMap<_, _> = project
-            .snapshot()
-            .into_iter()
-            .filter(|(path, _)| path.starts_with("shared"))
-            .collect();
-        assert_eq!(shared_after, shared_before);
-        for resource in ["agents", "types", "prompts"] {
-            assert!(!project.env.trk_dir().join(resource).exists(), "{resource}");
-        }
-        let config = project.config();
-        assert_eq!(config["schema"].as_integer(), Some(2));
-        if source == "2\n" {
-            assert!(config.get("use").is_none());
-            assert!(config.get("compute").is_none());
-        } else {
-            assert_eq!(
-                config["compute"]["default"].as_str(),
-                Some("std.compute.normal")
-            );
-        }
-        let created = project.data(&["create", "Use selected resource source"]);
-        let spec = project.data(&[
-            "run",
-            created["id"].as_str().unwrap(),
-            "--dry-run",
-            "--full",
-        ]);
-        if source == "2\n" {
-            assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
-            assert!(
-                spec["instructions"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Shared customized instructions"),
-                "{spec:#}"
-            );
-            let config_path = project.env.trk_dir().join("config.toml");
-            let config_before = std::fs::read(&config_path).unwrap();
-            let mut rerun = Session::start(&project);
-            rerun.answer("Setup mode", "2\n");
-            let preview = rerun.confirm("y\n");
-            assert!(!preview.contains("Resource source"), "{preview}");
-            assert!(!preview.contains("Verification command"), "{preview}");
-            assert_next_create(&rerun.success());
-            assert_eq!(std::fs::read(config_path).unwrap(), config_before);
-            let shared_after: BTreeMap<_, _> = project
-                .snapshot()
-                .into_iter()
-                .filter(|(path, _)| path.starts_with("shared"))
-                .collect();
-            assert_eq!(shared_after, shared_before);
-            let spec = project.data(&[
-                "run",
-                created["id"].as_str().unwrap(),
-                "--dry-run",
-                "--full",
-            ]);
-            assert_eq!(spec["compute"]["reference"]["identity"]["name"], "shared");
-        }
-    }
-}
-
-#[test]
-fn shared_inheritance_never_probes_launchers() {
-    for mode in [
-        "command-available",
-        "command-unavailable",
-        "qualified",
-        "unavailable",
+fn legacy_settings_require_conversion_before_any_question_or_launcher_probe() {
+    for settings in [
+        "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
+        "schema = 2\n[launcher]\nuse = []\n",
+        "invalid = [",
     ] {
         let project = Project::fresh();
-        project.shared_seed();
-        let config_path = project.env.user_dir().join("config.toml");
-        let mut config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-        let marker = project.bin.join("launcher-probes");
-        if mode.starts_with("command-") {
-            let probe = project.bin.join("launcher-probe");
-            std::fs::write(
-                &probe,
-                format!(
-                    "#!/bin/sh\nprintf 'probe\\n' >> '{}'\nexit {}\n",
-                    marker.display(),
-                    if mode == "command-available" { 0 } else { 1 }
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
-            config["launcher"] = toml::from_str::<toml::Value>(
-                "use = ['probe']\n[profiles.probe]\navailable = ['launcher-probe']\nstart = ['sh']\n",
-            )
-            .unwrap();
-        } else {
-            install_detection::fake_rex(&project.bin, mode);
-            config["launcher"] = toml::from_str::<toml::Value>(
-                "use = ['rex']\n[profiles.rex]\ndriver = 'rex'\nserver = 'unix:///fixture/rex.sock'\n",
-            )
-            .unwrap();
-        }
-        std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
-        let mut session = Session::start(&project);
-        session.answer("Setup mode", "2\n");
-        let offered = session.answer("Resource source", "2\n");
-        assert!(offered.contains("Shared inheritance"), "{mode}: {offered}");
-        session.confirm("y\n");
-        let output = session.success();
-        assert!(!output.contains("\nLauncher\n"), "{mode}: {output}");
-        assert_eq!(
-            project.data(&["whoami"])["install_source"]["source"],
-            json!({"kind": "shared"})
-        );
-        for path in [marker, project.bin.join("rex-probes")] {
-            let probes = std::fs::read_to_string(&path).unwrap_or_default();
-            assert!(probes.is_empty(), "{mode}: unexpected probes:\n{probes}");
-        }
-    }
-}
-
-#[test]
-fn unusable_shared_config_does_not_offer_inheritance() {
-    for problem in [
-        "uninstalled harness",
-        "missing default route",
-        "invalid agent resources",
-        "empty shared settings",
-        "comment-only shared settings",
-    ] {
-        let project = Project::fresh();
-        project.shared_seed();
-        match problem {
-            "uninstalled harness" => {
-                let config_path = project.env.user_dir().join("config.toml");
-                let mut config: toml::Value =
-                    toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-                config["harnesses"]["shared"]["command"] = "not-installed-guided-harness".into();
-                std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
-            }
-            "missing default route" => {
-                std::fs::write(project.env.user_dir().join("config.toml"),
-                    "schema = 2\n[imports]\nstd = 'builtin:standard@1'\n[compute]\ndefault = 'std.compute.normal'\n"
-                ).unwrap();
-            }
-            "invalid agent resources" => {
-                std::fs::remove_file(project.env.user_dir().join("prompts/shared.j2")).unwrap();
-            }
-            "empty shared settings" | "comment-only shared settings" => {
-                let text = if problem == "empty shared settings" {
-                    ""
-                } else {
-                    "# shared settings are optional\n"
-                };
-                std::fs::write(project.env.user_dir().join("config.toml"), text).unwrap();
-            }
-            _ => unreachable!(),
-        }
+        let legacy = project.env.user_dir();
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("config.toml"), settings).unwrap();
+        install_detection::fake_rex(&project.bin, "qualified");
         let before = project.snapshot();
-        let mut session = Session::start(&project);
-        let prompts = agents_to_verification(&mut session, "1\n");
-        assert!(!prompts.contains("Resource source"), "{problem}: {prompts}");
-        session.answer("Verification command (empty skips verification):", "q\n");
-        let output = session.success();
-        assert!(output.to_lowercase().contains("cancel"), "{output}");
-        assert_eq!(
-            project.snapshot(),
-            before,
-            "{problem}: cancellation wrote files"
-        );
+        let (status, output) = Session::start(&project).finish();
+        assert!(!status.success(), "{output}");
+        assert!(output.contains(legacy.to_str().unwrap()), "{output}");
+        assert!(!output.contains("Setup mode"), "{output}");
+        assert!(!project.bin.join("rex-probes").exists());
+        assert_eq!(project.snapshot(), before);
     }
-}
-
-#[test]
-fn quitting_the_shared_resource_question_preserves_both_layers() {
-    let project = Project::fresh();
-    project.shared_seed();
-    let before = project.snapshot();
-    let mut session = Session::start(&project);
-    session.answer("Setup mode", "2\n");
-    session.answer("Resource source", "q\n");
-    session.success();
-    assert_eq!(project.snapshot(), before);
 }
 
 #[test]
@@ -909,41 +666,6 @@ fn qualified_rex_remains_a_choice_alongside_tmux_and_foreground() {
                 Some("unix:///fixture/rex.sock")
             );
         }
-    }
-}
-
-#[test]
-fn shared_launcher_preferences_do_not_hide_rex_from_the_builtin_picker() {
-    for shared in [
-        "schema = 2\n[launcher]\nuse = ['tmux']\n",
-        "schema = 2\n[launcher]\nuse = []\n",
-        "schema = 2\n[launcher.profiles.rex]\ndriver = 'rex'\nserver = 'unix:///other/rex.sock'\n",
-    ] {
-        let project = Project::fresh();
-        std::fs::create_dir_all(project.env.user_dir()).unwrap();
-        let path = project.env.user_dir().join("config.toml");
-        std::fs::write(&path, shared).unwrap();
-        install_detection::fake_rex(&project.bin, "qualified");
-        let mut session = Session::start(&project);
-        session.answer("Setup mode", "2\n");
-        session.answer("Harness", "1\n");
-        let choices = session.answer("Launcher", "1\n");
-        assert!(choices.contains("1. rex"), "{choices}");
-        session.answer("Landing", "1\n");
-        session.answer("Verification command (empty skips verification):", "\n");
-        session.confirm("y\n");
-        session.success();
-        let config = project.config();
-        assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
-        assert_eq!(
-            config["launcher"]["profiles"]["rex"]["driver"].as_str(),
-            Some("rex")
-        );
-        assert_eq!(
-            config["launcher"]["profiles"]["rex"]["server"].as_str(),
-            Some("unix:///fixture/rex.sock")
-        );
-        assert_eq!(std::fs::read_to_string(path).unwrap(), shared);
     }
 }
 

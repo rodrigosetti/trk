@@ -58,7 +58,7 @@ fn foreground_discovers_commands_using_workspace_cwd_and_compiled_path() {
     ] {
         let e = Env::new();
         let root = e.repo();
-        let caller = e.dir.path().join("caller");
+        let caller = root.join("caller");
         std::fs::create_dir(&caller).unwrap();
         for dir in ["bin", "blocked", "directory/cwd-proof", "~/bin"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -82,7 +82,7 @@ fn foreground_discovers_commands_using_workspace_cwd_and_compiled_path() {
         let mut launch = e.cmd();
         launch
             .current_dir(&caller)
-            .env("TRK_DIR", e.trk_dir())
+            .env("TRK_HOME", e.trk_dir())
             .env("PATH", path);
         let result = resume::success(launch, &["run", &id, "--foreground"]);
         assert_eq!(result["exit_code"], 0, "{command} {path}: {result}");

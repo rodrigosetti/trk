@@ -76,7 +76,7 @@ impl Fixture {
         cmd.current_dir(&self.root)
             .env("HOME", self.temp.path().join("home"))
             .env("GIT_CEILING_DIRECTORIES", self.temp.path())
-            .env_remove("TRK_HOME")
+            .env("TRK_HOME", self.root.join(".trk"))
             .env_remove("TRK_DIR")
             .env_remove("TRK_FORMAT")
             .env_remove("TRK_RUN_ID")
@@ -981,7 +981,7 @@ fn packaged_compositions_keep_unreplaced_difficulty_mappings_and_validate_overri
 }
 
 #[test]
-fn monorepo_launch_keeps_project_relative_cwd_and_repository_worktree_identity() {
+fn nested_home_does_not_select_a_component_as_the_launch_directory() {
     let mut fixture = Fixture::new();
     let project = fixture.root.join("component");
     std::fs::create_dir(&project).unwrap();
@@ -990,15 +990,12 @@ fn monorepo_launch_keeps_project_relative_cwd_and_repository_worktree_identity()
     fixture.configure(true);
     let preview = fixture.ok(&["run", &fixture.id, "--dry-run"]);
     let worktree = Path::new(preview["workspace"]["worktree"].as_str().unwrap());
-    assert_eq!(
-        preview["workspace"]["cwd"],
-        json!(worktree.join("component"))
-    );
+    assert_eq!(preview["workspace"]["cwd"], json!(worktree));
     let launched = fixture.ok(&["run", &fixture.id, "--full"]);
     assert_eq!(launched["worktree"], json!(worktree));
     assert_eq!(launched["plan"]["workspace"], preview["workspace"]);
     let actual = std::fs::read_to_string(fixture.temp.path().join("actual")).unwrap();
-    assert!(actual.contains(&format!("\n{}\n", worktree.join("component").display())));
+    assert!(actual.contains(&format!("\n{}\n", worktree.display())));
     let history = fixture.ok(&["show", &fixture.id, "--with", "claims"]);
     assert_eq!(history["claims"][0]["worktree"], json!(worktree));
 }

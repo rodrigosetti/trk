@@ -9,7 +9,7 @@ Use the CLI, never direct database writes. Keep the selected tracker installatio
 
 ## Identity and authority — every session
 
-- Keep inherited `TRK_HOME`, `TRK_DIR`, `TRK_ACTOR` and `TRK_RUN_ID` unchanged. In an unmanaged session without an agent actor, establish one stable `agent:<harness>:<session-id>` before tracker commands (export `TRK_ACTOR` or pass `--as` every time). Use the real harness and an existing unique session ID, or generate a UUID once. Confirm with `trk whoami --json`. Never accept the configured human fallback, impersonate a human, rotate actors to evade refusal, steal a claim or use `--force` without explicit user instruction. Human-requested work stays agent-attributed.
+- Keep inherited `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID` unchanged. Legacy `TRK_DIR` or `--dir` is rejected; stop and report a mismatch rather than redirecting writes. In an unmanaged session without an agent actor, establish one stable `agent:<harness>:<session-id>` before tracker commands (export `TRK_ACTOR` or pass `--as` every time). Use the real harness and an existing unique session ID, or generate a UUID once. Confirm with `trk whoami --json`. Never accept the configured human fallback, impersonate a human, rotate actors to evade refusal, steal a claim or use `--force` without explicit user instruction. Human-requested work stays agent-attributed.
 - Before assigned work, read `trk show <ID> --with runs,claims --json`: current content, notes, blockers and your own active claim must agree. Claim only an eligible open issue with `trk claim <ID> --json`; renew an ordinary lease with `trk renew <ID> --json` when needed. Managed sessions renew automatically; never reclaim a launched identity with `claim` or `--force`.
 - When switching command-execution tools/shells, carry the original managed environment unchanged. Before tracker mutation or assigned file writes through that path, run `trk whoami --json` and `trk show <ID> --with runs,claims --json` there; verify tracker, actor/run, current claim and authority generation. If context is missing or wrong, return to the known-good tool or stop and report; never mint replacement authority.
 - On **every wake/resume**, repeat those identity/claim checks in the actual execution path. Verify the exact restored claim and generation are still current for the original actor/run. Delivery is not acknowledgement, completion or authority. If ended, expired or replaced, stop assigned work; do not write files, reclaim or release another claim. For expiry/liveness errors, read [recovery](references/recovery.md) and follow the reported hint; do not invent process evidence or launch a duplicate.
@@ -90,7 +90,7 @@ edit explicitly converts a legacy issue in schema-2 mode.
 
 `--blocked-by ID` and `--blocks ID` add blocker edges at creation. `--blocker-mode all|any` selects the new issue's incoming policy (default `all`); `trk edit <ID> --blocker-mode any --json` changes only that issue's policy. Existing issues migrate to `all`; abandoned blockers that previously counted may make open issues no longer ready.
 
-Keep answers honest and noninteractive; for long text read stdin into a shell variable and pass a quoted field value. See [tracking](references/tracking.md) for epics, difficulty and cross-project reads.
+Keep answers honest and noninteractive; for long text read stdin into a shell variable and pass a quoted field value. See [tracking](references/tracking.md) for epics and difficulty.
 
 ## End the assigned turn
 
@@ -124,7 +124,7 @@ Ordinary tracking needs no queue, cleanup, installation or recovery manual. Read
 
 | Task / trigger | Reference |
 | --- | --- |
-| File/edit issues, epics, difficulty, cross-project reads | [Tracking](references/tracking.md) |
+| File/edit issues, epics, difficulty | [Tracking](references/tracking.md) |
 | Submit a gate, wait, timer, resume or handle a wake | [Waiting](references/waiting.md) |
 | Inspect/run waiting queue passes or diagnose queue health | [Queue](references/queue.md) |
 | Launch/preview/send sessions, batches or inspect workers | [Sessions](references/sessions.md) |
@@ -134,4 +134,4 @@ Ordinary tracking needs no queue, cleanup, installation or recovery manual. Read
 | Preview/remove closed issue resources with GC | [Cleanup](references/cleanup.md) |
 | Query syntax, output shapes and error codes | [Command reference](references/reference.md) |
 
-Use `trk --help` and `trk <command> --help` for current options. Ask before installing a missing tracker; never install another project's tracker implicitly.
+Use `trk --help` and `trk <command> --help` for current options. Ask before installing a missing tracker; changing checkouts never requires a new installation.

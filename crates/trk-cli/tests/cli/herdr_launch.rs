@@ -438,7 +438,7 @@ fn herdr_first_shared_launch_creates_project_with_named_first_tab_then_reuses_it
 }
 
 #[test]
-fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
+fn herdr_nested_directories_reuse_one_repository_space() {
     let ui = Herdr::new();
     let api = ui.root().join("services/api's folder");
     let web = ui.root().join("services/web");
@@ -451,21 +451,15 @@ fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
     };
     for project in [&api, &web] {
         std::fs::create_dir_all(project.join("src")).unwrap();
-        run(project, &["--dir", ".trk", "install", "--minimal"]);
-        std::fs::copy(
-            ui.e.trk_dir().join("config.toml"),
-            project.join(".trk/config.toml"),
-        )
-        .unwrap();
     }
     let alias = ui.e.dir.path().join("api-alias");
     std::os::unix::fs::symlink(api.join("src"), &alias).unwrap();
     for (index, (project, title, space)) in [
         (&api, "First API review", "created-space-1"),
         (&api, "Second API review", "created-space-1"),
-        (&web, "First web review", "created-space-3"),
-        (&web, "Second web review", "created-space-3"),
-        (&ui.root(), "Repository review", "created-space-5"),
+        (&web, "First web review", "created-space-1"),
+        (&web, "Second web review", "created-space-1"),
+        (&ui.root(), "Repository review", "created-space-1"),
     ]
     .into_iter()
     .enumerate()
@@ -482,8 +476,8 @@ fn herdr_nested_trackers_reuse_separate_project_spaces_in_one_repository() {
         );
         let calls = ui.creations();
         let call = &calls[index];
-        assert_eq!(option(call, "--folder"), project.to_str().unwrap());
-        if index == 1 || index == 3 {
+        assert_eq!(option(call, "--folder"), ui.root().to_str().unwrap());
+        if index != 0 {
             assert_eq!(call[1], "tab.new");
             assert_eq!(option(call, "--space"), space);
             assert_eq!(option(call, "--name"), title);
@@ -1074,6 +1068,7 @@ fn herdr_agent_cli_close_marks_only_its_shared_issue_tab() {
         .env("TRK_TEST_HERDR", ui.e.dir.path())
         .env("HOME", ui.e.dir.path().join("home"))
         .env("TRK_USER_DIR", ui.e.user_dir())
+        .env("TRK_HOME", ui.e.trk_dir())
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
         .env("TRK_ACTOR", actor)
         .env("TRK_RUN_ID", claim["run_id"].as_str().unwrap())

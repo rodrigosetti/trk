@@ -18,7 +18,7 @@ fn schema2_plan(
 
     let id = issue["id"].as_str().expect("issue or diagnostic sample ID");
     // Prospective paths and identities only: diagnostics never prepare a session.
-    let paths = env.loc.run_paths(&env.schema2, id, "preview")?;
+    let paths = env.loc.run_paths(&env.schema2, id, "preview");
     let worktree = paths
         .repository
         .as_ref()
@@ -26,9 +26,7 @@ fn schema2_plan(
     let base = env.base();
     let terminal = format!("trk-{id}-preview");
     let trk_bin = std::env::current_exe()?;
-    // Inspection reports explicit overrides, not inferred XDG/HOME keys.
-    let user_dir = std::env::var_os("TRK_USER_DIR");
-    let trk_env = env.launch_env(user_dir.as_ref().map(std::path::Path::new));
+    let trk_env = env.launch_env();
     let plan = env.schema2.compiler().compile(CompileInput {
         issue,
         epics,

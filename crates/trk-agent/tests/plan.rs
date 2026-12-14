@@ -140,7 +140,7 @@ fn compile_with_epics(
     let worktree = dir.path().join("worktree-not-created");
     let home = dir.path().join("state");
     let checkout = dir.path().join("checkout");
-    let env = BTreeMap::from([("TRK_DIR".into(), home.to_string_lossy().into_owned())]);
+    let env = BTreeMap::from([("TRK_HOME".into(), home.to_string_lossy().into_owned())]);
     let mut issue = issue.clone();
     issue["difficulty"] = json!(difficulty);
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
@@ -186,7 +186,7 @@ fn compile_with_epics(
 fn compiles_ordered_content_guidance_and_default_without_difficulty() {
     let plan = compile(CONFIG, &issue("bug"), Overrides::default(), true, None).unwrap();
     assert!(plan.difficulty.is_none());
-    let root = Path::new(&plan.execution.env["TRK_DIR"]).parent().unwrap();
+    let root = Path::new(&plan.execution.env["TRK_HOME"]).parent().unwrap();
     assert_eq!(
         plan.workspace.worktree,
         Some(root.join("worktree-not-created"))

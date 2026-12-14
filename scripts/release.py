@@ -70,7 +70,8 @@ def plan(tag):
         "and Herdr are not required for tracker-only use.\n\n"
         "Use the release's `install-release.sh --version " + version + "` for a verified "
         "per-user binary and skill install, or verify your archive against `SHA256SUMS` before "
-        "extracting it manually. Project setup is separate: run `trk install` deliberately. "
+        "extracting it manually. For a new tracker, run `trk install` once from any directory. "
+        "Keep older project trackers and binaries intact for separate offline migration. "
         "Finish active sessions and follow the [upgrade procedure](https://rodrigosetti.github.io/trk/install-upgrade.html) "
         "before upgrading. Source contributors can continue to use `./install.sh`.\n"
     )
@@ -154,10 +155,12 @@ def smoke(archive, data):
 
         installed = cli("install")
         require(installed["db_created"], "install did not create a database")
-        project_skill = repo / ".agents/skills/trk"
-        require(project_skill.is_symlink() and os.readlink(project_skill) == str(packaged_skill),
-                "project not linked to the stable packaged skill path")
-        verify_skill_tree(project_skill)
+        shared_skill = home / ".agents/skills/trk"
+        require(shared_skill.is_symlink() and os.readlink(shared_skill) == str(packaged_skill),
+                "user skill not linked to the stable packaged skill path")
+        verify_skill_tree(shared_skill)
+        require((home / ".trk/trk.db").is_file(), "missing per-user database")
+        require(set(repo.iterdir()) == {repo / ".git"}, "install modified the checkout")
         title = "Packaged release trial"
         created = cli("create", title, "--field", "scope=Packaged release trial",
                       "--field", "acceptance_criteria=Issue appears in list")

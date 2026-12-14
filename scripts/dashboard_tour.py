@@ -28,17 +28,17 @@ COLS, ROWS = 110, 38
 
 def environment():
     # Only the explicitly disposable child tracker loses managed-run authority.
-    # The parent shell's actor, TRK_DIR and run identity remain untouched.
+    # The parent shell's actor, tracker and run identity remain untouched.
     env = os.environ.copy()
     for name in list(env):
-        if name.startswith("TRK_") or name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        if name.startswith(("TRK_", "XDG_", "GIT_")):
             del env[name]
-    env.update(TRK_DIR=str(ROOT / ".trk"), TRK_USER_DIR=str(ROOT / ".user"),
+    env.update(TRK_HOME=str(ROOT / ".trk"), HOME=str(ROOT / ".user"),
                TRK_ACTOR=os.environ["TRK_ACTOR"], GIT_CONFIG_GLOBAL="/dev/null",
                GIT_CONFIG_NOSYSTEM="1", TERM="xterm-256color", LC_ALL="en_US.UTF-8",
                PATH=str(BINARY.parent) + os.pathsep + os.environ["PATH"],
                PS1="harbor $ ", PROMPT_COMMAND="", HISTFILE="/dev/null", EDITOR="vi", VISUAL="vi",
-               TMPDIR=str(ROOT / ".trk/tmp"))
+               TMPDIR=str(ROOT / ".user/tmp"))
     return env
 
 
@@ -65,13 +65,13 @@ def prepare():
     if ROOT.exists():
         raise SystemExit(f"Refusing to replace existing demo: {ROOT}")
     ROOT.mkdir(parents=True)
+    (ROOT / ".user/tmp").mkdir(parents=True)
     run("git", "init", "-q", "-b", "main")
     run("git", "config", "user.name", "Harbor Demo")
     run("git", "config", "user.email", "demo@example.invalid")
     (ROOT / "harbor.txt").write_text("Harbor departures\n")
-    (ROOT / ".gitignore").write_text(".trk/\n.user/\n.agents/\n")
+    (ROOT / ".gitignore").write_text(".trk/\n.user/\n")
     trk("install", "--minimal")
-    (ROOT / ".trk/tmp").mkdir()
     (ROOT / ".trk/config.toml").write_text('''schema = 2
 use = "std.compositions.local"
 [imports]

@@ -20,7 +20,7 @@ fn context() -> Value {
         "mcp_json_file": "/state/session/mcp.json",
         "briefing": TEXT,
         "instructions": TEXT,
-        "trk_env": {"TRK_DIR": "/project/.trk"},
+        "trk_env": {"TRK_HOME": "/project/.trk"},
         "issue": {"content": {"kind": "fields", "answers": {"literal": TEXT}}}
     })
 }

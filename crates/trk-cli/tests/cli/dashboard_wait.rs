@@ -59,6 +59,7 @@ fn command(e: &Env, args: &[&str]) -> StdCommand {
         .current_dir(e.repo())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_HOME", e.trk_dir())
         .env("TRK_ACTOR", "human:alice@example.com")
         // These tests observe generated_at advancing, rather than Env's fixed clock.
         .env_remove("TRK_NOW")

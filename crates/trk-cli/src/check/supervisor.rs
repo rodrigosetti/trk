@@ -117,7 +117,7 @@ fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
             "--watch",
             pause,
         ])
-        .env("TRK_DIR", env.dir_env())
+        .env("TRK_HOME", &env.loc.home.dir)
         .env_remove("TRK_RUN_ID")
         .env_remove("TRK_AUTHORITY_GENERATION")
         .env(
@@ -155,7 +155,7 @@ fn admission(env: &Env, name: &str) -> Result<Child> {
             "admit",
             name,
         ])
-        .env("TRK_DIR", env.dir_env())
+        .env("TRK_HOME", &env.loc.home.dir)
         .env_remove("TRK_RUN_ID")
         .env_remove("TRK_AUTHORITY_GENERATION")
         .stdin(Stdio::null())

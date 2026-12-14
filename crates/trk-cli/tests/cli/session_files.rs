@@ -62,6 +62,7 @@ fn run_print_creates_private_session_and_harness_files() {
         ])
         .current_dir(e.repo())
         .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_HOME", e.trk_dir())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_ACTOR", "human:alice@example.com")
         .env("TRK_NOW", "2026-11-20T10:00:00Z")
@@ -178,6 +179,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
         });
         let first = e.create(&["First research", "--type", "research"]);
         let second = e.create(&["Concurrent research", "--type", "research"]);
+        std::fs::create_dir_all(e.repo().join(".agents/skills/trk")).unwrap();
         std::fs::write(
             e.repo().join(".agents/skills/trk/SKILL.md"),
             "outdated skill",
@@ -270,7 +272,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
             assert_eq!(mcp, generic);
             assert!(mcp["mcpServers"].get("trk").is_none());
             let environment_keys = spec["execution"]["environment_keys"].as_array().unwrap();
-            for key in ["TRK_DIR", "TRK_ISSUE", "TRK_ACTOR", "TRK_RUN_ID"] {
+            for key in ["TRK_HOME", "TRK_ISSUE", "TRK_ACTOR", "TRK_RUN_ID"] {
                 assert!(
                     environment_keys.contains(&json!(key)),
                     "{environment_keys:?}"
@@ -290,11 +292,7 @@ fn omp_session_plugins_preserve_workspace_config_and_concurrent_identities() {
                 );
             }
             if let Some(worktree) = spec["workspace"]["worktree"].as_str() {
-                assert!(
-                    Path::new(worktree)
-                        .join(".agents/skills/trk/SKILL.md")
-                        .is_file()
-                );
+                assert!(!Path::new(worktree).join(".agents/skills/trk").exists());
             } else {
                 assert_eq!(
                     spec["workspace"]["cwd"],

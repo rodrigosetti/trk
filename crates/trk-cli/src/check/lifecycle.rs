@@ -263,7 +263,7 @@ pub(crate) fn start_runner(
     command
         .current_dir(&env.loc.root)
         .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
-        .env("TRK_DIR", env.dir_env())
+        .env("TRK_HOME", &env.loc.home.dir)
         .env_remove("TRK_RUN_ID")
         .env_remove("TRK_AUTHORITY_GENERATION")
         .stdin(Stdio::null())

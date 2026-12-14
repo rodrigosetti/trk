@@ -26,7 +26,9 @@ class InstallerTests(unittest.TestCase):
         self.tools.mkdir()
         self.assets = self.root / "assets"
         self.assets.mkdir()
-        self.env = {**os.environ, "HOME": str(self.home),
+        clean = {key: value for key, value in os.environ.items()
+                 if not key.startswith(("TRK_", "GIT_", "XDG_"))}
+        self.env = {**clean, "HOME": str(self.home),
                     "PATH": f"{self.tools}:{os.environ['PATH']}",
                     "ASSETS": str(self.assets), "SYSTEM": "Darwin", "MACHINE": "arm64",
                     "OS_VERSION": "15.0", "LIBC": "glibc 2.35"}
@@ -107,13 +109,15 @@ cp "$ASSETS/$relative" "$output"
         for target, info in release.TARGETS.items():
             with self.subTest(target=target):
                 self.env.update(SYSTEM=info["system"], MACHINE=info["machine"])
-                external = self.root / f"project-skill-{target}"
+                external = self.home / ".agents/skills/trk"
                 pinned = self.root / "pinned" / target
                 old, _ = self.fixture(target=target)
                 output = self.run_installer("--version", "v0.1.0").stdout
                 self.assertEqual(self.binary.read_bytes(), old)
                 self.assertFalse(self.binary.is_symlink())
                 self.assertTrue(self.skill.is_symlink())
+                self.assertFalse((self.home / ".agents").exists())
+                external.parent.mkdir(parents=True)
                 external.symlink_to(self.skill, target_is_directory=True)
                 external_inode = external.lstat().st_ino
                 self.assert_skill(external, "0.1.0", target)
@@ -146,7 +150,7 @@ cp "$ASSETS/$relative" "$output"
                 output = self.run_installer("--version", "0.2.0").stdout
                 self.assert_skill(external, "0.2.0", target)
                 self.assertEqual(len(list(self.skill.parent.glob("skill.*"))), 1)
-                self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".local"])
+                self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".agents", ".local"])
                 removal = next(line.split(": ", 1)[1] for line in output.splitlines()
                                if line.startswith("Remove release:"))
                 subprocess.run(["sh", "-c", removal], check=True, env=self.env)
@@ -156,6 +160,9 @@ cp "$ASSETS/$relative" "$output"
                 self.assertTrue(external.is_symlink())
                 self.assertFalse(external.exists())
                 self.assert_skill(pinned_skill, "0.1.0", target)
+                external.unlink()
+                external.parent.rmdir()
+                (self.home / ".agents").rmdir()
 
     def test_failed_checksum_keeps_previous_binary_and_mode(self):
         old, archive = self.fixture()

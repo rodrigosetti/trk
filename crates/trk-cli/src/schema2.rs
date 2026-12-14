@@ -79,7 +79,13 @@ impl Schema2 {
             user,
             project,
             catalog,
-            user_manifest: config.user_path.as_ref().map(|dir| dir.join("config.toml")),
+            user_manifest: Some(
+                config
+                    .user_path
+                    .as_ref()
+                    .unwrap_or(&config.path)
+                    .join("config.toml"),
+            ),
         })
     }
 

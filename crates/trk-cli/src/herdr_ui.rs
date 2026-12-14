@@ -467,23 +467,6 @@ pub fn install(app: &Path, opts: InstallOpts) -> Result<Out> {
     ))
 }
 
-/// For `trk install`: keep an installed mod current, and say the panel
-/// exists where Herdr is set up without it. Never installs it: `trk install`
-/// is about one project, and the mod is machine-wide.
-pub fn refresh(app: &Path) -> Result<Option<(String, Value)>> {
-    let before = state(app);
-    let line = match before {
-        "absent" => return Ok(None),
-        "missing" => "Herdr found: `trk herdr open` shows the dashboard as a panel there".into(),
-        _ => {
-            let line = write_mod(app)?;
-            install_layout(app)?;
-            line
-        }
-    };
-    Ok(Some((line, json!({"mod_state": state(app)}))))
-}
-
 /// `trk herdr uninstall`.
 pub fn uninstall(app: &Path, force: bool) -> Result<Out> {
     let mut lines = vec![];
@@ -780,7 +763,7 @@ mod tests {
         personal["personal"] = json!(true);
         let text = serde_json::to_string(&personal).unwrap();
         std::fs::write(&layout, &text).unwrap();
-        refresh(tmp.path()).unwrap();
+        install(tmp.path(), opts(true)).unwrap();
         install(tmp.path(), opts(false)).unwrap();
         assert!(same(&layout, &text));
         assert!(!tmp.path().join("backups/trk-layouts/trk.json").exists());
@@ -790,7 +773,6 @@ mod tests {
     fn absent_herdr_is_never_created_and_uninstall_preserves_edited_layout() {
         let absent = tempfile::tempdir().unwrap();
         assert!(install(absent.path(), opts(false)).is_err());
-        assert!(refresh(absent.path()).unwrap().is_none());
         assert_eq!(
             data(install(absent.path(), opts(true)).unwrap())["changed"],
             false
@@ -813,11 +795,10 @@ mod tests {
     fn install_refresh_and_uninstall_manage_all_mods_and_one_layout() {
         let tmp = herdr_home();
         let app = tmp.path();
-        refresh(app).unwrap();
+        install(app, opts(true)).unwrap();
         for (name, _) in MODS {
             assert!(!app.join("mods").join(name).exists());
         }
-        install(app, opts(true)).unwrap();
         assert_eq!(state(app), "missing");
         install(app, opts(false)).unwrap();
         assert_eq!(state(app), "current");
@@ -832,7 +813,7 @@ mod tests {
         std::fs::write(app.join("mods/trk-tabs/personal"), "mine").unwrap();
         std::fs::write(app.join("mods/trk-spaces/main.js"), "old").unwrap();
         assert_eq!(state(app), "outdated");
-        refresh(app).unwrap();
+        install(app, opts(true)).unwrap();
         assert_eq!(state(app), "current");
         assert!(same(&app.join("mods/trk-tabs/personal"), "mine"));
         uninstall(app, false).unwrap();
@@ -928,7 +909,7 @@ mod tests {
         std::os::unix::fs::symlink(source.path(), tmp.path().join("mods/trk-tabs")).unwrap();
         install(tmp.path(), opts(false)).unwrap();
         assert_eq!(state(tmp.path()), "linked");
-        refresh(tmp.path()).unwrap();
+        install(tmp.path(), opts(true)).unwrap();
         uninstall(tmp.path(), false).unwrap();
         assert!(tmp.path().join("mods/trk-tabs").is_symlink());
         assert!(same(&source.path().join("main.js"), "development"));

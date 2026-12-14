@@ -135,7 +135,7 @@ async function pollingDashboard(overrides = {}) {
   state.cx = cx;
   state.exec = async (_command, args, options) => {
     if (args.includes("--wait-change")) return new Promise((resolve, reject) => polls.push({ args, options, resolve, reject }));
-    if (args.includes("whoami")) return reply({ root: options.cwd, dir: `${options.cwd}/.trk` });
+    if (args.includes("whoami")) return reply({ home: `${options.cwd}/.trk` });
     if (args.includes("dashboard")) {
       plain.push({ args, options });
       return reply({ issues: [], etag: "initial" });
@@ -315,7 +315,7 @@ test("explicit refresh and writes load immediately while a poll is pending and s
     ["trk-tabs.project", { space: "current", cwd: "/pinned", on: "vps", epoch: 1 }],
   ]) });
   try {
-    assert.deepEqual(h.polls[0].args.slice(0, 3), ["--json", "--dir", "/pinned/.trk"]);
+    assert.deepEqual(h.polls[0].args.slice(0, 2), ["--json", "dashboard"]);
     await h.command("refresh");
     assert.equal(h.plain.length, 2);
     assert.equal(h.polls.length, 1);
@@ -542,7 +542,8 @@ test("current CLI renders notes, closes issues, releases claims and resumes sess
       ...process.env, HOME: home, TRK_USER_DIR: join(folder, "user"),
       TRK_ACTOR: "human:dashboard@example.com", TRK_NOW: "2026-11-20T10:00:00Z",
     };
-    env.TRK_DIR = join(folder, ".trk");
+    delete env.TRK_DIR;
+    env.TRK_HOME = join(folder, ".trk");
     delete env.TRK_RUN_ID;
     delete env.TRK_AUTHORITY_GENERATION;
     const cli = (args) => execFileSync(join(target, "debug", "trk"), args, { cwd: folder, env, encoding: "utf8" });
@@ -973,7 +974,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   const runs = executions.filter((e) => e.args.includes("run") && !e.args.includes("queue"));
   assert.equal(runs.length, 1);
   assert.equal(runs[0].command, "env");
-  assert.deepEqual(runs[0].args, ["TRK_HERDR_SPACE=current", "trk", "--json", "--dir", "/other-project/.trk", "run", "b"]);
+  assert.deepEqual(runs[0].args, ["TRK_HERDR_SPACE=current", "trk", "--json", "run", "b"]);
   assert.equal(runs[0].options.timeout, 120000);
   assert.equal(view.confirm, null, "pending commands must not arm another launch");
 
@@ -1413,7 +1414,7 @@ test("group toggle and sort preserve selection and details, and navigation skips
   assert.deepEqual(another.order, ["unassigned", "b", "c", "a", "d"]);
 });
 
-test("fixed dashboard pins its database and remote machine, and refuses stale actions after a space switch", async () => {
+test("fixed dashboard pins its working directory and remote machine without selecting a project database", async () => {
   const state = spaceState();
   state.props = { fixedTab: true };
   state.shared = new Map([["trk-tabs.project", { space: "current", cwd: "/srv/pinned project", on: "vps", epoch: 1 }]]);
@@ -1421,7 +1422,7 @@ test("fixed dashboard pins its database and remote machine, and refuses stale ac
   const loc = view.location();
   view.context = { ...loc, key: JSON.stringify(loc) };
   await view.trk(["dashboard"]);
-  assert.deepEqual(executions[0].args, ["--json", "--dir", "/srv/pinned project/.trk", "dashboard"]);
+  assert.deepEqual(executions[0].args, ["--json", "dashboard"]);
   assert.equal(executions[0].options.cwd, "/srv/pinned project");
   assert.equal(executions[0].options.on, "vps");
   state.spaces[1].active = false;
@@ -1703,7 +1704,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     assert.equal(view.expandedChecks.has(8), false, "evicted runs release expansion state");
     assert.ok(executions.every((e) => e.args.at(-1) === "dashboard"), "no buffered --watch command");
     assert.equal(executions[0].options.cwd, loc.cwd);
-    if (props.fixedTab) assert.deepEqual(executions[0].args.slice(1, 3), ["--dir", `${loc.cwd}/.trk`]);
+    assert.deepEqual(executions[0].args, ["--json", "dashboard"]);
   }
 });
 
@@ -1757,7 +1758,7 @@ test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard a
 async function queueDashboard(overrides = {}) {
   const state = { ...spaceState(), shared: new Map(), window: null, ...overrides };
   state.exec = async (_command, args, options) => args.includes("whoami")
-    ? reply({ root: options.cwd, dir: `${options.cwd}/.trk` })
+    ? reply({ home: `${options.cwd}/.trk` })
     : state.output;
   const panel = await dashboard(state);
   state.checking = false;
@@ -2033,13 +2034,13 @@ test("queue controls and Log use the selected local, remote or fixed project", a
       findElement(h.view.render(), "queue-start").click({}, cx);
       while (pending.length) await pending.shift();
       const start = h.executions.find((e) => e.args.includes("start"));
-      assert.deepEqual(start.args, ["--json", ...(mode === "fixed" ? ["--dir", `${cwd}/.trk`] : []), "queue", "start"]);
+      assert.deepEqual(start.args, ["--json", "queue", "start"]);
       assert.equal(start.options.cwd, cwd);
       assert.equal(start.options.on, mode === "local" ? null : "vps");
       findElement(h.view.render(), "queue-log").click({}, cx);
       assert.deepEqual(h.commands, [{
         name: "terminal.open", args: {
-          argv: ["trk", "--dir", `${cwd}/.trk`, "queue", "log", "-f"],
+          argv: ["env", `TRK_HOME=${cwd}/.trk`, "trk", "queue", "log", "-f"],
           folder: cwd, place: "down", name: "Queue log",
         },
       }], "terminal.open inherits the focused space's machine without an on argument");

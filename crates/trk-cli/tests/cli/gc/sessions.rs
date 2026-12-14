@@ -215,7 +215,7 @@ fn gc_keeps_the_current_session_directory() {
     let mut command = fixture.cmd();
     command
         .current_dir(&path)
-        .env("TRK_DIR", fixture.e.trk_dir());
+        .env("TRK_HOME", fixture.e.trk_dir());
     let data = gc_success(command, &["gc", &id]);
     gc_status(gc_issue(&data, &id), "session_dir", "skipped");
     assert!(path.join("mcp.json").exists());

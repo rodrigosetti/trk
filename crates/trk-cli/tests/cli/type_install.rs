@@ -73,7 +73,7 @@ fn install_compositions_share_embedded_routes_with_distinct_landings() {
             if plan["issue_type"] == "trk_config" {
                 assert_eq!(
                     plan["workspace"]["configuration"],
-                    json!(e.user_dir().join("config.toml"))
+                    json!(e.trk_dir().canonicalize().unwrap().join("config.toml"))
                 );
             }
         }
@@ -203,6 +203,7 @@ fn packaged(e: &Env, args: &[&str]) -> Value {
         .current_dir(e.repo())
         .env("PATH", e.dir.path().join("bin"))
         .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_HOME", e.trk_dir())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_ACTOR", "human:alice@example.com")
         .env_remove("TRK_DIR")
@@ -301,7 +302,7 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
 }
 
 #[test]
-fn packaged_minimal_inherits_only_explicit_shared_composition() {
+fn packaged_minimal_requires_explicit_activation_in_the_home() {
     let e = Env::with_install(false);
     std::fs::remove_dir_all(e.trk_dir()).unwrap();
     packaged(&e, &["install", "--minimal"]);
@@ -310,10 +311,8 @@ fn packaged_minimal_inherits_only_explicit_shared_composition() {
     assert_eq!(config["schema"].as_integer(), Some(2));
     assert!(config.get("use").is_none());
     assert!(config.get("imports").is_none());
-    std::fs::remove_dir_all(e.trk_dir()).unwrap();
-    std::fs::create_dir_all(e.user_dir()).unwrap();
     std::fs::write(
-        e.user_dir().join("config.toml"),
+        e.trk_dir().join("config.toml"),
         "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
     )
     .unwrap();
@@ -321,8 +320,7 @@ fn packaged_minimal_inherits_only_explicit_shared_composition() {
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
     assert_eq!(config["schema"].as_integer(), Some(2));
-    assert!(config.get("use").is_none());
-    assert!(config.get("imports").is_none());
+    assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
     let created = packaged(
         &e,
         &[
@@ -428,7 +426,7 @@ compute = { default = "compute.normal" }
 }
 
 #[test]
-fn install_preserves_custom_catalog_and_history_and_force_keeps_unrelated_resources() {
+fn install_preserves_custom_catalog_history_and_unrelated_resources() {
     let e = Env::new();
     e.configure(|config| {
         let route = config["routes"]["change"].clone();
@@ -453,19 +451,12 @@ fn install_preserves_custom_catalog_and_history_and_force_keeps_unrelated_resour
     );
     assert_eq!(e.ok(&["whoami"])["default_type"], "team-change");
     assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
-    e.ok(&["install", "--force"]);
     assert_eq!(
         std::fs::read_to_string(e.trk_dir().join("prompts/custom.j2")).unwrap(),
         "Retained custom instructions"
     );
     assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
-    assert_eq!(e.ok(&["whoami"])["default_type"], "change");
-    let id = e.create(&[
-        "New standard default",
-        "--field",
-        "scope=Standard",
-        "--field",
-        "acceptance_criteria=Selected",
-    ]);
-    assert_eq!(e.ok(&["show", &id])["type"], "change");
+    assert_eq!(e.ok(&["whoami"])["default_type"], "team-change");
+    let id = e.create(&["Same custom default"]);
+    assert_eq!(e.ok(&["show", &id])["type"], "team-change");
 }

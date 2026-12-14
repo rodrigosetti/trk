@@ -138,6 +138,7 @@ impl Executable {
         }
         let error = command
             .args(args)
+            .env("TRK_HOME", &env.loc.home.dir)
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION")
             .env(HANDOFF, format!("{}:{fd}", std::process::id()))

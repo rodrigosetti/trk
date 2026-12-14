@@ -1156,23 +1156,14 @@ fn upgrade_apply_explicit_candidate_does_not_substitute_for_source_selection() {
 }
 
 #[test]
-fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields() {
+fn upgrade_apply_minimal_activates_explicit_candidate_and_enforces_new_fields() {
     let e = Env::with_install(true);
     std::fs::create_dir_all(e.user_dir()).unwrap();
     let shared =
         "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n";
     std::fs::write(e.user_dir().join("config.toml"), shared).unwrap();
-    let (_, initial) = migration_report(&e, &["upgrade", "--minimal"]);
     let candidate_path = e.dir.path().join("shared-mapping.toml");
-    std::fs::write(
-        &candidate_path,
-        initial["data"]["semantic_migration"]["candidate"]["config_toml"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    // Review an explicit schema-2 candidate while inheriting the user's
-    // selected composition without adding an implicit project import.
+    std::fs::write(&candidate_path, shared).unwrap();
     let (path, report) = migration_report(
         &e,
         &[
@@ -1188,8 +1179,7 @@ fn upgrade_apply_minimal_inherits_explicit_shared_bundle_and_enforces_new_fields
             .unwrap(),
     )
     .unwrap();
-    assert!(!candidate.contains_key("use"));
-    assert!(!candidate.contains_key("imports"));
+    assert_eq!(candidate["use"].as_str(), Some("std.compositions.local"));
     apply_migration(&e, &path, &report);
     assert_eq!(
         std::fs::read_to_string(e.user_dir().join("config.toml")).unwrap(),
@@ -1442,48 +1432,36 @@ fn install_refuses_project_database_without_losing_legacy_issue_content() {
 #[test]
 fn install_and_upgrade_refuse_unversioned_and_unsupported_configs_without_writes() {
     for version in ["", "schema = 1\n", "schema = 3\n", "schema = '2'\n"] {
-        for user_layer in [false, true] {
-            let e = Env::named();
-            let path = if user_layer {
-                std::fs::create_dir_all(e.user_dir()).unwrap();
-                e.user_dir().join("config.toml")
-            } else {
-                e.trk_dir().join("config.toml")
-            };
-            std::fs::write(
-                path,
-                format!("{version}[issues]\ndefault_type = 'change'\n"),
-            )
-            .unwrap();
-            std::fs::write(
-                e.repo().join(".agents/skills/trk/SKILL.md"),
-                "stale skill must not refresh",
-            )
-            .unwrap();
-            std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
-            std::fs::write(e.trk_dir().join("prompts/retained.j2"), "unchanged").unwrap();
-            let candidate = e.dir.path().join("valid.toml");
-            std::fs::write(&candidate, "schema = 2\n").unwrap();
-            for args in [
-                vec!["install"],
-                vec!["install", "--force"],
-                vec!["install", "--minimal", "--force"],
-                vec!["upgrade"],
-                vec!["upgrade", "--bundle", "local"],
-                vec!["upgrade", "--candidate", candidate.to_str().unwrap()],
-            ] {
-                let before = snapshot(e.dir.path());
-                let error = e.err(&args, 4, "config_invalid");
-                assert!(
-                    error["message"].as_str().unwrap().contains("config.toml"),
-                    "{error:#}"
-                );
-                assert_eq!(
-                    snapshot(e.dir.path()),
-                    before,
-                    "{version:?} user={user_layer} {args:?}"
-                );
-            }
+        let e = Env::named();
+        let path = e.trk_dir().join("config.toml");
+        std::fs::write(
+            path,
+            format!("{version}[issues]\ndefault_type = 'change'\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            e.dir.path().join("home/.agents/skills/trk/SKILL.md"),
+            "stale skill must not refresh",
+        )
+        .unwrap();
+        std::fs::create_dir_all(e.trk_dir().join("prompts")).unwrap();
+        std::fs::write(e.trk_dir().join("prompts/retained.j2"), "unchanged").unwrap();
+        let candidate = e.dir.path().join("valid.toml");
+        std::fs::write(&candidate, "schema = 2\n").unwrap();
+        for args in [
+            vec!["install"],
+            vec!["install", "--minimal"],
+            vec!["upgrade"],
+            vec!["upgrade", "--bundle", "local"],
+            vec!["upgrade", "--candidate", candidate.to_str().unwrap()],
+        ] {
+            let before = snapshot(e.dir.path());
+            let error = e.err(&args, 4, "config_invalid");
+            assert!(
+                error["message"].as_str().unwrap().contains("config.toml"),
+                "{error:#}"
+            );
+            assert_eq!(snapshot(e.dir.path()), before, "{version:?} {args:?}");
         }
     }
 }
@@ -1515,7 +1493,7 @@ fn install_and_apply_refuse_unsupported_wal_databases_without_creating_a_shared_
         }
         let (path, report) = migration_report(&e, &["upgrade", "--minimal"]);
         for args in [
-            vec!["install", "--force"],
+            vec!["install"],
             vec![
                 "upgrade",
                 "--apply",

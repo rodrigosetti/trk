@@ -85,7 +85,7 @@ pub struct UserSection {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SkillSection {
-    /// Relative to the project root, or absolute. Empty disables installation.
+    /// Relative to the user's home directory, or absolute. Empty disables installation.
     pub path: String,
     pub links: Vec<String>,
 }
@@ -210,7 +210,7 @@ fn default_check_timeout() -> String {
 #[serde(default)]
 pub struct RunSection {
     /// Where `trk run` creates worktrees: absolute, `~/…`, or relative to the
-    /// project root.
+    /// tracker home.
     pub worktrees: String,
     /// Branch new issue branches start from and conditions land on; detected when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ pub struct RunSection {
 impl Default for RunSection {
     fn default() -> Self {
         RunSection {
-            worktrees: ".trk/worktrees".into(),
+            worktrees: "worktrees".into(),
             base: None,
             verify: String::new(),
         }
@@ -248,8 +248,7 @@ pub struct View {
     pub limit: Option<usize>,
 }
 
-/// The user layer is independent of project discovery, including for MCP sessions
-/// started with only `TRK_DIR`.
+/// Legacy settings location, for explicit migration inventory only.
 pub fn user_dir() -> Option<PathBuf> {
     let path = std::env::var_os("TRK_USER_DIR")
         .filter(|p| !p.is_empty())
@@ -275,7 +274,7 @@ pub fn user_dir() -> Option<PathBuf> {
 
 impl ConfigDir {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self::with_user_dir(path, user_dir())
+        Self::with_user_dir(path, None)
     }
 
     /// Explicit layer selection, also useful for isolated consumers and tests.

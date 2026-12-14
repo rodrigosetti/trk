@@ -1,9 +1,8 @@
 //! The shared agent skill that teaches managed and unmanaged sessions to use the
-//! trk CLI, installed by `trk install` and at managed launch working directories.
+//! trk CLI, installed once for the user by `trk install`.
 //! Release installs link to the adjacent package; standalone builds embed a copy.
 //!
-//! Its directory and symlinks come from `[skill]`. In a git repository these
-//! paths are added to `.git/info/exclude` to keep generated copies out of commits.
+//! Relative paths in `[skill]` are rooted at HOME, not at a checkout.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -15,8 +14,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use trk_core::config::SkillSection;
 use trk_core::error::Result;
-
-use crate::env::git_exclude;
 
 /// The skill's files, relative to its directory.
 const FILES: &[(&str, &str)] = &[
@@ -58,13 +55,6 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../../../skills/trk/references/cleanup.md"),
     ),
 ];
-
-/// No locations are active when the skill is disabled.
-pub fn paths(config: &SkillSection) -> impl Iterator<Item = &str> {
-    std::iter::once(config.path.as_str())
-        .chain(config.links.iter().map(String::as_str))
-        .filter(|_| !config.path.is_empty())
-}
 
 // Complete embedded trees shipped by v0.1.0 and by the pre-package source build
 // (bec5c0a). Add a fingerprint only when the exact shipped tree is known.
@@ -204,8 +194,8 @@ pub struct Installed {
     pub data: Value,
 }
 
-/// Install or refresh the skill in the project at `root`.
-pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Installed> {
+/// Install or refresh the shared skill without touching Git or a workspace.
+pub fn install(root: &Path, config: &SkillSection) -> Result<Installed> {
     let mut lines = vec![];
     let mut warnings: Vec<String> = vec![];
     if config.path.is_empty() {
@@ -264,19 +254,6 @@ pub fn install(root: &Path, is_git: bool, config: &SkillSection) -> Result<Insta
             Err(err) => return Err(err.into()),
         }
         links.push(json!({"path": link, "linked": link.is_symlink()}));
-    }
-    if is_git {
-        if let Ok(relative) = lock_path.strip_prefix(root) {
-            git_exclude(root, &format!("/{}", relative.display()))?;
-        }
-        for rel in paths(config) {
-            // Paths outside the project cannot be tracked or excluded here.
-            let full = root.join(rel);
-            let Ok(relative) = full.strip_prefix(root) else {
-                continue;
-            };
-            git_exclude(root, &format!("/{}", relative.display()))?;
-        }
     }
     let data = json!({
         "path": dir,

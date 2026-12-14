@@ -5,26 +5,17 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 ## Orient
 
 ```bash
-trk whoami --json                         # actor, project directory, database
-trk list 'state=open' --json                # open issues in this project
+trk whoami --json                         # actor, tracker home, database
+trk list 'state=open' --json              # open issues across the installation
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # content, notes, blockers, claim, waiting, derived
-trk show ../api:8d1np --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
-
-`trk show path:issue-id` selects an explicit local tracker; bare IDs stay local,
-and `.:ID` selects the same project. Every ID must match exactly. Relative paths start at
-the primary Git checkout root (the project root outside Git), not the invocation
-directory or issue worktree. Qualified reads snapshot the database and WAL under
-file locks without creating or changing target files or upgrading its schema.
-An active writer can return `busy`: retry after the transaction finishes.
-With no WAL-index file, snapshot locking needs read/write database permission,
-but never writes target bytes. Missing projects, installations and issues report
-errors; never install another project's tracker implicitly.
+Use the exact ID returned by the tracker. Changing directories does not select
+another tracker. Never change homes or install implicitly to resolve a missing ID.
 
 ## Filing and difficulty
 
@@ -36,7 +27,7 @@ Difficulty is an optional authored estimate, independent of urgency: use
 unchanged on edit. Set it only when justified; never infer or default to
 `standard`. JSON uses null for absence; create and set events retain actor
 attribution. Difficulty does not change ready ordering or authority. In schema-2
-projects it selects launch compute through project/composition bindings; both
+installations it selects launch compute through configuration/composition bindings; both
 standard compositions use small → light, standard → normal, hard → deep,
 unset → normal without storing an estimate. Legacy launch behavior is unchanged.
 Later issue/config edits affect later runs, never retune an existing session.

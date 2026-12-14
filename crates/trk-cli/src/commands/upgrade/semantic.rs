@@ -6,16 +6,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use trk_agent::plan::{CompileInput, Overrides, SessionContext};
 use trk_core::config::ConfigDir;
-use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::ImportGraph;
-use trk_core::config_v2::resources::BuiltinResources;
 
 use crate::env::Location;
 use crate::install_source::{Source, Status};
 use crate::schema2::Schema2;
 
 type ReviewResult<T> = std::result::Result<T, String>;
-static PROVIDER: BuiltinResources = BuiltinResources;
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
@@ -110,11 +107,12 @@ fn sample(name: &str) -> Value {
 }
 
 fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Value> {
-    let paths = loc
-        .run_paths(schema, "migration-preview", "migration-preview")
-        .map_err(|e| e.to_string())?;
+    let paths = loc.run_paths(schema, "migration-preview", "migration-preview");
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
-    let env = BTreeMap::new();
+    let env = BTreeMap::from([(
+        "TRK_HOME".into(),
+        loc.home.dir.to_string_lossy().into_owned(),
+    )]);
     let base = schema.catalog.settings.run.base.clone().unwrap_or_else(|| {
         paths
             .repository
@@ -250,37 +248,18 @@ pub(super) fn preview(
     if let Some(Source::Manifest { path, .. }) = selected {
         identities.insert(path.to_string_lossy().into_owned(), identity(path));
     }
-    for root in config.user_path.iter().chain(std::iter::once(&config.path)) {
-        for file in ["config.toml", crate::install_source::FILE] {
-            let path = root.join(file);
-            identities.insert(path.to_string_lossy().into_owned(), identity(&path));
-        }
+    for file in ["config.toml", crate::install_source::FILE] {
+        let path = config.path.join(file);
+        identities.insert(path.to_string_lossy().into_owned(), identity(&path));
     }
-    let proposed = candidate.as_ref().map_err(Clone::clone).and_then(|(text,_)| {
-        let project = ImportGraph::from_text(&config.path.join("config.toml"), text, &PROVIDER).map_err(|e| e.to_string())?;
-        graph_identities(&project, &mut identities);
-        let user = if let Some(root) = &config.user_path {
-            let path = root.join("config.toml");
-            match std::fs::read_to_string(&path) {
-                Ok(text) if !text.trim().is_empty() => {
-                    let parsed: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
-                    if parsed.is_empty() { None }
-                    else if parsed.get("schema").and_then(toml::Value::as_integer) == Some(2) {
-                        Some(ImportGraph::load(&path, &PROVIDER).map_err(|e| e.to_string())?)
-                    } else {
-                        diagnostics.push(format!("{}: legacy user configuration requires explicit migration before this candidate can apply; proposed plans below do not inherit it",path.display()));
-                        None
-                    }
-                },
-                Ok(_) => None,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.to_string()),
-            }
-        } else { None };
-        if let Some(user) = &user { graph_identities(user, &mut identities); }
-        let catalog = Catalog::resolve(user.as_ref(), &project).map_err(|e| e.to_string())?;
-        Ok(Schema2 {user,project,catalog, user_manifest: config.user_path.as_ref().map(|dir| dir.join("config.toml"))})
-    });
+    let proposed = candidate
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|(text, _)| {
+            let schema = Schema2::from_text(&config, text).map_err(|e| e.to_string())?;
+            graph_identities(&schema.project, &mut identities);
+            Ok(schema)
+        });
     if let Err(error) = &proposed {
         diagnostics.push(error.clone());
     }

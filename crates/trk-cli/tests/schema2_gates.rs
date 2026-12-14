@@ -90,7 +90,9 @@ impl Fixture {
             .current_dir(self.root())
             .env("TRK_USER_DIR", self.root().join("user"))
             .env("TRK_ACTOR", "human:gates@example.com")
-            .env("TRK_DIR", self.root().join(".trk"))
+            .env_remove("TRK_DIR")
+            .env("HOME", self.root().join("home"))
+            .env("TRK_HOME", self.root().join(".trk"))
             .env_remove("TRK_FORMAT")
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION");

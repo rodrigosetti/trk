@@ -1,21 +1,25 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
-use trk_core::config::{ConfigDir, UserConfig};
+use trk_core::config::UserConfig;
 use trk_core::error::{Result, bad_args};
 
 use super::InstallFiles;
 use crate::Global;
-use crate::env::{self, Env};
+use crate::env;
 use crate::render::Out;
 
 pub(super) struct Setup {
-    pub minimal: bool,
-    pub preset: &'static str,
     pub agents: bool,
     existing: bool,
-    settings: Vec<(&'static str, &'static str, toml::Value)>,
+    choices: Option<AgentChoices>,
+}
+
+struct AgentChoices {
+    harness: String,
+    launcher: Option<String>,
     rex_server: Option<String>,
+    verify: String,
 }
 
 fn answer(prompt: &str) -> Result<Option<String>> {
@@ -53,78 +57,6 @@ fn choose(label: &str, choices: &[String]) -> Result<Option<usize>> {
     }
 }
 
-fn available(schema: &crate::schema2::Schema2, loc: &env::Location) -> Result<()> {
-    use trk_agent::plan::{CompileInput, Overrides, SessionContext};
-    let issue_type = schema
-        .catalog
-        .default_for(loc.project_git.is_some())
-        .expect("selected default")
-        .value
-        .as_str();
-    let issue = serde_json::json!({
-        "id": "setup-preview", "title": "Setup preview", "type": issue_type,
-        "priority": "P2", "difficulty": null, "description": "",
-        "content": {"kind": "fields", "fields": [], "answers": {}},
-        "state": "open", "claim": null, "tags": [], "notes": [],
-        "deps": {"blocked_by": [], "blocks": []}
-    });
-    let paths = loc.run_paths(schema, "setup-preview", "setup-preview")?;
-    let binary = std::env::current_exe()?;
-    let environment = std::collections::BTreeMap::new();
-    let plan = schema.compiler().compile(CompileInput {
-        issue: &issue,
-        epics: &[],
-        note: None,
-        overrides: Overrides::default(),
-        session: SessionContext {
-            paths: &paths,
-            base: schema
-                .catalog
-                .settings
-                .run
-                .base
-                .as_deref()
-                .unwrap_or("main"),
-            actor: "agent:preview:setup",
-            terminal: "setup-preview",
-            trk_bin: &binary,
-            trk_env: &environment,
-            gate_discovery: None,
-        },
-    })?;
-    if !trk_agent::harness::installed(&plan.execution.argv[0]) {
-        return Err(bad_args("the shared default harness is not installed"));
-    }
-    Ok(())
-}
-
-fn shared(loc: &env::Location) -> Result<bool> {
-    let Some(path) = trk_core::config::user_dir() else {
-        return Ok(false);
-    };
-    let cfg = ConfigDir::with_user_dir(path, None);
-    if !cfg.exists() {
-        return Ok(false);
-    }
-    let text = std::fs::read_to_string(cfg.path.join("config.toml"))?;
-    if toml::from_str::<toml::Table>(&text).is_ok_and(|table| table.is_empty()) {
-        return Ok(false);
-    }
-    // Invalid shared settings would also break the final layered install. Fail
-    // before any project writes instead of silently ignoring that layer.
-    let schema = crate::schema2::Schema2::load(&cfg)?;
-    if schema
-        .catalog
-        .default_for(loc.project_git.is_some())
-        .is_none()
-    {
-        return Ok(false);
-    }
-    // Inheritance needs a usable default harness, not an available launcher.
-    // Launcher probes belong to interactive selection of a built-in profile.
-    Ok(available(&schema, loc).is_ok())
-}
-
 pub(super) fn run(g: &Global) -> Result<Out> {
     if g.json
         || matches!(g.format.as_deref(), Some("json" | "jsonl"))
@@ -136,23 +68,18 @@ pub(super) fn run(g: &Global) -> Result<Out> {
                 .with_hint("use plain `trk install` for noninteractive or JSON setup"),
         );
     }
-    let loc = env::Location::find(g);
+    let loc = env::Location::find(g)?;
+    for warning in super::preflight(&loc)? {
+        println!("Warning: {warning}");
+    }
     let existing = loc.home.dir.join("config.toml").exists();
-    println!("Guided project setup — q or EOF cancels; nothing is written before confirmation.");
+    println!("Guided user setup — q or EOF cancels; nothing is written before confirmation.");
     println!(
         "Binary: {} (already installed; not moved)",
         std::env::current_exe()?.display()
     );
-    if let Some(path) = trk_core::config::user_dir() {
-        println!(
-            "Optional shared defaults: {} (unchanged; read only; no shared database)",
-            path.display()
-        );
-    } else {
-        println!("Optional shared defaults: not configured (no shared database)");
-    }
     println!(
-        "Project state: {}\nDatabase: {}",
+        "Tracker home: {}\nDatabase: {}",
         loc.home.dir.display(),
         loc.home.db.display()
     );
@@ -160,53 +87,24 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         return Ok(cancelled());
     };
     let agents = mode == 1;
+    let mut composition = "local";
     let mut setup = Setup {
-        minimal: false,
-        preset: "local",
         agents,
         existing,
-        settings: Vec::new(),
-        rex_server: None,
+        choices: None,
     };
     if existing {
-        let env = Env::at(loc, g)?;
         println!(
             "Existing configuration and custom files will be preserved. Harness, launcher, landing and verification choices are kept."
         );
-        println!(
-            "Landing: {}; verification: {}",
-            super::landing_mode(&env.schema2),
-            verification(&env.user.run.verify)
-        );
     } else if agents {
-        if shared(&loc)? {
-            let Some(source) = choose(
-                "Resource source",
-                &[
-                    "Built-in bundle (standard@1)".into(),
-                    "Shared inheritance (minimal project config)".into(),
-                ],
-            )?
-            else {
-                return Ok(cancelled());
-            };
-            setup.minimal = source == 1;
-        } else {
-            println!("No usable shared agent resources; selecting the built-in bundle.");
-        }
-        if setup.minimal {
-            // Shared composition owns compute and landing policy; do not replace
-            // custom resources with similarly named standard bundle exports.
-            return super::install(g, false, setup.preset, None, true, Some(&setup));
-        }
         let source = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
-            .replace("{{EMAIL_LINE}}", "# email not set")
-            .replace("{{BASE}}", "\"main\"");
-        let mut source = source
+            .replace("{{EMAIL_LINE}}", "# email not set");
+        let source = source
             .parse::<toml_edit::DocumentMut>()
             .expect("rendered bundle config");
-        let mut detected = super::detect_bundle_profiles(&mut source, false);
+        let mut detected = super::available_bundle_profiles(&source);
         if detected.harnesses.is_empty() {
             println!(
                 "No harness detected. Install omp, claude, codex, opencode or pi, then rerun guided setup."
@@ -235,9 +133,6 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         let Some(launcher) = choose("Launcher", &launchers)? else {
             return Ok(cancelled());
         };
-        if launchers[launcher] == "rex" {
-            setup.rex_server = detected.rex_server;
-        }
         let Some(landing) = choose(
             "Landing",
             &[
@@ -248,7 +143,7 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         else {
             return Ok(cancelled());
         };
-        setup.preset = if landing == 0 { "local" } else { "github" };
+        composition = if landing == 0 { "local" } else { "github" };
         if landing == 1 && !trk_agent::harness::installed("gh") {
             println!(
                 "GitHub CLI `gh` is not on PATH; install it and authenticate before PR landing."
@@ -263,33 +158,19 @@ pub(super) fn run(g: &Global) -> Result<Out> {
         let Some(verify) = answer("Verification command (empty skips verification): ")? else {
             return Ok(cancelled());
         };
-        let strings = |values: Vec<String>| {
-            toml::Value::Array(values.into_iter().map(toml::Value::String).collect())
-        };
-        setup.settings = vec![
-            (
-                "harness",
-                "prefer",
-                strings(vec![detected.harnesses[harness].clone()]),
-            ),
-            (
-                "launcher",
-                "use",
-                strings(if launcher + 1 == launchers.len() {
-                    vec![]
-                } else {
-                    vec![launchers[launcher].clone()]
-                }),
-            ),
-            (
-                "run",
-                "landing",
-                toml::Value::String(if landing == 0 { "merge" } else { "pr" }.into()),
-            ),
-            ("run", "verify", toml::Value::String(verify)),
-        ];
+        let launcher = (launcher + 1 != launchers.len()).then(|| launchers.swap_remove(launcher));
+        setup.choices = Some(AgentChoices {
+            harness: detected.harnesses.swap_remove(harness),
+            rex_server: if launcher.as_deref() == Some("rex") {
+                detected.rex_server
+            } else {
+                None
+            },
+            launcher,
+            verify,
+        });
     }
-    super::install(g, false, setup.preset, None, setup.minimal, Some(&setup))
+    super::install(g, composition, None, false, Some(&setup))
 }
 
 fn verification(command: &str) -> &str {
@@ -309,20 +190,14 @@ pub(super) fn cancelled() -> Out {
 
 impl Setup {
     pub(super) fn apply(&self, config: &mut toml_edit::DocumentMut) {
-        for (section, key, value) in &self.settings {
-            if *section == "harness" && *key == "prefer" {
-                if let Some(harness) = value
-                    .as_array()
-                    .and_then(|names| names.first())
-                    .and_then(toml::Value::as_str)
-                {
-                    super::select_compute(config, harness);
-                }
-            } else if !(*section == "run" && *key == "landing") {
-                set(config, section, key, value);
-            }
-        }
-        if let Some(server) = &self.rex_server {
+        let Some(choices) = &self.choices else {
+            return;
+        };
+        super::select_compute(config, &choices.harness);
+        let launchers = choices.launcher.iter().cloned().map(Into::into).collect();
+        set(config, "launcher", "use", &toml::Value::Array(launchers));
+        set(config, "run", "verify", &choices.verify.clone().into());
+        if let Some(server) = &choices.rex_server {
             super::set_rex_profile(config, server);
         }
     }
@@ -333,7 +208,6 @@ impl Setup {
         files: &InstallFiles,
         user: &UserConfig,
         schema: &crate::schema2::Schema2,
-        root: &Path,
     ) -> Result<bool> {
         println!("\nSetup preview");
         println!(
@@ -347,9 +221,7 @@ impl Setup {
         println!(
             "Resources: {}",
             if self.existing {
-                "existing project/shared resources kept; no new resource overrides"
-            } else if self.minimal {
-                "shared inheritance; shared files unchanged"
+                "existing user resources kept; no new resource overrides"
             } else {
                 "built-in bundle standard@1; no copied resources"
             }
@@ -399,6 +271,7 @@ impl Setup {
         if user.skill.path.is_empty() {
             println!("  skill disabled");
         } else {
+            let root = env::home();
             println!(
                 "  set up skill (preserve custom paths) {}",
                 root.join(&user.skill.path).display()
@@ -407,18 +280,14 @@ impl Setup {
                 println!("  skill link {}", root.join(link).display());
             }
         }
-        println!(
-            "  refresh already-installed Herdr mods in {}",
-            crate::herdr_ui::app_home().display()
-        );
-        println!("  update Git excludes when needed; no agents or verification commands run now");
+        println!("  no checkout changes; no agents or verification commands run now");
         Ok(answer("Apply setup? [y/N]: ")?
             .is_some_and(|v| v.eq_ignore_ascii_case("y") || v.eq_ignore_ascii_case("yes")))
     }
 }
 
 // Edit only selected values in a new config, retaining the seeded comments and
-// profile definitions. Existing project configs never reach this function.
+// profile definitions. Existing user configs never reach this function.
 pub(super) fn set(
     config: &mut toml_edit::DocumentMut,
     section: &str,
@@ -456,7 +325,7 @@ mod tests {
 old command
 [not.a.table]
 """ # keep inline guidance
-worktrees = ".trk/worktrees"
+worktrees = "custom-worktrees"
 
 ['launcher'] # quoted launcher header
 'use' = [
@@ -470,21 +339,14 @@ default = "std.compute.normal"
         .parse()
         .unwrap();
         let setup = Setup {
-            minimal: false,
-            preset: "github",
             agents: true,
             existing: false,
-            settings: vec![
-                (
-                    "harness",
-                    "prefer",
-                    toml::Value::Array(vec!["opencode".into()]),
-                ),
-                ("launcher", "use", toml::Value::Array(vec![])),
-                ("run", "landing", "pr".into()),
-                ("run", "verify", "printf 'chosen'\nprintf 'next'".into()),
-            ],
-            rex_server: Some("unix:///chosen.sock".into()),
+            choices: Some(AgentChoices {
+                harness: "opencode".into(),
+                launcher: Some("rex".into()),
+                verify: "printf 'chosen'\nprintf 'next'".into(),
+                rex_server: Some("unix:///chosen.sock".into()),
+            }),
         };
         setup.apply(&mut config);
         let rendered = config.to_string();
@@ -493,10 +355,13 @@ default = "std.compute.normal"
             parsed["run"]["verify"].as_str(),
             Some("printf 'chosen'\nprintf 'next'")
         );
-        assert_eq!(parsed["run"]["worktrees"].as_str(), Some(".trk/worktrees"));
+        assert_eq!(
+            parsed["run"]["worktrees"].as_str(),
+            Some("custom-worktrees")
+        );
         assert!(!parsed["run"].as_table().unwrap().contains_key("landing"));
         assert!(!parsed.contains_key("harness"));
-        assert!(parsed["launcher"]["use"].as_array().unwrap().is_empty());
+        assert_eq!(parsed["launcher"]["use"][0].as_str(), Some("rex"));
         assert_eq!(
             parsed["launcher"]["profiles"]["rex"]["driver"].as_str(),
             Some("rex")

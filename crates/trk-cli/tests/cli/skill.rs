@@ -69,14 +69,14 @@ fn configure(e: &Env, path: &str, links: &[&str]) {
     );
     std::fs::write(file, toml::to_string(&config).unwrap()).unwrap();
     // Remove previous install artifacts so assertions exercise only this config.
-    std::fs::remove_dir_all(e.repo().join(".agents/skills/trk")).unwrap();
+    std::fs::remove_dir_all(e.dir.path().join("home/.agents/skills/trk")).unwrap();
     std::fs::write(e.repo().join(".git/info/exclude"), "").unwrap();
 }
 
 #[test]
 fn installed_skill_has_all_manuals_and_resolvable_local_links() {
     let e = Env::new();
-    let skill = e.repo().join(".agents/skills/trk");
+    let skill = e.dir.path().join("home/.agents/skills/trk");
     let files = [
         ("SKILL.md", include_str!("../../../../skills/trk/SKILL.md")),
         (
@@ -174,50 +174,40 @@ fn assert_local_markdown_links(root: &std::path::Path) {
 }
 
 #[test]
-fn custom_skill_path_and_extra_links_are_preserved_and_excluded() {
+fn custom_skill_path_and_extra_links_are_shared_outside_git() {
     let e = Env::new();
-    let repo = e.repo().canonicalize().unwrap();
+    let home = e.dir.path().join("home").canonicalize().unwrap();
     let path = "custom/skills/issue-tracker";
     let links = [".other/skills/trk", "nested/harness/skills/trk"];
     configure(&e, path, &links);
     assert_eq!(e.ok(&["whoami"])["skill"], "missing");
     let installed = e.ok(&["install"]);
-    assert_eq!(installed["skill"]["path"], json!(repo.join(path)));
-    let content = std::fs::read_to_string(repo.join(path).join("SKILL.md")).unwrap();
+    assert_eq!(installed["skill"]["path"], json!(home.join(path)));
+    let content = std::fs::read_to_string(home.join(path).join("SKILL.md")).unwrap();
     assert!(content.starts_with("---\nname: trk\n"));
     for (i, link) in links.iter().enumerate() {
-        assert!(repo.join(link).is_symlink());
+        assert!(home.join(link).is_symlink());
         assert_eq!(
-            std::fs::read_to_string(repo.join(link).join("SKILL.md")).unwrap(),
+            std::fs::read_to_string(home.join(link).join("SKILL.md")).unwrap(),
             content
         );
         assert_eq!(installed["skill"]["links"][i]["linked"], true);
         assert_eq!(
             installed["skill"]["links"][i]["path"],
-            json!(repo.join(link))
+            json!(home.join(link))
         );
-        let out = StdCommand::new("git")
-            .current_dir(&repo)
-            .args(["check-ignore", link])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{link} is not excluded");
+        assert!(!e.repo().join(link).exists());
     }
-    let out = StdCommand::new("git")
-        .current_dir(&repo)
-        .args(["check-ignore", &format!("{path}/SKILL.md")])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    assert!(!repo.join(".agents/skills/trk").exists());
-    let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
-    assert!(!exclude.contains(".agents"));
-    assert!(!exclude.contains(".claude"));
-    std::fs::write(repo.join(path).join("SKILL.md"), "custom").unwrap();
+    assert!(!e.repo().join(path).exists());
+    assert_eq!(
+        std::fs::read(e.repo().join(".git/info/exclude")).unwrap(),
+        b""
+    );
+    std::fs::write(home.join(path).join("SKILL.md"), "custom").unwrap();
     assert_eq!(e.ok(&["whoami"])["skill"], "custom");
     assert_eq!(e.ok(&["install"])["skill"]["state"], "custom");
     assert_eq!(
-        std::fs::read_to_string(repo.join(links[1]).join("SKILL.md")).unwrap(),
+        std::fs::read_to_string(home.join(links[1]).join("SKILL.md")).unwrap(),
         "custom"
     );
 }
@@ -230,7 +220,7 @@ fn configured_skill_with_no_links_ignores_claude_detection() {
     std::fs::create_dir_all(e.dir.path().join("home/.claude")).unwrap();
     let installed = e.ok(&["install"]);
     assert_eq!(installed["skill"]["links"], json!([]));
-    assert!(e.repo().join("custom/trk/SKILL.md").is_file());
+    assert!(e.dir.path().join("home/custom/trk/SKILL.md").is_file());
     assert!(!e.repo().join(".claude/skills/trk").exists());
     assert!(
         !std::fs::read_to_string(e.repo().join(".git/info/exclude"))
@@ -257,28 +247,34 @@ fn disabled_skill_installs_and_excludes_nothing() {
 }
 
 #[test]
-fn install_and_run_report_exclude_read_failures_without_losing_user_data() {
+fn stale_project_guidance_is_reported_without_touching_checkout_or_excludes() {
     let e = Env::new();
-    let id = e.create(&["Exclude failure", "--type", "research"]);
+    let local = e.repo().join(".agents/skills/trk");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("SKILL.md"), "legacy TRK_DIR").unwrap();
     let exclude = e.repo().join(".git/info/exclude");
     std::fs::remove_file(&exclude).unwrap();
     std::fs::create_dir(&exclude).unwrap();
     let user_data = exclude.join("user-data");
     std::fs::write(&user_data, b"/.claude/\n/.omp/\n").unwrap();
-    for args in [vec!["install"], vec!["run", &id, "--print"]] {
-        let (code, result) = e.run(&args);
-        assert_ne!(code, 0, "{result:#}");
-        assert_eq!(result["ok"], false, "{result:#}");
-        assert_eq!(std::fs::read(&user_data).unwrap(), b"/.claude/\n/.omp/\n");
-    }
-    assert!(e.ok(&["show", &id])["claim"].is_null());
+    let installed = e.ok(&["install"]);
+    assert!(
+        installed["warnings"]
+            .to_string()
+            .contains(".agents/skills/trk")
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("SKILL.md")).unwrap(),
+        "legacy TRK_DIR"
+    );
+    assert_eq!(std::fs::read(&user_data).unwrap(), b"/.claude/\n/.omp/\n");
 }
 
 #[test]
 fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
     let e = Env::new();
     let a = Package::new(&e, "bin");
-    let project = e.repo().join(".agents/skills/trk");
+    let project = e.dir.path().join("home/.agents/skills/trk");
     assert_eq!(e.ok(&["whoami"])["skill"], "current");
     for _ in 0..2 {
         assert_eq!(a.cli(&e, &["install"])["skill"]["state"], "package");
@@ -289,7 +285,7 @@ fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
     let pinned = Env::new();
     let pin = Package::new(&pinned, "pin");
     assert_eq!(pin.cli(&pinned, &["install"])["skill"]["state"], "package");
-    let pinned_skill = pinned.repo().join(".agents/skills/trk");
+    let pinned_skill = pinned.dir.path().join("home/.agents/skills/trk");
     let cases = [
         ("SKILL.md", "release B skill"),
         ("references/reference.md", "release B manual"),
@@ -303,8 +299,7 @@ fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
     symlink(&next, &pointer).unwrap();
     fs::rename(pointer, &a.skill).unwrap();
 
-    // External readers use the project path installed earlier; neither project
-    // has run a trk command since the package switch.
+    // Readers follow the shared user link without re-running setup.
     assert_eq!(fs::read_link(&project).unwrap(), a.skill);
     assert_eq!(fs::read_link(&pinned_skill).unwrap(), pin.skill);
     for (path, content) in cases {
@@ -332,19 +327,23 @@ fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
 }
 
 #[test]
-fn packaged_skill_and_alias_use_configured_paths_in_managed_worktree() {
+fn packaged_skill_and_alias_are_shared_without_copying_into_managed_worktrees() {
     let e = Env::new();
     let package = Package::new(&e, "bin");
     let path = "custom/skills/trk";
     let alias = ".claude/skills/trk";
     configure(&e, path, &[alias]);
+    package.cli(&e, &["install"]);
     let id = e.create(&["Worktree skill", "--type", "change"]);
     let spec = package.cli(&e, &["run", &id, "--print", "--full"]);
     let cwd = Path::new(spec["workspace"]["cwd"].as_str().unwrap());
     assert_ne!(cwd, e.repo().canonicalize().unwrap());
-    assert_eq!(fs::read_link(cwd.join(path)).unwrap(), package.skill);
-    assert_eq!(fs::read_link(cwd.join(alias)).unwrap(), cwd.join(path));
-    assert_local_markdown_links(&cwd.join(alias));
+    let home = e.dir.path().join("home").canonicalize().unwrap();
+    assert_eq!(fs::read_link(home.join(path)).unwrap(), package.skill);
+    assert_eq!(fs::read_link(home.join(alias)).unwrap(), home.join(path));
+    assert_local_markdown_links(&home.join(alias));
+    assert!(!cwd.join(path).exists());
+    assert!(!cwd.join(alias).exists());
     assert!(!cwd.join(".agents/skills/trk").exists());
     assert!(!e.repo().join(path).exists());
 }
@@ -364,8 +363,8 @@ fn packaged_install_and_managed_launch_preserve_custom_and_disabled_paths() {
         cfg["routes"]["research"]["agent"] = "std.agents.researcher".into();
         cfg["routes"]["research"]["workflow"] = "workflows.advice".into();
     });
-    let project = e.repo().join(path);
-    let project_alias = e.repo().join(alias);
+    let project = e.dir.path().join("home").join(path);
+    let project_alias = e.dir.path().join("home").join(alias);
     fs::create_dir_all(project_alias.parent().unwrap()).unwrap();
     let dangling_target = e.repo().join("missing");
     symlink(&dangling_target, &project_alias).unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise two real trk builds in a disposable project (Python 3.12+, Git, tar)."""
+"""Exercise the project-to-user boundary and restore a disposable backup (Python 3.12+, Git, tar)."""
 
 import argparse
 from contextlib import closing
@@ -40,7 +40,7 @@ def exercise(previous, current):
                if not key.startswith(("TRK_", "GIT_", "XDG_", "HERDR_"))}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_DATA_HOME=str(home / ".local/share"), NO_COLOR="1",
-                   TRK_DIR=str(project / ".trk"), GIT_CEILING_DIRECTORIES=str(root),
+                   GIT_CEILING_DIRECTORIES=str(root),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
         def run(*args):
@@ -76,8 +76,10 @@ def exercise(previous, current):
         replace(previous)
         previous_version = checked(str(installed), "--version").stdout.strip()
         # Only the previous binary accepts this flag; seed a real legacy issue ID.
-        cli("install", "--prefix", "trial")
+        # Select the disposable home with the matching binary's selector only.
         state = project / ".trk"
+        env["TRK_DIR"] = str(state)
+        cli("install", "--prefix", "trial")
         config = state / "config.toml"
         original = config.read_text()
         require('interval = "5m"' in original, "fixture needs the queue interval setting")
@@ -88,7 +90,7 @@ def exercise(previous, current):
         legacy_config = config.read_bytes()
         expected_custom = custom.read_bytes()
         old_schema = schema(state / "trk.db")
-        require(old_schema == 30, "previous binary must create SQLite schema 30")
+        require(old_schema > 0, "previous binary did not initialize a versioned tracker")
         require("schema = 2" in original, "previous binary must create config grammar 2")
 
         def create(title):
@@ -111,7 +113,6 @@ def exercise(previous, current):
             require(config.read_bytes() == config_bytes, "custom config changed")
             require(custom.read_bytes() == expected_custom, "custom project file changed")
 
-        cli("queue", "stop")
         status, _ = cli("queue", "status")
         require(not status["enabled"] and status["runner"] is None
                 and status["supervisor"] is None, "fixture queue is not stopped")
@@ -120,47 +121,38 @@ def exercise(previous, current):
         retained = root / "trk-before-upgrade"
         shutil.copy2(installed, retained)
         print(f"Previous: {previous_version}; SQLite schema {old_schema}")
+        before_switch = files(state)
 
         replace(current)
         current_version = checked(str(installed), "--version").stdout.strip()
         rejected = run(str(installed), "--json", "list")
-        payload = json.loads(rejected.stdout)
-        require(rejected.returncode != 0 and payload["error"]["code"] == "config_invalid",
-                f"current binary did not reject the obsolete setting: {payload}")
-        require(config.read_bytes() == legacy_config and schema(state / "trk.db") == old_schema,
-                "opening with legacy configuration modified project state")
-
-        # The current parser rejects the removed setting. Edit only the disposable
-        # config after backing it up; the legacy issue ID itself is not translated.
-        prefix_setting = b'\nprefix = "trial"\n'
-        require(prefix_setting in legacy_config, "previous config did not set the legacy prefix")
-        current_config = legacy_config.replace(prefix_setting, b"\n", 1)
-        config.write_bytes(current_config)
-        listed, _ = cli("list")
-        require([(row["id"], row["title"]) for row in listed]
-                == [(issue_id, expected["title"])], "opening rewrote the issue ID")
-        require(schema(state / "trk.db") == old_schema, "opening changed the database schema")
-        suffix = issue_id.removeprefix("trial-")
-        rejected = run(str(installed), "--json", "show", suffix)
-        require(rejected.returncode != 0 and json.loads(rejected.stdout)["error"]["code"] == "not_found",
-                "current binary resolved a legacy suffix")
+        require(rejected.returncode != 0 and json.loads(rejected.stdout)["error"]["code"] == "bad_args",
+                "obsolete selector silently redirected the command")
+        del env["TRK_DIR"]
+        env["TRK_HOME"] = str(state)
+        refused = run(str(installed), "--json", "install")
+        require(refused.returncode != 0 and json.loads(refused.stdout)["error"]["code"] == "config_invalid",
+                "project database was adopted as a user installation")
+        env["TRK_HOME"] = str(home / ".trk")
         cli("install")
-        preserved(current_config)
-        cli("list")  # A fresh process reopens the same database.
-        preserved(current_config)
-        print(f"Current: {current_version}; SQLite schema {old_schema}")
-        print("PASS unchanged legacy ID on exact reads, reinstall and restart; no suffix alias")
+        skill = home / ".agents/skills/trk/SKILL.md"
+        skill_before = skill.read_bytes()
+        require(cli("list")[0] == [], "project issues imported automatically")
+        require(files(state) == before_switch,
+                "installation modified project state")
+        print(f"Current: {current_version}; PASS separate home, no automatic import")
 
-        # Distinguish rollback from simply reopening the upgraded state.
-        created, _ = create("Post-upgrade issue, absent from the backup")
+        created, _ = create("Independent user issue")
         new_id = created["id"]
         require(len(new_id) == 5 and all(c in "0123456789abcdefghjkmnpqrstvwxyz" for c in new_id),
                 f"current binary did not create a five-character ID: {new_id!r}")
-        config.write_bytes(current_config.replace(b'interval = "17m"', b'interval = "19m"'))
-        cli("queue", "stop")
-        state.rename(project / ".trk.after-upgrade")
+        cli("install")
+        require(cli("show", new_id)[0]["title"] == created["title"], "repeat lost user work")
+        state.rename(project / ".trk.retained")
         checked("tar", "-C", str(project), "-xzf", str(backup))
         replace(retained)
+        del env["TRK_HOME"]
+        env["TRK_DIR"] = str(state)
         require(checked(str(installed), "--version").stdout.strip() == previous_version,
                 "recovery did not restore the matching binary")
         require(schema(state / "trk.db") == old_schema, "recovery did not restore old schema")
@@ -170,21 +162,19 @@ def exercise(previous, current):
         print("PASS full-directory recovery with matching binary and pre-upgrade backup")
 
         before_removal = files(state)
-        skill = project / ".agents/skills/trk/SKILL.md"
-        skill_before = skill.read_bytes()
         installed.unlink()  # The documented archive-channel uninstall.
         require(not installed.exists() and files(state) == before_removal,
                 "binary removal changed project data")
-        require(skill.read_bytes() == skill_before, "binary removal changed project skill")
+        require(skill.read_bytes() == skill_before, "binary removal changed shared skill")
         replace(retained)
         preserved(legacy_config)
-        print("PASS archive uninstall keeps all project files; reinstall opens the same issue")
+        print("PASS archive uninstall keeps tracker files and shared skill; reinstall opens the same issue")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, required=True,
-                        help="previous native trk binary with prefixed IDs and SQLite schema 30")
+                        help="previous native project trk binary with prefixed IDs and schema-2 config")
     parser.add_argument("--current", type=Path, required=True, help="current native trk binary")
     args = parser.parse_args()
     exercise(args.previous.resolve(strict=True), args.current.resolve(strict=True))

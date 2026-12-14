@@ -413,7 +413,7 @@ fn explicit_tracker_selection_uses_canonical_database_identity_without_fallback(
     let before_selected = snapshot(&selected, &selected_id);
     let output = local
         .std_cmd()
-        .env("TRK_DIR", &link)
+        .env("TRK_HOME", &link)
         .args(["--json", "observe", &selected_id, "--timeout", "100ms"])
         .output()
         .unwrap();
@@ -421,7 +421,7 @@ fn explicit_tracker_selection_uses_canonical_database_identity_without_fallback(
     assert_evidence(&selected, &selected_id, &data);
     let output = local
         .std_cmd()
-        .env("TRK_DIR", &link)
+        .env("TRK_HOME", &link)
         .args(["--json", "observe", &local_id, "--timeout", "100ms"])
         .output()
         .unwrap();

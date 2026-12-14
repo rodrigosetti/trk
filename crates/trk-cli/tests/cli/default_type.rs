@@ -68,6 +68,7 @@ fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
         .current_dir(e.repo())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_HOME", e.trk_dir())
         .env("TRK_TEST_BIN", assert_cmd::cargo::cargo_bin("trk"))
         .env("TRK_ACTOR", "human:alice@example.com")
         .env("TRK_NOW", "2026-11-20T10:00:00Z")

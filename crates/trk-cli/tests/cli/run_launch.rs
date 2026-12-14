@@ -362,7 +362,7 @@ fn agent_preview_and_run_dry_run() {
     let wt = PathBuf::from(spec["workspace"]["worktree"].as_str().unwrap());
     let session = PathBuf::from(spec["identity"]["session_dir"].as_str().unwrap());
     assert!(session.join("instructions.md").is_file());
-    assert!(wt.join(".agents/skills/trk/SKILL.md").is_file());
+    assert!(!wt.join(".agents/skills/trk").exists());
     let branch = StdCommand::new("git")
         .current_dir(&wt)
         .args(["branch", "--show-current"])

@@ -317,6 +317,8 @@ fn invoke(
         // The fixed operator transport, and the script-result mapper, receive no
         // inherited credentials, tracker authority, home or agent environment.
         command.env_clear().env("PATH", "/usr/bin:/bin");
+    } else {
+        command.env("TRK_HOME", &env.loc.home.dir);
     }
     interrupt.check()?;
     let authorized = lock.start_checked(

@@ -9,20 +9,17 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
-fn run(e: &Env, cwd: &Path, args: &[&str], inherited_dir: bool) -> (i32, Value) {
-    let mut command = e.cmd();
-    command.current_dir(cwd).arg("--json").args(args);
-    if inherited_dir {
-        command.env("TRK_DIR", e.trk_dir());
-    }
-    let out = command.output().unwrap();
-    let value = serde_json::from_slice(&out.stdout).unwrap();
-    (out.status.code().unwrap(), value)
-}
-
-fn ok(e: &Env, cwd: &Path, args: &[&str]) -> Value {
-    let (code, value) = run(e, cwd, args, false);
-    assert_eq!(code, 0, "{args:?}: {value:#}");
+fn ok(e: &Env, cwd: &Path, root: &Path, args: &[&str]) -> Value {
+    let out = e
+        .cmd()
+        .env("TRK_HOME", root.join(".trk"))
+        .current_dir(cwd)
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{args:?}: {value:#}");
     value["data"].clone()
 }
 
@@ -52,10 +49,10 @@ fn api(e: &Env) -> PathBuf {
             "init",
         ],
     );
-    ok(e, &root, &["install", "--minimal"]);
+    ok(e, &root, &root, &["install", "--minimal"]);
     copy_config(e, &root);
-    ok(e, &root, &["create", "API issue", "--id", "004kq"]);
-    ok(e, &root, &["note", "004kq", "Target project note"]);
+    ok(e, &root, &root, &["create", "API issue", "--id", "004kq"]);
+    ok(e, &root, &root, &["note", "004kq", "Target project note"]);
     std::fs::canonicalize(root).unwrap()
 }
 
@@ -110,30 +107,26 @@ fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
     );
     let before = snapshot(&target);
     for cwd in [e.repo(), nested, worktree] {
-        for inherited_dir in [false, true] {
-            let (code, value) = run(
-                &e,
-                &cwd,
-                &["show", "--verbose", "../api:004kq", ".:004kq", "004kq"],
-                inherited_dir,
-            );
-            assert_eq!(code, 0, "{cwd:?}: {value:#}");
-            let items = value["data"].as_array().unwrap();
-            assert_eq!(items.len(), 3);
-            for item in &items[..1] {
-                assert_eq!(item["id"], "004kq");
-                assert_eq!(item["title"], "API issue");
-                assert_eq!(item["notes"][0]["body"], "Target project note");
-                assert_eq!(item["routing"]["type"], "change");
-                assert_eq!(
-                    item["routing"]["route"]["workflow"]["identity"]["name"],
-                    "fixture"
-                );
-            }
-            for item in &items[1..] {
-                assert_eq!(item["id"], "004kq");
-                assert_eq!(item["title"], "Local issue");
-            }
+        let items = ok(
+            &e,
+            &cwd,
+            &e.repo(),
+            &["show", "--verbose", "../api:004kq", ".:004kq", "004kq"],
+        );
+        let items = items.as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let item = &items[0];
+        assert_eq!(item["id"], "004kq");
+        assert_eq!(item["title"], "API issue");
+        assert_eq!(item["notes"][0]["body"], "Target project note");
+        assert_eq!(item["routing"]["type"], "change");
+        assert_eq!(
+            item["routing"]["route"]["workflow"]["identity"]["name"],
+            "fixture"
+        );
+        for item in &items[1..] {
+            assert_eq!(item["id"], "004kq");
+            assert_eq!(item["title"], "Local issue");
         }
     }
     assert_eq!(snapshot(&target), before);
@@ -234,6 +227,7 @@ fn qualified_show_rejects_partial_ids_in_the_selected_tracker() {
     ok(
         &e,
         &target,
+        &target,
         &["create", "Second API issue", "--id", "004kr"],
     );
     e.err(&["show", "../api:004k"], 3, "not_found");
@@ -241,16 +235,20 @@ fn qualified_show_rejects_partial_ids_in_the_selected_tracker() {
 }
 
 #[test]
-fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_self() {
+fn qualified_show_resolves_explicit_paths_from_the_primary_checkout() {
     let e = Env::new();
     let target = api(&e);
     let project = e.repo().join("services/web");
     std::fs::create_dir_all(&project).unwrap();
-    let trk_dir = project.join(".trk");
-    let trk_dir = trk_dir.to_str().unwrap();
-    e.ok(&["--dir", trk_dir, "install", "--minimal"]);
+    e.create(&["Root issue", "--id", "004kq"]);
+    ok(&e, &project, &project, &["install", "--minimal"]);
     copy_config(&e, &project);
-    e.ok(&["--dir", trk_dir, "create", "Web issue", "--id", "004kq"]);
+    ok(
+        &e,
+        &project,
+        &project,
+        &["create", "Web issue", "--id", "004kq"],
+    );
     let nested = project.join("nested");
     std::fs::create_dir(&nested).unwrap();
     let worktree = e.dir.path().join("web-worktree");
@@ -268,16 +266,29 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
     let worktree_project = worktree.join("services/web");
     std::fs::create_dir_all(&worktree_project).unwrap();
     for cwd in [project, nested, worktree_project] {
-        let issues = ok(&e, &cwd, &["show", "../api:004kq", ".:004kq"]);
+        let issues = ok(
+            &e,
+            &cwd,
+            &e.repo(),
+            &[
+                "show",
+                "../api:004kq",
+                "services/web:004kq",
+                ".:004kq",
+                "004kq",
+            ],
+        );
         assert_eq!(issues[0]["title"], "API issue");
         assert_eq!(issues[1]["title"], "Web issue");
+        assert_eq!(issues[2]["title"], "Root issue");
+        assert_eq!(issues[3]["title"], "Root issue");
     }
     let reference = format!("{}:004kq", target.display());
     assert_eq!(e.ok(&["show", &reference])["title"], "API issue");
 }
 
 #[test]
-fn qualified_show_outside_git_uses_project_root() {
+fn qualified_show_outside_git_reads_explicit_targets_without_switching_home() {
     let e = Env::new();
     // Deliberately enclose the plain project in a disposable Git repository.
     // Worktree-local TMPDIR must not turn this into a Git-resolution test.
@@ -296,9 +307,10 @@ fn qualified_show_outside_git_uses_project_root() {
             .unwrap(),
         );
     });
-    let ok = |cwd: &Path, args: &[&str]| {
+    let ok = |cwd: &Path, root: &Path, args: &[&str]| {
         let out = e
             .cmd()
+            .env("TRK_HOME", root.join(".trk"))
             .env("GIT_CEILING_DIRECTORIES", &ceiling)
             .current_dir(cwd)
             .arg("--json")
@@ -314,27 +326,18 @@ fn qualified_show_outside_git_uses_project_root() {
     let nested = root.join("nested");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::create_dir(&nested).unwrap();
-    let project_dir = root.join(".trk");
-    ok(
-        &root,
-        &[
-            "--dir",
-            project_dir.to_str().unwrap(),
-            "install",
-            "--minimal",
-        ],
-    );
+    ok(&root, &root, &["install", "--minimal"]);
     copy_config(&e, &root);
-    ok(&root, &["create", "Plain issue", "--id", "004kq"]);
-    let dir = target.join(".trk");
+    ok(&root, &root, &["create", "Plain issue", "--id", "004kq"]);
+    ok(&target, &target, &["install", "--minimal"]);
+    copy_config(&e, &target);
     ok(
         &target,
-        &["--dir", dir.to_str().unwrap(), "install", "--minimal"],
+        &target,
+        &["create", "Other issue", "--id", "004kq"],
     );
-    copy_config(&e, &target);
-    ok(&target, &["create", "Other issue", "--id", "004kq"]);
-    for cwd in [&root, &nested] {
-        let issues = ok(cwd, &["show", "other:004kq", ".:004kq"]);
+    for (cwd, reference) in [(&root, "other:004kq"), (&nested, "../other:004kq")] {
+        let issues = ok(cwd, &root, &["show", reference, "004kq"]);
         assert_eq!(issues[0]["title"], "Other issue");
         assert_eq!(issues[1]["title"], "Plain issue");
     }
@@ -347,7 +350,12 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
     let database = target.join(".trk/trk.db");
     let store = trk_core::Store::open(&database, Default::default()).unwrap();
     // This commit remains in WAL while the connection above keeps it alive.
-    ok(&e, &target, &["note", "004kq", "Committed WAL note"]);
+    ok(
+        &e,
+        &target,
+        &target,
+        &["note", "004kq", "Committed WAL note"],
+    );
     assert!(
         std::fs::metadata(target.join(".trk/trk.db-wal"))
             .unwrap()

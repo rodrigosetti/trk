@@ -4,8 +4,8 @@
 [![CI on main](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml?query=branch%3Amain)
 [![MIT license](https://img.shields.io/badge/license-MIT-555555)](LICENSE)
 
-A local issue tracker and coding-agent launcher in one Rust binary. Project state lives
-in `.trk/`; humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
+A local issue tracker and coding-agent launcher in one Rust binary. One per-user tracker
+in `~/.trk/` serves every checkout. Humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
 an issue and starts an agent session through a configured available launcher, preparing
 a Git worktree when the issue type requests one and Git is available. Named waiting gates
 form a serialized queue that can verify and land the work; manual waits never execute.
@@ -15,18 +15,16 @@ form a serialized queue that can verify and land the work; manual waits never ex
 [Complete tour and local playback](docs/dashboard-tour.md) ·
 [Offline player](docs/media/dashboard/index.html) · [Asciicast](docs/media/dashboard/tour.cast)
 
-**Beta software.** Keep backups of project state. The versioned JSON envelope
+**Beta software.** Keep backups of the tracker home. The versioned JSON envelope
 (`schema_version` and error codes) is intended to be stable.
 Config keys, seed prompts, the database schema across versions, and the Herdr mod
 may change without notice.
 
-**Upgrading:** finish active sessions, stop the queue, and back up the full `.trk/`
-directory and shared configuration before replacing the binary through its installation
-channel. Before reinstalling projects, migrate any legacy `[check]` settings using the
-[upgrade manual](docs/install-upgrade.md#upgrading-existing-projects).
-Ordinary upgrades preserve existing configuration mode and resources; they do not
-migrate unversioned projects to schema 2. Retain `--minimal` or the original
-`--from` source where applicable. `--force` is destructive reseeding, not migration.
+**Coming from project trackers?** Keep their binaries and data intact. `trk install`
+does not import them. Project histories require a separate offline migration.
+For compatible per-user upgrades, finish sessions, stop workers and the queue,
+and back up the complete tracker home before replacing the executable.
+Review [legacy settings and upgrade steps](docs/install-upgrade.md#upgrading-existing-projects).
 See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
 the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
 
@@ -34,8 +32,8 @@ the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing
 
 - Building from source: Rust **1.89+** and Cargo ([rustup](https://rustup.rs));
   Git to clone the source checkout.
-- Tracking only: no launcher or agent harness required; projects can live outside Git.
-  Set `[user] email` in configuration or configure Git `user.email` for your identity.
+- Tracking only: no Git checkout, launcher or agent harness required.
+  Configure global Git `user.email` before setup or set `[user] email` in the tracker config.
 - Agent runs: an installed, authenticated harness. The optional
   [first managed run](docs/first-managed-run.md) walks through qualified local Rex
   with native omp, human onboarding, and verified landing. Explicit tmux, Herdr
@@ -57,24 +55,25 @@ put that directory on `PATH`.
 Native macOS arm64 and Linux x86-64 archives and a verified per-user shell
 installer are published on [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
 See [archive installation](docs/install-upgrade.md#release-archives) to inspect
-and run the installer with an explicit version, without Rust or project setup.
+and run the installer with an explicit version, without Rust or tracker setup.
 
 ## Quick start
 
 ```sh
-cd /path/to/your/git-repo
-trk install                            # implicit --bundle local for a new project
-# Set [run] verify in .trk/config.toml to your project's test command.
-trk create "Fix the login timeout" --type bug \
-  --field how_to_reproduce="Log in after the session expires; the request times out." \
-  --field testing_criteria="Expired sessions return to login without timing out." --run
-trk sessions
-trk queue run --watch
+trk install                            # once, from any directory
+trk whoami                             # check the tracker and identity
+trk create "Compare embedded databases" --type research \
+  --field question="Which database meets our latency target?" \
+  --field scope="Compare SQLite and DuckDB on small local datasets."
+trk list
 ```
 
-Installation detects available launchers and harnesses. `--run` saves the issue and
-starts its agent in a dedicated worktree. Leave `trk queue run --watch` running in a spare
-terminal: it runs waiting conditions and returns failures to the session when possible.
+`trk install` initializes `~/.trk/` and shared guidance at `~/.agents/skills/trk`.
+It doesn't change the checkout. Repeating it preserves your data and settings.
+For a separate installation, export an absolute `TRK_HOME` before setup and
+keep it set for subsequent commands. The skill is shared under `HOME`, even
+with a different `TRK_HOME`. `TRK_DIR` and `--dir` are rejected. If setup finds
+legacy user settings, review them before continuing; they aren't inherited.
 Use `trk dashboard` for a live overview.
 
 Use the exact ID returned by `trk create`, such as `04kq7`. The ID is a
@@ -91,7 +90,7 @@ before enabling a watcher. It covers local Rex prerequisites, authentication,
 configuration, and one inspected queue-driven merge. Tracking alone needs none
 of those integrations; see [Issues and CLI basics](docs/issues.md#quick-start).
 
-New normal installs write full project and machine settings plus explicit schema-2
+New normal installs write user settings in the tracker home's `config.toml` plus explicit schema-2
 activation: `use = "std.compositions.local"` and an `[imports]` entry
 `std = "builtin:standard@1"`, without copying standard agents, types or prompts.
 `schema = 2` versions the grammar; `@1` identifies the packaged bundle API, not
@@ -112,8 +111,8 @@ skips verification, not merging.
 `--from /path/to/bundle.toml` imports that canonical manifest as `custom` and
 selects `custom.compositions.local`. Directory seeds are refused: supply an explicit
 bundle manifest file. Neither custom-only nor `--minimal` installs implicitly
-activate standard. Minimal installs write schema 2 with identity/base settings
-and shared-user inheritance. Every project config must explicitly declare
+activate standard. Minimal installs write only schema 2 and identity settings.
+The tracker configuration must explicitly declare
 `schema = 2`; unsupported or unversioned configs are refused without writes.
 Historical issues and pinned routing remain intact. See the
 [upgrade procedure](docs/install-upgrade.md#upgrading-existing-projects).

@@ -2,7 +2,18 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
-`not_installed` means trk has not been set up in this project. Ask the user before running `trk install` in the project's root: it creates `.trk/` (the database and config, ignored by git) and installs this skill. Each project has its own database; commands do not search other repositories.
+`not_installed` means the selected user home (`TRK_HOME`, default `~/.trk`)
+isn't initialized. Ask before running `trk install` once from any directory.
+It creates the database and standalone configuration there and sets up the
+shared skill under `HOME`, not in the checkout. No Git or launcher is required.
+Use an absolute home across directory changes; managed runs propagate it.
+
+Never bypass a legacy `TRK_DIR` or `--dir` refusal, reseed a partial home or
+point the new CLI at project databases. Preserve the matching binaries and
+complete trackers for separate offline import. Fresh setup checks for legacy
+settings under `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
+`~/.config/trk`. If found, stop for human review, backup and manual conversion;
+there is no automatic inheritance. Check for stale project-local skills.
 
 Fresh built-in installs without an explicit launcher choice prefer an already-running,
 qualified local Rex for the first detected native harness (`omp`, `claude`, `codex`
@@ -12,8 +23,7 @@ Rex is preferred, not required by either standard composition. Herdr, `hc`, tmux
 and custom profiles remain supported alternatives. Set `[launcher] use = ["tmux"]`
 or `["hc"]` while keeping the corresponding profile to select it for new CLI, batch,
 worker and dashboard runs, regardless of Rex availability.
-Ordinary upgrades preserve existing profiles/order; fresh installs inherit authored
-shared launcher choices and profile records. Keep the original named profiles for
+Ordinary upgrades preserve existing profiles/order. Keep the original named profiles for
 retained attempts; never repurpose a name or infer provenance from today's defaults
 or a terminal label. A failed explicitly selected Rex endpoint never silently
 falls through to another launcher/server.
@@ -32,7 +42,7 @@ New `trk install` selects the `local` composition of `builtin:standard@1`
 implicitly; `--bundle github` selects its GitHub PR composition and requires
 authenticated `gh`. `--list-bundles` lists compositions without writes.
 Removed `--preset` and `--list-presets` have no aliases; use the bundle flags.
-Normal installs write full project/machine settings plus `schema = 2`,
+Normal installs write user settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`
 `std = "builtin:standard@1"`, without copying agents, types or prompts.
 `schema = 2` versions grammar; `@1` identifies the packaged bundle API, not fixed
@@ -42,11 +52,11 @@ new major. Review the current bundle and discover effective fields with `trk fie
 Imports expose names; `use` activates a composition.
 `--from FILE.toml` imports its canonical absolute path as `custom` and selects
 `custom.compositions.local`; directory imports are unsupported. Custom-only and
-minimal installs never implicitly activate standard. Minimal retains identity/base
-settings and shared-user inheritance without local resource copies.
-Finish sessions and back up `.trk/` before upgrades. Only explicit `schema = 2`
+minimal installs never implicitly activate standard. Minimal writes only schema
+and identity. Finish sessions, stop workers and the queue, and back up the
+complete tracker home before upgrades. Only explicit `schema = 2`
 configuration is supported. Unsupported or unversioned configurations refuse
-without writes; `--force` is not migration. Preserve historical issue content and
+without writes; `install --force` is rejected. Preserve historical issue content and
 pinned routing rather than inventing replacements.
 For mixed-launcher and skipped-release upgrades, review intervening migration notes
 and check retained active, waiting, ended and replacement attempts, not just a
@@ -61,21 +71,19 @@ history and custom resources remain intact; do not invent answers or rewrite
 historical content to repair configuration. Vendor a reviewed complete bundle
 when exact contents are needed.
 
-Release installs link the configured project skill path to the skill shipped
-beside the binary. Package upgrades update that link's contents without opening
-the project. Standalone binaries use an embedded copy instead. To pin guidance
-and binary together, use a separate release `--bin-dir` for project setup and
-managed runs rather than upgrading that directory.
+Release installs link the shared skill (default `~/.agents/skills/trk`, configured
+paths relative to `HOME`) to the skill shipped beside the binary. Package upgrades
+update the linked contents without opening the tracker. Standalone binaries use
+an embedded copy. Use a separate release `--bin-dir` and skill path for pinning.
 
 `trk whoami` reports `package` for a matching release link and `current` for a
 matching embedded copy. These refer to the invoked binary, not checkout source.
 Check `command -v trk` and `trk --version`. A `package-missing` or `package-outdated`
 link is left alone; reinstall the matching package in its original directory.
-After backup and upgrade review, ordinary `trk install` can migrate an exact
-known shipped copy, apply database migrations and refresh installed Herdr mods.
-Never use `--force` to refresh guidance. Unknown or changed directories, extra
-files, custom symlinks (including harness aliases), and disabled paths are
-preserved by both install and managed launch.
+After backup and upgrade review, ordinary `trk install` can refresh an exact
+known shipped copy. It does not refresh Herdr. Unknown or changed directories,
+extra files, custom symlinks (including harness aliases), and disabled paths are
+preserved. Managed launch does not install checkout-local copies.
 
 Correct stale custom instructions separately: replace `wait --condition` / `-c`
 with eligible named gates discovered by `trk gates --issue ID --json`, or a manual

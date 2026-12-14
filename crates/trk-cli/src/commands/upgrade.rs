@@ -93,7 +93,7 @@ pub(super) fn run(
     minimal: bool,
     candidate: Option<&Path>,
 ) -> Result<Out> {
-    let loc = Location::find(g);
+    let loc = Location::find(g)?;
     if !loc.installed() {
         return Err(loc.not_installed());
     }
@@ -193,9 +193,9 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         .filter(|_| resources.status == "available" && admission.is_ok())
         .map(|source| {
             let mut args = vec![
+                "env".to_owned(),
+                format!("TRK_HOME={}", loc.home.dir.display()),
                 "trk".to_owned(),
-                "--dir".into(),
-                loc.home.dir.to_string_lossy().into_owned(),
                 "install".into(),
             ];
             match source {
@@ -210,16 +210,16 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             args
         });
     let preserves = [
-        "Existing configuration, project identity, issue data and custom resources; no implicit configuration conversion or deletion.",
-        "Recorded install provenance, including unknown provenance, unless explicitly reseeding with --force.",
+        "Existing configuration, issue data and custom resources; no implicit configuration conversion or deletion.",
+        "Recorded install provenance, including unknown provenance.",
         "Custom resources are retained; configuration changes require an explicit reviewed candidate.",
     ];
     let refreshes = [
         "Pending SQLite migrations (with automatic backup for an existing nonempty database)",
-        "Agent skill and already-installed Herdr integration",
+        "Shared user agent skill",
     ];
     let data = json!({
-        "read_only": true, "root": loc.root, "dir": loc.home.dir,
+        "read_only": true, "home": loc.home.dir, "dir": loc.home.dir,
         "install_source": provenance, "selected_source": selected,
         "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
             "admission_error": admission.as_ref().err().map(|error| error.to_json()),
@@ -231,8 +231,8 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "warnings": warnings,
     });
     let mut text = format!(
-        "Upgrade preview (read-only)\nproject   {}\nsource    {}\ndatabase  {current} -> {target} ({status}; {pending} pending migrations)\nbackup    {}\nresources {}",
-        loc.root.display(),
+        "Upgrade preview (read-only)\nhome      {}\nsource    {}\ndatabase  {current} -> {target} ({status}; {pending} pending migrations)\nbackup    {}\nresources {}",
+        loc.home.dir.display(),
         provenance,
         if backup_required {
             "automatic snapshot on apply; make a full manual backup first"

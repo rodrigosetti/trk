@@ -2,12 +2,9 @@
 
 ## Configuration
 
-Project settings are in `.trk/config.toml`. The optional user `config.toml` lives
-in `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise `~/.config/trk`.
-Settings merge per key in order: **built-in defaults < user < project**; tables
-merge recursively, while arrays and scalars replace lower-layer values.
-`trk whoami --json` shows the resolved user directory. Normal installs write full
-project settings; remove project keys to inherit their user-level values.
+The selected tracker home (`TRK_HOME`, default `~/.trk`) contains `config.toml`.
+Check `trk whoami --json` for its location. Installation settings do not inherit
+from checkout files or legacy user configuration.
 Only explicit schema-2 configuration is supported. Resources resolve through the
 compiled catalog; imports alone activate nothing. Unsupported versions refuse without writes.
 See the [configuration reference](https://rodrigosetti.github.io/trk/configuration.html).
@@ -26,7 +23,7 @@ ready  blocked  due  stale-lease     flags
 
 Values: words, `"quoted strings"`, `me` (the acting actor), relative times such as `-7d`, `-12h` and `+30m`, dates (`2026-11-01`), and globs with `*` (`claimed-by=agent:*`).
 
-`list` and `ready` query the project of the working directory, found from any subdirectory or worktree. There is no scope across projects.
+`list` and `ready` query the same installation from every checkout.
 
 `ready` matches open issues whose incoming blocker mode is satisfied; `blocked`
 matches nonclosed issues whose mode is not satisfied. `all` (default) requires
@@ -48,7 +45,7 @@ trk list 'closed>-7d reason=done' --json
 trk list 'text~"feature flag"' --json
 ```
 
-Options: `--fields id,state,title` picks the JSON keys, `--sort -updated` sorts (a leading `-` is descending), `--limit N`, and `--format jsonl` prints one object per line. `@name` runs a saved view from `.trk/config.toml` (`@mine`, `@agents`, `@open`, `@waiting`).
+Options: `--fields id,state,title` picks the JSON keys, `--sort -updated` sorts (a leading `-` is descending), `--limit N`, and `--format jsonl` prints one object per line. `@name` runs a saved view from the tracker's `config.toml` (`@mine`, `@agents`, `@open`, `@waiting`).
 
 Sort keys: `id`, `state`, `title`, `priority`, `type`, `epic`, `created`, `updated`, `closed`, `claimed-by`, `lease`, `next-run`. Issues without an epic sort last with either `--sort epic` or `--sort -epic`. Without `--sort` or a saved view's sort, both `trk list` and `trk ready` order by priority, then creation time, then ID.
 
@@ -130,19 +127,19 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
 | `trk dep add <ID> --blocks <ID>`, `trk dep remove <ID> --blocks <ID>` | Add/remove blocker edges; use `--blocked-by` for the mirrored direction |
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
-| `trk log [ID]` | Issue timeline, or all project events including epic changes without an ID |
+| `trk log [ID]` | Issue timeline, or all tracker events including epic changes without an ID |
 | `trk run [ID] [--agent A] [--harness H]` | Claim and start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
 | `trk run [ID] --dry-run` | Read-only compact preview receipt; does not retain a claim, write files, or start the agent |
 | `trk run [ID] --print` | Claim, write launch files, and return a compact prepared receipt without starting the agent; not read-only |
 | `trk run [ID] --full` | Preserve the previous full redacted output, including with `--dry-run`, `--print` and batches |
-| `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a project `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
+| `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
 | `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
 | `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
-| `trk install [--bundle local or github] [--from FILE.toml or --minimal] [--force]`, `trk install --list-bundles` | Install project state and skill; normal projects select the local composition. Directory imports are unsupported; source options are mutually exclusive. |
+| `trk install`, `trk install --list-bundles` | Initialize a user tracker and shared skill. Choose one of `--guided`, `--bundle local` (default), `--bundle github`, `--from FILE.toml` or `--minimal`. Directory imports are unsupported. |
 | `trk whoami`, `trk backup <PATH>` | Environment and backup |
 
 `-d` and `-c` take text, `@file`, or `@-` for stdin.
@@ -217,7 +214,7 @@ use `trk epic create` only on the user's explicit request, never automatically w
 filing work. `trk show` includes current membership. Briefings show membership and an active
 epic menu; template context exposes `issue.epic` and the active `epics` array.
 
-New normal installs write full project and machine settings with `schema = 2`,
+New normal installs write user settings with `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and an `[imports]` entry
 `std = "builtin:standard@1"`. No standard agents, types, prompts or harness
 adapters are copied. Grammar version 2 and bundle API version 1 are independent.
@@ -237,11 +234,10 @@ Use `--bundle local|github` and `--list-bundles`; removed preset flags have no
 aliases. `--from FILE.toml` imports the manifest's canonical absolute path as
 `custom` and selects `custom.compositions.local`. Custom dependencies
 must be explicit. Directory imports are unsupported. Neither custom-only nor
-`--minimal` implicitly activates standard. Minimal retains identity/base settings
-and shared-user inheritance without local resource copies.
+`--minimal` implicitly activates standard. Minimal writes only schema and identity.
 
-Finish sessions and back up `.trk/` before upgrades. Unsupported or unversioned
-configuration refuses without writes. `--force` is not a migration path. Preserve
+Finish sessions and back up the tracker home before upgrades. Unsupported or unversioned
+configuration refuses without writes. `install --force` is rejected. Preserve
 historical content and pinned session routing; compile and preview explicitly
 selected schema-2 resources before new launches.
 
@@ -252,10 +248,9 @@ completion.
 
 `trk attach <ID>` interactively takes over the same terminal as `send`; suggest it to the user rather than running it. Active claims take precedence even without a terminal. With no active claim, `send` and `attach` use the latest claim only if it ended with reason `waiting` and the issue is in the waiting state. That session may add notes and report follow-ups; lifecycle changes require a restored claim. For an enabled conditionless wait, it can report an actual unmarked human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` to restore its claim. Closing, reopening or replacement ends eligibility to restore that historical waiting claim; it does not create an issue-scoped CLI permission boundary.
 
-`[run] base` in `.trk/config.toml` selects the base branch. When writing a new config,
-`trk install` detects the branch named by `origin/HEAD`, then the current branch of the
-primary checkout, then falls back to `main`. Older configs without `base` use the same
-detection at runtime; an explicit value wins. New issue branches use `trk/<ID>`
+Installation leaves `[run] base` unset. Runtime detection uses `origin/HEAD`,
+then the current branch of the primary checkout, then `main`. An explicit
+value wins. New issue branches use `trk/<ID>`
 and start at that base; existing issue branches are reused. Landing gates bind the trusted base and issue
 revision at acceptance; prompt templates can use `{{ base }}`.
 
@@ -264,8 +259,8 @@ Built-in installs detect launchers (Herdr, `hc`, tmux) and harness commands
 `[launcher] use` and profiles, plus an explicit `[compute] default` for the first
 detected harness: `std.compute.normal`, `normal_claude`, `normal_codex`, or
 `normal_pi`; OpenCode uses a local profile without reasoning. No detection leaves
-the composition default and warns to edit `[compute] default`. Minimal inherits
-shared settings; no legacy harness preference fallback is used.
+the composition default and warns to edit `[compute] default`. No legacy harness
+preference fallback is used.
 If no launcher works, install one, edit `[launcher] use`, or run foreground.
 
 `trk run` selects the first available launcher in configured `[launcher] use`
@@ -291,7 +286,7 @@ Manual waits have no executing handler, schedule or result: `--all` excludes the
 and an explicit queue ID cannot execute them. `--every` is allowed only by repeating gates.
 
 Trusted handlers receive repository, worktree, branch and base through JSON
-`context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers inherit
+`context`, not inferred from the tracker home or shell variables. Ordinary handlers inherit
 the runner environment except managed actor/run/authority variables and are not
 sandboxed. Isolated script transports and result handlers instead receive only
 a fixed system PATH; operator credentials must remain outside the guest.
@@ -313,9 +308,9 @@ are distinct. Read-only views never rerun providers to reconstruct evidence.
 watcher registration, but can succeed with only a live supervisor during startup
 or retry; success does not guarantee a ready runner or completed conditions.
 It adopts an existing live local supervisor or watcher, and serializes concurrent
-start/stop operations with `.trk/queue-control.lock` held until the operation
+start/stop operations with the tracker home's `queue-control.lock` held until the operation
 returns, including supervisor-only startup. The child starts a new session with
-null stdin and append-mode stdout/stderr in `.trk/queue.log`; no terminal must
+null stdin and append-mode stdout/stderr in `queue.log` there; no terminal must
 remain open. Start and stop reject agent actors.
 Adoption retains the watcher's existing pause, cleanup options and output destination;
 foreground output is not retroactively redirected and manual adoption adds no supervisor.
@@ -352,10 +347,10 @@ boundary; stop interrupts local work. Neither counts as a failure. Reboot or los
 of the supervisor leaves an enabled queue down until a human starts it again.
 Re-exec preserves runner identity and log redirection.
 
-`queue log` reads `.trk/queue.log`; `--follow` is long-running. Logs exceeding
+`queue log` reads the tracker home's `queue.log`; `--follow` is long-running. Logs exceeding
 1 MiB are truncated in place at start, watch-pass boundaries, idle polls and
 heartbeats, preserving the inode across re-exec; bursts may briefly exceed that threshold. Logs and
-control files are Git-excluded local runtime state.
+control files are local runtime state.
 
 `trk queue schedule` inspects the shared dashboard schedule without executing
 conditions or cleanup or acquiring the queue lock. Human waits are excluded.
@@ -475,7 +470,7 @@ resume hint. Notes, tool results, condition output, agent-generated text and mar
 ### Garbage collection
 
 `trk gc [ID...] [--legacy-hc] --json` considers all historical claims of closed-as-done issues
-in this project. Optional IDs limit the selection; `--abandoned` also includes abandoned
+in this installation. Optional IDs limit the selection; `--abandoned` also includes abandoned
 issues, and `--older-than 7d` limits it to issues closed over a week ago. Open, claimed and
 waiting issues are never collected. Only local-host resources are eligible.
 
@@ -503,10 +498,10 @@ terminal's pane. The dashboard, project space, other issue tabs and user-created
 are preserved. Uncertain ownership is skipped, as is the last pane of the last native
 tab, whose removal would close the shared space.
 
-GC also collects `.trk/sessions/<uuid>/` for each historical local agent claim, even
+GC also collects the tracker home's `sessions/<uuid>/` for each historical local agent claim, even
 without a terminal or worktree, under the same eligibility, age, reservation and dry-run
 gates. Only UUID session IDs establish ownership. Symlinked session directories, paths
-resolving outside `.trk/sessions/` (including through a symlinked sessions root), and
+resolving outside `sessions/` (including through a symlinked sessions root), and
 directories containing the current working directory are skipped. Internal symlinks are
 removed without following their targets. Herdr ownership files are retained while terminal
 cleanup is skipped. Profile-specific files outside the session directory are not collected.

@@ -73,7 +73,7 @@ fn compile_with_overrides(
 ) -> trk_core::error::Result<RunPlan> {
     let worktree = root.join("prospective-worktree");
     let session_dir = root.join("prospective-session");
-    let env = BTreeMap::from([("TRK_DIR".into(), root.to_string_lossy().into_owned())]);
+    let env = BTreeMap::from([("TRK_HOME".into(), root.to_string_lossy().into_owned())]);
     let result = Compiler::new(catalog, None, graph).compile(CompileInput {
         issue,
         epics: &[],

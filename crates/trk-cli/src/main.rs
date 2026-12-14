@@ -36,7 +36,7 @@ use crate::render::{Format, Renderer};
     name = "trk",
     version = env!("TRK_VERSION"),
     about = "A local issue tracker and agent launcher",
-    after_help = "Manual: https://rodrigosetti.github.io/trk/",
+    after_help = "Installation: TRK_HOME (default ~/.trk); run `trk install` once, from anywhere.\nManual: https://rodrigosetti.github.io/trk/",
     max_term_width = 100
 )]
 struct Cli {
@@ -57,8 +57,8 @@ pub struct Global {
     /// Acting actor: human:<email> or agent:<harness>:<id>
     #[arg(long = "as", global = true, env = "TRK_ACTOR", value_name = "ACTOR")]
     pub actor: Option<String>,
-    /// The project's .trk directory (default: found from the working directory)
-    #[arg(long, global = true, env = "TRK_DIR", value_name = "DIR")]
+    /// Obsolete project selector, retained only for migration diagnostics.
+    #[arg(long, global = true, hide = true, value_name = "DIR")]
     pub dir: Option<PathBuf>,
     /// Disable color
     #[arg(long, global = true)]
@@ -67,19 +67,15 @@ pub struct Global {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Set trk up in this project: .trk/ with the database and default config, and the agent skill
+    /// Initialize or upgrade the user tracker (~/.trk or TRK_HOME)
     #[command(
-        after_help = "Run it in the project's root directory (in a git repository, the root of the\n\
-        primary checkout is used). Everything goes in .trk/, which starts out ignored by git.\n\
-        Safe to run again: it refreshes the agent skill and upgrades the database, and keeps\n\
-        existing config files unless --force is given.\n\
-        It also refreshes the Herdr mod when that is installed (see `trk herdr`)."
+        after_help = "Install the executable separately. Run once from any directory; no Git or launcher required.\n\
+        Creates config.toml and trk.db under TRK_HOME (default ~/.trk) and shared guidance under HOME.\n\
+        Repeats preserve settings. Review `trk upgrade` before upgrading. No project data is imported.\n\
+        Review old TRK_USER_DIR/XDG settings before converting them. Remove obsolete TRK_DIR and --dir."
     )]
     Install {
-        /// Overwrite existing config files with the selected source
-        #[arg(long)]
-        force: bool,
-        /// Write only project identity and base; use shared user configuration
+        /// Write only schema and user identity, with no active composition
         #[arg(long, conflicts_with_all = ["preset", "from", "list_presets"])]
         minimal: bool,
         /// Select a standard bundle composition (default: local)
@@ -89,13 +85,13 @@ enum Cmd {
         #[arg(long, value_name = "MANIFEST")]
         from: Option<PathBuf>,
         /// List standard bundle compositions without installing anything
-        #[arg(long = "list-bundles", conflicts_with_all = ["force", "preset", "from"])]
+        #[arg(long = "list-bundles", conflicts_with_all = ["preset", "from"])]
         list_presets: bool,
-        /// Interactively preview project setup (TTY and pretty output only)
-        #[arg(long, conflicts_with_all = ["force", "preset", "from", "minimal", "list_presets"])]
+        /// Interactively preview user setup (TTY and pretty output only)
+        #[arg(long, conflicts_with_all = ["preset", "from", "minimal", "list_presets"])]
         guided: bool,
     },
-    /// Preview database migrations and resource drift without changing project files
+    /// Preview upgrades of TRK_HOME (default ~/.trk); never import project databases
     Upgrade {
         /// Compare with this standard composition instead of recorded provenance
         #[arg(long = "bundle", value_name = "NAME", conflicts_with_all = ["from", "minimal"])]
@@ -103,10 +99,10 @@ enum Cmd {
         /// Compare with an explicit bundle manifest
         #[arg(long, value_name = "MANIFEST", conflicts_with = "minimal")]
         from: Option<PathBuf>,
-        /// Preview shared-user/minimal installation
+        /// Preview a minimal installation without an active composition
         #[arg(long)]
         minimal: bool,
-        /// Complete proposed configuration, anchored at the project config
+        /// Complete proposed configuration, anchored at the user config
         #[arg(long, conflicts_with = "apply")]
         candidate: Option<PathBuf>,
         /// Apply a saved, explicitly reviewed JSON preview
@@ -855,6 +851,12 @@ fn main() {
         && std::env::var_os("NO_COLOR").is_none()
         && std::io::stdout().is_terminal();
     let r = Renderer { format, color };
+    if g.dir.is_some() || std::env::var_os("TRK_DIR").is_some() {
+        let error = trk_core::error::bad_args("TRK_DIR and --dir selected project trackers and are no longer supported")
+            .with_hint("Remove --dir and unset TRK_DIR outside legacy sessions. Select a user installation with TRK_HOME (default ~/.trk); migrate project databases offline, never point TRK_HOME at them.");
+        r.error(&error);
+        std::process::exit(error.exit_code());
+    }
     // Graph output is always raw SVG, independent of global JSON/TTY defaults.
     // Its diagnostics must never contaminate stdout or a redirected image.
     if let Cmd::Graph(args) = cli.cmd {

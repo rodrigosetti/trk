@@ -26,8 +26,7 @@ gc_grace = "1h"
 [run]
 # Empty skips verification, not the local merge. Include dependency setup here.
 verify = ""
-worktrees = ".trk/worktrees"
-base = {{BASE}}
+worktrees = "worktrees"
 
 [skill]
 path = ".agents/skills/trk"

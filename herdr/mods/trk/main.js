@@ -280,8 +280,7 @@ export default class Trk extends View {
     if (pin && (!pin.cwd || JSON.stringify(pin) !== this.context?.key)) throw new Error("This dashboard's project is no longer selected.");
     let r;
     try {
-      const project = pin ? ["--dir", `${cwd}/.trk`] : [];
-      const argv = ["--json", ...project, ...args];
+      const argv = ["--json", ...args];
       // exec has no environment option. Pass the origin only to launches;
       // the CLI validates its folder and machine before using this space.
       const launch = args[0] === "run" || (args[0] === "create" && args.includes("--run"));
@@ -368,15 +367,15 @@ export default class Trk extends View {
     const [out, who] = await Promise.all([this.trk(args, timeout), context.root ? null : this.trk(["whoami"])]);
     if (this.context !== context || context.revision !== revision) return;
     if (who) {
-      context.root = who.data.root;
-      context.dir = who.data.dir;
+      context.root = context.cwd;
+      context.dir = who.data.home;
     }
     this.enter(context.root);
     context.etag = out.data.etag ?? "";
     this.data = out.data;
     const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
     this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
-    this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk install\` to refresh the mod.`;
+    this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk herdr install\` to refresh the mod.`;
     this.readSessions();
     this.publishCounts();
     this.announce(context);
@@ -650,7 +649,7 @@ export default class Trk extends View {
     this.reveal();
     const args = prompt.kind === "edit" ? ["edit", prompt.id]
       : ["create", ...[...prompt.tags].map((tag) => `--tag=${tag}`)];
-    run("terminal.open", { argv: ["trk", ...(this.context.dir ? ["--dir", this.context.dir] : []), ...args], folder: this.context.root, place: "down" });
+    run("terminal.open", { argv: [...(this.context.dir ? ["env", `TRK_HOME=${this.context.dir}`] : []), "trk", ...args], folder: this.context.root, place: "down" });
   }
 
   setFilter(key, value, cx) {
@@ -1217,7 +1216,7 @@ export default class Trk extends View {
       .child(this.button(t, "queue-log", "Log", () => {
         this.reveal();
         run("terminal.open", {
-          argv: ["trk", "--dir", this.context.dir, "queue", "log", "-f"],
+          argv: ["env", `TRK_HOME=${this.context.dir}`, "trk", "queue", "log", "-f"],
           folder: this.context.cwd, place: "down", name: "Queue log",
         });
       }, { tip: "Follow trk queue log in a pane below" }));
@@ -1477,7 +1476,7 @@ export default class Trk extends View {
       const missing = /no \.trk|not found|trk install/i.test(text);
       return root.child(v_flex().p(14).gap(8)
         .child(div().text_size(12).text_color(this.error ? t.muted : t.dim).child(text))
-        .when(Boolean(this.error) && missing, (el) => el.child(div().text_size(12).text_color(t.dim).child("Run `trk install` in the project's root to start tracking work here."))));
+        .when(Boolean(this.error) && missing, (el) => el.child(div().text_size(12).text_color(t.dim).child("Run `trk install` once to initialize your user tracker."))));
     }
 
     if (this.view === "queue") {

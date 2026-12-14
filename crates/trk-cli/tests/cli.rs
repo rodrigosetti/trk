@@ -168,9 +168,12 @@ impl Env {
         let e = Self::with_install(true);
         let config = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
-            .replace("{{EMAIL_LINE}}", "email = 'alice@example.com'")
-            .replace("{{BASE}}", "'main'");
+            .replace("{{EMAIL_LINE}}", "email = 'alice@example.com'");
         let mut table: toml::Table = toml::from_str(&config).unwrap();
+        table["run"]
+            .as_table_mut()
+            .unwrap()
+            .insert("base".into(), "main".into());
         // This fixture defines its own Git-only types and routes, including
         // research. Import standard resources without inheriting filing defaults.
         table.remove("use");
@@ -286,7 +289,7 @@ impl Env {
         self.dir.path().join("repo")
     }
 
-    /// The project's `.trk` directory.
+    /// Explicit installation path for this isolated test.
     fn trk_dir(&self) -> PathBuf {
         self.repo().join(".trk")
     }
@@ -306,7 +309,7 @@ impl Env {
             .env("TRK_USER_DIR", self.user_dir())
             .env("HOME", self.dir.path().join("home"))
             .env("GIT_CEILING_DIRECTORIES", self.dir.path())
-            .env_remove("TRK_HOME")
+            .env("TRK_HOME", self.trk_dir())
             .env("TRK_ACTOR", "human:alice@example.com")
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env_remove("TRK_FORMAT")
@@ -710,6 +713,7 @@ impl CheckRunner {
             .current_dir(e.repo())
             .env("HOME", e.dir.path().join("home"))
             .env("TRK_USER_DIR", e.user_dir())
+            .env("TRK_HOME", e.trk_dir())
             .env("TRK_ACTOR", "human:alice@example.com")
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env_remove("TRK_FORMAT")

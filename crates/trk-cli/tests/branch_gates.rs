@@ -9,6 +9,7 @@ use trk_core::{Store, StoreOpts};
 const ACTOR: &str = "human:branch-fixture@example.invalid";
 struct Fixture {
     dir: tempfile::TempDir,
+    home: tempfile::TempDir,
     id: String,
     worktree: PathBuf,
 }
@@ -17,7 +18,8 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         std::fs::create_dir_all(&root).unwrap();
         let mut f = Self {
-            dir: tempfile::tempdir_in(root).unwrap(),
+            dir: tempfile::tempdir_in(&root).unwrap(),
+            home: tempfile::tempdir_in(&root).unwrap(),
             id: String::new(),
             worktree: PathBuf::new(),
         };
@@ -104,7 +106,9 @@ impl Fixture {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin("trk"));
         command
             .current_dir(self.dir.path())
-            .env("TRK_DIR", self.dir.path().join(".trk"))
+            .env_remove("TRK_DIR")
+            .env("HOME", self.home.path())
+            .env("TRK_HOME", self.dir.path().join(".trk"))
             .env("TRK_USER_DIR", self.dir.path().join("user"))
             .env("TRK_ACTOR", ACTOR)
             .env("GH_HOST", "untrusted.example")

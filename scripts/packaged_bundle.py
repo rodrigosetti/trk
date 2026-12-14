@@ -32,6 +32,9 @@ def exercise(binary, root, environment, sources):
     env = dict(environment, PATH=f"{tools}:{environment['PATH']}",
                TRK_ACTOR="agent:release:packaged-bundle")
 
+    def tracker(repo):
+        return root / "trackers" / repo.name
+
     def project(name, *install):
         repo = root / name
         repo.mkdir()
@@ -47,7 +50,7 @@ def exercise(binary, root, environment, sources):
 
     def envelope(repo, *args):
         result = subprocess.run([str(binary), "--json", *args], cwd=repo,
-                                env=env, text=True, capture_output=True)
+                                env=dict(env, TRK_HOME=str(tracker(repo))), text=True, capture_output=True)
         require(result.returncode == 0, f"{args}: {result.stdout}\n{result.stderr}")
         value = json.loads(result.stdout)
         require(value["ok"], f"{args}: {value}")
@@ -68,7 +71,7 @@ def exercise(binary, root, environment, sources):
         return cli(repo, "run", issue, "--dry-run", "--full", *overrides)
 
     def config(repo, text):
-        (repo / ".trk/config.toml").write_text(text)
+        (tracker(repo) / "config.toml").write_text(text)
 
     def standard(composition="local", imported="builtin:standard@1"):
         return f'schema = 2\nuse = "std.compositions.{composition}"\n[imports]\nstd = "{imported}"\n'
@@ -99,7 +102,7 @@ def exercise(binary, root, environment, sources):
                     "local completion must require queued landing")
         require("trk wait" in spec["instructions"], "branch completion must wait for landing")
         for name in ("agents", "types", "prompts"):
-            require(not (repo / ".trk" / name).exists(), "standard resources were copied")
+            require(not (tracker(repo) / name).exists(), "standard resources were copied")
         # Review remains an explicit notes route, never a branch approval gate.
         config(repo, standard(composition) + '''
 [routes.review]
@@ -127,7 +130,7 @@ workflow = "std.workflows.notes"
     require(plan(repo, issue)["landing_kind"] == "local_merge", "relative import used process cwd")
     require(snapshot(vendor) == exact, "vendored source bytes changed")
 
-    # No use and no implicit standard import: all resources belong to the project.
+    # No use and no implicit standard import: all resources belong to the user.
     repo = project("fully-custom", "--minimal")
     config(repo, (sources / "examples/config-v2/custom.toml").read_text())
     issue = create(repo, "Custom question", question="Why?", scope=literal)
@@ -135,7 +138,7 @@ workflow = "std.workflows.notes"
     require(identity(spec, "agent") == "researcher" and spec["landing_kind"] is None, spec)
     require(spec["compute"]["reference"]["identity"]["bundle"].get("File"), spec)
 
-    # Inherit bug fields/evidence; override project role and hard compute, not delivery.
+    # Inherit bug fields/evidence; override role and hard compute, not delivery.
     repo = project("incident", "--bundle", "github")
     config(repo, standard("github") + '''
 [types.incident]

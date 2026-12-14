@@ -74,8 +74,10 @@ impl Terminal {
 }
 
 fn isolated() -> Env {
-    let e = Env::with_install(true);
-    std::fs::remove_dir_all(e.trk_dir()).unwrap();
+    let e = Env {
+        dir: tempfile::tempdir().unwrap(),
+    };
+    std::fs::create_dir(e.repo()).unwrap();
     let bin = e.dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     for (name, target) in [("git", "/usr/bin/git"), ("sh", "/bin/sh")] {
@@ -86,7 +88,10 @@ fn isolated() -> Env {
 
 fn command(e: &Env, args: &[&str]) -> StdCommand {
     let mut command = e.std_cmd();
-    command.env("PATH", e.dir.path().join("bin")).args(args);
+    command
+        .env_remove("TRK_HOME")
+        .env("PATH", e.dir.path().join("bin"))
+        .args(args);
     command
 }
 
@@ -105,7 +110,7 @@ fn snapshot(e: &Env) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         }
     }
     let mut entries = Vec::new();
-    for path in [e.trk_dir(), e.user_dir(), e.dir.path().join("home")] {
+    for path in [e.repo(), e.user_dir(), e.dir.path().join("home")] {
         visit(&path, &mut entries);
     }
     entries.sort();
@@ -188,8 +193,10 @@ fn ordinary_install_stays_noninteractive_in_pipes_and_terminals() {
         let (success, text) = Terminal::new().run(command(&e, &args), terminal, terminal);
         assert!(success, "{args:?}: {text}");
         assert_no_prompt(&text);
-        assert!(e.trk_dir().join("config.toml").is_file());
-        assert!(e.trk_dir().join("trk.db").is_file());
+        let tracker = e.dir.path().join("home/.trk");
+        assert!(tracker.join("config.toml").is_file());
+        assert!(tracker.join("trk.db").is_file());
+        assert!(!e.trk_dir().exists());
         if args.contains(&"--json") {
             // Parse the complete envelope, not just its first pretty-printed line.
             let envelope = serde_json::Deserializer::from_str(&text)

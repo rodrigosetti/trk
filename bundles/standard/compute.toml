@@ -268,7 +268,7 @@ args_json = '''[
 {% endfor %}
 {% endfor %}
 ]'''
-args = ["--add-dir", "{{ trk_env.TRK_HOME if trk_env.TRK_HOME is defined else trk_env.TRK_DIR }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
+args = ["--add-dir", "{{ trk_env.TRK_HOME }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["-c", 'model_reasoning_effort="low"'], medium = ["-c", 'model_reasoning_effort="medium"'], high = ["-c", 'model_reasoning_effort="high"'], xhigh = ["-c", 'model_reasoning_effort="xhigh"'] }
 models."gpt-6.2-sol" = ["low", "medium", "high", "xhigh"]

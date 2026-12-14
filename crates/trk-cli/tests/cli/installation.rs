@@ -1,23 +1,23 @@
 use super::*;
 
 #[test]
-fn commands_require_an_installed_project() {
+fn commands_require_explicit_user_installation_even_outside_git_without_tools() {
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("bare");
     std::fs::create_dir_all(&bare).unwrap();
+    let home = dir.path().join("home");
+    let tracker = home.join(".trk");
     let trk = |args: &[&str]| {
         let out = Command::cargo_bin("trk")
             .unwrap()
             .current_dir(&bare)
-            .env("HOME", dir.path().join("home"))
+            .env("HOME", &home)
+            .env("PATH", dir.path().join("empty-bin"))
             .env("TRK_USER_DIR", dir.path().join("user-config"))
             .env("TRK_ACTOR", "human:alice@example.com")
-            // Keep this intentionally non-Git fixture isolated even when TMPDIR
-            // is inside a managed checkout; explicit location also bounds the
-            // metadata-only discovery path used by read-only commands.
+            // No Git or launcher on PATH.
             .env("GIT_CEILING_DIRECTORIES", dir.path())
-            .arg("--dir")
-            .arg(bare.join(".trk"))
+            .env_remove("TRK_HOME")
             .env_remove("TRK_DIR")
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION")
@@ -34,7 +34,6 @@ fn commands_require_an_installed_project() {
         &["create", "x"],
         &["whoami"],
         &["agent", "list"],
-        &["queue", "run"],
     ] {
         let (code, v) = trk(args);
         assert_eq!(code, 3, "{args:?}: {v:#}");
@@ -46,13 +45,19 @@ fn commands_require_an_installed_project() {
     }
     // Nothing was created by the refused commands.
     assert!(!bare.join(".trk").exists());
+    assert!(!home.exists());
 
-    // Outside Git, install uses the working directory.
+    // Outside Git, explicit setup creates only user files.
     let (code, v) = trk(&["install"]);
     assert_eq!(code, 0, "{v:#}");
     assert!(v["data"].get("prefix").is_none());
     assert_eq!(v["data"]["db_created"], true);
-    assert!(bare.join(".trk/trk.db").is_file());
+    assert!(tracker.join("trk.db").is_file());
+    assert!(home.join(".agents/skills/trk/SKILL.md").is_file());
+    assert!(!bare.join(".trk").exists());
+    assert!(!bare.join(".agents").exists());
+    assert_eq!(v["data"]["detected"]["launchers"], json!([]));
+    assert_eq!(trk(&["install"]).1["data"]["db_created"], false);
     let (code, v) = trk(&["fields", "--type", "change"]);
     assert_eq!(code, 0);
     assert_eq!(v["data"]["repository"], "required");
@@ -61,7 +66,7 @@ fn commands_require_an_installed_project() {
         (code, v["error"]["code"].as_str()),
         (4, Some("invalid_field"))
     );
-    let path = bare.join(".trk/config.toml");
+    let path = tracker.join("config.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -111,7 +116,7 @@ deliverable = "notes"
 }
 
 #[test]
-fn install_writes_the_project_directory_and_the_skill() {
+fn install_writes_the_selected_home_and_shared_user_skill() {
     let e = Env::with_install(false);
     let repo = e.repo();
     let dir = e.trk_dir();
@@ -124,9 +129,10 @@ fn install_writes_the_project_directory_and_the_skill() {
     assert_eq!(parsed["schema"].as_integer(), Some(2));
     assert_eq!(parsed["user"]["email"].as_str(), Some("alice@example.com"));
     assert_eq!(parsed["claims"]["agent_lease"].as_str(), Some("30m"));
-    assert_eq!(parsed["run"]["worktrees"].as_str(), Some(".trk/worktrees"));
-    // The skill comes from the binary and is kept out of git.
-    let skill = repo.join(".agents/skills/trk");
+    assert_eq!(parsed["run"]["worktrees"].as_str(), Some("worktrees"));
+    assert!(parsed["run"].get("base").is_none());
+    assert!(!repo.join(".agents").exists());
+    let skill = e.dir.path().join("home/.agents/skills/trk");
     let installed = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
     assert!(installed.starts_with("---\nname: trk\n"), "{installed}");
     assert_eq!(installed, include_str!("../../../../skills/trk/SKILL.md"));
@@ -185,12 +191,10 @@ fn install_writes_the_project_directory_and_the_skill() {
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
         "mine"
     );
-    let v = e.ok(&["install", "--force"]);
-    assert!(
-        v["written"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("config.toml"))
+    e.cmd().args(["install", "--force"]).assert().failure();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        config
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
@@ -206,7 +210,7 @@ fn install_writes_the_project_directory_and_the_skill() {
 }
 
 #[test]
-fn the_project_is_found_from_subdirectories_worktrees_and_trk_dir() {
+fn the_same_home_is_used_in_subdirectories_and_linked_worktrees() {
     let e = Env::new();
     let id = e.create(&["Visible everywhere"]);
     let sub = e.repo().join("a/b");
@@ -243,21 +247,96 @@ fn the_project_is_found_from_subdirectories_worktrees_and_trk_dir() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["data"]["db_created"], false, "{v:#}");
     assert!(!outside.join(".trk").exists());
-    // TRK_DIR reaches it from an unrelated directory.
-    let out = e
-        .cmd()
-        .current_dir(e.dir.path())
-        .env("TRK_DIR", e.trk_dir())
-        .args(["--json", "show", &id])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let out = e
-        .cmd()
-        .current_dir(e.dir.path())
-        .env("GIT_CEILING_DIRECTORIES", e.dir.path())
-        .args(["--json", "--dir", ".trk", "show", &id])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(3));
+    for legacy in ["TRK_DIR", "--dir"] {
+        let mut cmd = e.cmd();
+        if legacy == "TRK_DIR" {
+            cmd.env("TRK_DIR", &outside);
+        } else {
+            cmd.arg("--dir").arg(&outside);
+        }
+        let out = cmd.args(["--json", "close", &id]).output().unwrap();
+        assert!(!out.status.success());
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(response["error"]["code"], "bad_args");
+        assert!(
+            response["error"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("TRK_HOME")
+        );
+        assert_eq!(e.ok(&["show", &id])["state"], "open");
+        assert!(!outside.join("trk.db").exists());
+    }
+}
+
+#[test]
+fn existing_unknown_and_partial_homes_are_not_adopted() {
+    let e = Env::new();
+    let other = e.dir.path().join("unrecognized");
+    std::fs::create_dir(&other).unwrap();
+    for name in ["private", "config.toml", "trk.db", "home-version"] {
+        std::fs::write(other.join(name), name).unwrap();
+        let out = e
+            .cmd()
+            .env("TRK_HOME", &other)
+            .args(["install", "--json"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["error"]["code"], "config_invalid");
+        assert_eq!(std::fs::read_to_string(other.join(name)).unwrap(), name);
+        assert!(!other.join("install-source.json").exists());
+        assert!(!other.join(".gitignore").exists());
+    }
+}
+
+#[test]
+fn two_checkouts_share_one_database_while_a_second_home_stays_independent() {
+    let e = Env::new();
+    let other = e.dir.path().join("other");
+    assert!(
+        StdCommand::new("git")
+            .args(["init", "-q"])
+            .arg(&other)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let old = other.join(".trk");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("trk.db"), b"never open this").unwrap();
+    std::fs::write(old.join("config.toml"), b"invalid = [").unwrap();
+    let id = e.create(&["Shared"]);
+    let mut cmd = e.cmd();
+    cmd.current_dir(&other);
+    assert_eq!(resume::success(cmd, &["show", &id])["title"], "Shared");
+    let separate = e.dir.path().join("separate");
+    let isolated = |args: &[&str]| {
+        let mut cmd = e.cmd();
+        cmd.current_dir(&other).env("TRK_HOME", &separate);
+        resume::success(cmd, args)
+    };
+    assert_eq!(isolated(&["install"])["db_created"], true);
+    assert_eq!(isolated(&["list"]), json!([]));
+    let identity = isolated(&["whoami"]);
+    assert_eq!(identity["home"], json!(separate.canonicalize().unwrap()));
+    assert_eq!(
+        identity["worktrees"],
+        json!(separate.canonicalize().unwrap().join("worktrees"))
+    );
+    assert_eq!(
+        isolated(&["upgrade"])["database"]["backup_directory"],
+        json!(separate.canonicalize().unwrap().join("backups"))
+    );
+    assert_eq!(
+        std::fs::read(old.join("trk.db")).unwrap(),
+        b"never open this"
+    );
+    assert_eq!(
+        std::fs::read(old.join("config.toml")).unwrap(),
+        b"invalid = ["
+    );
+    assert!(!other.join(".agents").exists());
+    assert_eq!(e.ok(&["list"])[0]["id"], id);
 }

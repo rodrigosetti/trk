@@ -80,132 +80,149 @@ fn pretty(e: &Env, args: &[&str]) -> String {
 }
 
 #[test]
-fn minimal_install_writes_only_project_settings_and_keeps_existing_files() {
+fn minimal_install_preserves_user_settings_resources_and_issues_on_repeat() {
     let e = Env::with_install(true);
     let config_path = e.trk_dir().join("config.toml");
     let text = std::fs::read_to_string(&config_path).unwrap();
     let config: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(config["schema"].as_integer(), Some(2));
-    assert_eq!(config["user"]["email"].as_str(), Some("alice@example.com"));
-    assert_eq!(config["run"]["base"].as_str(), Some("main"));
-    assert_eq!(config["run"].as_table().unwrap().len(), 1);
+    assert!(!config.contains_key("run"));
+    assert!(!config.contains_key("use"));
+    assert!(!config.contains_key("imports"));
     for directory in ["agents", "types", "prompts"] {
         assert!(!e.trk_dir().join(directory).exists());
     }
     assert!(e.trk_dir().join("trk.db").is_file());
     assert_eq!(e.ok(&["agent", "list"]), json!([]));
-    e.err(&["create", "Minimal project"], 4, "invalid_field");
-    shared_config(&e.user_dir());
-    let id = e.create(&["Minimal project"]);
+    e.err(&["create", "Minimal home"], 4, "invalid_field");
     let again = e.ok(&["install", "--minimal"]);
     assert_eq!(again["written"], json!([]));
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), text);
 
-    // Minimal installation does not delete existing project-owned resources.
+    shared_config(&e.trk_dir());
+    let id = e.create(&["Minimal home"]);
+    let authored = std::fs::read_to_string(&config_path).unwrap();
     write_file(&e.trk_dir(), "agents/custom.toml", "name = \"custom\"\n");
-    e.ok(&["install", "--minimal", "--force"]);
-    assert_eq!(e.ok(&["show", &id])["title"], "Minimal project");
-    assert!(e.trk_dir().join("agents/custom.toml").is_file());
-    // The ordinary install remains complete and usable without a user layer.
-    std::fs::remove_dir_all(e.user_dir()).unwrap();
-    e.ok(&["install", "--force"]);
-    for directory in ["types", "prompts"] {
-        assert!(!e.trk_dir().join(directory).exists());
+    for args in [&["install", "--minimal"][..], &["install"]] {
+        e.ok(args);
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), authored);
+        assert_eq!(e.ok(&["show", &id])["title"], "Minimal home");
+        assert!(e.trk_dir().join("agents/custom.toml").is_file());
     }
-    let config: toml::Value =
-        toml::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
-    assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
-    assert_eq!(
-        config["imports"]["std"].as_str(),
-        Some("builtin:standard@1")
-    );
 }
 
 #[test]
-fn discovery_prefers_explicit_then_xdg_then_home_without_touching_process_environment() {
+fn minimal_install_uses_global_identity_not_checkout_email_or_branch() {
     let e = Env::new();
-    let explicit = e.user_dir();
+    let home = e.dir.path().join("fresh");
+    let global = e.dir.path().join("gitconfig");
+    std::fs::write(&global, "[user]\nemail = global@example.com\n").unwrap();
+    assert!(
+        StdCommand::new("git")
+            .current_dir(e.repo())
+            .args(["config", "user.email", "checkout@example.com"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = e.cmd();
+    cmd.env("TRK_HOME", &home)
+        .env_remove("TRK_ACTOR")
+        .env("GIT_CONFIG_GLOBAL", global);
+    command_data(cmd, &["install", "--minimal"]);
+    let config: toml::Table =
+        toml::from_str(&std::fs::read_to_string(home.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(config["user"]["email"].as_str(), Some("global@example.com"));
+    assert!(!config.contains_key("run"));
+}
+
+#[test]
+fn fresh_install_reports_effective_legacy_settings_without_importing_or_overwriting() {
+    let e = Env::new();
+    let explicit = e.dir.path().join("old-settings");
     let xdg = e.dir.path().join("xdg");
     let home = e.dir.path().join("home");
-    for (user, view) in [
-        (explicit.clone(), "explicit"),
-        (xdg.join("trk"), "xdg"),
-        (home.join(".config/trk"), "home"),
-    ] {
-        write_file(
-            &user,
-            "config.toml",
-            &format!("schema = 2\n[views.{view}]\nquery = \"state=open\"\n"),
+    let legacy = [explicit.clone(), xdg.join("trk"), home.join(".config/trk")];
+    let settings = "schema = 2\n[views.legacy]\nquery = 'state=open'\n";
+    for dir in &legacy {
+        write_file(dir, "config.toml", settings);
+    }
+    let fresh = e.dir.path().join("fresh");
+    for (index, dir) in legacy.iter().enumerate() {
+        let mut cmd = e.cmd();
+        cmd.env("TRK_HOME", &fresh)
+            .env_remove("TRK_USER_DIR")
+            .env_remove("XDG_CONFIG_HOME");
+        if index == 0 {
+            cmd.env("TRK_USER_DIR", &explicit);
+        }
+        if index < 2 {
+            cmd.env("XDG_CONFIG_HOME", &xdg);
+        }
+        cmd.args(["--json", "install"]);
+        if index == 1 {
+            cmd.arg("--minimal");
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let error = &envelope["error"];
+        assert_eq!(error["code"], "config_invalid", "{error:#}");
+        assert!(
+            error.to_string().contains(&dir.display().to_string()),
+            "{error:#}"
+        );
+        assert!(error["hint"].as_str().unwrap().contains("TRK_HOME"));
+        assert!(!fresh.join("config.toml").exists());
+        assert!(!fresh.join("trk.db").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            settings
         );
     }
-    let mut command = e.cmd();
-    command.env("XDG_CONFIG_HOME", &xdg);
-    assert_eq!(
-        command_data(command, &["whoami"])["user_dir"],
-        json!(explicit)
-    );
-    let mut command = e.cmd();
-    command.env("XDG_CONFIG_HOME", &xdg);
-    assert_eq!(command_data(command, &["list", "@explicit"]), json!([]));
-
-    let mut command = e.cmd();
-    command
-        .env_remove("TRK_USER_DIR")
-        .env("XDG_CONFIG_HOME", &xdg);
-    assert_eq!(
-        command_data(command, &["whoami"])["user_dir"],
-        json!(xdg.join("trk"))
-    );
-    let mut command = e.cmd();
-    command
-        .env_remove("TRK_USER_DIR")
-        .env("XDG_CONFIG_HOME", &xdg);
-    assert_eq!(command_data(command, &["list", "@xdg"]), json!([]));
-
-    let mut command = e.cmd();
-    command
-        .env_remove("TRK_USER_DIR")
-        .env_remove("XDG_CONFIG_HOME");
-    assert_eq!(
-        command_data(command, &["whoami"])["user_dir"],
-        json!(home.join(".config/trk"))
-    );
-    let mut command = e.cmd();
-    command
-        .env_remove("TRK_USER_DIR")
-        .env_remove("XDG_CONFIG_HOME");
-    assert_eq!(command_data(command, &["list", "@home"]), json!([]));
-
-    let absent = e.dir.path().join("absent-user");
-    let mut command = e.cmd();
-    command
+    // An explicit missing legacy source used to mask the XDG and HOME sources.
+    let absent = e.dir.path().join("absent");
+    let mut cmd = e.cmd();
+    cmd.env("TRK_HOME", &fresh)
         .env("TRK_USER_DIR", &absent)
         .env("XDG_CONFIG_HOME", &xdg);
-    assert_eq!(
-        command_data(command, &["whoami"])["user_dir"],
-        json!(absent)
-    );
+    command_data(cmd, &["install", "--minimal"]);
+    assert!(fresh.join("trk.db").is_file());
     assert!(!absent.exists());
-    // An explicit missing directory does not silently use XDG or HOME.
-    let output = e
-        .cmd()
-        .env("TRK_USER_DIR", &absent)
-        .env("XDG_CONFIG_HOME", &xdg)
-        .args(["--json", "list", "@xdg"])
-        .output()
-        .unwrap();
+}
+
+#[test]
+fn complete_home_uses_only_its_own_settings_even_with_legacy_configuration() {
+    let e = Env::with_install(true);
+    shared_config(&e.trk_dir());
+    let explicit = e.dir.path().join("old-settings");
+    write_file(
+        &explicit,
+        "config.toml",
+        "schema = 2\n[views.legacy]\nquery = 'state=open'\n",
+    );
+    let cli = || {
+        let mut command = e.cmd();
+        command.env("TRK_USER_DIR", &explicit);
+        command
+    };
+    command_data(cli(), &["install"]);
+    let who = command_data(cli(), &["whoami"]);
+    assert_eq!(who["user_dir"], json!(e.trk_dir().canonicalize().unwrap()));
+    assert_eq!(command_data(cli(), &["list", "@shared"]), json!([]));
+    let output = cli().args(["--json", "list", "@legacy"]).output().unwrap();
     assert!(!output.status.success());
 }
 
 #[test]
-fn layered_resources_report_origins_in_json_and_real_pretty_output() {
+fn home_resources_report_origins_in_json_and_real_pretty_output() {
     let e = Env::with_install(true);
-    shared_config(&e.user_dir());
-    // Includes remain local to the root declaring the prompt.
-    write_file(&e.trk_dir(), "prompts/rules.md.j2", "PROJECT RULES");
+    let home = e.trk_dir().canonicalize().unwrap();
+    shared_config(&home);
+    write_file(&e.repo(), "prompts/rules.md.j2", "PROJECT RULES");
     let who = e.ok(&["whoami"]);
-    assert_eq!(who["user_dir"], json!(e.user_dir()));
-    assert!(pretty(&e, &["whoami"]).contains(&e.user_dir().display().to_string()));
+    assert_eq!(who["user_dir"], json!(home));
+    assert!(pretty(&e, &["whoami"]).contains(&home.display().to_string()));
     let id = e.create(&["Use shared resources"]);
     let agents = e.ok(&["agent", "list"]);
     assert_eq!(agents.as_array().unwrap().len(), 1);
@@ -225,7 +242,7 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     );
     assert!(
         plan.to_string()
-            .contains(&e.user_dir().join("config.toml").display().to_string())
+            .contains(&home.join("config.toml").display().to_string())
     );
     assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
     e.ok(&["agent", "check"]);
@@ -236,54 +253,17 @@ fn layered_resources_report_origins_in_json_and_real_pretty_output() {
     ] {
         let output = pretty(&e, &args);
         assert!(
-            output.contains(&e.user_dir().join("config.toml").display().to_string()),
+            output.contains(&home.join("config.toml").display().to_string()),
             "{output}"
         );
     }
-    e.configure(|config| {
-        config.insert("agents".into(), toml::from_str(
-            "[shared]\ninstructions = ['prompts.instructions']\ntools = { mode = 'unrestricted' }\nintegrations = {}\n"
-        ).unwrap());
-        config.insert("prompts".into(), toml::from_str(
-            "[instructions]\nsource = 'file'\npath = 'prompts/instructions.md.j2'\n"
-        ).unwrap());
-        config.insert("types".into(), toml::from_str("[change]\nfields = []\n").unwrap());
-        config.insert("workflows".into(), toml::from_str(
-            "[notes]\nworkspace = 'project_root'\ndeliverable = 'notes'\n"
-        ).unwrap());
-        config.insert("routes".into(), toml::from_str(
-            "[change]\ntype = 'types.change'\nagent = 'agents.shared'\nworkflow = 'workflows.notes'\n"
-        ).unwrap());
-    });
-    write_file(
-        &e.trk_dir(),
-        "prompts/instructions.md.j2",
-        "PROJECT INSTRUCTIONS {% include 'prompts/rules.md.j2' %}",
-    );
-    let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
-    assert!(
-        plan["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("PROJECT RULES")
-    );
-    assert!(
-        !plan["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("USER RULES")
-    );
-    assert!(
-        plan.to_string()
-            .contains(&e.trk_dir().join("config.toml").display().to_string())
-    );
 }
 
 #[test]
 fn minimal_install_accepts_user_only_types_on_create_and_edit() {
     let e = Env::with_install(true);
-    shared_config(&e.user_dir());
-    let path = e.user_dir().join("config.toml");
+    shared_config(&e.trk_dir());
+    let path = e.trk_dir().join("config.toml");
     let mut config = std::fs::read_to_string(&path).unwrap();
     config.push_str("\n[types.personal]\nfields = []\n[routes.personal]\ntype = 'types.personal'\nagent = 'agents.shared'\nworkflow = 'workflows.notes'\n");
     std::fs::write(path, config).unwrap();
@@ -303,21 +283,24 @@ fn minimal_install_accepts_user_only_types_on_create_and_edit() {
 }
 
 #[test]
-fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
-    for explicit in [true, false] {
+fn launched_cli_resolves_the_same_absolute_home_after_changing_directory() {
+    for relative in [true, false] {
         let e = Env::with_install(true);
-        let xdg = e.dir.path().join("xdg");
-        let user = if explicit {
-            e.user_dir()
+        let user = if relative {
+            e.trk_dir()
         } else {
-            xdg.join("trk")
+            let default = e.dir.path().join("home/.trk");
+            std::fs::rename(e.trk_dir(), &default).unwrap();
+            default
         };
+        let user = user.canonicalize().unwrap();
         shared_config(&user);
         let cli = || {
             let mut command = e.cmd();
-            command.env("XDG_CONFIG_HOME", &xdg);
-            if !explicit {
-                command.env_remove("TRK_USER_DIR");
+            if relative {
+                command.env("TRK_HOME", ".trk");
+            } else {
+                command.env_remove("TRK_HOME");
             }
             command
         };
@@ -325,7 +308,12 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
         let keys = plans[0]["execution"]["environment_keys"]
             .as_array()
             .unwrap();
-        assert_eq!(keys.iter().any(|key| key == "TRK_USER_DIR"), explicit);
+        assert!(keys.iter().any(|key| key == "TRK_HOME"));
+        assert!(
+            !keys
+                .iter()
+                .any(|key| key == "TRK_DIR" || key == "TRK_USER_DIR")
+        );
         let id = command_data(cli(), &["create", "Shared CLI session"])["id"]
             .as_str()
             .unwrap()
@@ -333,8 +321,9 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
         let captured = e.dir.path().join("launched-show.json");
         let captured_env = e.dir.path().join("launched-env");
         let script = format!(
-            "printf '%s\\n' \"$TRK_DIR\" \"$TRK_USER_DIR\" > '{}'; '{}' --json show '{}' --with claims > '{}'",
+            "printf '%s\\n' \"$TRK_HOME\" \"$TRK_DIR\" > '{}'; cd '{}' && '{}' --json show '{}' --with claims > '{}'",
             captured_env.display(),
+            e.dir.path().display(),
             assert_cmd::cargo::cargo_bin("trk").display(),
             id,
             captured.display()
@@ -357,28 +346,21 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
         assert_eq!(task["claim"]["actor"], result["actor"]);
         assert_eq!(task["claim"]["lease_until"], "2026-11-20T12:00:00Z");
         let environment = std::fs::read_to_string(captured_env).unwrap();
-        assert_eq!(
-            environment,
-            format!(
-                "{}\n{}\n",
-                e.trk_dir().canonicalize().unwrap().display(),
-                user.display()
-            )
-        );
+        assert_eq!(environment, format!("{}\n\n", user.display()));
     }
 }
 
 #[test]
 fn dry_run_reports_only_templates_loaded_by_the_selected_prompt() {
     let e = Env::with_install(true);
-    shared_config(&e.user_dir());
+    shared_config(&e.trk_dir());
     write_file(
-        &e.user_dir(),
+        &e.trk_dir(),
         "prompts/instructions.md.j2",
         "{% if issue.title == 'Selected' %}{% include 'prompts/selected.j2' %}{% else %}{% include 'prompts/unused.j2' %}{% endif %}",
     );
-    write_file(&e.user_dir(), "prompts/selected.j2", "SELECTED USER RULES");
-    write_file(&e.user_dir(), "prompts/unused.j2", "UNUSED RULES");
+    write_file(&e.trk_dir(), "prompts/selected.j2", "SELECTED USER RULES");
+    write_file(&e.trk_dir(), "prompts/unused.j2", "UNUSED RULES");
     let id = e.create(&["Selected"]);
     let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     assert!(
@@ -398,31 +380,24 @@ fn dry_run_reports_only_templates_loaded_by_the_selected_prompt() {
 }
 
 #[test]
-fn minimal_install_inherits_skill_settings_and_normal_install_writes_seed_settings() {
+fn configured_skill_paths_are_relative_to_user_home_not_checkout_or_tracker() {
     let e = Env::with_install(true);
-    let repo = e.repo().canonicalize().unwrap();
+    let home = e.dir.path().join("home").canonicalize().unwrap();
     let config_path = e.trk_dir().join("config.toml");
     for path in ["shared/skills/first", "shared/skills/second"] {
         write_file(
-            &e.user_dir(),
+            &e.trk_dir(),
             "config.toml",
             &format!("schema = 2\n[skill]\npath = \"{path}\"\nlinks = []\n"),
         );
         let installed = e.ok(&["install", "--minimal"]);
-        assert_eq!(installed["skill"]["path"], json!(repo.join(path)));
+        assert_eq!(installed["skill"]["path"], json!(home.join(path)));
+        assert!(home.join(path).join("SKILL.md").is_file());
+        assert!(!e.repo().join(path).exists());
+        assert!(!e.trk_dir().join(path).exists());
         assert_eq!(e.ok(&["whoami"])["skill"], "current");
-        let project: toml::Table =
+        let settings: toml::Table =
             toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-        assert!(!project.contains_key("skill"));
+        assert_eq!(settings["skill"]["path"].as_str(), Some(path));
     }
-
-    e.ok(&["install", "--force"]);
-    let project: toml::Table =
-        toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    assert_eq!(
-        project["skill"]["path"].as_str(),
-        Some(".agents/skills/trk")
-    );
-    std::fs::remove_dir_all(e.user_dir()).unwrap();
-    assert_eq!(e.ok(&["whoami"])["skill"], "current");
 }

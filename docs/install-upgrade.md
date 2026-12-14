@@ -9,7 +9,7 @@ Config keys, bundled public exports, required filing fields, prompt inputs,
 authority/workflow contracts, seed prompts, the database schema across trk versions,
 and the Herdr mod may change without notice. Bundle changes do not require a new
 `@` major and need not retain old exports or prompt behavior. Keep backups of
-`.trk/` before upgrading; do not assume an older binary can open a database
+the complete tracker home before upgrading; do not assume an older binary can open a database
 migrated by a newer one.
 
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
@@ -17,7 +17,7 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Installation
 
-The binary, project data, shared user configuration, and optional Herdr integration
+The binary, per-user tracker home, shared agent skill, and optional Herdr integration
 are separate. There is no self-updater. Use the same binary channel for upgrades
 and removals, and check `command -v trk` and `trk --version` afterward so another
 copy on `PATH` does not hide the replacement.
@@ -46,13 +46,13 @@ the matching agent skill at `~/.local/bin/.trk-package/skill`.
 Requires `curl`, `tar`, and `sha256sum` or `shasum`; Linux must have glibc 2.35+.
 Use `--bin-dir /absolute/per-user/bin` for another destination. It prints the
 destination, shell-only PATH guidance, and the exact package removal command.
-It never uses sudo, edits shell rc files, executes `trk`, sets up a project,
-migrates project data, or refreshes Herdr. Failed downloads, checksums or
+It never uses sudo, edits shell rc files, executes `trk`, initializes a tracker,
+migrates data, or refreshes Herdr. Failed downloads, checksums or
 incomplete archives leave the previous package intact.
 
 For an update, finish active sessions and follow the backup/upgrade procedure
 below **before** repeating the installer with the new explicit version. The
-installer itself never opens your projects. Checksums share the release's trust
+installer itself never opens your tracker. Checksums share the release's trust
 boundary; they detect corruption, not an independently authenticated publisher.
 The downloaded installer is code: review it before running. There is no
 unversioned “latest” selection.
@@ -83,7 +83,7 @@ Stop on a checksum error; do not extract or install that archive. Checksums dete
 corruption, not an independently authenticated publisher. Keep `RELEASE.json`
 with the downloaded archive for the build commit and platform floors.
 Put `~/.local/bin` on `PATH`. An upgrade repeats this replacement **after the
-backup procedure below**; it does not run project setup or refresh Herdr.
+backup procedure below**; it does not initialize a tracker or refresh Herdr.
 For automatic skill upgrades, use the shell installer instead of this procedure.
 
 #### Source / Cargo installation
@@ -112,31 +112,45 @@ Source/Cargo binaries installed this way are standalone and use the embedded cop
 #### Optional Herdr refresh
 
 After replacing the binary, `trk herdr install --if-installed` refreshes existing
-machine-wide mods without reseeding projects. `./install.sh` and `trk install`
-already perform this refresh. Development mod-folder symlinks are left untouched;
-update their source separately. Personal layouts are preserved. See
+machine-wide mods separately from `trk install`. Development mod-folder symlinks
+are left untouched; update their source separately. Personal layouts are preserved. See
 [Herdr](herdr.md) if the dashboard reports an incompatible JSON schema.
 
-trk keeps no global database; an optional user configuration can be shared across projects.
-Set up each project:
+#### Initialize one tracker
+
+For a **new** installation, run this once from any directory, including outside Git:
 
 ```sh
-cd ~/src/orch && trk install
+trk install
+trk whoami --json
 ```
 
-`trk install` creates `.trk/` in the project root (by default, the primary git checkout
-root): the database, the default config with every setting written out, and a `.gitignore`
-that keeps all of it out of git. To install a project in a monorepo subdirectory, run
-`trk --dir .trk install` from that subdirectory. It also installs the agent skill (see below).
-Commands find the project from its subdirectories and corresponding paths in git worktrees.
-Other project commands fail with `not_installed` until it has been installed.
+This creates `~/.trk/config.toml` and `~/.trk/trk.db` and sets up the
+[shared agent skill](#refreshing-stale-generated-guidance). It does not edit the
+checkout. All checkouts use the same database. Ordinary reads neither search for
+a project database nor initialize a missing tracker (`not_installed`).
+Setup uses global Git email, not checkout identity; set `[user] email` yourself
+if needed. It leaves `[run] base` unset for detection at runtime.
+
+To use a separate tracker, `export TRK_HOME="$HOME/trk-sandbox"` **before**
+initialization. Use a nonempty path; relative paths resolve against the invoking
+directory, so use an absolute path across shells and directory changes. Managed
+processes retain the resolved absolute home. Config, database, sessions, default
+worktrees, checks and receipts, backups and queue files belong to that home.
+Paths below shown under `~/.trk/` refer to this selected home instead. The
+skill remains under `HOME`; isolate `HOME` too for fully separate test setups.
+
+Repeat setup preserves a complete installation. It refuses partial or
+unrecognized nonempty homes; inspect and back them up rather than clearing
+them. There is no `install --force` reseed. If you have project databases,
+old selectors or legacy user settings, [review migration first](#upgrading-existing-projects).
 
 Tracking only requires no launcher or authenticated harness. When you choose to
 add agent execution, follow [Your first managed run](first-managed-run.md) for
 the qualified local Rex/native harness path, human onboarding and an inspected,
 verified local landing. This is optional; installation alone starts no agent.
 
-Choose a composition of `builtin:standard@1` for a new project (`--bundle` selects
+Choose a composition of `builtin:standard@1` for a new installation (`--bundle` selects
 the composition, not a separate bundle):
 
 ```sh
@@ -144,33 +158,31 @@ trk install --list-bundles              # local and github; no writes
 trk install --bundle local              # implicit default: verified local merge
 trk install --bundle github             # GitHub PR delivery
 trk install --from /path/to/bundle.toml  # custom.compositions.local
-trk install --minimal                   # explicit schema 2; shared-user inheritance
+trk install --minimal                   # schema 2 and identity only
 ```
 
 Source options are mutually exclusive; `--list-bundles` cannot be combined with
 install modifiers.
-New normal installs write full ordinary project and machine settings together
+New normal installs write user settings together
 with `schema = 2`, `use = "std.compositions.local"` (or `.github`), and
 `[imports] std = "builtin:standard@1"`. No standard agents, types, prompts or
-harness adapters are copied into the project. The grammar version `schema = 2`
+harness adapters are copied into the tracker. The grammar version `schema = 2`
 is independent of the standard bundle's public API version `@1`.
 Imports expose names; only `use` activates a composition.
 Detection persists available `[launcher] use` and profiles, and selects
 `[compute] default` for the first detected harness (`std.compute.normal`,
 `normal_claude`, `normal_codex`, or `normal_pi`; OpenCode uses a local profile
 without reasoning). With no detected harness, the composition default remains
-and installation warns to edit `[compute] default`. Minimal installs inherit
-shared schema-2 settings without implicitly activating standard.
+and installation warns to edit `[compute] default`.
 
-For a fresh built-in install with a detected native default harness and no shared
-launcher choice, setup can discover an already-running local Rex without
+For a fresh built-in install with a detected native default harness,
+setup can discover an already-running local Rex without
 starting it. After re-attesting its explicit Unix endpoint and checking API 31+
 and required creation/lifecycle capabilities, it places profile `rex` first and
 retains supported legacy profiles. This is a preference, not a Rex requirement:
 Herdr, hc, tmux and custom profiles remain supported for new managed runs with
-their own capability limits. Neither standard composition requires Rex. Shared
-`launcher.use` and profiles are inherited rather than shadowed by generated seeds.
-Existing project configuration and launcher order stay unchanged.
+their own capability limits. Neither standard composition requires Rex.
+Existing configuration and launcher order stay unchanged.
 
 Before enabling managed runs or workers, inspect the selected launcher profile,
 the explicit local endpoint for Rex, and the headless process environment.
@@ -178,7 +190,7 @@ Capability detection is not harness authentication or permission approval.
 Changing selection affects new runs, not historical sessions. See
 [launcher profiles](launchers.md).
 
-Project and shared user configuration must use `schema = 2`. Unversioned and
+Tracker configuration must use `schema = 2`. Unversioned and
 other grammar versions are unsupported, including with `--minimal`. Convert
 configuration deliberately before using this binary; setup never imports or
 converts unsupported configuration.
@@ -228,12 +240,12 @@ declaring manifest, not the invocation directory.
 recursive directory copy or implicit manifest discovery occurs. Copied legacy
 agents, types and prompts are not a compatibility runtime: declare resources
 explicitly in schema-2 configuration or imported manifests.
-`--minimal` writes explicit `schema = 2`, identity and base settings
-without project agents, types or prompts. It neither deletes existing resources
+`--minimal` writes explicit `schema = 2` and identity settings only,
+without inheriting another config. It neither deletes existing resources
 nor implicitly activates standard. Configure explicit catalog resources before
 managed launches.
 
-After successful setup, `.trk/install-source.json` records provenance separately
+After successful setup, `~/.trk/install-source.json` records provenance separately
 from user-owned configuration. New built-in provenance has `kind = "bundle"`,
 `name = "builtin:standard@1"` and `composition = "local"` or `"github"`.
 Custom manifest provenance has `kind = "manifest"`, an absolute `path` and
@@ -243,10 +255,9 @@ Old `preset`/`custom` metadata is not a supported provenance format: it reports
 `unknown`; malformed or unsupported metadata reports `unavailable`.
 `trk whoami` and install results expose this `install_source` status. Missing
 sources never fall back to local. Ordinary reinstalls preserve the record,
-including unsupported old metadata; only successful explicit `--force` reseeding
-replaces provenance. An explicit upgrade preview source does not rewrite it.
+including unsupported old metadata. An explicit upgrade preview source does not rewrite it.
 
-### Guided project setup
+### Guided setup
 
 For interactive setup, opt in explicitly:
 
@@ -256,7 +267,7 @@ trk install --guided
 
 Both stdin and stdout must be terminals. Guided setup rejects `--json`,
 `--format json` / `jsonl`, and those values of `TRK_FORMAT`; it cannot be combined
-with `--force`, `--bundle`, `--from`, `--minimal`, or `--list-bundles`.
+with `--bundle`, `--from`, `--minimal`, or `--list-bundles`.
 Ordinary `trk install` never asks setup questions, even in a terminal.
 
 Choose tracking only (the default) or running agents. Tracking only skips agent
@@ -268,19 +279,12 @@ without writing files. Choose local landing or GitHub PR landing, then enter an
 optional verification command. It is saved, not executed during setup. An empty
 verification command skips verification, **not the local merge**.
 
-The binary installed by `./install.sh` is separate from optional shared user
-defaults and each project's `.trk/` database and configuration. Guided agent
-setup offers shared resources only when they are usable, including valid agent
-routing and an installed harness; otherwise it uses explicit standard activation.
-Shared defaults are never rewritten by guided setup.
-
-Before applying anything, trk previews the target files, agent skill, and any
-unchanged shared resources. The final `Apply setup? [y/N]` defaults to no and
+Before applying anything, trk previews the target files and shared agent skill.
+The final `Apply setup? [y/N]` defaults to no and
 requires `y` or `yes`. Enter `q` at any question to cancel; EOF also cancels.
 Cancellation writes nothing. On reruns, existing configuration bytes and custom
 resources are preserved rather than rewritten; after choosing the mode, setup
 skips the new-configuration questions and goes to preview and confirmation.
-Reruns also avoid adding project resources that would shadow inherited shared files.
 Successful setup ends with one `Next:` command to create an issue
 (`trk create ...`).
 
@@ -308,11 +312,36 @@ silently rebound to a new policy.
 
 ### Upgrading existing projects
 
+**Project trackers require offline import, not a binary upgrade.** Keep each
+original binary, project tracker and its resources together. Do not point
+`TRK_HOME` at a project database, copy it into a new home or replace its CLI.
+`trk install` does not find or import projects. Use compatible tools until a
+separate, reviewed offline import is available. Quiesce all writers and retain
+consistent SQLite backups and complete archives of sources and destination.
+Review old checkout-local skills for stale instructions; setup won't remove them.
+
+Both `--dir` and inherited `TRK_DIR` are rejected. Don't strip them from a
+running session to bypass the error. Finish with the matching CLI. For new
+shells and scripts, remove old selectors after reviewing the destination and
+use `TRK_HOME` only for a per-user installation.
+
+Fresh setup checks the old effective user settings location: `$TRK_USER_DIR`,
+otherwise `$XDG_CONFIG_HOME/trk`, otherwise `~/.config/trk`. If it reports
+legacy configuration, stop and inventory the reported files, imports, prompts
+and handlers. Back them up with their relative paths. Review which settings
+belong across checkouts, especially launcher profiles, verification and worker
+policy. After retiring the legacy setup, move the old configuration aside,
+initialize an empty home, and manually transfer reviewed settings into its
+`config.toml`, preserving resource references. Nothing is inherited or converted
+automatically. Compare effective fields and dry-run plans before launching.
+
+The following upgrade steps apply only to a **compatible per-user home**.
+
 If an existing schema-2 configuration sets `[issues] prefix`, remove that key
-from project and user settings. This does not rename existing issues; keep using
+from the tracker settings. This does not rename existing issues; keep using
 their exact stored IDs.
 
-Inspect a project **before opening it with ordinary commands**:
+Inspect the installation **before opening it with ordinary commands**:
 
 ```sh
 trk upgrade                         # read-only preview
@@ -323,7 +352,7 @@ trk upgrade --minimal
 trk upgrade --bundle github --candidate /path/to/proposed.toml --json > review.json
 ```
 
-Without an override, preview uses `.trk/install-source.json`. Unknown or unavailable
+Without an override, preview uses `~/.trk/install-source.json`. Unknown or unavailable
 sources produce an incomplete-resource report and require explicit selection; they
 never fall back to standard. Overrides affect this preview only, not provenance.
 Source options are mutually exclusive.
@@ -333,8 +362,7 @@ configuration and resource review. Sources must be built-in bundles, explicit
 manifests or minimal; directory seed copying is not supported. Minimal mode does
 not seed standard resources. Ordinary installation preserves supported
 configuration, identity, data and custom resources. Unversioned or unsupported
-configuration is refused without writes; `--force` is destructive reseeding,
-not schema migration or an upgrade.
+configuration is refused without writes; install cannot reseed it.
 
 When skipping releases, review the intervening release notes and the current
 preview. Only starting points inside the supported database and configuration
@@ -350,13 +378,12 @@ manifest, affected routes/defaults/bindings and custom templates deliberately,
 then inspect required fields, agent checks/previews and issue dry-run plans
 before launching. See
 [reference/configuration migration](config-schema-2.md#upgrading-bundle-references-and-configuration).
-Do not use `--force` to fix stale references: it is destructive reseeding, not
-migration. Saved issues, original named answers and their filing-time order,
+Saved issues, original named answers and their filing-time order,
 legacy descriptions, history and custom resource files remain preserved; no
 automatic answer conversion or invented evidence repairs a changed contract.
 
 Preview inspects a locked private copy of the database and WAL/journal. It does not
-use migrate-on-open, create/prune backups, refresh skills or Herdr, or change project
+use migrate-on-open, create/prune backups, refresh skills or Herdr, or change tracker
 files. Unsupported configuration remains unsupported. JSON includes
 `database`, `install_source`, `selected_source`, `resources`, `semantic_migration`,
 `apply`, and `warnings`; an incomplete source comparison is reported separately
@@ -383,11 +410,11 @@ semantic apply support. Config, graph and template source identities, database s
 candidate input and binary identities bind the report to its inputs.
 
 For custom mappings or edits, supply `--candidate FILE`: a **complete proposed TOML
-configuration**, not a patch. It is rendered with `.trk/config.toml` as its anchor,
+configuration**, not a patch. It is rendered with `~/.trk/config.toml` as its anchor,
 not the candidate file's directory. Preview the candidate, edit it if necessary,
 then **rerun preview after every edit before approving**. Candidate diagnostics or
 unavailable proposed per-type plans prevent apply.
-`--minimal` preserves schema-2 shared-user inheritance without implicitly activating
+`--minimal` selects no bundle and does not implicitly activate
 standard; unknown provenance also never acquires implicit standard.
 Choose an explicit bundle or manifest when that activation is intended.
 
@@ -411,8 +438,8 @@ It refuses missing or incorrect acceptance, tampered reports and stale inputs.
 If any reviewed input changes, generate and review a fresh preview rather than
 reusing the old approval hash.
 
-Semantic apply writes only `.trk/config.toml`, atomically and with synced backup
-and recovery journal under `.trk/migrations/<artifact-sha256>/`. It does not migrate
+Semantic apply writes only `~/.trk/config.toml`, atomically and with synced backup
+and recovery journal under `~/.trk/migrations/<artifact-sha256>/`. It does not migrate
 the database or rewrite issues, history, existing session plans, resource files or
 install-source metadata. This directory is not a replacement for a full backup.
 Retry the same apply command after interruption: before the config rename,
@@ -424,20 +451,20 @@ recovery; preview and review the current state instead.
 1. Using the **old binary**, finish active sessions, preserve uncommitted work and
    handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
    Replacing a binary does not replace running processes.
-2. As the human operator, run `trk queue stop`, then `trk queue status --json`.
+2. As the human operator, stop workers, run `trk queue stop`, then `trk queue status --json`.
    Wait until no runner, supervisor, or condition is active. Stop remote watchers
    on their hosts and any manual one-shot runs too; disabled intent alone is not
    proof that all writers have stopped. Close dashboard observers while replacing
    or restoring state. Older versions without `queue stop` require stopping their
    foreground watchers manually. Do not launch new commands during the copy.
-3. Back up the **entire `.trk/` directory**, not just `trk.db`, to a location
+3. Back up the **entire tracker home**, not just `trk.db`, to a location
    outside it. Retain the exact old binary and record `trk --version` alongside
    the backup. For example, after all writers have stopped:
 
    ```sh
-   project=/absolute/path/to/project
-   backup=/safe/path/project-trk-before-upgrade.tar.gz
-   tar -C "$project" -czf "$backup" .trk
+   tracker="$HOME/.trk"   # substitute the actual absolute home if overridden
+   backup=/safe/path/trk-before-upgrade.tar.gz
+   tar -C "$(dirname "$tracker")" -czf "$backup" "$(basename "$tracker")"
    cp "$(command -v trk)" /safe/path/trk-before-upgrade
    trk --version > /safe/path/trk-before-upgrade.version
    tar -tzf "$backup"                 # inspect the archive before proceeding
@@ -445,44 +472,26 @@ recovery; preview and review the current state instead.
 
    Include config, agents, types, prompts, session files, worktrees, logs, and any
    SQLite WAL/SHM files present; do not omit them with a database-only copy.
-   Back up project source/uncommitted work separately if it lives outside `.trk/`.
-   Shared user resources (resolved by `trk whoami`) and optional Herdr settings
-   also live outside `.trk/`; back them up separately if changing them.
-   For monorepos or custom `--dir`, copy the actual tracker directory instead.
+   Back up external source/uncommitted work, manifests, custom skill files and
+   optional Herdr settings separately.
 4. Replace the binary using its [installation channel](#installation). Confirm
-   `command -v trk` and `trk --version` before opening any project.
+   `command -v trk` and `trk --version` before opening the tracker.
 
-**Before reinstalling or running project commands**, ensure both project and
-shared configuration explicitly use `schema = 2` and its current keys. The user
-directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
-`~/.config/trk`. There is no unsupported-grammar importer: retain the old binary
+**Before reinstalling or running ordinary commands**, ensure the tracker
+configuration explicitly uses `schema = 2` and its current keys.
+There is no unsupported-grammar importer: retain the old binary
 and backups while deliberately rewriting unsupported configuration and reviewing
 its effective routes, resources and authority. `--minimal` does not bypass this
 requirement, and database migration does not convert configuration.
 
-Then reinstall in each project, retaining its source where applicable:
+Run `trk install` once to refresh shared guidance. It preserves existing
+configuration, custom data and resources. It does not switch compositions,
+import databases or refresh Herdr. Plan any configuration/type conversion
+explicitly.
 
-```sh
-trk install --bundle local
-trk install --bundle github
-trk install --minimal
-trk install --from /path/to/bundle.toml
-```
+Before restarting automation, check a mixed-launcher installation deliberately:
 
-These are alternatives, not a sequence. Ordinary install preserves supported
-configuration, custom data and resources. Source selection alone does not authorize
-rewriting existing config. Do not switch minimal/custom projects to standard just
-to upgrade. SQLite schema migration is separate from configuration grammar and
-semantic apply.
-
-Installation sets up the skill, refreshes installed Herdr mods, and preserves
-existing configuration and custom skills. **Do not use `--force` for an ordinary
-upgrade**: it is destructive reseeding, not migration of issues or resources.
-Back up first and plan any configuration/type conversion explicitly.
-
-Before restarting automation, check a mixed-launcher project deliberately:
-
-- Compare project and shared `launcher.use` and profile definitions with the backup.
+- Compare `launcher.use` and profile definitions with the backup.
   Keep named Rex, tmux, hc, Herdr and custom profiles used by retained attempts;
   selecting a new default must not replace or rename them.
 - Inspect `trk show ID --with runs,claims --json` and `trk log ID --json` for
@@ -826,18 +835,17 @@ issue is a responsibility, not a permissions boundary; use ordinary commands for
 other issues, follow-ups and blockers while keeping agent attribution.
 
 Finish active sessions, preserve uncommitted work and handoff notes, and back up
-project and shared configuration before updating. `trk install` sets up the skill
-and adds missing files, but preserves existing config and prompt overrides. Do not
-use `--force` on customized configuration just to adopt this change.
+tracker configuration before updating. `trk install` sets up the shared skill
+but preserves existing config and prompt overrides.
 
 #### Refreshing stale generated guidance
 
 The release package includes `SKILL.md` and all references. On `trk install`,
-the default `.agents/skills/trk` (or your configured `[skill] path`) links to
-the package's stable `.trk-package/skill` path beside the executable. Upgrading
+the default `~/.agents/skills/trk` (or your configured `[skill] path`, relative to `HOME`)
+links to the package's stable `.trk-package/skill` path beside the executable. Upgrading
 the release package in the same `--bin-dir` updates what unmanaged and managed
-readers see through that link immediately, without a project command. This only
-updates guidance; project schema and configuration upgrade steps still apply.
+readers see through that link immediately, without a tracker command. This only
+updates guidance; schema and configuration upgrade steps still apply.
 
 After backup and upgrade review, run `trk install` once to migrate a legacy
 embedded copy. It replaces a real directory only if its **entire** file tree
@@ -845,9 +853,8 @@ matches a known shipped copy. Modified, incomplete and unknown trees, extra
 files or directories, and custom symlinks (including harness aliases) are left
 alone. Review and move a custom path aside yourself, or choose a new `[skill] path`
 and update aliases if you want to adopt the package. An empty `[skill] path`
-disables skill setup. Managed launch applies the same rules at its working
-directory. No `--force` is needed; ordinary `trk install` can also migrate the
-database and refresh existing Herdr mods.
+disables skill setup. Managed launch does not copy guidance into the working
+directory. Check for stale checkout-local copies that might shadow the shared skill.
 
 `trk whoami --json` and install reports distinguish matching `package` links
 and `current` embedded copies from known `outdated` copies, `custom` paths,
@@ -856,7 +863,7 @@ other `linked` paths, `package-outdated`, `package-missing`, `missing`, and
 Check `command -v trk` and `trk --version`. If a package link is missing or
 mismatched, reinstall the intended matching package in its original bin dir.
 
-To keep a project version-matched while your default trk upgrades, install its
+To keep an installation version-matched while your default trk upgrades, install its
 explicit release into a **separate** `--bin-dir` and put that directory first
 on `PATH` for setup and for both managed and unmanaged sessions. A new skill
 path links to that pinned package, not the default package. If an existing link
@@ -891,22 +898,22 @@ models, custom settings and unrelated MCP servers while making those changes.
 
 Custom read-only/sandbox policies are preserved, not relaxed automatically.
 Selecting an incompatible profile fails with guidance to allow shell execution
-and writes to the selected `TRK_DIR`. Review customized profiles and prompts using
+and writes to the selected `TRK_HOME`. Review customized profiles and prompts using
 the steps below; an upgrade is not permission to delete unrelated MCP settings.
 Managed agents keep inherited identity. Unmanaged agents must establish a stable
 `agent:<harness>:<session-id>` using `TRK_ACTOR` or `--as`, rather than accepting the
 configured human default; verify it with `trk whoami --json`.
 
-1. Compare project and user harness profiles with the current
+1. Compare user harness profiles with the current
    [bundle config seed](https://github.com/rodrigosetti/trk/blob/main/seed/bundle-config.toml)
    and [standard bundle](https://github.com/rodrigosetti/trk/tree/main/bundles/standard).
    Remove trk-only `trk mcp` registrations, tool-name allowlists, `trk_args` and
    `trk_tools` template references, `server_instructions`, and any overlay hiding
    the trk skill (`skills.ignoredSkills: [trk]`). Remove legacy agent `[trk_tools]`
    tables. Shipped read-only/none levels are removed: unset old selections or define
-   custom levels permitting shell execution and writes to the selected `TRK_DIR`,
-   even outside the worktree. Keep actor/project environment and instruction delivery.
-2. Update project and user prompt overrides (including included `_rules` templates).
+   custom levels permitting shell execution and writes to the selected `TRK_HOME`,
+   even outside the worktree. Keep actor/run environment and instruction delivery.
+2. Update user prompt overrides (including included `_rules` templates).
    Replace `get_task`, `add_note`, `report_followup` and issue-less lifecycle calls
    with `trk show ID`, `trk note ID`, `trk create`, `trk close ID`, `trk wait ID`
    and `trk release ID`, using `--json`. Remove `tools` template references and
@@ -925,7 +932,7 @@ configured human default; verify it with `trk whoami --json`.
    is uncertain, inspect manually. Restore overwritten user settings from backups.
 5. Run `trk install`, `trk agent check --json`, `trk agent preview AGENT --issue ID
    --json`, and `trk run ID --dry-run --full --json`. Check instruction/briefing delivery,
-   launch-cwd skill discovery (including nested projects and issue worktrees), CLI
+   shared skill discovery from checkouts and issue worktrees, CLI
    environment and preserved unrelated servers. No launch should start `trk mcp`.
    Restart old harness sessions after preserving their work; restart alone does not
    restore an expired claim. Use human resume or a tracked replacement as appropriate.
@@ -955,7 +962,7 @@ launched identity or impersonate a human to recover an expired claim.
 
 ### Recovery / rollback
 
-Prefer fixing forward with a compatible binary when project data must retain
+Prefer fixing forward with a compatible binary when tracker data must retain
 post-upgrade changes. `newer_database` means the executable is too old, not that
 the database needs resetting. Never edit `PRAGMA user_version` to force a downgrade.
 An unsupported older database likewise requires a compatible binary, not a reset.
@@ -969,13 +976,13 @@ preserve that copy for inspection first.
 1. Finish sessions and stop all queue/MCP/dashboard processes as above, using the
    compatible current binary. Do not restore over live SQLite connections.
 2. Keep the upgraded directory intact and extract the full pre-upgrade backup at
-   the **original project path**:
+   the **original tracker path**:
 
    ```sh
-   project=/absolute/path/to/project
-   backup=/safe/path/project-trk-before-upgrade.tar.gz
-   mv "$project/.trk" "$project/.trk.after-upgrade"
-   tar -C "$project" -xzf "$backup"
+   tracker="$HOME/.trk"   # same absolute home used for backup
+   backup=/safe/path/trk-before-upgrade.tar.gz
+   mv "$tracker" "$tracker.after-upgrade"
+   tar -C "$(dirname "$tracker")" -xzf "$backup"
    ```
 
    Choose an unused preservation path. Do not overlay the backup onto the migrated
@@ -995,12 +1002,12 @@ If only an automatic migration snapshot is available, it can recover database
 contents, **not configuration or session files**. Preserve the current directory,
 stop all processes, and restore the snapshot as `trk.db` without the migrated
 database's WAL/SHM companions. Use the binary that matches that snapshot and inspect
-configuration compatibility manually. Do not treat this as full project recovery.
+configuration compatibility manually. Do not treat this as full tracker recovery.
 
 ### Uninstall
 
 Ordinary uninstall removes the executable and any package-managed skill,
-**not project data**. Finish sessions and stop the queue first; deleting the
+**not tracker data**. Finish sessions and stop workers and the queue first; deleting the
 file does not stop running servers.
 
 If removing the optional Herdr integration too, do it **before** removing trk:
@@ -1018,10 +1025,10 @@ just the executable manually, remove only that file. For a custom Cargo root,
 use `cargo uninstall --root /original/install/root trk-cli`. Check `command -v trk`
 for other installed copies. Removing a source checkout is separate and unnecessary.
 
-Keep each project's `.trk/` (including its database, config, sessions and worktrees),
-shared user resources, and project agent skills. Package-linked skills will be
+Keep the tracker home (including its database, config, sessions and worktrees),
+external resources and shared agent skill. Package-linked skills will be
 dangling until the package is reinstalled in the same location. Reinstalling a
-compatible binary can open existing project state without starting over. No `trk uninstall`
-command deletes project data. Removing `.trk/`, shared config, skills, or worktrees
+compatible binary can open existing tracker state without starting over. No `trk uninstall`
+command deletes tracker data. Removing the tracker home, external config, skills, or worktrees
 is a separate, explicit data-deletion decision; back up first and review uncommitted
 work. Do not use `trk gc` as an uninstall step.

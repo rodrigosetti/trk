@@ -71,7 +71,7 @@ An imported definition alone is not activation. Unknown inputs, wrong types,
 revoked handlers and unavailable required capabilities refuse rather than fall back.
 
 Trusted gate handlers receive accepted repository, worktree, branch and base in
-JSON `context`, not promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary handlers
+JSON `context`, not inferred from the tracker home or shell variables. Ordinary handlers
 inherit the runner environment except managed actor/run/authority variables;
 this is not isolation. Isolated script transports and result handlers instead
 receive only a fixed system PATH, with operator-bound context kept separate from

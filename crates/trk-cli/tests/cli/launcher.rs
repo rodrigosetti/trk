@@ -2140,7 +2140,7 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
             command
                 .env("TRK_ACTOR", original["actor"].as_str().unwrap())
                 .env(
-                    "TRK_DIR",
+                    "TRK_HOME",
                     if context == "wrong-project" {
                         other.e.trk_dir()
                     } else {
@@ -2160,7 +2160,7 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
     }
     let mut identity_command = legacy_command(&fixture);
     identity_command
-        .env("TRK_DIR", fixture.e.trk_dir())
+        .env("TRK_HOME", fixture.e.trk_dir())
         .env("TRK_ACTOR", original["actor"].as_str().unwrap())
         .env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
     let identity = resume::success(identity_command, &["whoami"]);
@@ -2168,7 +2168,7 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
     assert_eq!(identity["dir"], json!(fixture.e.trk_dir()));
     let mut command = legacy_command(&fixture);
     command
-        .env("TRK_DIR", fixture.e.trk_dir())
+        .env("TRK_HOME", fixture.e.trk_dir())
         .env("TRK_ACTOR", original["actor"].as_str().unwrap())
         .env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
     let renewed = resume::success(command, &["renew", &id]);

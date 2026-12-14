@@ -581,6 +581,7 @@ fn due_watcher(e: &Env) -> CheckRunner {
         .current_dir(e.repo())
         .env("HOME", e.dir.path().join("home"))
         .env("TRK_USER_DIR", e.user_dir())
+        .env("TRK_HOME", e.trk_dir())
         .env("TRK_ACTOR", "human:alice@example.com")
         .env_remove("TRK_NOW")
         .env_remove("TRK_FORMAT")

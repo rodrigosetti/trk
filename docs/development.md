@@ -259,8 +259,8 @@ Generated files live in ignored `dist/`. Build outputs remain in this worktree.
 
 ### Upgrade, recovery, and uninstall trial
 
-This disposable project trial checks the issue-ID cutover against a retained
-prefix-capable binary. It does not qualify a per-user installation or offline import.
+This disposable trial checks the boundary between a project tracker and a new
+user installation. It does not perform or qualify offline import.
 
 ```sh
 python3 scripts/exercise_upgrade.py \
@@ -270,15 +270,14 @@ python3 scripts/exercise_upgrade.py \
 
 The trial requires Python 3.12+, Git, and tar. It backs up a disposable project
 created with the previous binary, then checks that the current binary refuses
-the obsolete setting without rewriting it. The trial removes that key explicitly
-from the fixture, verifies exact reads of the unchanged legacy ID, rejects its
-suffix, and creates a prefix-free ID without changing the database schema.
-It checks ordinary reinstall, restart, rollback with the matching old binary,
-and uninstall without changing project data.
+the obsolete selector and cannot adopt the project as an installation. A fresh
+user home starts empty, creates a prefix-free issue, and retains it on repeat
+setup without changing the old project. The trial checks rollback and uninstall
+with the matching old binary.
 
-Use a previous prefix-capable binary that creates SQLite schema **30** and
-schema-2 configuration. Both builds must support the same SQLite schema.
-Use retained native binaries from the supported baseline and the candidate's
+Use a previous prefix-capable project binary with schema-2 configuration. The
+two binaries never share a database. Use retained native binaries from the
+supported baseline and the candidate's
 actual unpacked archive. Keep build outputs and disposable fixtures inside the
 issue worktree, with `TMPDIR` under its `target/` directory.
 

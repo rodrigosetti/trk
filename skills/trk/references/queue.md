@@ -49,7 +49,7 @@ local supervisor or watcher (manual adoption adds no supervision). It executes
 conditions in the background and normally returns after watcher registration,
 but can succeed with only a live supervisor during startup or retry; it needs no
 spare terminal. `trk queue stop` disables intent, cancels retries and stops verified
-local watchers, retaining the shared project supervisor while workers are enabled.
+local watchers, retaining the shared tracker supervisor while workers are enabled.
 It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
 agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,
@@ -81,7 +81,7 @@ A manual watcher started while disabled stays unmanaged until it observes enable
 intent; after that it exits at a disabled boundary, including idle polling.
 Remote managed watchers likewise stop at a disabled boundary. Re-exec retains
 runner identity and log redirection. `trk queue log [-n N|--lines N] [-f|--follow]`
-shows the last 20 lines by default; following is long-running. `.trk/queue.log`
+shows the last 20 lines by default; following is long-running. The tracker home's `queue.log`
 is truncated in place above 1 MiB at start, watch-pass boundaries, idle polls and
 heartbeats, not a hard per-write cap. Log/control files are Git-excluded runtime state.
 

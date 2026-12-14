@@ -90,8 +90,14 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
             serde_json::from_slice(&std::fs::read(&created_path).unwrap()).unwrap();
         assert_eq!(created["data"]["created_by"], spec["actor"]);
         assert!(
-            Path::new(spec["plan"]["workspace"]["cwd"].as_str().unwrap())
-                .join(".agents/skills/trk/SKILL.md")
+            !Path::new(spec["plan"]["workspace"]["cwd"].as_str().unwrap())
+                .join(".agents/skills/trk")
+                .exists()
+        );
+        assert!(
+            e.dir
+                .path()
+                .join("home/.agents/skills/trk/SKILL.md")
                 .is_file()
         );
         while jiff::Timestamp::now() < until {

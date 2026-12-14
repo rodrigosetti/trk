@@ -71,7 +71,7 @@ fn successful_setup_records_each_source_without_changing_config_contracts() {
 }
 
 #[test]
-fn reinstalls_preserve_provenance_until_successful_explicit_reseeding() {
+fn reinstalls_preserve_provenance_even_when_another_bundle_is_requested() {
     let e = Env::with_install(false);
     let original = std::fs::read(e.trk_dir().join(METADATA)).unwrap();
     let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
@@ -84,12 +84,6 @@ fn reinstalls_preserve_provenance_until_successful_explicit_reseeding() {
     assert_eq!(
         std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
         config
-    );
-    let forced = e.ok(&["install", "--bundle", "github", "--force"]);
-    assert_eq!(forced["install_source"]["source"]["composition"], "github");
-    assert_eq!(
-        e.ok(&["whoami"])["install_source"],
-        forced["install_source"]
     );
 }
 
@@ -118,10 +112,6 @@ fn unknown_provenance_remains_unknown_and_keeps_custom_files() {
             "my briefing"
         );
     }
-    assert_eq!(
-        e.ok(&["install", "--force"])["install_source"]["source"]["composition"],
-        "local"
-    );
 }
 
 #[test]
@@ -162,9 +152,10 @@ fn failed_setup_does_not_publish_or_replace_provenance() {
         if !existing {
             std::fs::remove_dir_all(e.trk_dir()).unwrap();
         }
-        std::fs::remove_dir_all(e.repo().join(".agents")).unwrap();
-        std::fs::write(e.repo().join(".agents"), "blocks skill installation").unwrap();
-        let (code, result) = e.run(&["install", "--bundle", "github", "--force"]);
+        let skills = e.dir.path().join("home/.agents");
+        std::fs::remove_dir_all(&skills).unwrap();
+        std::fs::write(&skills, "blocks skill installation").unwrap();
+        let (code, result) = e.run(&["install", "--bundle", "github"]);
         assert_ne!(code, 0, "{result}");
         assert_eq!(result["ok"], false);
         assert!(e.trk_dir().join("trk.db").is_file());
@@ -180,7 +171,7 @@ fn failed_setup_does_not_publish_or_replace_provenance() {
                 e.ok(&["whoami"])["install_source"],
                 json!({"status": "unknown"})
             );
-            std::fs::remove_file(e.repo().join(".agents")).unwrap();
+            std::fs::remove_file(&skills).unwrap();
             assert_eq!(
                 e.ok(&["install"])["install_source"],
                 json!({"status": "unknown"})

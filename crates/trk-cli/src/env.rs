@@ -1,6 +1,5 @@
-//! Legacy project discovery is the only place that infers a tracker from
-//! checkout ancestry (or a project root from an explicit tracker directory).
-//! Runtime storage, configuration sources and launch paths travel separately.
+//! Installation storage never follows the invocation checkout. Resolve Git
+//! separately for commands that need a workspace.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +14,7 @@ use crate::schema2::Schema2;
 
 pub const DIR_NAME: &str = ".trk";
 pub const DB_NAME: &str = trk_core::context::DB_NAME;
+pub const HOME_VERSION: &str = "home-version";
 
 pub struct Env {
     pub loc: Location,
@@ -89,7 +89,16 @@ pub fn git_info(dir: &Path) -> Option<GitInfo> {
 
 /// Metadata-only lookup for commands that must never start subprocesses.
 fn git_info_readonly(dir: &Path) -> Option<GitInfo> {
-    let toplevel = dir.ancestors().find(|path| path.join(".git").exists())?;
+    let ceiling = std::env::var_os("GIT_CEILING_DIRECTORIES");
+    let toplevel = dir
+        .ancestors()
+        .take_while(|path| {
+            *path == dir
+                || !ceiling
+                    .as_ref()
+                    .is_some_and(|paths| std::env::split_paths(paths).any(|stop| stop == *path))
+        })
+        .find(|path| path.join(".git").exists())?;
     let marker = toplevel.join(".git");
     let gitdir = if marker.is_dir() {
         marker
@@ -187,7 +196,43 @@ pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
 #[path = "env/git_exclude_tests.rs"]
 mod git_exclude_tests;
 
-/// The legacy selection, before resolving configuration or opening storage.
+/// A home is an explicit installation, not any directory containing SQLite.
+fn tracker_home() -> Result<TrackerHome> {
+    let path = match std::env::var_os("TRK_HOME") {
+        Some(path) if path.is_empty() => {
+            return Err(trk_core::error::bad_args("TRK_HOME cannot be empty"));
+        }
+        Some(path) => std::path::absolute(path)?,
+        None => user_home()?.join(DIR_NAME),
+    };
+    // Resolve existing ancestors too: the leaf may not exist until install.
+    let mut parent = path.as_path();
+    let dir = loop {
+        match std::fs::canonicalize(parent) {
+            Ok(root) if parent == path => break root,
+            Ok(root) => break root.join(path.strip_prefix(parent).expect("ancestor")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                parent = parent.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if dir.to_str().is_none() {
+        return Err(trk_core::error::bad_args("TRK_HOME must be a UTF-8 path"));
+    }
+    Ok(TrackerHome::new(dir))
+}
+
+pub fn user_home() -> Result<PathBuf> {
+    let home = home();
+    if !home.is_absolute() {
+        return Err(trk_core::error::bad_args(
+            "set HOME to an absolute user directory",
+        ));
+    }
+    Ok(canonical(home))
+}
+
 #[derive(Clone)]
 pub struct Location {
     pub root: PathBuf,
@@ -199,52 +244,25 @@ pub struct Location {
 }
 
 impl Location {
-    /// `--dir` / `TRK_DIR` when given. Otherwise the nearest ancestor with
-    /// `.trk/trk.db` within this checkout, then the corresponding ancestors
-    /// in the primary checkout, then the primary root (or cwd outside git).
-    pub fn find(g: &Global) -> Location {
+    pub fn find(g: &Global) -> Result<Location> {
         Self::find_with(g, git_info)
     }
 
-    fn find_with(g: &Global, lookup: fn(&Path) -> Option<GitInfo>) -> Location {
-        let cwd = canonical(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    fn find_with(_g: &Global, lookup: fn(&Path) -> Option<GitInfo>) -> Result<Location> {
+        let home = tracker_home()?;
+        let cwd = std::env::current_dir()?;
         let git = lookup(&cwd);
-        let selected = |root: PathBuf, dir: PathBuf, git: Option<GitInfo>| Location {
-            project_git: lookup(&root),
-            home: TrackerHome::new(dir),
+        let root = git.as_ref().map_or(cwd, |g| g.primary.clone());
+        let project_git = git.as_ref().map(|g| GitInfo {
+            toplevel: g.primary.clone(),
+            primary: g.primary.clone(),
+        });
+        Ok(Location {
+            home,
             root,
             git,
-        };
-        if let Some(dir) = &g.dir {
-            let dir = if dir.is_absolute() {
-                dir.clone()
-            } else {
-                cwd.join(dir)
-            };
-            let root = dir.parent().map(Path::to_path_buf).unwrap_or(cwd);
-            return selected(root, dir, git);
-        }
-        let root = cwd
-            .ancestors()
-            .take_while(|a| git.as_ref().is_none_or(|g| a.starts_with(&g.toplevel)))
-            .find(|a| a.join(DIR_NAME).join(DB_NAME).is_file())
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                let g = git.as_ref()?;
-                if g.toplevel == g.primary {
-                    return None;
-                }
-                let mirrored = g.primary.join(cwd.strip_prefix(&g.toplevel).ok()?);
-                mirrored
-                    .ancestors()
-                    .take_while(|a| a.starts_with(&g.primary))
-                    .find(|a| a.join(DIR_NAME).join(DB_NAME).is_file())
-                    .map(Path::to_path_buf)
-            })
-            .or_else(|| git.as_ref().map(|g| g.primary.clone()))
-            .unwrap_or(cwd);
-        let dir = root.join(DIR_NAME);
-        selected(root, dir, git)
+            project_git,
+        })
     }
 
     fn worktrees_dir(&self, schema: &Schema2) -> PathBuf {
@@ -255,58 +273,49 @@ impl Location {
             .worktrees
             .as_deref()
             .expect("resolved worktrees setting");
-        self.root.join(expand_tilde(setting))
+        self.home.dir.join(expand_tilde(setting))
     }
 
-    /// Map a legacy monorepo component into the prospective issue worktree
-    /// once, before selection. Never project from the caller's checkout.
-    pub fn run_paths(&self, schema: &Schema2, issue: &str, session: &str) -> Result<RunPaths<'_>> {
-        let project_root = canonical(&self.root);
-        let repository = if let Some(git) = &self.project_git {
-            let relative = project_root.strip_prefix(&git.toplevel).map_err(|_| {
-                Error::new(
-                    Code::ConfigInvalid,
-                    "project root must be within the supplied repository root",
-                )
-            })?;
+    /// The home can live anywhere; its path never selects a checkout subdirectory.
+    pub fn run_paths(&self, schema: &Schema2, issue: &str, session: &str) -> RunPaths<'_> {
+        let repository = self.project_git.as_ref().map(|git| {
             let worktree = self.worktrees_dir(schema).join(issue);
-            Some(RepositoryWorkspace {
+            RepositoryWorkspace {
                 primary: &git.primary,
-                cwd: worktree.join(relative),
+                cwd: worktree.clone(),
                 worktree,
-            })
-        } else {
-            None
-        };
-        Ok(RunPaths {
-            project_root,
+            }
+        });
+        RunPaths {
+            project_root: self.root.clone(),
             session_dir: self.home.sessions_dir().join(session),
             configuration: match &repository {
                 Some(repo) => Some(repo.primary.join(DIR_NAME).join("config.toml")),
                 None => schema.user_manifest.clone(),
             },
             repository,
-        })
+        }
     }
 
     pub fn installed(&self) -> bool {
-        self.home.db.is_file() && self.home.dir.join("config.toml").is_file()
+        self.home.db.is_file()
+            && self.home.dir.join("config.toml").is_file()
+            && std::fs::read(self.home.dir.join(HOME_VERSION)).is_ok_and(|v| v == b"1\n")
     }
 
     pub fn not_installed(&self) -> Error {
         Error::new(
             Code::NotInstalled,
-            format!("trk is not installed in {}", self.root.display()),
+            format!("no supported user installation at {}", self.home.dir.display()),
         )
-        .with_hint("run `trk install` in the project's root directory")
+        .with_hint("run `trk install` once in an empty TRK_HOME (default ~/.trk); preserve old project trackers for offline migration")
     }
 }
 
 impl Env {
-    /// The environment of an installed project. Fails with `not_installed`
-    /// when there is no `.trk/` with a database and a config.
+    /// Require an initialized installation before resolving the catalog or opening SQLite.
     pub fn new(g: &Global) -> Result<Env> {
-        let loc = Location::find(g);
+        let loc = Location::find(g)?;
         if !loc.installed() {
             return Err(loc.not_installed());
         }
@@ -314,7 +323,7 @@ impl Env {
     }
 
     pub fn new_readonly(g: &Global) -> Result<Env> {
-        let loc = Location::find_with(g, git_info_readonly);
+        let loc = Location::find_with(g, git_info_readonly)?;
         if !loc.installed() {
             return Err(loc.not_installed());
         }
@@ -347,7 +356,7 @@ impl Env {
     pub fn actor(&self) -> Result<&str> {
         self.actor.as_deref().ok_or_else(|| {
             Error::new(Code::BadArgs, "no acting actor").with_hint(
-                "set [user] email in .trk/config.toml, TRK_ACTOR, or pass --as human:<email>",
+                "set [user] email in the tracker home's config.toml, TRK_ACTOR, or pass --as human:<email>",
             )
         })
     }
@@ -459,7 +468,8 @@ impl Env {
             root,
             git,
         };
-        if !loc.installed() {
+        // Explicit historical references read snapshots only, never live storage.
+        if !loc.home.db.is_file() || !loc.home.dir.join("config.toml").is_file() {
             return Err(loc.not_installed());
         }
         Ok(loc)
@@ -492,26 +502,16 @@ impl Env {
         Ok(std::time::Duration::from_secs(d.as_secs().max(1) as u64))
     }
 
-    /// `[run] worktrees`: absolute, `~/…`, or relative to the project root.
+    /// `[run] worktrees`: absolute, `~/…`, or relative to TRK_HOME.
     pub fn worktrees_dir(&self) -> PathBuf {
         self.loc.worktrees_dir(&self.schema2)
     }
 
-    /// `TRK_DIR` for child processes, so they reach this project from any
-    /// working directory.
-    pub fn dir_env(&self) -> String {
-        canonical(&self.loc.home.dir).to_string_lossy().to_string()
-    }
-
-    pub fn launch_env(
-        &self,
-        user_dir: Option<&Path>,
-    ) -> std::collections::BTreeMap<String, String> {
-        let mut vars = std::collections::BTreeMap::from([("TRK_DIR".into(), self.dir_env())]);
-        if let Some(path) = user_dir {
-            vars.insert("TRK_USER_DIR".into(), path.to_string_lossy().into_owned());
-        }
-        vars
+    pub fn launch_env(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([(
+            "TRK_HOME".into(),
+            self.loc.home.dir.to_string_lossy().into_owned(),
+        )])
     }
 }
 

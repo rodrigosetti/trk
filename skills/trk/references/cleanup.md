@@ -28,8 +28,8 @@ of the last native tab are skipped. Missing launcher profiles are normally skipp
 spelling, aliases and today's launcher defaults are not evidence. Preview recovery with
 `trk gc <ID> --legacy-hc --dry-run --json`; never bypass skipped safety checks.
 
-GC also collects `.trk/sessions/<uuid>/` for historical local agent claims without a terminal
-or worktree. UUID ownership is required; symlinked directories, paths escaping `.trk/sessions/`
+GC also collects the tracker home's `sessions/<uuid>/` for historical local agent claims without a terminal
+or worktree. UUID ownership is required; symlinked directories, paths escaping `sessions/`
 and directories containing the current working directory are skipped. Internal symlinks are
 removed without following targets. Herdr ownership files are retained while terminal cleanup
 is skipped. Profile-specific files outside the session directory are not collected.

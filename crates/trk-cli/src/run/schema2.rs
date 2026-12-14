@@ -82,13 +82,12 @@ fn launch_worktree(
 
 fn write_files(
     plan: &RunPlan,
-    env: &Env,
     paths: &trk_core::context::RunPaths<'_>,
     id: &str,
     branch: Option<&str>,
     base: &str,
     reuse_worktree: bool,
-) -> Result<Vec<String>> {
+) -> Result<()> {
     let checkout = paths.repository.as_ref().map(|repo| repo.primary);
     if let (Some(checkout), Some(worktree), Some(branch)) =
         (checkout, plan.workspace.worktree.as_deref(), branch)
@@ -101,8 +100,6 @@ fn write_files(
         .mode(0o700)
         .create(&paths.session_dir)?;
     std::fs::create_dir_all(&plan.workspace.cwd)?;
-    let installed =
-        crate::skill::install(&plan.workspace.cwd, checkout.is_some(), &env.user.skill)?;
     for (path, content) in &plan.execution.files {
         let path = Path::new(path);
         if let Some(parent) = path.parent() {
@@ -129,7 +126,7 @@ fn write_files(
             )?;
         }
     }
-    Ok(installed.warnings)
+    Ok(())
 }
 
 /// A bounded selection summary: never serialize rendered prompts or provenance here.
@@ -194,7 +191,7 @@ pub(super) fn run(
         ))
     })?;
     let uuid = uuid::Uuid::new_v4().to_string();
-    let paths = env.loc.run_paths(config, id, &uuid)?;
+    let paths = env.loc.run_paths(config, id, &uuid);
     let session_dir = &paths.session_dir;
     let checkout = paths.repository.as_ref().map(|repo| repo.primary);
     let worktree = paths
@@ -212,7 +209,7 @@ pub(super) fn run(
         .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
-    let mut trk_env = env.launch_env(env.config.user_path.as_deref());
+    let mut trk_env = env.launch_env();
     if let Ok(path) = std::env::var("PATH") {
         trk_env.insert("PATH".into(), path);
     }
@@ -477,7 +474,8 @@ pub(super) fn run(
             Ok(())
         });
     };
-    let mut warnings = write_files(&plan, env, &paths, id, branch, &base, reuse_worktree)
+    let mut warnings = Vec::new();
+    write_files(&plan, &paths, id, branch, &base, reuse_worktree)
         .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
         let data = if args.full {

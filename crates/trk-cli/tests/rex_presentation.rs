@@ -72,6 +72,7 @@ fn isolated_rex_lifecycle_presentation() {
     let root = dir.path();
     let tracker = root.join(".trk");
     std::fs::create_dir(&tracker).unwrap();
+    std::fs::write(tracker.join("home-version"), "1\n").unwrap();
     let mut store = Store::install(&tracker.join("trk.db"), Default::default()).unwrap();
     let script = root.join("harness.py");
     std::fs::write(
@@ -122,7 +123,8 @@ sys.exit(int((root / 'exit').read_text()))
     let launch = || {
         let output = Command::new(assert_cmd::cargo::cargo_bin!("trk"))
             .current_dir(root)
-            .env("TRK_DIR", &tracker)
+            .env_remove("TRK_DIR")
+            .env("TRK_HOME", &tracker)
             .env("TRK_USER_DIR", root.join("user"))
             .env("TRK_ACTOR", launcher)
             .env_remove("TRK_RUN_ID")

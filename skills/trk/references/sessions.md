@@ -24,7 +24,7 @@ trk run --query 'type=bug priority<=P1' --json # start one matching ready issue
 trk run --query '@backend' --dry-run --json   # preview a saved view's first ready match
 trk run --limit 3 --json                    # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run --json # preview the ordered batch
-trk worker tick backend --json             # fill a named project's free worker slots once
+trk worker tick backend --json             # fill a named worker's free slots once
 trk worker tick backend --dry-run --json   # read-only selection and occupied-slot diagnostics
 trk worker list --json                    # fleet capacity, selection and independent waiting-queue health
 trk worker status backend --json          # owned issues/states, dispatch history and recovery guidance
@@ -98,7 +98,7 @@ Any failure returns nonzero using the first failure's exit code and includes eve
 outcome in `error.results`; pretty output also lists issue IDs and outcomes.
 Limit one retains the single-session output.
 
-Named workers are project-only `[workers.NAME]` tables with `query = "..."` and
+Named workers are `[workers.NAME]` tables in the tracker config with `query = "..."` and
 positive integer `slots`. Queries use the same ready filters and saved views as
 `trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
 fills free slots once and never enables the waiting queue or a daemon. Empty or
@@ -113,7 +113,7 @@ query, occupied/total slots, owned issue states (including waiting), current sel
 last real dispatch, failures and next action. Waiting-queue intent and health are
 reported separately; dry-run identifies selected IDs or full/no-match/zero-view-limit
 without overwriting dispatch history. Removed definitions retain visible ownership.
-One project supervisor visits enabled workers round-robin, admitting one each before second admissions.
+One tracker supervisor visits enabled workers round-robin, admitting one each before second admissions.
 Queue start never enables workers; worker start never enables waiting checks.
 Worker stop preserves active sessions, checks and other workers. Queue stop
 preserves enabled workers but stops automatic conditions. Slow conditions do not
@@ -132,7 +132,7 @@ creates a fresh disabled definition, without restoring removed diagnostics.
 
 Humans can define and start one worker with
 `trk worker start NAME --query QUERY --slots N`. Both flags are required together;
-the validated definition persists in project config for subsequent commands.
+the validated definition persists in tracker config for subsequent commands.
 Identical starts are idempotent; different definitions under the same name fail
 without replacement. This remains human-only; agents must not invoke it.
 

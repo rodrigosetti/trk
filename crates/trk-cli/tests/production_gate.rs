@@ -70,7 +70,7 @@ import json, os, pathlib, sys, time
 r = json.load(sys.stdin)
 p = pathlib.Path('.')
 assert r['protocol'] == 'script-executor-v1'
-assert not any(k in os.environ for k in ['TRK_DIR', 'TRK_ACTOR', 'TRK_RUN_ID', 'HOME', 'TEST_SECRET_TOKEN'])
+assert not any(k in os.environ for k in ['TRK_HOME', 'TRK_DIR', 'TRK_ACTOR', 'TRK_RUN_ID', 'HOME', 'TEST_SECRET_TOKEN'])
 assert r['execution']['timeout_ms'] <= 30000
 assert 'argv' not in r['context']['profile']
 assert r['context']['profile']['limits']['requests'] == 4
@@ -187,7 +187,9 @@ impl Fixture {
         self.isolate_git(&mut c);
         c.current_dir(self.dir.path())
             .env("TRK_USER_DIR", self.dir.path().join("user"))
-            .env("TRK_DIR", self.path(""))
+            .env_remove("TRK_DIR")
+            .env("HOME", self.dir.path().join("home"))
+            .env("TRK_HOME", self.path(""))
             .env("TRK_ACTOR", ACTOR)
             .env("TRK_NOW", now)
             .env("TEST_SECRET_TOKEN", "residual-secret-token")
@@ -242,7 +244,7 @@ impl Fixture {
 }
 
 #[test]
-fn installation_excludes_skills_only_in_the_disposable_repository() {
+fn installation_keeps_shared_skills_out_of_the_disposable_repository_excludes() {
     let f = Fixture::new();
     let root = f.dir.path().canonicalize().unwrap();
     let common = f.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -254,18 +256,12 @@ fn installation_excludes_skills_only_in_the_disposable_repository() {
         "config.toml",
         &CONFIG.replace("path = \"\"", "path = \"fixture-skill\""),
     );
+    let exclude = root.join(".git/info/exclude");
+    let before = std::fs::read(&exclude).unwrap();
     f.ok(&["install"]);
-    assert!(root.join("fixture-skill/SKILL.md").is_file());
-    assert!(
-        std::fs::read_to_string(root.join(".git/info/exclude"))
-            .unwrap()
-            .lines()
-            .any(|line| line == "/fixture-skill")
-    );
-    assert_eq!(
-        f.git(&["check-ignore", "fixture-skill/SKILL.md"]),
-        "fixture-skill/SKILL.md"
-    );
+    assert!(root.join("home/fixture-skill/SKILL.md").is_file());
+    assert!(!root.join("fixture-skill").exists());
+    assert_eq!(std::fs::read(exclude).unwrap(), before);
 }
 
 #[test]

@@ -3,7 +3,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn isolated() -> (Env, PathBuf) {
     let e = Env::with_install(true);
-    std::fs::remove_file(e.trk_dir().join("config.toml")).unwrap();
+    std::fs::remove_dir_all(e.trk_dir()).unwrap();
     let bin = e.dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     for (name, target) in [("git", "/usr/bin/git"), ("sh", "/bin/sh")] {
@@ -210,7 +210,7 @@ fn install_does_not_prefer_rex_for_an_unsupported_native_harness() {
 }
 
 #[test]
-fn fresh_install_inherits_explicit_launcher_order_and_custom_profiles() {
+fn fresh_install_requires_review_of_old_launcher_order_and_profiles_before_probing() {
     for mode in ["absent", "qualified"] {
         for names in [vec!["tmux"], vec!["hc"], vec!["hc", "tmux"], vec![]] {
             let (e, bin) = isolated();
@@ -222,37 +222,26 @@ fn fresh_install_inherits_explicit_launcher_order_and_custom_profiles() {
             );
             std::fs::create_dir_all(e.user_dir()).unwrap();
             std::fs::write(e.user_dir().join("config.toml"), &shared).unwrap();
-            install(&e, &bin, &["install"]);
+            let out = e
+                .cmd()
+                .env("PATH", &bin)
+                .args(["install", "--json"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(
+                data["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("launcher")
+            );
+            assert!(!e.trk_dir().exists());
             assert_eq!(
                 std::fs::read_to_string(e.user_dir().join("config.toml")).unwrap(),
                 shared
             );
             assert!(!bin.join("rex-probes").exists());
-            let id = e.create(&[
-                "Inherited launcher",
-                "--field",
-                "scope=Launch once",
-                "--field",
-                "acceptance_criteria=Retain the selected profile",
-            ]);
-            let output = e
-                .cmd()
-                .env("PATH", &bin)
-                .args(["run", &id, "--json"])
-                .output()
-                .unwrap();
-            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let issue = e.ok(&["show", &id]);
-            if let Some(name) = names.first() {
-                assert!(output.status.success(), "{response}");
-                assert_eq!(response["data"]["launcher"], *name);
-                assert_eq!(issue["claim"]["terminal"], format!("custom-{name}"));
-            } else {
-                assert!(!output.status.success());
-                assert_eq!(response["error"]["code"], "config_invalid");
-                assert_eq!(issue["state"], "open");
-                assert!(issue["claim"].is_null());
-            }
         }
     }
 }
@@ -353,7 +342,7 @@ fn install_detects_seed_profiles_in_order_and_warns_for_each_missing_category() 
 }
 
 #[test]
-fn install_keeps_existing_preferences_until_forced() {
+fn install_keeps_existing_preferences() {
     let (e, bin) = isolated();
     executable(&bin, "tmux", "exit 0");
     executable(&bin, "claude", "exit 91");
@@ -369,17 +358,7 @@ fn install_keeps_existing_preferences_until_forced() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(kept["differ"], json!([]));
     assert!(kept["detected"].is_null());
-    let replaced = install(&e, &bin, &["install", "--force"]);
-    assert_eq!(
-        replaced["detected"],
-        json!({"launchers": ["rex", "hc"], "harnesses": ["omp"]})
-    );
-    let config: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(config["launcher"]["use"][0].as_str(), Some("rex"));
-    assert_eq!(
-        config["compute"]["default"].as_str(),
-        Some("std.compute.normal")
-    );
+    assert!(!bin.join("rex-probes").exists());
 }
 
 #[test]
@@ -426,7 +405,8 @@ fn install_landing_warnings_follow_effective_config_and_available_gh() {
     e.set_config("verify = \"true\"", "verify = \"   \"");
     let blank = install(&e, &bin, &["install"]);
     assert!(blank["warnings"].to_string().contains("skip verification"));
-    let github = install(&e, &bin, &["install", "--bundle", "github", "--force"]);
+    let (e, bin) = isolated();
+    let github = install(&e, &bin, &["install", "--bundle", "github"]);
     let warnings = github["warnings"].to_string();
     assert!(warnings.contains("gh auth login"), "{warnings}");
     assert!(warnings.contains("not on PATH"), "{warnings}");

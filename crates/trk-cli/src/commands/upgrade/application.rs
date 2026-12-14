@@ -47,11 +47,15 @@ pub(in crate::commands) fn apply(
             "review artifact was changed; generate and review a fresh preview",
         ));
     }
-    let loc = Location::find(g);
+    let loc = Location::find(g)?;
+    if !loc.installed() {
+        return Err(loc.not_installed());
+    }
     crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.home.dir))?;
     super::super::show_snapshot::check_upgrade(&loc.home.db)?;
-    if report["data"]["dir"] != json!(loc.home.dir) || report["data"]["root"] != json!(loc.root) {
-        return Err(bad_args("preview belongs to another project"));
+    if report["data"]["dir"] != json!(loc.home.dir) || report["data"]["home"] != json!(loc.home.dir)
+    {
+        return Err(bad_args("preview belongs to another tracker home"));
     }
     if artifact["selected_source"].is_null() {
         return Err(bad_args(

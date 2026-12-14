@@ -926,7 +926,7 @@ impl App<'_> {
     fn trk(&self) -> Command {
         let exe = std::env::current_exe().unwrap_or_else(|_| "trk".into());
         let mut cmd = Command::new(exe);
-        cmd.env("TRK_DIR", self.env.dir_env())
+        cmd.env("TRK_HOME", &self.env.loc.home.dir)
             .env_remove("TRK_FORMAT");
         if let Some(actor) = &self.env.actor {
             cmd.env("TRK_ACTOR", actor);

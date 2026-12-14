@@ -145,7 +145,7 @@ capture = {
     'argv': args,
     'cwd': os.getcwd(),
     'env': {key: os.environ.get(key) for key in [
-        'TRK_DIR', 'TRK_ACTOR', 'TRK_RUN_ID', 'OMP_SENTINEL']},
+        'TRK_HOME', 'TRK_ACTOR', 'TRK_RUN_ID', 'OMP_SENTINEL']},
     'instructions': (session / 'instructions.md').read_text(),
     'file': (session / 'native.txt').read_text(),
     'adapter_files': {str(path.relative_to(session)): path.read_text()
@@ -256,7 +256,7 @@ while True:
         let mut command = self.e.std_cmd();
         command
             .current_dir(&self.project)
-            .env("TRK_DIR", self.project.join(".trk"))
+            .env("TRK_HOME", self.project.join(".trk"))
             .env_remove("TRK_NOW")
             .env("REX_BLOCK", CALLER_BLOCK)
             .env_remove("REX_CLIENT")
@@ -1732,8 +1732,11 @@ fn native_launch_contract(harness: &str) {
                 );
             }
             "codex" => {
-                assert!(argv.windows(2).any(|pair| pair
-                    == [json!("--add-dir"), capture["env"]["TRK_DIR"].clone()]));
+                assert!(
+                    argv.windows(2).any(
+                        |pair| pair == [json!("--add-dir"), capture["env"]["TRK_HOME"].clone()]
+                    )
+                );
             }
             "pi" => {
                 assert!(
@@ -1761,7 +1764,7 @@ fn native_launch_contract(harness: &str) {
         );
         assert_eq!(capture["env"]["TRK_RUN_ID"], run["id"]);
         assert_eq!(
-            Path::new(capture["env"]["TRK_DIR"].as_str().unwrap())
+            Path::new(capture["env"]["TRK_HOME"].as_str().unwrap())
                 .canonicalize()
                 .unwrap(),
             rex.project.join(".trk").canonicalize().unwrap()
@@ -1770,11 +1773,9 @@ fn native_launch_contract(harness: &str) {
         if worktree {
             assert_eq!(run["branch"], format!("trk/{id}"));
             assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
-            if nested {
-                assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
-            }
+            assert_eq!(capture["cwd"], run["worktree"]);
         } else {
-            assert_eq!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
+            assert_eq!(capture["cwd"], json!(rex.e.repo().canonicalize().unwrap()));
         }
         assert_eq!(history["state"], "claimed");
         assert_eq!(history["claim"]["terminal"], run["rex"]["block_id"]);
@@ -2510,7 +2511,7 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     assert_eq!(history["runs"][0]["branch"], format!("trk/{launched}"));
     assert_eq!(capture["cwd"], history["runs"][0]["rex"]["cwd"]);
     assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
-    assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
+    assert_eq!(capture["cwd"], history["runs"][0]["worktree"]);
     assert!(Path::new(capture["cwd"].as_str().unwrap()).is_dir());
     assert_eq!(
         rex.state()["windows"][0]["label"],

@@ -31,14 +31,8 @@ fn commit(repo: &Path, message: &str) {
     );
 }
 
-fn installed_base(e: &Env) -> String {
-    let config: toml::Value =
-        toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
-    config["run"]["base"].as_str().unwrap().to_string()
-}
-
 #[test]
-fn install_detects_origin_then_primary_branch_then_main() {
+fn install_never_promotes_a_checkout_base_to_user_settings() {
     let e = Env::new();
     let repo = e.repo();
     git(&repo, &["branch", "-m", "develop"]);
@@ -51,14 +45,18 @@ fn install_detects_origin_then_primary_branch_then_main() {
             "refs/remotes/origin/trunk",
         ],
     );
-    e.ok(&["install", "--force"]);
-    assert_eq!(installed_base(&e), "trunk");
+    std::fs::remove_dir_all(e.trk_dir()).unwrap();
+    e.ok(&["install"]);
+    let path = e.trk_dir().join("config.toml");
+    let settings = std::fs::read_to_string(&path).unwrap();
+    let config: toml::Table = toml::from_str(&settings).unwrap();
+    assert!(config["run"].get("base").is_none());
 
     git(
         &repo,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
-    // Installing from a linked worktree still detects the primary branch.
+    // A different invocation branch must not change the installation.
     let linked = e.dir.path().join("linked");
     git(
         &repo,
@@ -74,7 +72,7 @@ fn install_detects_origin_then_primary_branch_then_main() {
     let out = e
         .cmd()
         .current_dir(&linked)
-        .args(["--json", "install", "--force"])
+        .args(["--json", "install"])
         .output()
         .unwrap();
     assert!(
@@ -82,11 +80,11 @@ fn install_detects_origin_then_primary_branch_then_main() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(installed_base(&e), "develop");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), settings);
 
     git(&repo, &["checkout", "-q", "--detach"]);
-    e.ok(&["install", "--force"]);
-    assert_eq!(installed_base(&e), "main");
+    e.ok(&["install"]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), settings);
 }
 
 #[test]

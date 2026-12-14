@@ -8,7 +8,7 @@ usage() {
 Usage: sh install-release.sh --version VERSION [--bin-dir DIRECTORY]
 Install an explicit release (VERSION may start with v) to ~/.local/bin, with
 the binary at trk and the upgradeable skill at .trk-package/skill.
-Requires curl, tar, and sha256sum or shasum. No sudo or project setup.
+Requires curl, tar, and sha256sum or shasum. No sudo or tracker initialization.
 Inspect before running: download install-release.sh from the selected GitHub
 release, read it with less, then run sh install-release.sh --version VERSION.
 EOF
@@ -189,9 +189,11 @@ printf ' && rm -rf '
 quote "$generation"
 printf ' && rmdir '
 quote "$package_dir"
-printf '\nUninstalling leaves project skill links dangling until you reinstall or replace them.\n'
+printf '\nUninstalling leaves shared skill links dangling until you reinstall or replace them.\n'
 printf 'Inspect before running next time:\n  curl --fail --location '
 quote "$installer_url"
 printf ' -o install-release.sh\n  less install-release.sh\n  sh install-release.sh --version '
 quote "$version"
-printf '\nNo shell rc, project setup, migration, or Herdr changes were made.\n'
+printf '\nNo shell rc, tracker setup, migration, or Herdr changes were made.\n'
+printf 'New user: run trk install once to initialize ~/.trk (or TRK_HOME) and shared agent guidance.\n'
+printf 'Existing project trackers require separate offline migration; retain their original CLI and data.\n'
