@@ -1761,3 +1761,150 @@ fn filtered_reads_preserve_ownership_and_writes_sweep_stored_deadlines_globally(
     assert_eq!(at(later, &["show", a])["state"], "open");
     assert_eq!(at(later, &["show", &p])["claim"], personal["claim"]);
 }
+
+fn closed_run(e: &Fixture, id: &str) -> Value {
+    let plan = e.trk(&e.root, &["run", id, "--print", "--full"]);
+    e.trk(&e.root, &["close", id, "--force"]);
+    plan
+}
+
+#[test]
+fn gc_from_another_clone_uses_the_materialized_linked_checkout_after_defaults_change() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    e.git(
+        &api,
+        &["worktree", "add", "-q", "-b", "linked", "../linked"],
+    );
+    let issue = e.create(&e.root, "linked", "Collect by identity", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let plan = closed_run(&e, id);
+    let path = Path::new(plan["workspace"]["worktree"].as_str().unwrap());
+    let branch = format!("trk/{id}");
+    let decoy = e.root.join("tracker/new-default").join(id);
+    e.git(
+        &web,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            decoy.to_str().unwrap(),
+        ],
+    );
+    let manifest = e.root.join("tracker/config.toml");
+    let mut settings: toml::Table =
+        toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    settings
+        .entry("run")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .unwrap()
+        .insert("worktrees".into(), "new-default".into());
+    fs::write(manifest, toml::to_string(&settings).unwrap()).unwrap();
+    let preview = e.trk(&web, &["gc", id, "--dry-run"]);
+    let target = &preview["issues"][0]["worktree"]["items"][0];
+    assert_eq!(target["path"], json!(path));
+    assert_eq!(target["run_id"], plan["identity"]["run_id"]);
+    assert_eq!(target["repository_id"], issue["repository"]["id"]);
+    assert!(path.is_dir());
+    let result = e.trk(&web, &["gc", id]);
+    assert_eq!(
+        result["issues"][0]["branch"]["status"], "removed",
+        "{result}"
+    );
+    assert!(!path.exists());
+    assert!(decoy.join(".git").is_file());
+    assert!(e.root.join("linked/.git").is_file());
+    e.git(
+        &web,
+        &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+    );
+}
+
+#[test]
+fn gc_never_follows_a_missing_replaced_or_explicitly_moved_checkout() {
+    let e = Fixture::new();
+    let api = e.init("original", "main");
+    let issue = e.create(&api, ".", "Keep these resources", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let plan = closed_run(&e, id);
+    let path = Path::new(plan["workspace"]["worktree"].as_str().unwrap());
+    let scratch = Path::new(plan["identity"]["session_dir"].as_str().unwrap());
+    let moved = e.root.join("moved");
+    fs::rename(&api, &moved).unwrap();
+    for state in ["missing", "replacement", "moved"] {
+        if state == "replacement" {
+            e.init("original", "main");
+        } else if state == "moved" {
+            fs::rename(&api, e.root.join("replacement")).unwrap();
+            e.trk(&e.root, &["repo", "move", "original", "moved"]);
+        }
+        for args in [&["gc", id, "--dry-run"][..], &["gc", id][..]] {
+            let result = e.trk(&e.root, args);
+            for key in ["worktree", "branch", "session_dir"] {
+                assert_eq!(
+                    result["issues"][0][key]["status"], "skipped",
+                    "{state}: {result}"
+                );
+            }
+            assert!(path.join(".git").is_file() && scratch.is_dir());
+        }
+    }
+}
+
+#[test]
+fn gc_rejects_recreated_worktrees_even_with_the_same_branch_and_path() {
+    let e = Fixture::new();
+    let repo = e.init("repo", "main");
+    let issue = e.create(&repo, ".", "Reused path", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let plan = closed_run(&e, id);
+    let path = plan["workspace"]["worktree"].as_str().unwrap();
+    e.git(&repo, &["worktree", "remove", path]);
+    e.git(&repo, &["worktree", "add", path, &format!("trk/{id}")]);
+    for args in [&["gc", id, "--dry-run"][..], &["gc", id][..]] {
+        let result = e.trk(&e.root, args);
+        assert_eq!(
+            result["issues"][0]["worktree"]["status"], "skipped",
+            "{result}"
+        );
+        assert_eq!(result["issues"][0]["branch"]["status"], "skipped");
+        assert!(Path::new(path).join(".git").exists());
+    }
+}
+
+#[test]
+fn gc_unassociated_scratch_keeps_config_archives_and_reused_directories() {
+    let e = Fixture::new();
+    let home = e.root.join("tracker");
+    let config = fs::read(home.join("config.toml")).unwrap();
+    let id = research(&e, &e.root, &[]);
+    let plan = closed_run(&e, &id);
+    let scratch = Path::new(plan["identity"]["session_dir"].as_str().unwrap());
+    let archive = home.join("backups").join(scratch.file_name().unwrap());
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(archive.join("history"), "archive").unwrap();
+    let preview = e.trk(&e.root, &["gc", &id, "--dry-run"]);
+    assert_eq!(preview["issues"][0]["session_dir"]["status"], "removed");
+    assert!(scratch.is_dir());
+    let result = e.trk(&e.root, &["gc", &id]);
+    let issue = &result["issues"][0];
+    assert_eq!(issue["session_dir"]["items"][0]["path"], json!(scratch));
+    assert!(issue["session_dir"]["items"][0]["repository_id"].is_null());
+    assert_eq!(issue["worktree"]["status"], "absent");
+    assert_eq!(issue["branch"]["status"], "absent");
+    assert!(!scratch.exists());
+    fs::create_dir(scratch).unwrap();
+    fs::write(scratch.join("new-owner"), "keep").unwrap();
+    let retry = e.trk(&e.root, &["gc", &id]);
+    assert_eq!(retry["issues"][0]["session_dir"]["status"], "skipped");
+    assert!(scratch.join("new-owner").is_file());
+    assert_eq!(fs::read(home.join("config.toml")).unwrap(), config);
+    assert_eq!(
+        fs::read_to_string(archive.join("history")).unwrap(),
+        "archive"
+    );
+}

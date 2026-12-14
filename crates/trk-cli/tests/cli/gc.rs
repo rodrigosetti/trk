@@ -147,9 +147,13 @@ esac
     }
 
     fn worktree(&self, id: &str) -> PathBuf {
+        let repo = self.e.ok(&["show", id])["repository"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         self.worktree_at(
             &format!("trk/{id}"),
-            &self.e.trk_dir().join("worktrees").join(id),
+            &self.e.trk_dir().join("worktrees").join(repo).join(id),
         )
     }
 
@@ -197,9 +201,32 @@ esac
     }
 
     fn claim(&self, id: &str, path: Option<&Path>, terminal: &str, host: &str) {
+        let branch = path
+            .filter(|p| !p.is_symlink() && p.join(".git").is_file())
+            .map(|p| {
+                self.git_at(p, &["branch", "--show-current"])
+                    .trim()
+                    .to_owned()
+            });
+        self.claim_with_branch(id, path, terminal, host, branch);
+    }
+
+    fn claim_with_branch(
+        &self,
+        id: &str,
+        path: Option<&Path>,
+        terminal: &str,
+        host: &str,
+        branch: Option<String>,
+    ) {
+        let session = uuid::Uuid::new_v4();
+        let directory = self.e.trk_dir().join("sessions").join(session.to_string());
+        if branch.is_some() {
+            std::fs::create_dir_all(&directory).unwrap();
+        }
         self.store_at("2026-11-20T10:00:00Z")
             .write("human:alice@example.com", false, |context| {
-                context.claim(
+                let claim = context.claim(
                     id,
                     trk_core::ops::ClaimOpts {
                         worktree: path.map(|path| path.to_string_lossy().into_owned()),
@@ -209,6 +236,19 @@ esac
                         ..Default::default()
                     },
                 )?;
+                if branch.is_some() {
+                    context.launch_id = Some(session);
+                    let run = context.prepare_run(
+                        claim.id,
+                        trk_core::run::RunOpts {
+                            branch,
+                            ..Default::default()
+                        },
+                    )?;
+                    context.record_resources(&trk_core::run::RunResources::capture(
+                        &run, &directory,
+                    )?)?;
+                }
                 Ok(())
             })
             .unwrap();
@@ -216,9 +256,11 @@ esac
 
     fn session_claim(&self, id: &str, session: &str, host: &str) -> PathBuf {
         let actor = format!("agent:omp:{session}");
+        let path = self.e.trk_dir().join("sessions").join(session);
+        std::fs::create_dir_all(&path).unwrap();
         self.store_at("2026-11-20T10:00:00Z")
             .write(&actor, false, |context| {
-                context.claim(
+                let claim = context.claim(
                     id,
                     trk_core::ops::ClaimOpts {
                         host: Some(host.into()),
@@ -226,11 +268,12 @@ esac
                         ..Default::default()
                     },
                 )?;
+                context.launch_id = Some(uuid::Uuid::parse_str(session).unwrap());
+                let run = context.prepare_run(claim.id, Default::default())?;
+                context.record_resources(&trk_core::run::RunResources::capture(&run, &path)?)?;
                 Ok(())
             })
             .unwrap();
-        let path = self.e.trk_dir().join("sessions").join(session);
-        std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("mcp.json"), "secret").unwrap();
         path.canonicalize().unwrap()
     }
@@ -245,9 +288,11 @@ esac
     ) -> PathBuf {
         let session = uuid::Uuid::new_v4().to_string();
         let actor = format!("agent:omp:{session}");
+        let path = self.e.trk_dir().join("sessions").join(&session);
+        std::fs::create_dir_all(&path).unwrap();
         self.store_at("2026-11-20T10:00:00Z")
             .write(&actor, false, |context| {
-                context.claim(
+                let claim = context.claim(
                     id,
                     trk_core::ops::ClaimOpts {
                         terminal: Some(terminal.into()),
@@ -257,11 +302,12 @@ esac
                         ..Default::default()
                     },
                 )?;
+                context.launch_id = Some(uuid::Uuid::parse_str(&session).unwrap());
+                let run = context.prepare_run(claim.id, Default::default())?;
+                context.record_resources(&trk_core::run::RunResources::capture(&run, &path)?)?;
                 Ok(())
             })
             .unwrap();
-        let path = self.e.trk_dir().join("sessions").join(session);
-        std::fs::create_dir_all(&path).unwrap();
         std::fs::write(
             path.join("herdr-session.json"),
             serde_json::to_vec(&json!({

@@ -489,8 +489,8 @@ dead-holder recovery.
 Once all recorded resources are removed or proven absent, GC records completion.
 Automatic cleanup skips completed issues without probing again; explicit `trk gc ID`
 re-inspects them. Skipped resources or failed operations keep the issue retryable.
-Reopening clears completion. Previously completed issues with agent claims get one more
-automatic pass after upgrading from GC that did not collect session directories.
+Reopening clears completion. GC protects live attempts and refuses overlapping claims
+or relocation of the reserved repository while removal is in progress.
 
 Sessions use the historical claim's pinned launcher and its optional `close` operation,
 never today's selection order. Missing launcher profiles are normally skipped without
@@ -502,24 +502,18 @@ terminal's pane. The dashboard, project space, other issue tabs and user-created
 are preserved. Uncertain ownership is skipped, as is the last pane of the last native
 tab, whose removal would close the shared space.
 
-GC also collects the tracker home's `sessions/<uuid>/` for each historical local agent claim, even
-without a terminal or worktree, under the same eligibility, age, reservation and dry-run
-gates. Only UUID session IDs establish ownership. Symlinked session directories, paths
-resolving outside `sessions/` (including through a symlinked sessions root), and
-directories containing the current working directory are skipped. Internal symlinks are
-removed without following their targets. Herdr ownership files are retained while terminal
-cleanup is skipped. Profile-specific files outside the session directory are not collected.
+GC uses the materialized run's original `sessions/<run-id>/` directory, including
+unassociated scratch. A UUID, issue ID or claim cwd alone does not authorize removal.
+Changed identities, symlinks, current directories and overlapping live attempts are
+skipped. Internal symlinks are removed without following their targets. Session files
+are retained while terminal cleanup is skipped. Imported history, archives, settings,
+gate executables and operation evidence are not disposable run files.
 
-Existing worktrees must be below the configured worktree directory, never the primary
-checkout or current worktree. Already-missing paths are absent even outside that directory.
-`git worktree remove` is never forced. Only the managed issue branch is deleted, with
-`git branch -d` in the primary checkout after every recorded issue worktree is removed or
-absent. A claim's cwd resolving to the primary checkout, including a symlink alias, does not
-establish disposable worktree or branch ownership or block actual issue-worktree cleanup.
-Without a recorded issue worktree there is no worktree or branch resource, but sessions and
-session directories remain eligible. Dirty or locked worktrees, unmerged branches, unsafe
-targets and unavailable discovery are skipped, not forced; missing paths can still have Git
-registrations blocking branch deletion, which GC does not force or prune.
+The run's repository ID, primary checkout and physical Git common directory must still
+agree; a missing, moved or replaced checkout is skipped. The caller's repository and
+current defaults are irrelevant. GC checks the original linked worktree's path, identity
+and branch, never forces Git removal and never prunes stale registrations. After the
+worktrees are gone, branch deletion requires matching reflog identity and `git branch -d`.
 
 #### Historical hc recovery
 
@@ -533,7 +527,7 @@ terminal identities are protected.
 Recovery inventories with `hc ls --all --json`, matching only the exact recorded address.
 A valid inventory without that address proves absence; failed, unavailable or malformed
 inventory does not. For a present address, `hc get ADDRESS --json` must confirm the exact
-address, finished state and recorded cwd (or project root if none), plus the exact
+address, finished state and recorded cwd (or associated primary if none), plus the exact
 `TRK_ACTOR=<actor>` argv word; shell strings are split on ASCII whitespace. Only a finished,
 identity-matched session is removed with `hc rm ADDRESS --json`. Live, ambiguous,
 mismatched or unavailable sessions are skipped; recovery never kills a live session.
@@ -553,8 +547,9 @@ worktree, branch}]}`; optional `errors: [string, ...]` reports collection errors
 Each of the four resource outcomes has `status` (`removed`, `absent`, `skipped`) and
 `reason`. Session, session-directory and worktree outcomes include `items` only when
 nonempty; there is no guaranteed `items` key. Each item has its own `status` and `reason`.
-Session items identify `terminal`, with `space` only when known; session-directory and
-worktree items identify `path`.
+Managed items identify `run_id` and nullable `repository_id`, plus `terminal`, `path`
+or `branch` when known. `space` is optional. For gated history, `gate_artifacts`
+reports an informational skip that does not prevent completion of other cleanup.
 
 `trk gc [ID...] --dry-run --json` removes nothing, writes no notes, reserves no targets
 and records no completion. Planned removals use `removed` with a `would remove ...`

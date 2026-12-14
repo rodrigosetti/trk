@@ -1,16 +1,22 @@
 //! Conservative cleanup of resources left by closed issues.
 
+mod collection;
 mod legacy_hc;
+mod ownership;
+
+use ownership::{Owner, Targets};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use trk_core::config::parse_duration;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{Claim, State, parse_ts};
+use trk_core::repository::file_identity;
+use trk_core::run::{RunRecord, RunResources};
 use trk_core::store::Ctx;
 use trk_core::system::hostname;
 
@@ -81,14 +87,24 @@ struct IssueResult {
     session_dir: Resource,
     worktree: Resource,
     branch: Resource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate_artifacts: Option<Resource>,
 }
 
 struct Plan {
     id: String,
     revision: i64,
-    claims: Vec<(Claim, bool, Option<trk_core::rex::RexRun>)>,
-    branch: Option<String>,
     gate: Option<&'static str>,
+}
+
+struct Collection<'a> {
+    env: &'a Env,
+    cwd: &'a Path,
+    host: Option<&'a str>,
+    dry_run: bool,
+    recovery: legacy_hc::Recovery,
+    closed_spaces: BTreeSet<String>,
+    errors: Vec<String>,
 }
 
 impl IssueResult {
@@ -99,14 +115,14 @@ impl IssueResult {
             session_dir: Resource::new("skipped", reason),
             worktree: Resource::new("skipped", reason),
             branch: Resource::new("skipped", reason),
+            gate_artifacts: None,
         }
     }
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<Output> {
-    Ok(Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    Ok(crate::env::git_command(repo)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
         .output()?)
 }
@@ -132,8 +148,7 @@ fn checked_git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// Canonicalize existing ancestors too: an absent child of a symlink must not
-/// evade the configured-directory boundary. Unresolvable paths are never removed.
+/// Resolve existing ancestors, including aliases of a protected checkout.
 fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     match std::fs::canonicalize(path) {
         Ok(p) => Ok(p),
@@ -161,29 +176,36 @@ fn host_matches(claim: &Claim, host: Option<&str>) -> bool {
 )]
 fn session(
     env: &Env,
-    claim: &Claim,
-    rex: Option<&trk_core::rex::RexRun>,
-    recovered: bool,
+    owner: &Owner,
+    primary: Option<&Path>,
     host: Option<&str>,
     protected: &[String],
     dry_run: bool,
     recovery: &mut legacy_hc::Recovery,
     closed_spaces: &mut BTreeSet<String>,
 ) -> Result<Resource> {
+    let claim = &owner.claim;
     if !host_matches(claim, host) {
         return Ok(Resource::new(
             "skipped",
             "terminal belongs to another or unknown host",
         ));
     }
-    if let Some(record) = rex {
+    if let Some(record) = owner.run.as_ref().and_then(|r| r.rex.as_ref()) {
         return crate::rex::close(record, protected, dry_run);
     }
     let launcher =
         match crate::launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref()) {
             Ok(Some(launcher)) => launcher,
             Ok(None) => {
-                return legacy_hc::recover(env, recovered, claim, protected, dry_run, recovery);
+                return legacy_hc::recover(
+                    primary,
+                    owner.recovered,
+                    claim,
+                    protected,
+                    dry_run,
+                    recovery,
+                );
             }
             Err(error) if error.code() == Code::ConfigInvalid => {
                 return Ok(Resource::new("skipped", error.message()));
@@ -199,6 +221,14 @@ fn session(
     let terminal = claim.terminal.as_deref().expect("filtered terminal");
     if launcher.is_herdr() {
         return herdr::close_session(env, claim, protected, dry_run, closed_spaces);
+    }
+    if protected.iter().any(|other| other == terminal)
+        || std::env::var("HC_TERMINAL_ID").is_ok_and(|own| own == terminal)
+    {
+        return Ok(Resource::new(
+            "skipped",
+            "terminal is current or in use by another session",
+        ));
     }
     let Some(close) = launcher
         .profile
@@ -238,14 +268,15 @@ fn session(
     ))
 }
 
-fn session_dir(env: &Env, session: &str, cwd: &Path, dry_run: bool) -> Result<Resource> {
-    // Only trk run's UUID-named directories establish ownership. Actor session
-    // IDs are otherwise arbitrary strings, not trusted filesystem paths.
-    if uuid::Uuid::parse_str(session).is_err() {
-        return Ok(Resource::new("skipped", "session id is not a UUID"));
-    }
-    let path = env.loc.home.sessions_dir().join(session);
-    let metadata = match std::fs::symlink_metadata(&path) {
+fn session_dir(owner: &Owner, targets: &Targets, cwd: &Path, dry_run: bool) -> Result<Resource> {
+    let Some(proof) = &owner.resources else {
+        return Ok(Resource::new(
+            "skipped",
+            "no materialized session ownership for this claim",
+        ));
+    };
+    let path = &proof.session_dir;
+    let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Resource::new(
@@ -255,24 +286,24 @@ fn session_dir(env: &Env, session: &str, cwd: &Path, dry_run: bool) -> Result<Re
         }
         Err(e) => return Err(e.into()),
     };
-    // Do not let a symlinked sessions root redefine the deletion boundary, or
-    // a UUID symlink establish ownership of another session's directory.
-    let root = resolved(&env.loc.home.dir)?.join("sessions");
-    let target = resolved(&path)?;
-    if !metadata.is_dir() || target == root || !target.starts_with(&root) {
+    if !metadata.is_dir()
+        || path.canonicalize().as_ref().ok() != Some(path)
+        || file_identity(path).ok().as_ref() != Some(&proof.session_identity)
+        || targets.protects(path)
+    {
         return Ok(Resource::new(
             "skipped",
-            "session directory is not a directory inside .trk/sessions",
+            "session directory changed identity, is symlinked or is in use",
         ));
     }
-    if cwd.starts_with(&target) {
+    if cwd.starts_with(path) {
         return Ok(Resource::new(
             "skipped",
             "session directory contains the current working directory",
         ));
     }
     if !dry_run {
-        std::fs::remove_dir_all(&path)?;
+        std::fs::remove_dir_all(path)?;
     }
     Ok(Resource::new(
         "removed",
@@ -284,16 +315,53 @@ fn session_dir(env: &Env, session: &str, cwd: &Path, dry_run: bool) -> Result<Re
     ))
 }
 
-fn worktree(repo: &Path, path: &Path, root: &Path, cwd: &Path, dry_run: bool) -> Result<Resource> {
-    // Absence is not a deletion, even outside today's configured root.
-    if !path.try_exists()? {
-        return Ok(Resource::new("absent", "worktree is already absent"));
-    }
-    if path == root || !path.starts_with(root) {
+fn worktree(
+    run: &RunRecord,
+    proof: &RunResources,
+    targets: &Targets,
+    env: &Env,
+    cwd: &Path,
+    dry_run: bool,
+) -> Result<Resource> {
+    let checkout = run.checkout.as_ref().expect("verified checkout");
+    let repo = Path::new(&checkout.primary_root);
+    let path = Path::new(run.worktree.as_deref().expect("recorded path"));
+    let name = run.branch.as_deref().expect("recorded branch");
+    let home = &env.loc.home.dir;
+    if !path.is_absolute()
+        || path == repo
+        || home.starts_with(path)
+        || ["checks", "sessions", "backups", "archives", "config.toml"]
+            .iter()
+            .any(|root| path.starts_with(home.join(root)))
+        || targets.protects(path)
+    {
         return Ok(Resource::new(
             "skipped",
-            "worktree is outside the configured worktrees directory",
+            "worktree overlaps a protected checkout, installation resource or live attempt",
         ));
+    }
+    if let Err(error) = checkout.check_metadata() {
+        return Ok(Resource::new("skipped", error.message()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Resource::new("absent", "worktree is already absent"));
+        }
+        Ok(m)
+            if m.is_dir()
+                && path.canonicalize().as_deref().ok() == Some(path)
+                && std::fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_file())
+                && (proof.branch_log.is_none()
+                    || RunResources::branch_identity(run) == proof.branch_log)
+                && proof.worktree_identity.is_some()
+                && file_identity(path).ok() == proof.worktree_identity => {}
+        _ => {
+            return Ok(Resource::new(
+                "skipped",
+                "worktree path is symlinked or changed identity",
+            ));
+        }
     }
     if cwd.starts_with(path) {
         return Ok(Resource::new(
@@ -301,27 +369,18 @@ fn worktree(repo: &Path, path: &Path, root: &Path, cwd: &Path, dry_run: bool) ->
             "worktree contains the current working directory",
         ));
     }
+    if let Err(error) = crate::run::verify_linked_worktree(repo, path, &run.issue_id, name) {
+        return Ok(Resource::new("skipped", error.message()));
+    }
     let list = checked_git(repo, &["worktree", "list", "--porcelain", "-z"])?;
-    let mut registered = false;
-    let mut locked = false;
     let mut matching = false;
+    let mut locked = false;
     for field in list.split(|b| *b == 0) {
         if let Some(p) = field.strip_prefix(b"worktree ") {
-            matching = resolved(Path::new(
-                std::str::from_utf8(p)
-                    .map_err(|e| Error::new(Code::InvalidState, e.to_string()))?,
-            ))
-            .is_ok_and(|p| p == path);
-            registered |= matching;
+            matching = p == path.as_os_str().as_encoded_bytes();
         } else if matching && (field == b"locked" || field.starts_with(b"locked ")) {
             locked = true;
         }
-    }
-    if !registered {
-        return Ok(Resource::new(
-            "skipped",
-            "path is not a registered worktree of this repository",
-        ));
     }
     if locked {
         return Ok(Resource::new("skipped", "git worktree is locked"));
@@ -345,6 +404,17 @@ fn worktree(repo: &Path, path: &Path, root: &Path, cwd: &Path, dry_run: bool) ->
         ));
     }
     if !dry_run {
+        if checkout.check_metadata().is_err()
+            || file_identity(path).ok() != proof.worktree_identity
+            || path.canonicalize().as_deref().ok() != Some(path)
+            || crate::env::git(path, &["symbolic-ref", "--quiet", "HEAD"])
+                != Some(format!("refs/heads/{name}"))
+        {
+            return Ok(Resource::new(
+                "skipped",
+                "checkout changed during worktree inspection",
+            ));
+        }
         let out = git(repo, &["worktree", "remove", "--", p])?;
         if !out.status.success() {
             let reason = diagnostic(&out);
@@ -376,12 +446,18 @@ fn worktree(repo: &Path, path: &Path, root: &Path, cwd: &Path, dry_run: bool) ->
 }
 
 fn branch(
-    repo: &Path,
-    id: &str,
+    run: &RunRecord,
+    proof: &RunResources,
     worktrees_clear: bool,
     planned_paths: &BTreeSet<PathBuf>,
     dry_run: bool,
 ) -> Result<Resource> {
+    let checkout = run.checkout.as_ref().expect("verified checkout");
+    if let Err(error) = checkout.check_metadata() {
+        return Ok(Resource::new("skipped", error.message()));
+    }
+    let repo = Path::new(&checkout.primary_root);
+    let id = run.branch.as_deref().expect("recorded branch");
     let reference = format!("refs/heads/{id}");
     let exists = git(repo, &["show-ref", "--verify", "--quiet", &reference])?;
     if exists.status.code() == Some(1) {
@@ -397,6 +473,12 @@ fn branch(
         return Ok(Resource::new(
             "skipped",
             "worktree was not removed or already absent",
+        ));
+    }
+    if proof.branch_log.is_none() || RunResources::branch_identity(run) != proof.branch_log {
+        return Ok(Resource::new(
+            "skipped",
+            "branch identity changed or cannot be verified",
         ));
     }
     if dry_run {
@@ -505,34 +587,10 @@ fn collect_with_recovery(
         ids.into_iter()
             .map(|id| {
                 let gate = eligibility(c, &id, abandoned, age)?;
-                let claims = if gate.is_none() {
-                    c.claims(&id)?
-                        .into_iter()
-                        .map(|claim| {
-                            let recovered = claim.launcher.as_deref().is_none_or(str::is_empty)
-                                && legacy_hc::recorded(c, &claim)?;
-                            let rex = claim
-                                .run_id
-                                .as_deref()
-                                .map(|id| c.rex_run(id))
-                                .transpose()?
-                                .flatten();
-                            Ok((claim, recovered, rex))
-                        })
-                        .collect::<Result<Vec<_>>>()?
-                } else {
-                    Vec::new()
-                };
-                let branch = if claims.is_empty() {
-                    None
-                } else {
-                    crate::run::issue_branch_binding(c, &id, None)?
-                };
+                // Read owners only after revalidating the lifecycle and reserving it.
                 Ok(Plan {
                     revision: c.issue_revision(&id)?,
                     id,
-                    claims,
-                    branch,
                     gate,
                 })
             })
@@ -544,19 +602,18 @@ fn collect_with_recovery(
     if plans.iter().any(|plan| plan.gate.is_none()) {
         let host = hostname();
         let cwd = std::fs::canonicalize(std::env::current_dir()?)?;
-        let root = resolved(&env.worktrees_dir())?;
-        let repo = env.checkout();
         let pid = i64::from(std::process::id());
-        let mut recovery = legacy_hc::Recovery::new(legacy_hc);
-        let mut closed_spaces = BTreeSet::new();
+        let mut collection = Collection {
+            env,
+            cwd: &cwd,
+            host,
+            dry_run,
+            recovery: legacy_hc::Recovery::new(legacy_hc),
+            closed_spaces: BTreeSet::new(),
+            errors: Vec::new(),
+        };
         for plan in plans {
-            let Plan {
-                id,
-                revision,
-                claims,
-                branch: recorded_branch,
-                gate,
-            } = plan;
+            let Plan { id, revision, gate } = plan;
             if let Some(reason) = gate {
                 if !sweep {
                     results.push(IssueResult::skipped(id, reason));
@@ -567,7 +624,7 @@ fn collect_with_recovery(
             // even if the issue was closed again within the same clock tick.
             // The reservation fences this issue, not unrelated writers, until
             // its external effects and result recording have finished.
-            let protected = store.write(actor, dry_run, |c| {
+            let targets = store.write(actor, dry_run, |c| {
                 if c.issue_revision(&id)? != revision
                     || eligibility(c, &id, abandoned, age)?.is_some()
                 {
@@ -576,165 +633,26 @@ fn collect_with_recovery(
                 if !dry_run && !c.gc_reserve(&id, revision, pid)? {
                     return Ok(None);
                 }
-                Ok(Some(protected_terminals(c, &id, host)?))
+                Targets::load(c, &id, host).map(Some)
             })?;
-            let Some(protected) = protected else {
+            let Some(mut targets) = targets else {
                 if !sweep {
                     results.push(IssueResult::skipped(id, "issue changed since gc planning"));
                 }
                 continue;
             };
-            let mut sessions = Vec::new();
-            let mut directories = Vec::new();
-            let mut paths = Vec::new();
-            let mut seen_terminals = BTreeSet::new();
-            let mut seen_sessions = BTreeSet::new();
-            let mut seen_paths = BTreeSet::new();
+            targets.protected.extend(
+                ["config.toml", "checks", "backups", "archives"]
+                    .map(|name| env.loc.home.dir.join(name)),
+            );
             let mut removed = Vec::new();
-            let mut clear = true;
-            let mut planned_paths = BTreeSet::new();
-            for (claim, recovered, rex) in &claims {
-                // Registration can be missing even after a successful creation
-                // reply: the run's owned block still needs collection.
-                let terminal = claim.terminal.as_deref().or_else(|| {
-                    rex.as_ref()
-                        .map(|r| r.block_id.as_deref().unwrap_or(&r.run_id))
-                });
-                if let Some(terminal) = terminal
-                    && seen_terminals.insert((
-                        claim.host.as_deref(),
-                        terminal,
-                        rex.as_ref().map(|r| &r.run_id),
-                    ))
-                {
-                    let resource = capture(
-                        session(
-                            env,
-                            claim,
-                            rex.as_ref(),
-                            *recovered,
-                            host,
-                            &protected,
-                            dry_run,
-                            &mut recovery,
-                            &mut closed_spaces,
-                        ),
-                        &mut errors,
-                    );
-                    if resource.status == "removed" {
-                        removed.push(resource.reason.clone());
-                    }
-                    let mut item = serde_json::to_value(resource)?;
-                    item["terminal"] = json!(terminal);
-                    sessions.push(item);
-                }
-                if let Some((_, session)) = claim
-                    .actor
-                    .strip_prefix("agent:")
-                    .and_then(|actor| actor.split_once(':'))
-                    && seen_sessions.insert((claim.host.as_deref(), session))
-                {
-                    // Herdr ownership lives here: retain it until a skipped
-                    // terminal can be retried, and never delete it before use.
-                    let terminal_skipped = terminal.is_some_and(|terminal| {
-                        sessions
-                            .iter()
-                            .any(|item| item["terminal"] == terminal && item["status"] == "skipped")
-                    }) && (rex.is_some()
-                        || env
-                            .loc
-                            .home
-                            .sessions_dir()
-                            .join(session)
-                            .join("herdr-session.json")
-                            .try_exists()
-                            .unwrap_or(true));
-                    let resource = if !host_matches(claim, host) {
-                        Resource::new(
-                            "skipped",
-                            "session directory belongs to another or unknown host",
-                        )
-                    } else if terminal_skipped {
-                        Resource::new(
-                            "skipped",
-                            "session directory retained while terminal cleanup is skipped",
-                        )
-                    } else {
-                        capture(session_dir(env, session, &cwd, dry_run), &mut errors)
-                    };
-                    if resource.status == "removed" {
-                        removed.push(resource.reason.clone());
-                    }
-                    let mut item = serde_json::to_value(resource)?;
-                    item["path"] = json!(env.loc.home.sessions_dir().join(session));
-                    directories.push(item);
-                }
-                if let Some(path) = &claim.worktree
-                    && seen_paths.insert((claim.host.as_deref(), path))
-                {
-                    let resource = if !host_matches(claim, host) {
-                        Resource::new("skipped", "worktree belongs to another or unknown host")
-                    } else if let Some(repo) = &repo {
-                        match resolved(Path::new(path)) {
-                            // Historical worktreeless claims recorded their cwd.
-                            // The primary checkout is not an issue-owned resource.
-                            Ok(path) if path == *repo => continue,
-                            Ok(path) => {
-                                capture(worktree(repo, &path, &root, &cwd, dry_run), &mut errors)
-                            }
-                            Err(e) => Resource::new(
-                                "skipped",
-                                format!("cannot resolve worktree path: {e}"),
-                            ),
-                        }
-                    } else {
-                        Resource::new("skipped", "project has no primary git checkout")
-                    };
-                    clear &= resource.status != "skipped";
-                    if resource.status == "removed" {
-                        removed.push(resource.reason.clone());
-                        if let Ok(path) = resolved(Path::new(path)) {
-                            planned_paths.insert(path);
-                        }
-                    }
-                    let mut item = serde_json::to_value(resource)?;
-                    item["path"] = json!(path);
-                    paths.push(item);
-                }
-            }
-            // Only recorded issue worktrees establish branch ownership, not a
-            // primary-checkout cwd, today's type configuration or a matching name.
-            let branch = if paths.is_empty() {
-                Resource::new("absent", "no recorded worktrees or associated branch")
-            } else if let Some(repo) = &repo {
-                capture(
-                    branch(
-                        repo,
-                        &recorded_branch.unwrap_or_else(|| crate::run::issue_branch(&id)),
-                        clear,
-                        &planned_paths,
-                        dry_run,
-                    ),
-                    &mut errors,
-                )
-            } else {
-                Resource::new("skipped", "project has no primary git checkout")
-            };
-            if branch.status == "removed" {
-                removed.push(branch.reason.clone());
-            }
-            let result = IssueResult {
-                id,
-                session: Resource::summary(sessions, "no recorded terminals"),
-                session_dir: Resource::summary(directories, "no recorded session directories"),
-                worktree: Resource::summary(paths, "no recorded worktrees"),
-                branch,
-            };
+            let mut result = collection.collect_targets(id, &targets, &mut removed)?;
+            result.gate_artifacts = targets.gate_artifacts;
             if !dry_run {
                 store.write(actor, false, |c| {
                     let current = c.issue_revision(&result.id)? == revision
                         && eligibility(c, &result.id, abandoned, age)?.is_none();
-                    for payload in recovery.receipts.drain(..) {
+                    for payload in collection.recovery.receipts.drain(..) {
                         c.event(Some(&result.id), "note", payload)?;
                     }
                     if !removed.is_empty() {
@@ -755,10 +673,10 @@ fn collect_with_recovery(
                     )?;
                     Ok(())
                 })?;
-                recovery.receipts.clear();
             }
             results.push(result);
         }
+        errors = collection.errors;
     } else if !sweep {
         results.extend(
             plans
@@ -786,6 +704,23 @@ fn eligibility(
         Some("issue has an active claim")
     } else if issue.waiting_reason.is_some() {
         Some("issue has waiting state")
+    } else if c.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM run WHERE issue_id = ?1 AND ended_at IS NULL
+         UNION ALL SELECT 1 FROM worker_attempt WHERE issue = ?1 AND phase <> 'ended'
+         UNION ALL SELECT 1 FROM check_lock WHERE current_issue_id = ?1)",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        Some("issue has a live execution attempt")
+    } else if c.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM import_mapping WHERE issue_id = ?1)
+         AND NOT EXISTS(SELECT 1 FROM event e WHERE e.issue_id = ?1 AND e.op = 'set'
+             AND json_type(e.payload, '$.run_resources') = 'object'
+             AND NOT EXISTS (SELECT 1 FROM import_mapping m WHERE m.event_seq = e.seq))",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        Some("imported history has no local ownership proof")
     } else if issue.close_reason.as_deref() != Some("done")
         && !(abandoned && issue.close_reason.as_deref() == Some("abandoned"))
     {
@@ -841,7 +776,11 @@ pub fn run(
             ("session_dir", &issue["session_dir"]),
             ("worktree", &issue["worktree"]),
             ("branch", &issue["branch"]),
+            ("gate_artifacts", &issue["gate_artifacts"]),
         ] {
+            if resource.is_null() {
+                continue;
+            }
             text.push_str(&format!(
                 "  {name}: {} — {}\n",
                 resource["status"].as_str().unwrap_or_default(),

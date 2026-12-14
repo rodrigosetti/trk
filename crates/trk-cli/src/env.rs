@@ -594,11 +594,6 @@ impl Env {
         Ok((snapshot, store))
     }
 
-    /// Invocation checkout for cleanup and manual claims, not a catalog selector.
-    pub fn checkout(&self) -> Option<PathBuf> {
-        self.loc.git.as_ref().map(|g| g.primary.clone())
-    }
-
     /// `[run] base`, with repository default-branch detection when omitted.
     pub fn base(&self) -> String {
         self.user.run.base.clone().unwrap_or_else(|| {

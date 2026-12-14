@@ -8,7 +8,6 @@ use trk_core::model::Claim;
 use trk_core::store::Ctx;
 
 use super::Resource;
-use crate::env::Env;
 use crate::herdr::{command, json_command};
 
 pub(super) struct Recovery {
@@ -44,7 +43,7 @@ pub(super) fn recorded(c: &Ctx<'_>, claim: &Claim) -> Result<bool> {
 }
 
 pub(super) fn recover(
-    env: &Env,
+    primary: Option<&std::path::Path>,
     recorded: bool,
     claim: &Claim,
     protected: &[String],
@@ -76,7 +75,7 @@ pub(super) fn recover(
             ));
         }
     };
-    let resource = match collect(env, claim, terminal, dry_run, addresses) {
+    let resource = match collect(primary, claim, terminal, dry_run, addresses) {
         Ok(resource) => resource,
         Err(reason) => Resource::new("skipped", format!("legacy hc recovery: {reason}")),
     };
@@ -115,7 +114,7 @@ fn inventory() -> std::result::Result<BTreeSet<String>, String> {
 }
 
 fn collect(
-    env: &Env,
+    primary: Option<&std::path::Path>,
     claim: &Claim,
     terminal: &str,
     dry_run: bool,
@@ -136,11 +135,14 @@ fn collect(
     if detail["state"] != "finished" {
         return Ok(Resource::new("skipped", "hc terminal is not finished"));
     }
-    let cwd = claim
+    let Some(cwd) = claim
         .worktree
         .as_deref()
         .map(std::path::Path::new)
-        .unwrap_or(&env.loc.root);
+        .or(primary)
+    else {
+        return Err("no recorded working directory".into());
+    };
     let cwd_matches = detail["cwd"].as_str().is_some_and(|path| {
         let path = std::path::Path::new(path);
         path == cwd

@@ -12,6 +12,11 @@ use crate::store::Ctx;
 
 mod git;
 
+/// Physical identity shared by checkout discovery and materialized run resources.
+pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    git::identity(path)
+}
+
 /// Canonical paths and the physical identity of the common directory, not a
 /// remote URL. A linked worktree supplies the same values as its primary.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +184,9 @@ impl Ctx<'_> {
                 SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
                 WHERE r.repository_id = ?1
                   AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL))
+                UNION ALL
+                SELECT 1 FROM gc_reservation g JOIN run r ON r.issue_id = g.issue_id
+                WHERE r.repository_id = ?1
             )",
             [&repository.id],
             |row| row.get(0),

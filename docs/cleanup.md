@@ -11,12 +11,15 @@ trk gc --older-than 7d --abandoned --json # include abandoned issues closed over
 `trk gc [ID...] [--legacy-hc] [--dry-run] [--abandoned] [--older-than DURATION] [--json]` defaults to
 closed-as-done issues; `--abandoned` also includes abandoned issues. It never collects open,
 claimed or waiting issues, and serializes cleanup with the waiting queue.
-All historical claims are considered, but only resources on this host are eligible.
+The selection spans the installation, independent of your current checkout. Only resources
+of local runs with verifiable ownership are eligible. An imported claim or run, an archive,
+an issue ID, a manual claim's cwd or a UUID in an actor name is not a deletion grant.
 
 GC snapshots candidates in a short database transaction, then revalidates each issue
 before reserving it for removal. Reopened or reclaimed issues invalidate the snapshot
 and are skipped, even if closed again before GC reaches them. While a target's removal
-is in progress, reopening that target is refused with a retry hint. Other issues'
+is in progress, reopening that target, relocating its repository or claiming an overlapping
+resource is refused with a retry hint. Other issues'
 writes, including claim renewals, remain available: Git and launcher commands run
 outside database transactions. Results and cleanup notes are recorded in a second
 short transaction. Reservations are released with queue ownership, including when a
@@ -28,8 +31,10 @@ again. Any skipped resource or failed operation keeps the issue eligible for ret
 reopening clears completion. Explicit `trk gc ID` still re-inspects completed issues.
 Dry runs do not record completion or reserve issues.
 
-After upgrading from GC that did not collect session directories, previously completed
-issues with agent claims are made eligible for one more automatic cleanup pass.
+Shared gate executables and historical operation journals, attempts and receipts under
+`$TRK_HOME/checks` are retained. For gated history, `gate_artifacts: skipped` reports
+the `wait_id` and count of recorded `attempts` per wait. It does not prevent completion
+of disposable-resource cleanup.
 
 Sessions use each historical claim's pinned launcher, never today's selection order.
 Terminals without a recorded launcher profile are normally skipped, including during
@@ -52,36 +57,27 @@ not the surviving project session, windows or unrelated blocks. Pretty GC output
 labels launcher resources `terminal`; the JSON compatibility key remains `session`.
 Its `removed` outcome describes the owned resource, not an entire Rex session.
 
-Historical claims whose working directory canonically resolves to the
-local primary checkout (including symlink aliases) do not establish ownership of a
-disposable worktree or managed issue branch; their sessions remain eligible, and they do not
-block cleanup of actual issue worktrees recorded by other claims.
-Already-missing worktree paths are reported as absent before deletion-boundary checks,
-even outside today's configured directory. Existing worktrees are removed only below
-the configured worktree directory, never the primary checkout or current worktree.
-Git worktree removal is not forced;
-branch deletion uses `git branch -d` in the primary checkout, only for the managed issue branch
-and only after all recorded issue worktrees are removed or absent. Dirty or locked
-worktrees, unmerged branches, existing outside-directory worktrees and other unsafe or
-refused targets are reported as skipped. A missing directory's remaining Git registration
-can still prevent branch deletion; GC does not force or prune it.
-Runs without a recorded issue worktree have no worktree or branch resources for GC to
-collect; their recorded sessions remain eligible for normal session cleanup.
+### Workspaces and session files
 
-GC also removes `.trk/sessions/<uuid>/` for every historical local agent claim,
-including runs without a terminal or worktree. Directory cleanup is normally independent
-of terminal and Git cleanup, but obeys the same issue eligibility, host, age, reservation
-and dry-run gates. If terminal cleanup is skipped and the session directory contains
-Herdr ownership metadata (`herdr-session.json`), or its presence cannot be checked,
-GC retains the directory so a later terminal cleanup can prove ownership. The
-`session_dir` outcome reports `skipped` with the reason
-`session directory retained while terminal cleanup is skipped`: this is deliberate
-metadata retention, not a failed directory deletion.
-Only UUID session IDs establish directory ownership. Symlinked session directories,
-paths resolving outside `.trk/sessions/` (including through a symlinked sessions root),
-and directories containing the current working directory are skipped. Symlinks inside
-a collected directory are removed without following their targets. Skipped directories
-keep the issue eligible for a later cleanup pass.
+GC checks the original repository ID, canonical primary and physical Git common directory
+against the run and the checkout on disk. A missing, moved or replaced checkout means
+**skipped**, not a search in the current directory. `trk repo move` does not rewrite
+old runs. Restore the original checkout or inspect the retained files manually.
+
+The default worktree is `$TRK_HOME/worktrees/<repository-id>/<issue-id>`. GC uses the
+actual path and branch recorded at launch, including custom roots, not today's settings.
+The directory must still be the same linked worktree on that branch. GC skips reused
+paths, symlinks, the primary and current worktrees, overlapping live attempts and dirty
+or locked worktrees. It never forces Git removal or prunes stale registrations.
+After the worktrees are gone, `git branch -d` still requires a merged branch. A missing
+or replaced branch reflog leaves branch identity uncertain, so the branch is retained.
+
+GC removes the run's original `$TRK_HOME/sessions/<run-id>` directory, including scratch
+for work with no repository. A scratch-only run owns no Git resource. GC checks creation
+evidence, not just the directory name. Replaced directories, symlinked roots, the current
+working directory and sessions still needed for terminal cleanup are skipped. Internal
+symlinks are removed without following their targets. A live or uncertain run supervisor
+prevents collection. Runs predating creation evidence may need manual inspection.
 
 New session directories and newly created harness-file directories are owner-only
 (`0700`); generated files, including profile-specific files outside the session
@@ -111,7 +107,7 @@ Recovery inventories sessions with `hc ls --all --json`, matching only the exact
 address, never an alias or name. A valid inventory without that address proves absence;
 an unavailable, failed or malformed inventory does not. For a present address,
 `hc get ADDRESS --json` must confirm the exact address, a finished state, and the claim's
-working directory (or project root when none was recorded). Its argv must contain the
+working directory (or the associated primary checkout when none was recorded). Its argv must contain the
 exact `TRK_ACTOR=<actor>` word for that claim; shell command strings are split on ASCII
 whitespace for this check. Only a finished session with matching identity is removed,
 using `hc rm ADDRESS --json`. Live, ambiguous, mismatched or unavailable sessions are
@@ -129,8 +125,8 @@ write notes.
 
 JSON uses the normal envelope with `data: {dry_run, issues}`. Each issue has `id` and
 `session`, `session_dir`, `worktree`, `branch` outcomes with `status` (`removed`, `absent`, `skipped`) and
-`reason`. Session, session-directory and worktree outcomes include `items` only when
-the collection is nonempty, identifying each `terminal` / `space` or `path` with its own
+`reason`. Nonempty `items` identify individual resources, with `run_id` and nullable
+`repository_id` for managed runs, plus `terminal` / `space`, `path` or `branch` and their own
 status and reason. An omitted `items` field means there are no per-resource entries,
 not that the resource outcome is missing: all four outcomes remain present with
 their status and reason. Dry runs write no notes and remove nothing: planned removals

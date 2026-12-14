@@ -189,6 +189,7 @@ impl Ctx<'_> {
         let generation = previous.authority_generation.unwrap() + 1;
         let lease_until = fmt_ts(self.now + self.opts.agent_lease);
         let cause = self.restoration_cause(&id, previous.id)?;
+        self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         self.conn.execute(
             "INSERT INTO claim (issue_id, actor, claimed_at, lease_until, worktree, host,
                 agent, terminal, launcher, run_id, authority_generation)

@@ -29,8 +29,8 @@ fn check_gc_zero_grace_collects_issues_closed_in_the_same_pass() {
     let fixture = GcEnv::new();
     check_gc_config(&fixture, "gc_grace = \"0\"");
     let id = fixture.e.create(&["Close and collect"]);
-    let path = fixture.worktree(&id);
-    fixture.claim(&id, Some(&path), "term-target", &fixture.host);
+    let plan = fixture.e.ok(&["run", &id, "--print", "--full"]);
+    let path = Path::new(plan["workspace"]["worktree"].as_str().unwrap());
     fixture
         .e
         .wait_named(&id, "local-merged", &["--reason", "land and collect"]);
@@ -39,6 +39,18 @@ fn check_gc_zero_grace_collects_issues_closed_in_the_same_pass() {
     assert_eq!(data["results"][0]["issue"], id);
     assert_eq!(data["results"][0]["result"], "passed");
     gc_status(gc_issue(&data["gc"], &id), "worktree", "removed");
+    gc_status(gc_issue(&data["gc"], &id), "gate_artifacts", "skipped");
+    let wait = &gc_issue(&data["gc"], &id)["gate_artifacts"]["items"][0];
+    assert_eq!(wait["attempts"], 1);
+    let journal = fixture
+        .e
+        .trk_dir()
+        .join("checks/operations")
+        .join(wait["wait_id"].as_str().unwrap())
+        .join("operation.json");
+    let evidence = std::fs::read(&journal).unwrap();
+    fixture.run(&["gc", &id]);
+    assert_eq!(std::fs::read(journal).unwrap(), evidence);
     assert!(!path.exists());
     assert!(!fixture.branch_exists(&id));
     assert_eq!(fixture.e.ok(&["show", &id])["state"], "closed");
@@ -180,7 +192,11 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
     let (first, first_path) = fixture.closed("done", "term-target");
     let (skipped, skipped_path) = fixture.closed("done", "missing-terminal");
     std::fs::write(skipped_path.join("dirty"), "keep this work").unwrap();
-    let skipped_notes = fixture.notes(&skipped);
+    let skipped_session = fixture.e.trk_dir().join("sessions").join(
+        fixture.e.ok(&["show", &skipped, "--with", "runs"])["runs"][0]["id"]
+            .as_str()
+            .unwrap(),
+    );
     let primary = fixture.e.create(&["Historical primary-checkout cwd"]);
     fixture.claim(
         &primary,
@@ -301,7 +317,15 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
     assert_eq!(closed, ["history", "target"]);
     assert!(skipped_path.exists());
     assert!(fixture.branch_exists(&skipped));
-    assert_eq!(fixture.notes(&skipped), skipped_notes);
+    assert!(!skipped_session.exists());
+    let notes = fixture.notes(&skipped);
+    assert_eq!(notes.as_array().unwrap().len(), 1);
+    assert!(
+        notes[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("removed session directory")
+    );
 }
 
 #[test]
@@ -428,6 +452,14 @@ fn check_gc_mixed_removed_and_skipped_items_remain_eligible_for_collection() {
         .conn()
         .execute(
             "UPDATE claim SET host = ?1 WHERE issue_id = ?2 AND host = 'foreign.invalid'",
+            (fixture.host.as_str(), id.as_str()),
+        )
+        .unwrap();
+    fixture
+        .store_at("2026-11-20T12:00:02Z")
+        .conn()
+        .execute(
+            "UPDATE run SET host = ?1 WHERE issue_id = ?2 AND host = 'foreign.invalid'",
             (fixture.host.as_str(), id.as_str()),
         )
         .unwrap();

@@ -1013,6 +1013,7 @@ impl Ctx<'_> {
             }
             issue.state = State::Claimed;
         }
+        self.check_gc_overlap(opts.worktree.as_deref(), opts.terminal.as_deref())?;
         issue.wake_count = lineage.map_or(0, |(_, count, _)| count);
         self.save_issue(&issue)?;
         self.conn.execute(
@@ -1058,6 +1059,7 @@ impl Ctx<'_> {
             .with_issue(&id));
         }
         self.guard_run_claim(&claim)?;
+        self.check_gc_overlap(None, Some(terminal))?;
         self.conn.execute(
             "UPDATE claim SET terminal = ?2 WHERE id = ?1",
             params![claim.id, terminal],
@@ -1951,6 +1953,7 @@ impl Ctx<'_> {
         } else {
             None
         };
+        self.check_gc_overlap(previous.worktree.as_deref(), previous.terminal.as_deref())?;
         let generation = self.restore_run_generation(previous)?;
         let lease_until = fmt_ts(self.now + self.opts.agent_lease);
         self.conn.execute(
@@ -2416,6 +2419,11 @@ impl Ctx<'_> {
                  AND i.waiting_reason IS NULL
                  AND NOT EXISTS (SELECT 1 FROM claim c
                                  WHERE c.issue_id = i.id AND c.released_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM run r
+                                 WHERE r.issue_id = i.id AND r.ended_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM worker_attempt a
+                                 WHERE a.issue = i.id AND a.phase <> 'ended')
+                 AND l.current_issue_id IS NOT i.id
              )",
             params![id, pid],
             |r| r.get(0),
@@ -2458,7 +2466,8 @@ impl Ctx<'_> {
             )?;
             self.conn.execute(
                 "UPDATE run SET resources_collected_at = ?1
-                 WHERE issue_id = ?2 AND ended_at IS NOT NULL AND resources_collected_at IS NULL",
+                 WHERE issue_id = ?2 AND ended_at IS NOT NULL AND resources_collected_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM import_mapping m WHERE m.run_id = run.id)",
                 params![self.ts(), id],
             )?;
         }

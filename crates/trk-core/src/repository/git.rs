@@ -127,7 +127,7 @@ impl Checkout {
     }
 }
 
-fn identity(common: &Path) -> std::io::Result<String> {
+pub(super) fn identity(common: &Path) -> std::io::Result<String> {
     let metadata = fs::metadata(common)?;
     let mut git_identity = format!("{}:{}", metadata.dev(), metadata.ino());
     // Birth time, where supported, distinguishes an inode reused after

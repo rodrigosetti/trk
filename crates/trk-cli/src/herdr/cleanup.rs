@@ -44,7 +44,10 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
     else {
         return Ok(None);
     };
-    if harness.is_empty() || uuid::Uuid::parse_str(session).is_err() {
+    if harness.is_empty()
+        || uuid::Uuid::parse_str(session).is_err()
+        || claim.run_id.as_deref() != Some(session)
+    {
         // Historical/manual actors need not name a trk run session directory.
         return Ok(None);
     }
@@ -65,7 +68,7 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
     let directory = directory
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    if !metadata.is_file() || !directory.starts_with(&root) {
+    if !metadata.is_file() || directory != root.join(session) {
         return Err("Herdr session metadata is not a regular file inside .trk/sessions".into());
     }
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
@@ -81,14 +84,16 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
 }
 
 fn historical_dedicated(env: &Env, claim: &Claim) -> bool {
-    let Some(worktree) = claim.worktree.as_deref() else {
+    let (Some(id), Some(path)) = (&claim.run_id, &claim.worktree) else {
         return false;
     };
-    // Before worktree=false claims stored NULL, they stored the primary cwd.
-    let path = Path::new(worktree);
-    !env.checkout().is_some_and(|checkout| {
-        path == checkout || path.canonicalize().is_ok_and(|path| path == checkout)
-    })
+    env.store()
+        .and_then(|store| store.read(None, |c| c.run_record(id)))
+        .is_ok_and(|run| {
+            run.branch.is_some()
+                && run.worktree.as_ref() == Some(path)
+                && run.checkout.is_some_and(|repo| path != &repo.primary_root)
+        })
 }
 
 struct Location<'a> {

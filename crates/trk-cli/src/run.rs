@@ -441,6 +441,23 @@ fn select_worktree(checkout: &Path, path: &Path, id: &str, branch: &str) -> Resu
     Ok(WorktreePlan::Create)
 }
 
+/// Use the same reverse registration, Git common directory and branch checks
+/// for collection as for reuse. A creatable path is never an owned checkout.
+pub(crate) fn verify_linked_worktree(
+    checkout: &Path,
+    path: &Path,
+    id: &str,
+    branch: &str,
+) -> Result<()> {
+    match select_worktree(checkout, path, id, branch)? {
+        WorktreePlan::Reuse => Ok(()),
+        WorktreePlan::Create => Err(Error::new(
+            Code::InvalidState,
+            "not a registered linked worktree",
+        )),
+    }
+}
+
 fn ensure_worktree(
     checkout: &Path,
     path: &Path,

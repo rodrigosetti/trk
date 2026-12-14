@@ -144,12 +144,12 @@ fn gc_never_collects_claimed_or_waiting_issues_even_with_explicit_ids() {
 }
 
 #[test]
-fn gc_keeps_worktrees_outside_the_configured_directory() {
+fn gc_keeps_unowned_linked_checkout_even_on_the_issue_branch() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Closed issue"]);
     let outside = fixture.e.dir.path().join("outside-worktree");
     let path = fixture.worktree_at(&format!("trk/{id}"), &outside);
-    fixture.claim(&id, Some(&path), "term-target", &fixture.host);
+    fixture.claim_with_branch(&id, Some(&path), "term-target", &fixture.host, None);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
     let preview = fixture.run(&["gc", &id, "--dry-run"]);
     let issue = gc_issue(&preview, &id);
@@ -162,14 +162,14 @@ fn gc_keeps_worktrees_outside_the_configured_directory() {
     let issue = gc_issue(&data, &id);
     gc_status(issue, "worktree", "skipped");
     gc_status(issue, "branch", "skipped");
-    gc_status(issue, "session", "removed");
+    gc_status(issue, "session", "skipped");
     assert!(path.exists());
     assert!(fixture.branch_exists(&id));
     assert!(
         issue["worktree"]["reason"]
             .as_str()
             .unwrap()
-            .contains("outside the configured worktrees directory")
+            .contains("no materialized worktree")
     );
 
     // A new check process must still warn about genuinely protected resources.
@@ -182,7 +182,7 @@ fn gc_keeps_worktrees_outside_the_configured_directory() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains(&id), "{stdout}");
-    assert!(stdout.contains("outside the configured"), "{stdout}");
+    assert!(stdout.contains("no materialized worktree"), "{stdout}");
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn gc_collects_every_historical_local_claim_not_only_the_latest() {
     assert!(!first.exists());
     assert!(!second.exists());
     assert!(!fixture.branch_exists(&id));
-    assert!(fixture.branch_exists(&second_branch));
+    assert!(!fixture.branch_exists(&second_branch));
     let mut closed = fixture.closed_spaces();
     closed.sort();
     assert_eq!(closed, ["history", "target"]);
@@ -708,4 +708,40 @@ fn gc_collects_historical_worktrees_after_the_type_opts_out() {
     assert!(!fixture.branch_exists(&id));
     assert!(fixture.e.repo().is_dir());
     assert_eq!(fixture.closed_spaces(), ["history"]);
+}
+
+#[test]
+fn gc_does_not_follow_a_replaced_worktree_or_delete_a_recreated_branch() {
+    for replacement in ["symlink", "branch"] {
+        let fixture = GcEnv::new();
+        let (id, path) = fixture.closed("done", "missing-terminal");
+        let branch = format!("trk/{id}");
+        let repo = fixture.e.repo();
+        let moved = fixture.e.dir.path().join("retained");
+        if replacement == "symlink" {
+            fixture.git_at(
+                &repo,
+                &[
+                    "worktree",
+                    "move",
+                    path.to_str().unwrap(),
+                    moved.to_str().unwrap(),
+                ],
+            );
+            std::os::unix::fs::symlink(&moved, &path).unwrap();
+        } else {
+            fixture.git_at(&repo, &["worktree", "remove", path.to_str().unwrap()]);
+            fixture.git_at(&repo, &["branch", "-d", &branch]);
+            fixture.git_at(&repo, &["branch", &branch]);
+        }
+        for args in [&["gc", &id, "--dry-run"][..], &["gc", &id][..]] {
+            let data = fixture.run(args);
+            gc_status(gc_issue(&data, &id), "branch", "skipped");
+            assert!(fixture.branch_exists(&id));
+            if replacement == "symlink" {
+                gc_status(gc_issue(&data, &id), "worktree", "skipped");
+                assert!(path.is_symlink() && moved.join(".git").is_file());
+            }
+        }
+    }
 }

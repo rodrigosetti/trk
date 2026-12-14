@@ -8,6 +8,7 @@ fn gc_paused_launcher_close_allows_unrelated_writes_but_reserves_its_target() {
         let (id, path) = fixture.closed("done", "term-target");
         let active = fixture.e.create(&["Unrelated active issue"]);
         fixture.claim(&active, None, "term-active", &fixture.host);
+        let overlap = fixture.e.create(&["Cannot claim a reserved workspace"]);
         let mut writer = fixture.store_at("2026-11-20T10:00:00Z");
         writer
             .conn()
@@ -41,6 +42,25 @@ fn gc_paused_launcher_close_allows_unrelated_writes_but_reserves_its_target() {
             "{error}"
         );
         assert!(error.to_string().contains("garbage collection"), "{error}");
+        for (worktree, terminal) in [
+            (Some(path.to_string_lossy().into_owned()), None),
+            (None, Some("term-target".to_owned())),
+        ] {
+            let error = writer
+                .write("human:alice@example.com", false, |c| {
+                    c.claim(
+                        &overlap,
+                        trk_core::ops::ClaimOpts {
+                            worktree,
+                            terminal,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap_err();
+            assert_eq!(error.code(), trk_core::error::Code::Busy);
+            assert_eq!(fixture.e.ok(&["show", &overlap])["state"], "open");
+        }
         writer
             .write("human:alice@example.com", false, |context| {
                 context.note(&active, "written after rejected reopen", None)?;
@@ -137,4 +157,30 @@ fn gc_revalidates_later_planned_issues_before_removing_their_resources() {
             );
         }
     }
+}
+
+#[test]
+fn gc_protects_a_live_attempt_using_an_alias_of_a_closed_workspace() {
+    let fixture = GcEnv::new();
+    let (id, path) = fixture.closed("done", "missing-terminal");
+    let alias = fixture.e.dir.path().join("active-alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let active = fixture.e.create(&["Overlapping run"]);
+    fixture.claim_with_branch(
+        &active,
+        Some(&alias),
+        "term-active",
+        &fixture.host,
+        Some(format!("trk/{id}")),
+    );
+    for args in [&["gc", &id, "--dry-run"][..], &["gc", &id][..]] {
+        let data = fixture.run(args);
+        gc_status(gc_issue(&data, &id), "worktree", "skipped");
+        gc_status(gc_issue(&data, &id), "branch", "skipped");
+        assert!(path.join(".git").is_file());
+    }
+    fixture.e.ok(&["release", &active]);
+    let data = fixture.run(&["gc", &id]);
+    gc_status(gc_issue(&data, &id), "worktree", "removed");
+    assert!(!path.exists());
 }

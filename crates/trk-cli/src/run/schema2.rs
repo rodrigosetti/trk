@@ -568,6 +568,12 @@ pub(super) fn run(
     };
     let mut warnings = Vec::new();
     write_files(&plan, &paths, id, branch, &base, reuse_worktree)
+        .and_then(|()| {
+            // Admission records intent, not proof that creation succeeded. Pin
+            // actual directories before any launcher or harness can use them.
+            let resources = trk_core::run::RunResources::capture(&run, session_dir)?;
+            store.write(&actor, false, |c| c.record_resources(&resources))
+        })
         .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
         let data = if args.full {

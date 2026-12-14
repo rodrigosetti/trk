@@ -220,3 +220,53 @@ fn gc_keeps_the_current_session_directory() {
     gc_status(gc_issue(&data, &id), "session_dir", "skipped");
     assert!(path.join("mcp.json").exists());
 }
+
+#[test]
+fn gc_skips_imported_runs_and_uuid_shaped_manual_actors() {
+    let fixture = GcEnv::new();
+    for imported in [false, true] {
+        let id = fixture.e.create(&["Not a local grant"]);
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = fixture.e.trk_dir().join("sessions").join(&session);
+        let mut store = fixture.store_at("2026-11-20T10:00:00Z");
+        if imported {
+            fixture.session_claim(&id, &session, &fixture.host);
+            store
+                .write("human:alice@example.com", false, |c| {
+                    c.record_import(
+                        "old",
+                        "snapshot",
+                        &[trk_core::provenance::ImportMapping {
+                            entity_kind: "run".into(),
+                            old_key: "historical".into(),
+                            destination_key: session.clone(),
+                            original: Some(b"evidence".to_vec()),
+                        }],
+                    )
+                })
+                .unwrap();
+        } else {
+            std::fs::create_dir_all(&path).unwrap();
+            store
+                .write(&format!("agent:omp:{session}"), false, |c| {
+                    c.claim(
+                        &id,
+                        trk_core::ops::ClaimOpts {
+                            host: Some(fixture.host.clone()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+        }
+        fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
+        let history = fixture.e.ok(&["show", &id, "--with", "runs,claims,notes"]);
+        let result = fixture.run(&["gc", &id]);
+        gc_status(gc_issue(&result, &id), "session_dir", "skipped");
+        assert!(path.is_dir());
+        assert_eq!(
+            fixture.e.ok(&["show", &id, "--with", "runs,claims,notes"]),
+            history
+        );
+    }
+}

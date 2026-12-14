@@ -2233,8 +2233,23 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
         rex.close_claim(&id);
         let before = rex.history(&id);
         let block = before["runs"][0]["rex"]["block_id"].clone();
+        // Closure ends the claim, not the running native supervisor.
+        let live = rex.collect(&id, automatic, false);
+        assert_eq!(
+            rex_gc_issue(&live, &id)["session"]["status"],
+            "skipped",
+            "{live}"
+        );
+        assert!(rex.requests("block.close").is_empty());
+        let group = rex.state()["pids"][0].as_i64().unwrap();
+        assert!(check_signal(-group, "-TERM"));
+        check_wait_until("fixture supervisor exit", || !check_group_alive(group));
         let data = rex.collect(&id, automatic, false);
-        assert_eq!(rex_gc_issue(&data, &id)["session"]["status"], "removed");
+        assert_eq!(
+            rex_gc_issue(&data, &id)["session"]["status"],
+            "removed",
+            "{data}"
+        );
         assert_eq!(rex.state()["blocks"], json!(survivors));
         assert_eq!(
             rex.requests("block.close"),

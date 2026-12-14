@@ -8,6 +8,9 @@ use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::Claim;
 use crate::store::{CLAIM_COLS, Ctx, row_to_claim};
 
+mod resources;
+pub use resources::RunResources;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunRecord {
     pub id: String,

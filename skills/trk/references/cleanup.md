@@ -28,15 +28,15 @@ of the last native tab are skipped. Missing launcher profiles are normally skipp
 spelling, aliases and today's launcher defaults are not evidence. Preview recovery with
 `trk gc <ID> --legacy-hc --dry-run --json`; never bypass skipped safety checks.
 
-GC also collects the tracker home's `sessions/<uuid>/` for historical local agent claims without a terminal
-or worktree. UUID ownership is required; symlinked directories, paths escaping `sessions/`
-and directories containing the current working directory are skipped. Internal symlinks are
-removed without following targets. Herdr ownership files are retained while terminal cleanup
-is skipped. Profile-specific files outside the session directory are not collected.
-Existing worktrees must be below the configured directory, never the primary or current
-checkout. Git removals are not forced; only the managed issue branch is deleted with `-d` after
-its recorded issue worktrees are removed or absent. A primary-checkout cwd establishes
-neither worktree nor branch ownership.
+GC uses the installation's recorded local runs, not your cwd or today's defaults.
+The original `sessions/<run-id>/` directory can be collected even for unassociated
+scratch; actor text or a UUID alone is not ownership. Replaced or symlinked paths,
+current directories, live attempts and uncertain owners are skipped. Internal symlinks
+are removed without following targets. Missing, moved or mismatched primary checkouts
+are not retargeted. Git must confirm the recorded linked worktree and branch. No forced
+removal or pruning; branch deletion uses `-d` only after worktrees are removed or absent.
+GC retains imported history, archives, user settings and gate evidence. A `gate_artifacts`
+skip is informational; it does not block completion of disposable-resource cleanup.
 
 Read each issue's `session`, `session_dir`, `worktree` and `branch` status and reason;
 nonempty `items` identify individual terminals or paths and are otherwise omitted.
