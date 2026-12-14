@@ -86,8 +86,18 @@ fn show_issue(
     verbose: bool,
 ) -> Result<serde_json::Value> {
     let mut issue = store.read(env.actor.as_deref(), |c| c.show(id, with))?;
-    if let Some(name) = issue["type"].as_str()
-        && let Some(active) = env.schema2.catalog.types.get(name)
+    // Historical content stays readable when today's checkout or catalog is
+    // unavailable. Never present the user's route as the repository's route.
+    let selected = env.for_issue(&issue);
+    if let Ok(selected) = &selected
+        && let Some(name) = issue["type"].as_str()
+        && let Some(active) = selected
+            .as_ref()
+            .unwrap_or(env)
+            .schema2
+            .catalog
+            .types
+            .get(name)
     {
         issue["routing"] = json!({
             "type": name, "selection": active.selection,

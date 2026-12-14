@@ -54,7 +54,7 @@ def trk(*args):
 
 
 def create(title, **kwargs):
-    args = ["create", title, "--type", "change", "--field", "scope=" + title,
+    args = ["create", title, "--repo", ".", "--type", "change", "--field", "scope=" + title,
             "--field", "acceptance_criteria=Verify the fictional harbor project offline."]
     for key, value in kwargs.items():
         args += ["--" + key.replace("_", "-"), value]
@@ -213,7 +213,7 @@ def record():
     c = Capture()
     try:
         c.chapter("01 / Harbor: a fictional, isolated Git project. Real trk; no live agent harness.")
-        c.command("trk create 'Publish local tide times' --type change --epic passenger-info --field 'scope=Add a local tide note for passengers.' --field 'acceptance_criteria=The tide note is present in harbor.txt.'", 3)
+        c.command("trk create 'Publish local tide times' --repo . --type change --epic passenger-info --field 'scope=Add a local tide note for passengers.' --field 'acceptance_criteria=The tide note is present in harbor.txt.'", 3)
         story = trk("list", 'title="Publish local tide times"')[0]["id"]
         ids = json.loads((ROOT / ".trk/tour-ids.json").read_text())
         ids["story"] = story

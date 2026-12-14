@@ -64,7 +64,6 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
 
 fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
-    let mut store = env.store()?;
     let nothing = e.title.is_none()
         && e.repository.is_none()
         && e.description.is_none()
@@ -78,6 +77,30 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
         && e.add_tags.is_empty()
         && e.remove_tags.is_empty()
         && !e.clear_tags;
+    let mut store = env.store()?;
+    let selected =
+        if nothing || e.issue_type.is_some() || e.answers.is_some() || !e.add_tags.is_empty() {
+            let repository = store.read(None, |c| {
+                let issue = c.issue(&c.resolve_id(&id)?)?;
+                issue
+                    .repository_id
+                    .as_deref()
+                    .map(|id| c.repository(id))
+                    .transpose()
+            })?;
+            match repository {
+                Some(repo) => env.for_stored_checkout(&repo.checkout)?,
+                None => None,
+            }
+        } else {
+            None
+        };
+    let env = if let Some(selected) = &selected {
+        store.opts = selected.store_opts()?;
+        selected
+    } else {
+        env
+    };
     if !nothing {
         return store
             .write(&actor, dry_run, |c| {

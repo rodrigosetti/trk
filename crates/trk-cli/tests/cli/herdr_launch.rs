@@ -464,7 +464,10 @@ fn herdr_nested_directories_reuse_one_repository_space() {
     .into_iter()
     .enumerate()
     {
-        let issue = run(project, &["create", title, "--type", "research"]);
+        let issue = run(
+            project,
+            &["create", "--repo", ".", title, "--type", "research"],
+        );
         let id = issue["id"].as_str().unwrap();
         let launched = run(project, &["run", id, "--harness", "harnesses.omp"]);
         assert_eq!(launched["placement"]["status"], "visible");

@@ -46,8 +46,12 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
     if verbose {
         let detail = schema.type_field(issue_type).expect("active type");
         data["origin"] = detail.origin;
+        data["context"] = env.catalog_context(issue_type);
         text.push_str("Origin:\n");
         text.push_str(&serde_json::to_string_pretty(&data["origin"]).expect("serializable origin"));
+        text.push('\n');
+        text.push_str("Context:\n");
+        text.push_str(&serde_json::to_string_pretty(&data["context"])?);
         text.push('\n');
     }
     Ok(Out::Text(text, data))

@@ -282,7 +282,7 @@ while True:
     }
 
     pub(super) fn issue(&self) -> String {
-        self.ok(&["create", "Same title", "--type", "research"])["id"]
+        self.ok(&["create", "--repo", ".", "Same title", "--type", "research"])["id"]
             .as_str()
             .unwrap()
             .into()
@@ -2632,7 +2632,7 @@ fn rex_native_window_label_bounds_and_sanitizes_untrusted_titles() {
         "bad\n\t\u{001b}\u{009b}\u{061c}\u{200e}\u{200f}\u{202e}\u{2066}雪{}",
         "界".repeat(200)
     );
-    let id = rex.ok(&["create", &title, "--type", "research"])["id"]
+    let id = rex.ok(&["create", "--repo", ".", &title, "--type", "research"])["id"]
         .as_str()
         .unwrap()
         .to_owned();

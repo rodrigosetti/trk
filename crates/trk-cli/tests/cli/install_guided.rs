@@ -45,6 +45,8 @@ impl Project {
         command.arg("--json").args(args);
         if args.first() == Some(&"create") && self.config().get("schema").is_some() {
             command.args([
+                "--repo",
+                ".",
                 "--field",
                 "scope=Installer integration",
                 "--field",

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn list_defaults_to_priority_then_age_and_honors_sort_overrides() {
     let e = Env::new();
-    let issue = |now, title, priority| e.at(now, &["create", title, "-p", priority]);
+    let issue = |now, title, priority| e.at(now, &["create", "--repo", ".", title, "-p", priority]);
     let older = issue("2026-11-20T10:00:00Z", "Older normal issue", "P2");
     let newer = issue("2026-11-20T11:00:00Z", "Newer normal issue", "P2");
     let urgent = issue("2026-11-20T12:00:00Z", "Urgent issue", "P0");

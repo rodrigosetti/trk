@@ -21,7 +21,7 @@ fn configured_default_type_drives_create_editor_and_whoami() {
         config["types"].as_table_mut().unwrap().remove("change");
     });
 
-    assert_eq!(e.ok(&["whoami"])["default_type"], "task");
+    assert_eq!(e.ok(&["whoami", "--repo", "."])["default_type"], "task");
     let id = e.create(&["Use the project default"]);
     let issue = e.ok(&["show", &id]);
     assert_eq!(issue["type"], "task");
@@ -82,6 +82,11 @@ fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
         .env("EDITED", e.dir.path().join("type-editor-ran"))
         .arg("--json")
         .args(args)
+        .args(if args[0] == "create" {
+            &["--repo", "."][..]
+        } else {
+            &[]
+        })
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave))
         .output()

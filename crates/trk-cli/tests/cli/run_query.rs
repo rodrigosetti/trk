@@ -37,11 +37,29 @@ fn run_query_filters_and_orders_like_ready_and_starts_only_one_session() {
     let tied_b = e.create(&["Second old bug", "--type", "bug", "-p", "P1"]);
     let newer = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer bug", "--type", "bug", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newer bug",
+            "--type",
+            "bug",
+            "-p",
+            "P1",
+        ],
     );
     let urgent = e.at(
         "2026-11-20T12:00:00Z",
-        &["create", "Urgent bug", "--type", "bug", "-p", "P0"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Urgent bug",
+            "--type",
+            "bug",
+            "-p",
+            "P0",
+        ],
     );
     let query = "type=bug priority<=P1";
     let ready = e.ok(&["ready", query]);
@@ -116,12 +134,23 @@ limit = 20
     e.create(&["Older urgent bug", "--type", "bug", "-p", "P0"]);
     let newest = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newest urgent bug", "--type", "bug", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newest urgent bug",
+            "--type",
+            "bug",
+            "-p",
+            "P1",
+        ],
     );
     e.at(
         "2026-11-20T12:00:00Z",
         &[
             "create",
+            "--repo",
+            ".",
             "Excluded low-priority bug",
             "--type",
             "bug",
@@ -131,7 +160,7 @@ limit = 20
     );
     e.at(
         "2026-11-20T13:00:00Z",
-        &["create", "Unrelated newer change"],
+        &["create", "--repo", ".", "Unrelated newer change"],
     );
     let query = "@bugs priority<=P1";
     let ready = e.ok(&["ready", query, "--fields", "id"]);
@@ -313,7 +342,7 @@ fn run_batch_bounds_and_dry_run_follow_ready_without_reserving_work() {
     e.create(&["First high priority", "-p", "P1"]);
     e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer high priority", "-p", "P1"],
+        &["create", "--repo", ".", "Newer high priority", "-p", "P1"],
     );
     let ready = e.ok(&["ready"]);
     let before = e.ok(&["log"]);
@@ -409,12 +438,23 @@ limit = 2
     let older = e.create(&["Older bug", "--type", "bug", "-p", "P1"]);
     let newer = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer bug", "--type", "bug", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newer bug",
+            "--type",
+            "bug",
+            "-p",
+            "P1",
+        ],
     );
     let newest = e.at(
         "2026-11-20T12:00:00Z",
         &[
             "create",
+            "--repo",
+            ".",
             "Newest low-priority bug",
             "--type",
             "bug",
@@ -756,7 +796,8 @@ limit = 2
     let next = e.at(
         "2026-11-20T11:00:00Z",
         &[
-            "create", "Next", "--tag", "a", "--type", "bug", "--epic", "backend", "-p", "P1",
+            "create", "--repo", ".", "Next", "--tag", "a", "--type", "bug", "--epic", "backend",
+            "-p", "P1",
         ],
     );
     e.create(&[

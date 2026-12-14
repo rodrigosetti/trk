@@ -150,8 +150,9 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     (schema2_sample(env, name), vec![])
                 }
             };
+            let selected = env.for_issue(&issue)?;
             schema2_plan(
-                env,
+                selected.as_ref().unwrap_or(env),
                 &issue,
                 &epics,
                 Overrides {
@@ -202,10 +203,14 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     ),
                 )
                 .with_detail("problems", json!(diagnostics))
+                .with_detail(
+                    "context",
+                    env.catalog_context(&env.user.issues.default_type),
+                )
                 .with_detail("resources", json!({"exports": exports}))
                 .with_detail("plans", json!(plans)));
             }
-            json!({"ok": true, "diagnostics": diagnostics, "resources": {"exports": exports}, "plans": plans})
+            json!({"ok": true, "diagnostics": diagnostics, "context": env.catalog_context(&env.user.issues.default_type), "resources": {"exports": exports}, "plans": plans})
         }
     };
     // Human and machine output share the exact same redacted inspection view.

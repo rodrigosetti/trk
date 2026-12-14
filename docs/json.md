@@ -62,6 +62,10 @@ including `origin.repository.value`, `compatibility_default` and ordered
 `origins` (empty for the compatibility default). Explicit discovery does not
 require the type to be fileable in this context. `whoami` reports the selected
 `default_type` and `default_type_without_repository` (null if unavailable).
+Verbose `fields`, `whoami` and `agent check` expose `context.repository_root`
+(null for the user context), `manifests` in precedence order, `composition`,
+`default_type`, `selected` route/workspace/landing and `settings` source chains.
+Pass `--repo PATH` to inspect a checkout without associating an issue.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
@@ -98,7 +102,7 @@ The type of `data` depends on the command:
 | `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
-| `fields [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds full catalog `origin`. Read-only, schema-2 projects only. |
+| `fields [--repo PATH] [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds catalog `origin` and `context`. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic edit`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all]` | Array of epic objects; active by default. |
@@ -192,7 +196,8 @@ details and a `diagnostics.command` pointing to `trk log ID --json`.
 `harness_invocation` for argument/file delivery, `launcher_delivered` for a
 successful terminal send, or `not_delivered`. These report launch/delivery only,
 not harness acknowledgement or completion. Prompt text, provenance, `execution`
-and `plan` are omitted.
+and `plan` are omitted. Compact previews include `repository` and `manifests`;
+full plans include `issue.repository` and `provenance.manifests`.
 
 `--full` preserves the previous full output shape: the redacted plan is the
 top-level `data` for previews and `--print`, and the `plan` field for started

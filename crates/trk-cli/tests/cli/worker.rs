@@ -138,14 +138,32 @@ limit = 2
     let older = e.create(&["Older bug", "--type", "bug", "-p", "P0"]);
     let newer = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer bug", "--type", "bug", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newer bug",
+            "--type",
+            "bug",
+            "-p",
+            "P1",
+        ],
     )["id"]
         .as_str()
         .unwrap()
         .to_owned();
     let newest = e.at(
         "2026-11-20T12:00:00Z",
-        &["create", "Newest bug", "--type", "bug", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newest bug",
+            "--type",
+            "bug",
+            "-p",
+            "P1",
+        ],
     )["id"]
         .as_str()
         .unwrap()
@@ -196,7 +214,7 @@ fn worker_tag_saved_view_selection_dispatch_and_briefing_agree() {
     let older = e.create(&["Older match", "--tag", "dispatch"]);
     let newer = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer match", "--tag", "dispatch"],
+        &["create", "--repo", ".", "Newer match", "--tag", "dispatch"],
     )["id"]
         .as_str()
         .unwrap()
@@ -205,6 +223,8 @@ fn worker_tag_saved_view_selection_dispatch_and_briefing_agree() {
         "2026-11-20T12:00:00Z",
         &[
             "create",
+            "--repo",
+            ".",
             "Multiple tags",
             "--tag",
             "review",
@@ -698,7 +718,10 @@ fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot()
     assert!(check_signal(-i64::from(runner.child.id()), "-KILL"));
     assert!(!runner.wait().success());
     drop(runner);
-    e.at("2026-11-22T10:00:00Z", &["create", "Sweep expired launch"]);
+    e.at(
+        "2026-11-22T10:00:00Z",
+        &["create", "--repo", ".", "Sweep expired launch"],
+    );
     let status = e.ok(&["worker", "tick", "bugs", "--dry-run"]);
     assert_tick(&status, "bugs", 1, 0, true);
     assert_eq!(e.ok(&["show", &first])["state"], "open");
@@ -1119,14 +1142,14 @@ fn worker_dispatch_preserves_saved_view_order_limit_and_partial_matches() {
     let older = e.create(&["Oldest", "--type", "bug"]);
     let newer = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Newer", "--type", "bug"],
+        &["create", "--repo", ".", "Newer", "--type", "bug"],
     )["id"]
         .as_str()
         .unwrap()
         .to_owned();
     let newest = e.at(
         "2026-11-20T12:00:00Z",
-        &["create", "Newest", "--type", "bug"],
+        &["create", "--repo", ".", "Newest", "--type", "bug"],
     )["id"]
         .as_str()
         .unwrap()

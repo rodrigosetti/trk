@@ -4,6 +4,7 @@
 
 - New SQLite installations use version 30 with optional repository associations and pinned run history. Project databases through version 29 require separate offline import; opening or reinstalling no longer upgrades them in place. Keep the matching project binary and backups.
 - Both standard compositions default to research without a repository and change with one. Research, planning, operations and tracker configuration can use session scratch. `trk_config` now asks for `requested_change` and `validation_criteria`; user settings are never committed.
+- `--repo PATH` selects the primary checkout’s optional, trusted `.trk/config.toml` over user settings. Inspect the result with `fields --verbose`, `whoami` or `agent check`. Issue previews use the stored checkout, not the current directory.
 
 ## 0.1.0 — 2026-12-11
 

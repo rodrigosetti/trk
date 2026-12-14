@@ -45,7 +45,7 @@ impl Fixture {
         };
         fixture.ok(&["install", "--minimal"]);
         fixture.configure(false);
-        fixture.id = fixture.ok(&["create", "Original report"])["id"]
+        fixture.id = fixture.ok(&["create", "--repo", ".", "Original report"])["id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -325,7 +325,7 @@ fn dry_run_and_check_never_probe_prepare_or_write_tracker_state() {
     let plan = fixture.ok(&["run", &fixture.id, "--dry-run", "--full"]);
     assert!(plan.get("run_id").is_none());
     assert!(plan["identity"].get("run_id").is_none());
-    fixture.ok(&["agent", "check"]);
+    fixture.ok(&["agent", "check", "--repo", "."]);
     assert_eq!(before, files(&fixture.root.join(".trk")));
     assert!(
         plan["availability"]
@@ -512,6 +512,8 @@ fn show_concise_and_verbose_preserve_content_and_distinguish_prepared_from_start
     fixture.replace("issue.content.text", "issue.content.answers.scope");
     let id = fixture.ok(&[
         "create",
+        "--repo",
+        ".",
         "Named report",
         "--field",
         "scope=Literal {{ answer }}",
@@ -1014,7 +1016,7 @@ fn schema2_child_receives_its_durable_run_without_parent_generation() {
     )
     .unwrap();
     let parent = fixture.ok(&["run", &fixture.id, "--print", "--full"]);
-    let next = fixture.ok(&["create", "Child launch"])["id"]
+    let next = fixture.ok(&["create", "--repo", ".", "Child launch"])["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1051,6 +1053,8 @@ fn tag_query_is_revalidated_at_schema2_admission_for_manual_and_worker_dispatch(
         f.ok(&["edit", &f.id, "--add-tag", "visual-proof"]);
         let fallback = f.ok(&[
             "create",
+            "--repo",
+            ".",
             "Not selected",
             "--tag",
             "visual-proof",
@@ -1551,7 +1555,7 @@ fn compact_delivery_reports_transport_only_and_retains_redacted_large_diagnostic
 #[test]
 fn batch_preview_defaults_to_receipts_and_full_preserves_top_level_plans() {
     let fixture = Fixture::new();
-    let second = fixture.ok(&["create", "Second report", "--priority", "P3"]);
+    let second = fixture.ok(&["create", "--repo", ".", "Second report", "--priority", "P3"]);
     let before = files(&fixture.root.join(".trk"));
     let compact = fixture.ok(&["run", "--limit", "2", "--dry-run"]);
     let full = fixture.ok(&["run", "--limit", "2", "--dry-run", "--full"]);

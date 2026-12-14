@@ -29,7 +29,7 @@ fn idle_harness_renews_without_cli_traffic_and_dead_sessions_expire() {
         let idle = toml::Value::try_from(json!({
             "command": "sh",
             "tool_policy": {"unrestricted": []},
-            "args": ["-ec", "trk create 'New related issue' --json > \"$4\"; trk edit \"$3\" --title 'Updated by session' --json >/dev/null; echo ready > \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done", "idle", ready, done, target, created_path]
+            "args": ["-ec", "trk create --repo . 'New related issue' --json > \"$4\"; trk edit \"$3\" --title 'Updated by session' --json >/dev/null; echo ready > \"$1\"; while [ ! -f \"$2\" ]; do sleep 0.05; done", "idle", ready, done, target, created_path]
         })).unwrap();
         config["harnesses"]
             .as_table_mut()

@@ -78,9 +78,17 @@ fn deps_and_explicit_ids() {
     e.ok(&["dep", "remove", &a, "--blocks", &b]);
     e.err(&["dep", "remove", &a, "--blocks", &b], 3, "not_found");
     for invalid in ["other-1", "00AAA", "00ali", "0aaa"] {
-        e.err(&["create", "X", "--id", invalid], 2, "bad_args");
+        e.err(
+            &["create", "--repo", ".", "X", "--id", invalid],
+            2,
+            "bad_args",
+        );
     }
-    e.err(&["create", "X", "--id", "00aaa"], 2, "bad_args");
+    e.err(
+        &["create", "--repo", ".", "X", "--id", "00aaa"],
+        2,
+        "bad_args",
+    );
 }
 
 #[test]
@@ -111,8 +119,16 @@ fn errors_and_exit_codes() {
     e.err(&["show", "nope-zzz"], 3, "not_found");
     e.err(&["list", "bogus"], 2, "bad_query");
     e.err(&["list", "agent=implementer"], 2, "bad_query");
-    e.err(&["create", "X", "-p", "P7"], 4, "invalid_field");
-    e.err(&["create", "X", "--type", ""], 4, "invalid_field");
+    e.err(
+        &["create", "--repo", ".", "X", "-p", "P7"],
+        4,
+        "invalid_field",
+    );
+    e.err(
+        &["create", "--repo", ".", "X", "--type", ""],
+        4,
+        "invalid_field",
+    );
     e.err(&["edit", &id, "--type", ""], 4, "invalid_field");
     let out = e
         .cmd()
@@ -167,7 +183,14 @@ fn errors_and_exit_codes() {
     assert_eq!(release["payload"]["forced"], true);
     e.ok(&["claim", &id, "--as", "agent:omp:s1"]);
     e.ok(&["note", &id, "x", "--as", "agent:omp:s2"]);
-    let created = e.ok(&["create", "Independent", "--as", "agent:omp:s1"]);
+    let created = e.ok(&[
+        "create",
+        "--repo",
+        ".",
+        "Independent",
+        "--as",
+        "agent:omp:s1",
+    ]);
     assert_eq!(created["created_by"], "agent:omp:s1");
     // --force is recorded.
     e.ok(&["close", &id, "--force"]);
@@ -205,7 +228,7 @@ fn unmanaged_agents_collaborate_across_issues_without_actor_substitution() {
     let actor = "agent:omp:unmanaged";
     let assigned = e.create(&["Assigned responsibility"]);
     e.ok(&["claim", &assigned, "--as", actor]);
-    let created = e.ok(&["create", "Independent issue", "--as", actor]);
+    let created = e.ok(&["create", "--repo", ".", "Independent issue", "--as", actor]);
     let independent = created["id"].as_str().unwrap();
     assert_eq!(created["created_by"], actor);
     let target = e.create(&["Collaborator's issue"]);
@@ -272,7 +295,7 @@ fn unmanaged_agents_collaborate_across_issues_without_actor_substitution() {
 fn difficulty_create_edit_clear_and_history_are_independent_of_priority() {
     let e = Env::new();
     let actor = "agent:omp:triager";
-    let unset = e.ok(&["create", "Unset difficulty", "--as", actor]);
+    let unset = e.ok(&["create", "--repo", ".", "Unset difficulty", "--as", actor]);
     assert_eq!(unset.get("difficulty"), Some(&Value::Null));
     let id = unset["id"].as_str().unwrap();
     let created = e.ok(&["log", id]);
@@ -282,6 +305,8 @@ fn difficulty_create_edit_clear_and_history_are_independent_of_priority() {
     for difficulty in ["small", "standard", "hard"] {
         let issue = e.ok(&[
             "create",
+            "--repo",
+            ".",
             difficulty,
             "--difficulty",
             difficulty,
@@ -363,7 +388,7 @@ fn invalid_difficulty_and_conflicting_clear_do_not_mutate_issues() {
     let before = e.ok(&["show", &id, "--with", "all"]);
     for invalid in ["", "easy", "HARD", " hard ", "P1"] {
         for args in [
-            vec!["create", "Invalid", "--difficulty", invalid],
+            vec!["create", "--repo", ".", "Invalid", "--difficulty", invalid],
             vec![
                 "edit",
                 &id,

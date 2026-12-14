@@ -70,7 +70,10 @@ fn project_workflow(relative: &str, external: bool) {
     );
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
 
-    let issue = run(&project, &["create", "Exercise project worktree"]);
+    let issue = run(
+        &project,
+        &["create", "--repo", ".", "Exercise project worktree"],
+    );
     let id = issue["id"].as_str().unwrap();
     let preview = run(
         &project,
@@ -121,7 +124,7 @@ fn project_workflow(relative: &str, external: bool) {
     assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
 
     // A manual claim from below the session root must still record that root.
-    let manual = run(&cwd, &["create", "Manual claim"]);
+    let manual = run(&cwd, &["create", "--repo", ".", "Manual claim"]);
     let manual_id = manual["id"].as_str().unwrap();
     let claim = run(&cwd, &["claim", manual_id]);
     assert_eq!(claim["claim"]["worktree"], json!(worktree));
@@ -207,7 +210,12 @@ fn home_in_another_repository_does_not_select_the_checkout_for_preview_review_or
     std::fs::write(kit.join("source.j2"), "DECLARING BUNDLE {{ project.root }}").unwrap();
     std::fs::write(state.join("source.j2"), "wrong source").unwrap();
     let selected = |args: &[&str]| success(&e, &state, &project, args);
-    let issue = selected(&["create", "Keep the checkout and runtime distinct"]);
+    let issue = selected(&[
+        "create",
+        "--repo",
+        ".",
+        "Keep the checkout and runtime distinct",
+    ]);
     let id = issue["id"].as_str().unwrap();
     let worktree = worktrees.join(id);
     let preview = selected(&["run", id, "--dry-run", "--full"]);

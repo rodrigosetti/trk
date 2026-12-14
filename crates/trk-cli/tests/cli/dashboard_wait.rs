@@ -159,7 +159,10 @@ fn another_cli_process_wakes_a_matching_waiter() {
     poll.assert_waiting();
 
     // This must complete while the reader is waiting: no held write transaction.
-    let mut writer = Process::spawn(command(&e, &["--json", "create", "wake the dashboard"]));
+    let mut writer = Process::spawn(command(
+        &e,
+        &["--json", "create", "--repo", ".", "wake the dashboard"],
+    ));
     let id = data(writer.finish(Duration::from_secs(2)))["id"].clone();
     let changed = data(poll.finish(Duration::from_secs(3)));
     assert_ne!(token(&changed), token(&first));

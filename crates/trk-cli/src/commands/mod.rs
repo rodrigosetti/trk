@@ -118,9 +118,14 @@ pub(super) fn dispatch(
             }
     );
     let checkout = match &cmd {
-        Cmd::Create { repo, .. } | Cmd::Fields { repo, .. } => {
-            repo.as_deref().map(Checkout::discover).transpose()?
-        }
+        Cmd::Agent {
+            repo: Some(_),
+            cmd: crate::AgentCmd::Preview { issue: Some(_), .. },
+        } => return Err(bad_args("--issue uses its stored repository; omit --repo")),
+        Cmd::Create { repo, .. }
+        | Cmd::Fields { repo, .. }
+        | Cmd::Whoami { repo }
+        | Cmd::Agent { repo, .. } => repo.as_deref().map(Checkout::discover).transpose()?,
         _ => None,
     };
     let env = if readonly {
@@ -344,8 +349,8 @@ pub(super) fn dispatch(
         Cmd::Send { id, text } => run::send(&env, &id, &text),
         Cmd::Reap => run::reap(&env),
         Cmd::Session { .. } => unreachable!(),
-        Cmd::Agent { cmd } => agents::agent_cmd(&env, cmd),
-        Cmd::Whoami => project::whoami(&env),
+        Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd),
+        Cmd::Whoami { .. } => project::whoami(&env),
         Cmd::Backup { path } => project::backup(&env, &path),
     }
 }

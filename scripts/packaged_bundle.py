@@ -60,7 +60,7 @@ def exercise(binary, root, environment, sources):
         return envelope(repo, *args)["data"]
 
     def create(repo, title, kind=None, **answers):
-        args = ["create", title]
+        args = ["create", title, "--repo", "."]
         if kind:
             args += ["--type", kind]
         for name, text in answers.items():

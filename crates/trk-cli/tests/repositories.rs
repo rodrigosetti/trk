@@ -117,6 +117,345 @@ fn change(cmd: &mut Command, repo: &str, title: &str) {
 }
 
 #[test]
+fn selected_primary_overlays_only_its_own_catalog_and_never_probes() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let home = e.root.join("tracker");
+    let user = home.join("config.toml");
+    let marker = e.root.join("executed");
+    fs::write(
+        &user,
+        format!(
+            r#"
+schema = 2
+use = "std.compositions.local"
+[imports]
+std = "builtin:standard@1"
+[run]
+base = "user-base"
+verify = "touch {}"
+worktrees = "ours"
+[launcher]
+use = ["trap"]
+[launcher.profiles.trap]
+available = ["sh", "-c", "touch {}"]
+start = ["sh", "-c", "touch {}"]
+"#,
+            marker.display(),
+            marker.display(),
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let inherited = e.trk(&api, &["fields", "--repo", ".", "--verbose"]);
+    assert_eq!(inherited["context"]["manifests"], json!([{"File":user}]));
+    assert_eq!(inherited["type"], "change");
+    assert!(!api.join(".trk").exists());
+    e.git(&api, &["worktree", "add", "-q", "--detach", "../linked"]);
+    let linked = e.root.join("linked");
+    for root in [&api, &web, &linked] {
+        fs::create_dir(root.join(".trk")).unwrap();
+    }
+    fs::write(linked.join(".trk/config.toml"), "invalid = [").unwrap();
+    let overlay = api.join(".trk/config.toml");
+    fs::write(
+        &overlay,
+        format!(
+            r#"schema = 2
+[run]
+base = "api-base"
+verify = ""
+[launcher]
+use = ["api"]
+[launcher.profiles.api]
+available = ["sh", "-c", "touch {marker}"]
+start = ["sh", "-c", "touch {marker}"]
+"#,
+            marker = marker.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        web.join(".trk/config.toml"),
+        r#"
+schema = 2
+use = "std.compositions.github"
+[imports]
+std = "builtin:standard@1"
+[issues]
+default_type = "feature"
+"#,
+    )
+    .unwrap();
+    let fields = e.trk(&linked, &["fields", "--repo", ".", "--verbose"]);
+    let context = &fields["context"];
+    assert_eq!(context["repository_root"], json!(api));
+    assert_eq!(
+        context["manifests"],
+        json!([{"File":user},{"File":overlay}])
+    );
+    assert_eq!(context["composition"]["value"]["identity"]["name"], "local");
+    assert_eq!(
+        context["settings"]["run.verify"][2]["Source"]["bundle"]["File"],
+        json!(overlay)
+    );
+    assert_eq!(
+        context["selected"]["landing"]["identity"]["name"],
+        "local_merge"
+    );
+    let who = e.trk(&api, &["whoami", "--repo", "../web"]);
+    assert_eq!(who["default_type"], "feature");
+    assert_eq!(who["worktrees"], json!(home.join("ours")));
+    assert_eq!(who["db"], json!(home.join("trk.db")));
+    assert_eq!(
+        who["context"]["composition"]["origins"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        who["context"]["selected"]["landing"]["identity"]["name"],
+        "github_pr"
+    );
+    let check = e.trk(&web, &["agent", "check", "--repo", "../linked"]);
+    assert_eq!(&check["context"], context);
+    assert!(
+        check["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["base"] == "api-base")
+    );
+    assert_eq!(e.inventory(), json!([]));
+    let a = e.create(&linked, ".", "API", &[]);
+    let b = e.create(&api, "../web", "Web", &[]);
+    for (issue, cwd, root, base, landing) in [
+        (&a, &web, &api, "api-base", "local_merge"),
+        (&b, &api, &web, "user-base", "github_pr"),
+    ] {
+        let id = issue["id"].as_str().unwrap();
+        let plan = e.trk(cwd, &["run", id, "--dry-run", "--full"]);
+        let receipt = e.trk(cwd, &["run", id, "--dry-run"]);
+        assert_eq!(receipt["repository"], plan["issue"]["repository"]);
+        assert_eq!(receipt["manifests"], plan["provenance"]["manifests"]);
+        let preview = e.trk(
+            cwd,
+            &["agent", "preview", "std.agents.implementer", "--issue", id],
+        );
+        for p in [&plan, &preview] {
+            assert_eq!(p["issue"]["repository"]["root"], json!(root));
+            assert_eq!(p["base"], base);
+            assert_eq!(p["landing_kind"], landing);
+            assert_eq!(
+                p["launchers"][0]["name"],
+                if root == &api { "api" } else { "trap" }
+            );
+            assert_eq!(
+                p["provenance"]["manifests"][1]["File"],
+                json!(root.join(".trk/config.toml"))
+            );
+            assert_eq!(p["launchers"][0]["availability"], "unresolved");
+        }
+        let gates = e.trk(cwd, &["gates", "--issue", id]);
+        assert_eq!(gates["landing"], plan["gates"]["landing"]);
+        assert!(e.trk(cwd, &["show", id])["claim"].is_null());
+    }
+    assert!(!marker.exists());
+    assert!(!home.join("ours").exists());
+}
+
+#[test]
+fn replacement_uses_declaring_imports_and_inherited_prompt_anchors() {
+    let e = Fixture::new();
+    let repo = e.init("custom", "main");
+    let kit = repo.join(".trk/kit");
+    fs::create_dir_all(&kit).unwrap();
+    fs::write(
+        repo.join(".trk/config.toml"),
+        r#"
+schema = 2
+use = "kit.compositions.team"
+[imports]
+kit = "kit/bundle.toml"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        kit.join("bundle.toml"),
+        r#"
+schema = 2
+[imports]
+std = "builtin:standard@1"
+local = "role.toml"
+[exports.compositions]
+team = "compositions.team"
+[compositions.base]
+types = { incident = "types.incident" }
+routes = { incident = { agent = "local.agents.reader", workflow = "std.workflows.notes" } }
+compute = { default = "std.compute.normal" }
+[compositions.team]
+extends = "compositions.base"
+default_type = "incident"
+[types.incident]
+extends = "std.types.bug"
+fields = ["evidence"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        kit.join("role.toml"),
+        r#"
+schema = 2
+[imports]
+std = "builtin:standard@1"
+[exports.agents]
+reader = "agents.reader"
+[agents.reader]
+extends = "std.agents.researcher"
+instructions = ["prompts.rules"]
+[prompts.rules]
+source = "file"
+path = "rules.j2"
+"#,
+    )
+    .unwrap();
+    fs::write(kit.join("rules.j2"), "Owner {% include 'detail.j2' %}").unwrap();
+    fs::write(kit.join("detail.j2"), "LOCAL DETAIL").unwrap();
+    fs::write(repo.join(".trk/detail.j2"), "WRONG").unwrap();
+    let fields = e.trk(&repo, &["fields", "--repo", ".", "--verbose"]);
+    assert_eq!(fields["type"], "incident");
+    assert_eq!(fields["fields"], json!(["evidence"]));
+    assert_eq!(
+        fields["origin"]["origins"][1]["bundle"]["File"],
+        json!(kit.join("bundle.toml"))
+    );
+    let inactive = e.fail(
+        &["fields", "--repo", "custom", "--type", "change"],
+        "invalid_field",
+    );
+    assert_eq!(inactive["allowed"], json!(["incident"]));
+    let issue = e.trk(
+        &repo,
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Inspect",
+            "--field",
+            "evidence=first",
+        ],
+    );
+    let id = issue["id"].as_str().unwrap();
+    let edited = e.trk(&e.root, &["edit", id, "--field", "evidence=second"]);
+    assert_eq!(edited["content"]["answers"]["evidence"], "second");
+    let plan = e.trk(&e.root, &["run", id, "--dry-run", "--full"]);
+    assert_eq!(
+        plan["agent"]["reference"]["identity"]["bundle"]["File"],
+        json!(kit.join("role.toml"))
+    );
+    assert!(
+        plan["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Owner LOCAL DETAIL")
+    );
+    assert!(plan["landing"].is_null());
+    assert_eq!(e.trk(&repo, &["fields"])["type"], "research");
+}
+
+#[test]
+fn invalid_and_installation_only_overlays_fail_locally_without_fallback() {
+    let e = Fixture::new();
+    let bad = e.init("broken", "main");
+    let good = e.init("good", "main");
+    let issue = e.create(&bad, ".", "Before breakage", &[]);
+    let id = issue["id"].as_str().unwrap();
+    fs::create_dir(bad.join(".trk")).unwrap();
+    let path = bad.join(".trk/config.toml");
+    for body in [
+        "unknown = true",
+        "[run]\nworktrees = '/tmp/redirect'",
+        "[queue]\nstart_if_gone = true",
+        "[workers.mine]\nquery = 'ready'\nslots = 99",
+        "[user]\nemail = 'other@example.org'",
+        "[skill]\nlinks = []",
+        "[claims]\nagent_lease = '1s'",
+        "[wait]\nchat_resume = true",
+        "use = 'std.compositions.local'",
+        "[imports]\nkit = 'missing.toml'",
+        "broken = [",
+    ] {
+        fs::write(&path, format!("schema = 2\n{body}")).unwrap();
+        let error = e.fail(&["fields", "--repo", "broken"], "config_invalid");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(path.to_str().unwrap()),
+            "{error}"
+        );
+    }
+    e.fail(&["create", "--repo", "broken", "Invalid"], "config_invalid");
+    e.fail(&["run", id, "--dry-run"], "config_invalid");
+    e.fail(&["agent", "check", "--repo", "broken"], "config_invalid");
+    e.fail(
+        &["agent", "preview", "std.agents.implementer", "--issue", id],
+        "config_invalid",
+    );
+    e.fail(
+        &[
+            "agent",
+            "preview",
+            "std.agents.implementer",
+            "--issue",
+            id,
+            "--repo",
+            "good",
+        ],
+        "bad_args",
+    );
+    assert_eq!(e.trk(&bad, &["show", id])["title"], "Before breakage");
+    assert_eq!(e.trk(&bad, &["list"])[0]["id"], id);
+    assert_eq!(e.trk(&bad, &["ready", "--repo", "."])[0]["id"], id);
+    assert_eq!(e.trk(&good, &["fields", "--repo", "."])["type"], "change");
+    let global = e.trk(&bad, &["whoami"]);
+    assert!(global["context"]["repository_root"].is_null());
+    assert_eq!(global["default_type"], "research");
+    let personal = e.trk(
+        &bad,
+        &[
+            "create",
+            "Unassociated",
+            "--field",
+            "question=Why?",
+            "--field",
+            "scope=Local",
+        ],
+    );
+    let preview = e.trk(
+        &bad,
+        &[
+            "run",
+            personal["id"].as_str().unwrap(),
+            "--dry-run",
+            "--full",
+        ],
+    );
+    assert!(preview["issue"]["repository"].is_null());
+    assert!(preview["base"].is_null());
+    assert_eq!(
+        preview["workspace"]["cwd"],
+        preview["identity"]["session_dir"]
+    );
+    assert_eq!(e.inventory(), json!([issue["repository"]]));
+    fs::remove_file(&path).unwrap();
+    symlink("absent", &path).unwrap();
+    e.fail(&["fields", "--repo", "broken"], "config_invalid");
+}
+
+#[test]
 fn discovery_and_failed_filing_do_not_register_checkouts() {
     let e = Fixture::new();
     let repo = e.init("source", "main");

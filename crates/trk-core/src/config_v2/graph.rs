@@ -355,6 +355,16 @@ impl<'a> ImportGraph<'a> {
         self.nodes[id].imports.values()
     }
 
+    /// Lookup for an external selector, not for references within manifests.
+    pub fn declares(&self, kind: ResourceKind, spelling: &str) -> bool {
+        let mut parts = spelling.split('.');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(alias), Some(_), Some(_)) => self.nodes[&self.root].imports.contains_key(alias),
+            (Some(_), Some(name), None) => local_exists(self.manifest(&self.root), kind, name),
+            _ => false,
+        }
+    }
+
     /// Returns the exact value/table span, or the nearest enclosing declaration
     /// for omitted fields. Field components are not split on dots (quoted keys).
     pub fn location(&self, id: &BundleId, field: &[&str]) -> SourceLocation {

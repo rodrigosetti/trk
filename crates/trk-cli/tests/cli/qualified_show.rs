@@ -51,7 +51,12 @@ fn api(e: &Env) -> PathBuf {
     );
     ok(e, &root, &root, &["install", "--minimal"]);
     copy_config(e, &root);
-    ok(e, &root, &root, &["create", "API issue", "--id", "004kq"]);
+    ok(
+        e,
+        &root,
+        &root,
+        &["create", "--repo", ".", "API issue", "--id", "004kq"],
+    );
     ok(e, &root, &root, &["note", "004kq", "Target project note"]);
     std::fs::canonicalize(root).unwrap()
 }
@@ -228,7 +233,7 @@ fn qualified_show_rejects_partial_ids_in_the_selected_tracker() {
         &e,
         &target,
         &target,
-        &["create", "Second API issue", "--id", "004kr"],
+        &["create", "--repo", ".", "Second API issue", "--id", "004kr"],
     );
     e.err(&["show", "../api:004k"], 3, "not_found");
     assert_eq!(e.ok(&["show", "../api:004kr"])["title"], "Second API issue");
@@ -242,7 +247,24 @@ fn qualified_show_resolves_explicit_paths_from_the_primary_checkout() {
     std::fs::create_dir_all(&project).unwrap();
     e.create(&["Root issue", "--id", "004kq"]);
     ok(&e, &project, &project, &["install", "--minimal"]);
-    copy_config(&e, &project);
+    std::fs::write(
+        project.join(".trk/config.toml"),
+        r#"schema = 2
+        [issues]
+        default_type = "web"
+        [types.web]
+        repository = "optional"
+        fields = []
+        [imports]
+        std = "builtin:standard@1"
+        [routes.web]
+        agent = "std.agents.researcher"
+        workflow = "std.workflows.notes"
+        [compute]
+        default = "std.compute.normal"
+    "#,
+    )
+    .unwrap();
     ok(
         &e,
         &project,

@@ -59,6 +59,37 @@ impl Schema2 {
         Self::from_text(config, &text)
     }
 
+    /// The installation is mandatory. Only the selected primary checkout can
+    /// add another root; a broken link or unreadable file is not inheritance.
+    pub fn for_repository(config: &ConfigDir, primary: &Path) -> Result<Self> {
+        let path = primary.join(crate::env::DIR_NAME).join("config.toml");
+        let home = config.path.join("config.toml");
+        if path == home {
+            return Self::load(config);
+        }
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::load(config);
+            }
+            Err(error) => {
+                return Err(invalid(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+        }
+        let user = graph(&home)?;
+        let project = graph(&path)?;
+        let catalog = Catalog::for_repository(&user, &project).map_err(invalid)?;
+        Ok(Self {
+            user: Some(user),
+            project,
+            catalog,
+            user_manifest: Some(home),
+        })
+    }
+
     pub fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
         let path = config.path.join("config.toml");
         Self::validate_version(&path, text)?;

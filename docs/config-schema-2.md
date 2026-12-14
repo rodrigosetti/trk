@@ -1,8 +1,8 @@
 # Configuration schema 2
 
-Explicit `schema = 2` is required for every project configuration. The catalog and
-shared run-plan compiler are the only runtime path. Unversioned and unsupported
-project configurations are refused without writes; installation is not migration.
+Explicit `schema = 2` is required for both user and repository manifests.
+The catalog and shared run-plan compiler are the only runtime path. Unversioned
+and unsupported configurations are refused without writes; installation is not migration.
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
@@ -40,8 +40,8 @@ use = "std.compositions.local"
 std = "builtin:standard@1"
 ```
 
-New `trk install` writes this activation alongside full ordinary project and
-machine settings; it does not copy standard agents, types or prompts.
+New `trk install` writes this activation alongside ordinary settings in the
+user manifest; it does not copy standard agents, types or prompts.
 `--bundle github` selects `std.compositions.github`; `--bundle local` is the
 default. `--list-bundles` lists choices without installing.
 
@@ -50,8 +50,8 @@ path in `[imports] custom` and selects `custom.compositions.local`. The manifest
 must export that composition. Custom-only installs never implicitly import
 standard; declare any standard dependency explicitly in the custom bundle.
 `--from DIR` is refused: supply an explicit manifest file, not an implicitly
-discovered directory bundle. `--minimal` writes schema 2 with identity/base
-settings and shared-user inheritance without implicitly activating standard.
+discovered directory bundle. `--minimal` writes schema 2 with identity
+settings without implicitly activating standard.
 Ordinary upgrades preserve supported configuration and custom resources, not a
 legacy runtime mode; `--force` is destructive reseeding, not schema migration.
 
@@ -648,6 +648,13 @@ operations must not accidentally receive PR/merge instructions.
 
 ### Effective catalog and layered activation
 
+The user root is `TRK_HOME/config.toml` (default `~/.trk/config.toml`).
+Only an explicit selector or stored issue association adds the primary
+checkout's optional `.trk/config.toml`. This file is trusted even when ignored
+by Git. A settings-only document needs `schema = 2` but no `use` or imports.
+To replace the composition, declare `use` and any imports it needs in that
+file; for example change `local` to `github` in the example above.
+
 `Catalog::resolve(user, project)` accepts explicitly loaded schema-2 graphs.
 It selects project `use` when present, otherwise user `use`. Project selection
 replaces the user composition's catalog/defaults; two compositions are never
@@ -757,9 +764,12 @@ Project default/difficulty bindings and explicit harness/model flags go through
 the same final adapter/model/reasoning/tool-policy validation; incompatible
 overrides fail rather than silently dropping reasoning or broadening authority.
 
-Schema-2 projects require schema-2 user roots too (an absent/empty user config
-is allowed). A nonempty legacy user config receives a migration diagnostic rather
-than silently losing settings or activating legacy resource privileges.
+Use `--repo PATH` on `fields`, `whoami`, `agent list`, `agent check` or a
+sample `agent preview` to inspect one checkout. Without it, these commands
+use the user catalog only. `agent preview --issue ID` cannot override the
+stored association. CLI resource overrides look first in the selected root,
+then in the user namespace for undeclared names; an imported alias owns all
+its names. Manifest references never fall through to another root.
 
 
 
@@ -793,7 +803,7 @@ The canonical standard profile name is **`normal`** (`std.compute.normal`), not
 agent authority; priority and tags are not difficulty. An unset difficulty uses
 the declared default selection rather than inventing a difficulty value.
 
-## Settings and legacy precedence
+## Settings and scope
 
 Ordinary scalar settings retain **built-in defaults < user < project** precedence.
 This does not authorize recursive merging of imported resources. Scalar settings
@@ -801,6 +811,11 @@ are optional, preserving omission instead of baking effective defaults into the
 parsed document. Legacy runtime resource lookup is not implicitly available to a
 schema-2 document. `run.landing` is removed: use typed workflow landing bindings.
 `launcher` has `use` plus a named `profiles` map, not arbitrary launcher tables.
+
+`user`, `claims`, `wait`, `queue`, `workers`, `skill` and `run.worktrees` are
+installation settings. Author these in the user root, not a repository
+overlay. Repository configuration cannot redirect the database, backups,
+supervisor or global capacity. Imported settings never override either root.
 
 Neither standard composition requires Rex. Fresh built-in installs prefer a
 qualified already-running local Rex for a detected native harness only when no

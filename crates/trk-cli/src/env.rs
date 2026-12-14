@@ -328,13 +328,41 @@ impl Env {
             return Err(loc.not_installed());
         }
         loc.select_repository(checkout);
-        Self::at(loc, g)
+        let config = ConfigDir::new(&loc.home.dir);
+        Self::resolve(loc, config, g.actor.clone())
     }
 
     pub fn for_repository(&self, checkout: &Checkout) -> Result<Self> {
         let mut loc = self.loc.clone();
         loc.select_repository(checkout);
         Self::resolve(loc, self.config.clone(), self.actor.clone())
+    }
+
+    pub fn reload(&self) -> Result<Self> {
+        Self::resolve(self.loc.clone(), self.config.clone(), self.actor.clone())
+    }
+
+    /// Select from persisted identity, never from cwd or a previous issue in a batch.
+    pub fn for_issue(&self, issue: &serde_json::Value) -> Result<Option<Self>> {
+        let Some(repository) = issue.get("repository").filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let checkout = <Checkout as serde::Deserialize>::deserialize(repository)?;
+        self.for_stored_checkout(&checkout)
+            .map_err(|error| error.with_issue(issue["id"].as_str().expect("stored issue identity")))
+    }
+
+    pub fn for_stored_checkout(&self, checkout: &Checkout) -> Result<Option<Self>> {
+        checkout.check_metadata()?;
+        if self
+            .loc
+            .project_git
+            .as_ref()
+            .is_some_and(|git| git.primary == Path::new(&checkout.primary_root))
+        {
+            return Ok(None);
+        }
+        self.for_repository(checkout).map(Some)
     }
 
     /// Require an initialized installation before resolving the catalog or opening SQLite.
@@ -354,7 +382,10 @@ impl Env {
         Self::at(loc, g)
     }
 
-    pub fn at(loc: Location, g: &Global) -> Result<Env> {
+    pub fn at(mut loc: Location, g: &Global) -> Result<Env> {
+        // Invocation metadata is useful to manual claims and historical
+        // references, but never selects a catalog, default or run workspace.
+        loc.project_git = None;
         let config = ConfigDir::new(&loc.home.dir);
         Self::with_config(loc, g, config)
     }
@@ -366,7 +397,10 @@ impl Env {
     }
 
     fn resolve(loc: Location, config: ConfigDir, actor: Option<String>) -> Result<Self> {
-        let schema2 = Schema2::load(&config)?;
+        let schema2 = match &loc.project_git {
+            Some(git) => Schema2::for_repository(&config, &git.primary)?,
+            None => Schema2::load(&config)?,
+        };
         let user = schema2.user_config(loc.project_git.is_some())?;
         let actor = actor.or_else(|| user.user.email.as_ref().map(|e| format!("human:{e}")));
         Ok(Env {
@@ -375,6 +409,47 @@ impl Env {
             user,
             schema2,
             actor,
+        })
+    }
+
+    /// Discovery output contains source locations, never command bodies or secrets.
+    pub fn catalog_context(&self, name: &str) -> serde_json::Value {
+        use serde_json::json;
+        use trk_core::config_v2::effective_settings::SettingOrigin;
+        let schema = &self.schema2;
+        let catalog = &schema.catalog;
+        let selected = catalog.types.get(name).map(|active| {
+            let workflow = &active.route.value.workflow;
+            let definition = &catalog.resources.workflows[&workflow.identity];
+            let binding = catalog.bindings.get(&workflow.identity);
+            json!({
+                "type": name,
+                "agent": active.route.value.agent,
+                "workflow": workflow,
+                "route_origins": active.route.origins,
+                "workspace": definition.workspace,
+                "landing": binding.map(|b| &b.value.landing),
+                "landing_origins": binding.map(|b| &b.origins),
+            })
+        });
+        let settings: std::collections::BTreeMap<_, _> = catalog
+            .settings
+            .provenance
+            .iter()
+            .filter(|(_, origins)| {
+                origins
+                    .iter()
+                    .any(|origin| matches!(origin, SettingOrigin::Source(_)))
+            })
+            .map(|(field, origins)| (field.join("."), origins))
+            .collect();
+        json!({
+            "repository_root": self.loc.project_git.as_ref().map(|git| &git.primary),
+            "manifests": schema.user.iter().chain([&schema.project]).map(|graph| &graph.root).collect::<Vec<_>>(),
+            "composition": catalog.composition,
+            "default_type": catalog.default_for(self.loc.project_git.is_some()),
+            "selected": selected,
+            "settings": settings,
         })
     }
 
@@ -500,26 +575,24 @@ impl Env {
         Ok(loc)
     }
 
-    /// The primary checkout of the project's repository: where `trk run`
-    /// makes worktrees from, and `TRK_REPO` for conditions.
+    /// Invocation checkout for legacy references and cleanup, not a catalog selector.
     pub fn checkout(&self) -> Option<PathBuf> {
-        self.loc.project_git.as_ref().map(|g| g.primary.clone())
+        self.loc.git.as_ref().map(|g| g.primary.clone())
     }
 
     /// `[run] base`, with repository default-branch detection when omitted.
     pub fn base(&self) -> String {
-        self.user
-            .run
-            .base
-            .clone()
-            .unwrap_or_else(|| detect_base(&self.loc.root))
+        self.user.run.base.clone().unwrap_or_else(|| {
+            self.loc
+                .project_git
+                .as_ref()
+                .map_or_else(String::new, |git| detect_base(&git.primary))
+        })
     }
 
-    /// The checkout of the working directory, when it belongs to this
-    /// project: the project root or one of its worktrees.
+    /// Invocation worktree for a manual claim.
     pub fn here(&self) -> Option<PathBuf> {
-        let g = self.loc.git.as_ref()?;
-        (g.primary == self.loc.project_git.as_ref()?.primary).then(|| g.toplevel.clone())
+        self.loc.git.as_ref().map(|g| g.toplevel.clone())
     }
 
     pub fn check_timeout(&self) -> Result<std::time::Duration> {

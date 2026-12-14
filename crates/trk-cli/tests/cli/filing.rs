@@ -67,6 +67,7 @@ fn filing_research_json_consumers_can_opt_into_full_detail() {
     assert!(detailed["data"]["origin"]["lineage"].is_array());
     let detailed_bytes = serde_json::to_vec(&detailed).unwrap().len();
     detailed["data"].as_object_mut().unwrap().remove("origin");
+    detailed["data"].as_object_mut().unwrap().remove("context");
     assert_eq!(detailed, routine);
     let jsonl = e
         .cmd()
@@ -90,7 +91,7 @@ fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
     e.set_config("[claims]", "[issues]\ndefault_type = \"bug\"\n\n[claims]");
     let before = std::fs::read(e.trk_dir().join("trk.db")).unwrap();
     let fields = e.ok(&["fields", "--type", "bug"]);
-    assert_eq!(e.ok(&["fields"]), fields);
+    assert_eq!(e.ok(&["fields", "--repo", "."]), fields);
     assert_eq!(fields["type"], "bug");
     assert_eq!(
         fields["fields"],
@@ -194,7 +195,7 @@ workflow = "workflows.notes"
         )
         .unwrap();
         let discovered = e.ok(&["fields", "--type", issue_type]);
-        assert_eq!(e.ok(&["fields"]), discovered);
+        assert_eq!(e.ok(&["fields", "--repo", "."]), discovered);
         assert_eq!(discovered["fields"], fields);
         let detailed = e.ok(&["fields", "--type", issue_type, "--verbose"]);
         assert_eq!(detailed["fields"], fields);
@@ -264,12 +265,12 @@ fn filing_routine_discovery_is_independent_of_provenance_depth() {
 fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
     let e = Env::with_install(false);
     custom_catalog(&e, "[]");
-    assert_eq!(e.ok(&["fields"])["fields"], json!([]));
+    assert_eq!(e.ok(&["fields", "--repo", "."])["fields"], json!([]));
     let id = e.create(&["No answers needed"]);
     assert_eq!(e.ok(&["show", &id])["content"]["kind"], "fields");
     assert_eq!(e.ok(&["show", &id])["content"]["answers"], json!({}));
     e.err(
-        &["create", "Extra", "--field", "question=no"],
+        &["create", "--repo", ".", "Extra", "--field", "question=no"],
         4,
         "invalid_field",
     );
@@ -284,7 +285,10 @@ fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
     ]);
     let stored = e.ok(&["show", &id, "--verbose"])["content"].clone();
     custom_catalog(&e, "[\"replacement\"]");
-    assert_eq!(e.ok(&["fields"])["fields"], json!(["replacement"]));
+    assert_eq!(
+        e.ok(&["fields", "--repo", "."])["fields"],
+        json!(["replacement"])
+    );
     assert_eq!(e.ok(&["show", &id, "--verbose"])["content"], stored);
     let out = e
         .cmd()
@@ -371,7 +375,7 @@ fn filing_rejects_all_invalid_create_answers_without_writes() {
     let before = e.ok(&["log"]);
     for explicit in [false, true] {
         for (fields, category, expected) in &cases {
-            let mut args = vec!["create", "Invalid"];
+            let mut args = vec!["create", "--repo", ".", "Invalid"];
             if explicit {
                 args.extend(["--type", "bug"]);
             }
@@ -393,7 +397,14 @@ fn filing_rejects_all_invalid_create_answers_without_writes() {
             "testing_criteria=ok",
         ],
     ] {
-        let mut args = vec!["create", "Cannot bypass", "-d", "generic description"];
+        let mut args = vec![
+            "create",
+            "--repo",
+            ".",
+            "Cannot bypass",
+            "-d",
+            "generic description",
+        ];
         args.extend(fields);
         e.err(&args, 4, "invalid_field");
     }
@@ -405,6 +416,8 @@ fn filing_rejects_all_invalid_create_answers_without_writes() {
     e.err(
         &[
             "create",
+            "--repo",
+            ".",
             "",
             "--field",
             "how_to_reproduce=not a title",
@@ -617,17 +630,23 @@ agent = "agents.researcher"
 workflow = "workflows.scratch"
 [types.investigation]"#,
     );
-    assert_eq!(e.ok(&["fields"])["type"], "investigation");
+    assert_eq!(e.ok(&["fields", "--repo", "."])["type"], "investigation");
     assert_eq!(
         e.ok(&["fields", "--type", "personal"])["repository"],
         "forbidden"
     );
     e.err(
-        &["create", "Wrong context", "--type", "personal"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Wrong context",
+            "--type",
+            "personal",
+        ],
         4,
         "invalid_field",
     );
-    std::fs::remove_dir_all(e.repo().join(".git")).unwrap();
     let required = e.ok(&["fields", "--type", "investigation", "--verbose"]);
     assert_eq!(required["repository"], "required");
     assert_eq!(
@@ -648,6 +667,7 @@ workflow = "workflows.scratch"
         json!(["types", "personal", "repository"])
     );
     assert_eq!(e.ok(&["whoami"])["default_type"], "personal");
-    let id = e.create(&["Without a checkout"]);
-    assert_eq!(e.ok(&["show", &id])["type"], "personal");
+    let issue = e.ok(&["create", "Without a checkout"]);
+    assert!(issue["repository"].is_null());
+    assert_eq!(issue["type"], "personal");
 }

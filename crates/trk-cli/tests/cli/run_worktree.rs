@@ -479,12 +479,12 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Run without Git metadata"]);
     std::fs::remove_dir_all(f.e.repo().join(".git")).unwrap();
-    let error = f.e.err(&["run", &id, "--dry-run"], 4, "config_invalid");
+    let error = f.e.err(&["run", &id, "--dry-run"], 4, "invalid_state");
     assert!(
         error["message"]
             .as_str()
             .unwrap()
-            .contains("requires a repository")
+            .contains("recorded checkout")
     );
     f.assert_unlaunched(&id);
     f.e.configure(|config| {
@@ -504,6 +504,8 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
             .unwrap()
             .remove("workflows.fixture");
     });
+    let issue = f.e.ok(&["create", "Unassociated"]);
+    let id = issue["id"].as_str().unwrap().to_string();
     let preview = f.e.ok(&[
         "run",
         &id,

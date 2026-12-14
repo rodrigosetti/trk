@@ -224,7 +224,7 @@ fn home_resources_report_origins_in_json_and_real_pretty_output() {
     assert_eq!(who["user_dir"], json!(home));
     assert!(pretty(&e, &["whoami"]).contains(&home.display().to_string()));
     let id = e.create(&["Use shared resources"]);
-    let agents = e.ok(&["agent", "list"]);
+    let agents = e.ok(&["agent", "list", "--repo", "."]);
     assert_eq!(agents.as_array().unwrap().len(), 1);
     let plan = e.ok(&["run", &id, "--dry-run", "--full"]);
     assert_eq!(plan["harness"]["reference"]["identity"]["name"], "test");
@@ -245,10 +245,10 @@ fn home_resources_report_origins_in_json_and_real_pretty_output() {
             .contains(&home.join("config.toml").display().to_string())
     );
     assert_eq!(e.ok(&["show", &id])["claim"], Value::Null);
-    e.ok(&["agent", "check"]);
+    e.ok(&["agent", "check", "--repo", "."]);
     for args in [
-        vec!["agent", "list"],
-        vec!["agent", "check"],
+        vec!["agent", "list", "--repo", "."],
+        vec!["agent", "check", "--repo", "."],
         vec!["run", &id, "--dry-run", "--full"],
     ] {
         let output = pretty(&e, &args);
@@ -278,7 +278,7 @@ fn minimal_install_accepts_user_only_types_on_create_and_edit() {
         "invalid_field",
     );
     assert_eq!(error["allowed"], json!(["change", "personal"]));
-    e.ok(&["agent", "check"]);
+    e.ok(&["agent", "check", "--repo", "."]);
     assert!(!e.trk_dir().join("types").exists());
 }
 
@@ -304,7 +304,7 @@ fn launched_cli_resolves_the_same_absolute_home_after_changing_directory() {
             }
             command
         };
-        let plans = command_data(cli(), &["agent", "list"]);
+        let plans = command_data(cli(), &["agent", "list", "--repo", "."]);
         let keys = plans[0]["execution"]["environment_keys"]
             .as_array()
             .unwrap();
@@ -314,7 +314,7 @@ fn launched_cli_resolves_the_same_absolute_home_after_changing_directory() {
                 .iter()
                 .any(|key| key == "TRK_DIR" || key == "TRK_USER_DIR")
         );
-        let id = command_data(cli(), &["create", "Shared CLI session"])["id"]
+        let id = command_data(cli(), &["create", "--repo", ".", "Shared CLI session"])["id"]
             .as_str()
             .unwrap()
             .to_owned();

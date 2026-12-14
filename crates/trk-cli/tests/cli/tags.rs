@@ -119,7 +119,7 @@ fn configure_membership_tags(e: &Env) {
 }
 
 fn membership_create(schema2: bool, title: &str) -> Vec<&str> {
-    let mut args = vec!["create", title];
+    let mut args = vec!["create", "--repo", ".", title];
     if schema2 {
         args.extend([
             "--type",

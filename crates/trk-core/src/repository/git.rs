@@ -73,24 +73,7 @@ impl Checkout {
                 }
             }
         };
-        let metadata = fs::metadata(&common)?;
-        let mut git_identity = format!("{}:{}", metadata.dev(), metadata.ino());
-        // Birth time, where supported, distinguishes an inode reused after
-        // deletion. Unlike ctime it survives a rename on the same filesystem.
-        if let Ok(birth) = metadata.created() {
-            use std::time::UNIX_EPOCH;
-            let (sign, elapsed) = match birth.duration_since(UNIX_EPOCH) {
-                Ok(elapsed) => ("", elapsed),
-                Err(error) => ("-", error.duration()),
-            };
-            write!(
-                git_identity,
-                ":{sign}{}.{:09}",
-                elapsed.as_secs(),
-                elapsed.subsec_nanos()
-            )
-            .expect("write to String");
-        }
+        let git_identity = identity(&common)?;
         Ok(Self {
             primary_root: path_text(primary)?,
             git_common_dir: path_text(common)?,
@@ -103,15 +86,67 @@ impl Checkout {
         if Self::discover(Path::new(&self.primary_root)).is_ok_and(|found| found == *self) {
             return Ok(());
         }
-        Err(Error::new(
+        Err(self.unavailable())
+    }
+
+    /// Configuration discovery must not start Git or run probes. Check the
+    /// primary's directory (or submodule gitfile) against the saved identity.
+    /// Actual launch still requires full Git discovery.
+    pub fn check_metadata(&self) -> Result<()> {
+        let primary = Path::new(&self.primary_root);
+        let marker = primary.join(".git");
+        let directory = if marker.is_file() {
+            let contents = fs::read_to_string(&marker).map_err(|_| self.unavailable())?;
+            let target = contents
+                .strip_prefix("gitdir: ")
+                .ok_or_else(|| self.unavailable())?;
+            primary.join(target.trim_end_matches(['\n', '\r']))
+        } else {
+            marker
+        };
+        let common = Path::new(&self.git_common_dir);
+        if primary.canonicalize().is_ok_and(|root| root == primary)
+            && directory.canonicalize().is_ok_and(|dir| dir == common)
+            && identity(common).is_ok_and(|current| current == self.git_identity)
+        {
+            Ok(())
+        } else {
+            Err(self.unavailable())
+        }
+    }
+
+    fn unavailable(&self) -> Error {
+        Error::new(
             Code::InvalidState,
             format!(
                 "recorded checkout is missing or has changed: {}",
                 self.primary_root
             ),
         )
-        .with_hint("restore the checkout or use `trk repo move OLD_PATH NEW_PATH` after moving it"))
+        .with_hint("restore the checkout or use `trk repo move OLD_PATH NEW_PATH` after moving it")
     }
+}
+
+fn identity(common: &Path) -> std::io::Result<String> {
+    let metadata = fs::metadata(common)?;
+    let mut git_identity = format!("{}:{}", metadata.dev(), metadata.ino());
+    // Birth time, where supported, distinguishes an inode reused after
+    // deletion. Unlike ctime it survives a rename on the same filesystem.
+    if let Ok(birth) = metadata.created() {
+        use std::time::UNIX_EPOCH;
+        let (sign, elapsed) = match birth.duration_since(UNIX_EPOCH) {
+            Ok(elapsed) => ("", elapsed),
+            Err(error) => ("-", error.duration()),
+        };
+        write!(
+            git_identity,
+            ":{sign}{}.{:09}",
+            elapsed.as_secs(),
+            elapsed.subsec_nanos()
+        )
+        .expect("write to String");
+    }
+    Ok(git_identity)
 }
 
 fn canonical(path: &Path) -> Result<PathBuf> {

@@ -580,6 +580,9 @@ enum Cmd {
     },
     /// Inspect agent definitions
     Agent {
+        /// Inspect this checkout's catalog instead of the user catalog
+        #[arg(long, global = true, value_name = "PATH")]
+        repo: Option<PathBuf>,
         #[command(subcommand)]
         cmd: AgentCmd,
     },
@@ -599,8 +602,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HerdrCmd,
     },
-    /// Resolved actor, project directory and database
-    Whoami,
+    /// Resolved actor, installation and effective catalog
+    Whoami {
+        /// Inspect the effective catalog for this checkout
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
     /// Consistent copy via VACUUM INTO
     Backup {
         /// Destination database file (must not exist)

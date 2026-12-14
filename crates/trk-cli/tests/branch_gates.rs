@@ -45,6 +45,8 @@ impl Fixture {
         std::fs::write(f.dir.path().join(".trk/config.toml"), format!("schema = 2\nuse = 'std.compositions.{composition}'\n[imports]\nstd = 'builtin:standard@1'\n[skill]\npath = ''\n[run]\nbase = 'main'\nverify = {}\n", toml::Value::String(verify.into()))).unwrap();
         f.id = f.ok(&[
             "create",
+            "--repo",
+            ".",
             "Land branch",
             "--type",
             "change",

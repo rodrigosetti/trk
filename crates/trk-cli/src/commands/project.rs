@@ -21,6 +21,7 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "worktrees": env.worktrees_dir(),
         "skill": skill::configured_state(&crate::env::user_home()?, &env.user.skill),
         "default_type": env.user.issues.default_type,
+        "context": env.catalog_context(&env.user.issues.default_type),
         "default_type_without_repository": env.schema2.catalog.default_for(false).map(|field| &field.value),
         "install_source": install_source::status(&env.loc.home.dir),
         "issues": counts,

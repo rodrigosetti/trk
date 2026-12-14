@@ -1,8 +1,8 @@
 ## Configuration
 
-Project configuration requires explicit `schema = 2` and uses the
+User and repository configuration require explicit `schema = 2` and use the
 [catalog and run-plan compiler](config-schema-2.md). Unversioned or unsupported
-project configuration is refused without writes; it is never interpreted as defaults.
+configuration is refused without writes; it is never interpreted as defaults.
 
 The standard bundle follows the installed binary and may change incompatibly
 between releases even while named `builtin:standard@1`; `@1` is not a content pin
@@ -13,30 +13,46 @@ and [explicit repair of removed references](config-schema-2.md#upgrading-bundle-
 Ordinary upgrades preserve saved issues/answers and custom files, not the
 usability of obsolete configuration. They never silently substitute a workflow.
 
-Project state stays in `.trk/` at its root:
+The installation is `~/.trk/` or the directory selected by `TRK_HOME`. It owns
+`trk.db`, `config.toml`, session files, worktrees, checks, backups and queue state.
+There is no upward search. Running from a Git checkout is not a selector.
 
+Settings resolve **built-in defaults → user manifest → optional repository
+manifest**. Select a checkout with `--repo .` or `--repo PATH` when filing
+or inspecting a catalog. An issue preview or launch uses its saved association.
+Only the primary checkout's `.trk/config.toml` applies, even when selecting a
+linked worktree. No file means inheritance; a broken file blocks operations
+requiring that catalog, not global lists, history or unassociated work.
+
+For example, a checkout can keep the user composition and set only:
+
+```toml
+schema = 2
+[run]
+base = "main"
+verify = "cargo test"
 ```
-.trk/                     (found from the working directory; $TRK_DIR / --dir override it)
-  .gitignore              "*": nothing here is tracked until you edit it
-  trk.db                  the database
-  config.toml             user, leases, condition interval and timeout, worktrees,
-                          launcher profiles, saved views, project workers and bundle imports
-  worktrees/<ID>/         git worktrees made by `trk run` ([run] worktrees)
-  sessions/<uuid>/        per-session files
+
+Selecting a checkout **trusts its configuration**, tracked or ignored, without
+registration or a prompt. Review executable settings as you would build
+scripts. Inspect without running configured commands:
+
+```sh
+trk whoami                         # user catalog only
+trk whoami --repo ../api
+trk fields --repo ../api --verbose
+trk agent check --repo ../api
+trk run ID --dry-run --full        # stored checkout, if any
 ```
 
-Settings resolve in order: **built-in defaults < user < project**. The optional user
-directory is `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise `~/.config/trk`.
-It supplies shared ordinary settings through `config.toml`, not implicitly discovered
-agents, types or prompts. No database or session state is stored there.
-`trk whoami` shows the resolved user directory.
+Keep identity, leases, chat-resume policy, queue settings, worker capacity,
+skill paths and `[run] worktrees` in the user manifest. Repository roots may
+override base, verification, type defaults, routes, bindings, compute and
+launcher choices. Ordinary keys inherit independently; arrays replace, named
+views inherit unspecified keys and same-name launcher profiles replace whole
+records. Explicit `use` selects **one** composition instead of combining two.
+Imports, templates and includes remain relative to their declaring files.
 
-`config.toml` merges per key: tables merge recursively, arrays and scalar values replace
-the lower layer. Named `[views.<name>]` views therefore inherit unspecified keys.
-`[workers.<name>]` is an exception: only project definitions
-are used, and worker fields never inherit from user settings. Project `[user]` identity
-takes precedence; when absent it can inherit from the user layer. Built-in defaults
-fill absent ordinary settings, not resource definitions.
 Rex is preferred only for qualifying fresh built-in installs, not required by
 standard bundles or tracking. Herdr, hc, tmux and custom profiles remain selectable
 for new runs; ordinary upgrades preserve existing launcher choices. Changing
@@ -57,7 +73,7 @@ Otherwise select a type explicitly. `trk fields`, CLI and editor creation, and
 compatibility](config-schema-2.md#effective-catalog-and-layered-activation).
 Agents, types, prompts and workflows resolve through explicit manifests and imports.
 Includes are bundle-local, not searched project-first or in the user directory.
-Managed launches preserve project selection with `TRK_DIR`.
+Managed launches preserve the installation with `TRK_HOME`.
 
 Issue creation and explicit type edits accept active catalog type names.
 Removing a definition does not invalidate historical issue content; inspect
@@ -73,13 +89,11 @@ the target field list, retaining unmatched historical sections and any legacy
 description until you explicitly move or remove that text. Legacy issues keep
 their editable markdown description unless explicitly converted by a type change.
 
-New normal `trk install` writes complete project and machine settings, but uses
-schema-2 imports/activation instead of copying standard agents, types and prompts.
-Remove project setting keys to inherit user values. `schema = 2` versions the
-grammar independently of the packaged bundle identifier `builtin:standard@1`.
-For shared settings, `trk install --minimal` writes a schema-2 project with identity,
-base branch, plus database, ignore file and CLI skill. It does not
-implicitly activate standard; declare the resources needed before launching.
+`trk install` writes settings and activation in the user manifest without
+copying standard agents, types or prompts. `schema = 2` versions the grammar
+independently of the packaged bundle identifier `builtin:standard@1`.
+`trk install --minimal` writes schema and identity without activating a
+composition. Declare the resources needed before launching.
 `--from FILE.toml` imports the canonical manifest as `custom` and selects
 `custom.compositions.local`, also without implicit standard activation.
 Directory seeds are refused; supply an explicit bundle manifest.
@@ -91,10 +105,9 @@ Directory seeds are refused; supply an explicit bundle manifest.
 base = "develop"
 ```
 
-When writing a new config, `trk install` detects the branch named by `origin/HEAD`,
-then the current branch of the primary checkout, and finally falls back to `main`.
-When `base` is omitted, runtime uses the same repository detection. An explicit `base`
-takes precedence. Gate handlers receive the accepted base in JSON `context.base`,
+When `base` is omitted, trk checks `origin/HEAD`, then the primary checkout's
+current branch, then falls back to `main`. An explicit `base` takes precedence.
+Gate handlers receive the accepted base in JSON `context.base`,
 not a synthesized `TRK_BASE` environment variable; instruction and briefing prompt
 templates can use `{{ base }}`.
 

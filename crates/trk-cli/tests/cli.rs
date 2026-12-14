@@ -339,7 +339,7 @@ impl Env {
     }
 
     fn create(&self, args: &[&str]) -> String {
-        let mut a = vec!["create"];
+        let mut a = vec!["create", "--repo", "."];
         a.extend_from_slice(args);
         self.ok(&a)["id"].as_str().unwrap().to_string()
     }
@@ -681,7 +681,7 @@ fn issue_lifecycle_and_json_format() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 2);
-    let who = e.ok(&["whoami"]);
+    let who = e.ok(&["whoami", "--repo", "."]);
     assert_eq!(who["issues"]["closed"], 2);
     assert_eq!(who["default_type"], "change");
     assert!(who.get("prefix").is_none());

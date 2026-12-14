@@ -76,6 +76,11 @@ with a different `TRK_HOME`. `TRK_DIR` and `--dir` are rejected. If setup finds
 legacy user settings, review them before continuing; they aren't inherited.
 Use `trk dashboard` for a live overview.
 
+Use `trk fields --repo . --verbose` and `trk create --repo . …` to select
+a checkout. Omission uses only your user catalog, even inside Git. Selecting
+a repository trusts its primary checkout's optional `.trk/config.toml` for
+that work, including executable instructions. See [configuration](docs/configuration.md).
+
 Use the exact ID returned by `trk create`, such as `04kq7`. The ID is a
 case-sensitive string; the corresponding new Git branch is `trk/04kq7`.
 

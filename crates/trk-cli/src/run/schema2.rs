@@ -196,25 +196,15 @@ pub(super) fn run(
         .filter(|v| !v.is_null())
         .map(Repository::deserialize)
         .transpose()?;
-    let selected_env;
-    let env = if let Some(repo) = &repository {
+    let selected_env = if let Some(repo) = &repository {
         repo.checkout
             .require_available()
             .map_err(|error| error.with_issue(id))?;
-        if env
-            .loc
-            .project_git
-            .as_ref()
-            .is_some_and(|git| git.primary == Path::new(&repo.checkout.primary_root))
-        {
-            env
-        } else {
-            selected_env = env.for_repository(&repo.checkout)?;
-            &selected_env
-        }
+        Some(env.for_repository(&repo.checkout)?)
     } else {
-        env
+        None
     };
+    let env = selected_env.as_ref().unwrap_or(env);
     let config = &env.schema2;
     let uuid = uuid::Uuid::new_v4().to_string();
     let paths = env.loc.run_paths(config, id, &uuid);
@@ -374,7 +364,10 @@ pub(super) fn run(
             snapshot["identity"] = identity;
             snapshot
         } else {
-            receipt(&plan, &identity, "preview", "not_started")
+            let mut data = receipt(&plan, &identity, "preview", "not_started");
+            data["repository"] = plan.issue["repository"].clone();
+            data["manifests"] = json!(plan.provenance.manifests);
+            data
         };
         return Ok(Out::Text(crate::render::kv(&data, 0), data));
     }

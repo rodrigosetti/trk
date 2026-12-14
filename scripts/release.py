@@ -162,7 +162,7 @@ def smoke(archive, data):
         require((home / ".trk/trk.db").is_file(), "missing per-user database")
         require(set(repo.iterdir()) == {repo / ".git"}, "install modified the checkout")
         title = "Packaged release trial"
-        created = cli("create", title, "--field", "scope=Packaged release trial",
+        created = cli("create", title, "--repo", ".", "--field", "scope=Packaged release trial",
                       "--field", "acceptance_criteria=Issue appears in list")
         listed = cli("list")
         require([(row["id"], row["title"]) for row in listed]

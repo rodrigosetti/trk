@@ -298,7 +298,14 @@ fn epic_edit_reads_file_and_stdin_and_preserves_archival() {
 fn epic_assignment_errors_list_only_active_choices_and_never_create() {
     let e = Env::new();
     let error = e.err(
-        &["create", "No implicit epic", "--epic", "unknown"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "No implicit epic",
+            "--epic",
+            "unknown",
+        ],
         4,
         "invalid_field",
     );
@@ -311,7 +318,7 @@ fn epic_assignment_errors_list_only_active_choices_and_never_create() {
     let id = e.create(&["Unassigned"]);
     for invalid in ["unknown", "archived"] {
         let error = e.err(
-            &["create", "Rejected", "--epic", invalid],
+            &["create", "--repo", ".", "Rejected", "--epic", invalid],
             4,
             "invalid_field",
         );

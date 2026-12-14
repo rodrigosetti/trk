@@ -71,6 +71,46 @@ impl Catalog {
         Ok(builder.catalog)
     }
 
+    /// A checkout is trusted to supply execution policy for its own issues,
+    /// not to change installation identity, storage or supervisor policy.
+    /// Imported manifests never contribute ordinary settings.
+    pub fn for_repository(
+        user: &ImportGraph<'_>,
+        repository: &ImportGraph<'_>,
+    ) -> Result<Self, GraphError> {
+        let root = &repository.root;
+        let manifest = repository.manifest(root);
+        let queue = &manifest.queue;
+        for (key, present) in [
+            ("user", manifest.user.email.is_some()),
+            ("claims", manifest.claims.agent_lease.is_some()),
+            ("wait", manifest.wait.chat_resume.is_some()),
+            (
+                "queue",
+                queue.interval.is_some()
+                    || queue.timeout.is_some()
+                    || queue.max_wakes.is_some()
+                    || queue.start_if_gone.is_some()
+                    || queue.gc.is_some()
+                    || queue.gc_grace.is_some(),
+            ),
+            ("workers", !manifest.workers.is_empty()),
+            (
+                "skill",
+                manifest.skill.path.is_some() || manifest.skill.links.is_some(),
+            ),
+            ("run.worktrees", manifest.run.worktrees.is_some()),
+        ] {
+            if present {
+                return Err(error(
+                    Some(repository.location(root, &key.split('.').collect::<Vec<_>>())),
+                    format!("{key} is user-only; configure it in TRK_HOME/config.toml"),
+                ));
+            }
+        }
+        Self::resolve(Some(user), repository)
+    }
+
     pub fn gate_execution_binding(
         &self,
         gate: &ResourceId,

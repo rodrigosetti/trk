@@ -67,6 +67,8 @@ pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
 
 fn for_issue_from_store(env: &Env, id: &str, store: &trk_core::Store) -> Result<GateDiscovery> {
     let origin = Origin::read(env, id, store)?;
+    let selected = env.for_issue(&origin.issue)?;
+    let env = selected.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     discover_origin(env, &origin, workflow)
 }
@@ -307,6 +309,8 @@ pub(crate) fn accept(
     // Cooperate with supervisor writes through SQLite instead of raw file locks.
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let origin = Origin::read(env, id, &store)?;
+    let selected_env = env.for_issue(&origin.issue)?;
+    let env = selected_env.as_ref().unwrap_or(env);
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
     let selected = discovery.select(name).map_err(admission_error)?;
@@ -816,19 +820,15 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
 /// Check current policy and executable bytes on both sides of runner execution.
 /// Never use the queue process's cached configuration as revocation authority.
 pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
-    let schema2 = crate::schema2::Schema2::load(&env.config)?;
-    let user = schema2.user_config(env.loc.project_git.is_some())?;
-    let fresh = Env {
-        loc: env.loc.clone(),
-        config: env.config.clone(),
-        user,
-        schema2,
-        actor: env.actor.clone(),
+    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
+    let origin = Origin::read(env, id, &store)?;
+    let fresh = match env.for_issue(&origin.issue)? {
+        Some(selected) => selected,
+        None => env.reload()?,
     };
     // Queue/broker execution already holds SQLite source connections. A raw
     // file snapshot would release their process-wide locks when its fds close.
-    let store = trk_core::Store::open_read_only(&fresh.loc.home.db, fresh.store_opts()?)?;
-    let discovery = for_issue_from_store(&fresh, id, &store)?;
+    let discovery = discover_origin(&fresh, &origin, origin.workflow(&fresh)?)?;
     let selected = discovery.select(&gate.gate).map_err(admission_error)?;
     if selected.definition_fingerprint != gate.definition_fingerprint {
         return Err(admission_error(

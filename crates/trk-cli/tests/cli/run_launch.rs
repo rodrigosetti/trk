@@ -43,6 +43,8 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     let older = e.create(&["Older urgent issue", "-p", "P0"]);
     let launched = e.ok(&[
         "create",
+        "--repo",
+        ".",
         "Review this change",
         "--id",
         "000abc",
@@ -112,7 +114,11 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
                 .unwrap(),
             );
     });
-    let err = e.err(&["create", "Retry launch", "--run"], 1, "internal");
+    let err = e.err(
+        &["create", "--repo", ".", "Retry launch", "--run"],
+        1,
+        "internal",
+    );
     let id = err["issue"].as_str().unwrap();
     let issue = e.ok(&["show", id]);
     assert_eq!(issue["title"], "Retry launch");
@@ -137,7 +143,15 @@ fn create_run_respects_blockers_and_rejects_dry_run_without_creating() {
     let e = Env::new();
     let blocker = e.create(&["Blocker"]);
     let err = e.err(
-        &["create", "Blocked", "--blocked-by", &blocker, "--run"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Blocked",
+            "--blocked-by",
+            &blocker,
+            "--run",
+        ],
         5,
         "blocked",
     );
@@ -149,7 +163,14 @@ fn create_run_respects_blockers_and_rejects_dry_run_without_creating() {
     assert!(!e.trk_dir().join("worktrees").exists());
 
     e.cmd()
-        .args(["create", "Must not persist", "--run", "--dry-run"])
+        .args([
+            "create",
+            "--repo",
+            ".",
+            "Must not persist",
+            "--run",
+            "--dry-run",
+        ])
         .assert()
         .code(2);
     assert!(
@@ -176,11 +197,25 @@ fn run_without_id_selects_ready_work_by_priority_and_age() {
     e.ok(&["wait", &waiting, "--reason", "Needs a decision"]);
     let older = e.at(
         "2026-11-20T11:00:00Z",
-        &["create", "Older high-priority issue", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Older high-priority issue",
+            "-p",
+            "P1",
+        ],
     );
     let newer = e.at(
         "2026-11-20T12:00:00Z",
-        &["create", "Newer high-priority issue", "-p", "P1"],
+        &[
+            "create",
+            "--repo",
+            ".",
+            "Newer high-priority issue",
+            "-p",
+            "P1",
+        ],
     );
     let id = older["id"].as_str().unwrap();
 

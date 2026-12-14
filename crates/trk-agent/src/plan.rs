@@ -80,6 +80,8 @@ pub struct ResourceSelection {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Provenance {
+    /// Active roots in precedence order, including settings-only overlays.
+    pub manifests: Vec<BundleId>,
     pub composition: Option<Field<ResolvedReference>>,
     pub composition_lineage: Vec<ResolvedReference>,
     pub composition_fields: BTreeMap<String, Vec<SourceLocation>>,
@@ -377,8 +379,14 @@ impl<'g, 'p> Compiler<'g, 'p> {
         kind: ResourceKind,
         flag: &str,
     ) -> Result<ResolvedReference> {
-        self.project
-            .resolve(&self.project.root, kind, spelling, &[flag])
+        // CLI overrides can name inherited resources too. A declared alias
+        // owns its entire namespace; never retry a missing export elsewhere.
+        let graph = self
+            .user
+            .filter(|_| !self.project.declares(kind, spelling))
+            .unwrap_or(self.project);
+        graph
+            .resolve(&graph.root, kind, spelling, &[flag])
             .map_err(graph_error)
     }
 
@@ -925,6 +933,12 @@ impl<'g, 'p> Compiler<'g, 'p> {
             availability,
             launchers,
             provenance: Provenance {
+                manifests: self
+                    .user
+                    .into_iter()
+                    .chain([self.project])
+                    .map(|graph| graph.root.clone())
+                    .collect(),
                 composition: self.catalog.composition.clone(),
                 composition_lineage: self.catalog.composition_lineage.clone(),
                 composition_fields: self

@@ -45,15 +45,14 @@ fn install_compositions_share_embedded_routes_with_distinct_landings() {
                 "kind": "bundle", "name": "builtin:standard@1", "composition": composition
             })
         );
-        assert_eq!(e.ok(&["fields"])["type"], "change");
-        let checked = e.ok(&["agent", "check"]);
+        assert_eq!(e.ok(&["fields", "--repo", "."])["type"], "change");
+        let checked = e.ok(&["agent", "check", "--repo", "."]);
         assert_eq!(checked["plans"].as_array().unwrap().len(), 11 * 4);
         let again = e.ok(&["install", "--bundle", composition]);
         assert_eq!(again["written"], json!([]));
         assert_eq!(sorted_paths(&again["kept"]), [".gitignore", "config.toml"]);
         assert_eq!(again["differ"], json!([]));
 
-        std::fs::remove_dir_all(e.repo().join(".git")).unwrap();
         assert_eq!(e.ok(&["fields"])["type"], "research");
         e.err(
             &["create", "Missing question and scope"],
@@ -229,6 +228,8 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
             &e,
             &[
                 "create",
+                "--repo",
+                ".",
                 "Packaged route",
                 "--field",
                 "scope=first line\nsecond=value",
@@ -255,6 +256,8 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
             &e,
             &[
                 "create",
+                "--repo",
+                ".",
                 "Packaged bug",
                 "--type",
                 "bug",
@@ -325,6 +328,8 @@ fn packaged_minimal_requires_explicit_activation_in_the_home() {
         &e,
         &[
             "create",
+            "--repo",
+            ".",
             "Shared bundle",
             "--field",
             "scope=shared",
@@ -395,6 +400,8 @@ compute = { default = "compute.normal" }
         &e,
         &[
             "create",
+            "--repo",
+            ".",
             "Custom task",
             "--field",
             "request=Use only authored resources",
@@ -449,14 +456,20 @@ fn install_preserves_custom_catalog_history_and_unrelated_resources() {
         std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
         original
     );
-    assert_eq!(e.ok(&["whoami"])["default_type"], "team-change");
+    assert_eq!(
+        e.ok(&["whoami", "--repo", "."])["default_type"],
+        "team-change"
+    );
     assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
     assert_eq!(
         std::fs::read_to_string(e.trk_dir().join("prompts/custom.j2")).unwrap(),
         "Retained custom instructions"
     );
     assert_eq!(e.ok(&["show", &existing])["type"], "team-change");
-    assert_eq!(e.ok(&["whoami"])["default_type"], "team-change");
+    assert_eq!(
+        e.ok(&["whoami", "--repo", "."])["default_type"],
+        "team-change"
+    );
     let id = e.create(&["Same custom default"]);
     assert_eq!(e.ok(&["show", &id])["type"], "team-change");
 }
