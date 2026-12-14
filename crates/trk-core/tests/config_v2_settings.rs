@@ -307,6 +307,8 @@ default_type = "imported"
 chat_resume = false
 [queue]
 max_wakes = 0
+[capacity]
+slots = 1
 [run]
 verify = "import-command"
 [skill]
@@ -342,6 +344,7 @@ shared = "bundle.toml"
     assert_eq!(settings.wait.chat_resume, Some(true));
     assert_eq!(settings.queue.max_wakes, Some(5));
     assert_eq!(settings.queue.start_if_gone, Some(true));
+    assert_eq!(settings.capacity.slots, None);
     assert_eq!(settings.run.verify.as_deref(), Some(""));
     assert_eq!(settings.skill.path.as_deref(), Some(".agents/skills/trk"));
     assert_eq!(settings.launcher.use_profiles, None);
@@ -590,6 +593,37 @@ send_delay = 2
             source(&project, &global),
         ]
     );
+}
+
+#[test]
+fn installation_capacity_applies_to_distinct_global_and_repository_workers() {
+    let fixture = Fixture::new();
+    let user = fixture.graph(
+        "home.toml",
+        "schema = 2\n[capacity]\nslots = 3\n[workers.shared]\nquery = 'type=bug'\nslots = 4\n",
+    );
+    let repository = fixture.graph(
+        "repository.toml",
+        "schema = 2\n[workers.shared]\nquery = 'state=open'\nslots = 2\n",
+    );
+    let global = trk_core::config_v2::catalog::Catalog::resolve(None, &user).unwrap();
+    let local = trk_core::config_v2::catalog::Catalog::for_repository(&user, &repository).unwrap();
+    for (settings, query) in [
+        (&global.settings, "type=bug"),
+        (&local.settings, "state=open"),
+    ] {
+        assert_eq!(settings.capacity.slots.unwrap().get(), 3);
+        assert_eq!(settings.workers.values().next().unwrap().query, query);
+        let field = ["capacity", "slots"];
+        assert_eq!(
+            settings.provenance[&key(&field)],
+            [SettingOrigin::Builtin, source(&user, &field)]
+        );
+    }
+    let override_root = fixture.graph("override.toml", "schema = 2\n[capacity]\nslots = 99\n");
+    let error =
+        trk_core::config_v2::catalog::Catalog::for_repository(&user, &override_root).unwrap_err();
+    assert!(error.to_string().contains("capacity is user-only"));
 }
 
 #[test]

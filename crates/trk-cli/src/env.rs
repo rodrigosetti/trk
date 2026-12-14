@@ -544,6 +544,13 @@ impl Env {
             check_interval: parse_duration(&self.user.check.interval)?,
             max_wakes: self.user.check.max_wakes,
             chat_resume: self.user.wait.chat_resume,
+            worker_capacity: self
+                .schema2
+                .catalog
+                .settings
+                .capacity
+                .slots
+                .map(|n| n.get()),
             routable_launchers: Some(
                 self.schema2
                     .catalog

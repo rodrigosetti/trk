@@ -45,7 +45,7 @@ trk agent check --repo ../api
 trk run ID --dry-run --full        # stored checkout, if any
 ```
 
-Keep identity, leases, chat-resume policy, queue settings, worker capacity,
+Keep identity, leases, chat-resume policy, queue settings, installation capacity,
 skill paths and `[run] worktrees` in the user manifest. Repository roots may
 override base, verification, type defaults, routes, bindings, compute and
 launcher choices. Ordinary keys inherit independently; arrays replace, named
@@ -176,12 +176,19 @@ define `auto-merge` to request auto-merge on an **already authorized GitHub deli
 path**. That tag grants no new merge permission and cannot replace local landing
 or another selected delivery path.
 
-### Project workers
+### Named workers
 
-Named workers are defined only in the project's `.trk/config.toml`, not inherited
-from user configuration:
+Define installation workers in `TRK_HOME/config.toml` for global ready queries.
+Define checkout workers in the primary `.trk/config.toml` for work associated
+with that repository only. Use `--repo PATH` on worker commands to select the
+latter. Neither scope inherits worker definitions from the other or from imports.
+The optional installation-only limit below caps all workers together; omit
+`[capacity]` in repository files or to use only the individual limits.
 
 ```toml
+[capacity]
+slots = 4
+
 [workers.backend]
 query = "type=bug priority<=P1"
 slots = 2
@@ -197,7 +204,7 @@ integer and bounds this worker's outstanding attempts across explicit ticks and
 opted-in supervision, including waiting sessions. Adding the table does not launch
 work or change worker or queue enablement. Humans enable continuous admission with
 `trk worker start backend` and stop new admissions with `trk worker stop backend`.
-Use `trk worker stop --all` to disable all enabled project workers, including
+Use `trk worker stop --all` to disable all enabled workers, including
 workers whose definitions were removed, without stopping sessions or waiting checks.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,
 supervision and interrupted-launch recovery.

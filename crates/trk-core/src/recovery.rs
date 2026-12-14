@@ -153,6 +153,7 @@ impl Ctx<'_> {
             .with_detail("blocked_by", json!(blockers)));
         }
         let attempt: Option<String> = if let Some(worker) = &worker {
+            crate::worker::check_worker_scope(worker, &issue)?;
             let slots = worker_slots.get(worker).ok_or_else(|| {
                 Error::new(
                     Code::InvalidState,
@@ -160,19 +161,8 @@ impl Ctx<'_> {
                 )
                 .with_issue(&id)
             })?;
-            let occupied: i64 = self.conn.query_row(
-                "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
-                [worker],
-                |row| row.get(0),
-            )?;
-            let occupied = usize::try_from(occupied)
-                .map_err(|_| Error::new(Code::Internal, "worker occupancy is out of range"))?;
-            if occupied >= *slots {
-                return Err(Error::new(
-                    Code::InvalidState,
-                    "the original worker has no free slots",
-                )
-                .with_issue(&id));
+            if let Some(reason) = self.worker_slot_blocker(worker, *slots)? {
+                return Err(Error::new(Code::InvalidState, reason).with_issue(&id));
             }
             Some(
                 self.conn

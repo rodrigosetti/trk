@@ -16,6 +16,15 @@ pub struct RexTarget {
     pub session_id: String,
 }
 
+/// Stored separately from immutable run routing. Pre-scope rows are readable
+/// for inspection, but lack the profile evidence needed for dispatch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerDestination {
+    pub launcher: Option<String>,
+    #[serde(flatten)]
+    pub target: RexTarget,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RexRun {
     pub run_id: String,
@@ -48,7 +57,7 @@ fn full_id(value: &str, kind: &str) -> Result<()> {
 
 impl Ctx<'_> {
     /// Worker placement survives supervisor replacement independently of run routing.
-    pub fn worker_rex_destination(&self, worker: &str) -> Result<Option<RexTarget>> {
+    pub fn worker_rex_destination(&self, worker: &str) -> Result<Option<WorkerDestination>> {
         let target: Option<String> = self
             .conn
             .query_row(
@@ -64,7 +73,11 @@ impl Ctx<'_> {
 
     /// Only an explicit human control operation may establish or replace placement.
     /// This never migrates retained runs or enables admissions.
-    pub fn set_worker_rex_destination(&self, worker: &str, target: &RexTarget) -> Result<()> {
+    pub fn set_worker_rex_destination(
+        &self,
+        worker: &str,
+        destination: &WorkerDestination,
+    ) -> Result<()> {
         if !matches!(
             self.actor.as_ref(),
             Some(crate::model::ActorId::Human { .. })
@@ -74,7 +87,14 @@ impl Ctx<'_> {
                 "only a human may bind a worker Rex destination",
             ));
         }
-        if worker.trim().is_empty()
+        let target = &destination.target;
+        let launcher = destination
+            .launcher
+            .as_deref()
+            .ok_or_else(|| bad_args("missing worker launcher identity"))?;
+        let (owner, _) = crate::worker_scope::split(worker)?;
+        let (profile, _) = crate::worker_scope::split(launcher)?;
+        if (profile.is_some() && profile != owner)
             || !target.endpoint.starts_with("unix:///")
             || target.host_id.is_empty()
             || target.instance_id.is_empty()
@@ -85,7 +105,7 @@ impl Ctx<'_> {
         }
         full_id(&target.session_id, "session")?;
         let previous = self.worker_rex_destination(worker)?;
-        if previous.as_ref() != Some(target) {
+        if previous.as_ref() != Some(destination) {
             self.conn.execute(
                 "INSERT INTO worker_rex_destination (worker, target, set_by, set_at)
                  VALUES (?1, ?2, ?3, ?4)
@@ -93,7 +113,7 @@ impl Ctx<'_> {
                      set_by = excluded.set_by, set_at = excluded.set_at",
                 params![
                     worker,
-                    serde_json::to_string(target)?,
+                    serde_json::to_string(destination)?,
                     self.actor_str(),
                     self.ts()
                 ],
@@ -102,7 +122,7 @@ impl Ctx<'_> {
                 None,
                 "set",
                 serde_json::json!({
-                    "worker_rex_destination": {"worker": worker, "from": previous, "to": target}
+                    "worker_rex_destination": {"worker": worker, "from": previous, "to": destination}
                 }),
             )?;
         }

@@ -54,6 +54,14 @@ pub struct Queue {
     pub gc_grace: Option<String>,
 }
 
+/// Installation-wide limit on outstanding worker attempts, across all scopes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Capacity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots: Option<std::num::NonZeroUsize>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Run {
@@ -154,7 +162,7 @@ pub struct View {
     pub limit: Option<usize>,
 }
 
-/// Complete project-local admission policy, never inherited per field.
+/// Complete admission policy for one worker, never inherited per field.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Worker {

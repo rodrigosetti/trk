@@ -240,6 +240,8 @@ pub struct Manifest {
     #[serde(default)]
     pub queue: settings::Queue,
     #[serde(default)]
+    pub capacity: settings::Capacity,
+    #[serde(default)]
     pub run: settings::Run,
     #[serde(default)]
     pub skill: settings::Skill,
@@ -247,7 +249,7 @@ pub struct Manifest {
     pub launcher: settings::Launcher,
     #[serde(default)]
     pub views: BTreeMap<Name, settings::View>,
-    /// Only the project root contributes workers; user and imported workers are inert.
+    /// Workers belong to their defining root; imported workers are inert.
     #[serde(default)]
     pub workers: BTreeMap<Name, settings::Worker>,
     /// Only the project root contributes tags; descriptions are literal text.

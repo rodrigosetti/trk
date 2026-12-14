@@ -28,6 +28,7 @@ pub struct EffectiveSettings {
     pub claims: settings::Claims,
     pub wait: settings::Wait,
     pub queue: settings::Queue,
+    pub capacity: settings::Capacity,
     pub run: settings::Run,
     pub skill: settings::Skill,
     pub launcher: settings::Launcher,
@@ -69,6 +70,13 @@ impl EffectiveSettings {
             effective.apply(user);
         }
         effective.apply(project);
+        // A standalone root is the installation; with a checkout, the user
+        // root is the installation. Never overlay its budget per repository.
+        let installation = user.unwrap_or(project);
+        if let Some(slots) = installation.manifest(&installation.root).capacity.slots {
+            effective.capacity.slots = Some(slots);
+            effective.record(installation, &["capacity", "slots"]);
+        }
         for (name, worker) in &project.manifest(&project.root).workers {
             effective.workers.insert(name.clone(), worker.clone());
             effective.record(project, &["workers", name.as_str()]);
@@ -104,6 +112,7 @@ impl EffectiveSettings {
                 gc: Some(queue.gc),
                 gc_grace: Some(queue.gc_grace),
             },
+            capacity: settings::Capacity::default(),
             run: settings::Run {
                 worktrees: Some(run.worktrees),
                 base: run.base,
@@ -134,6 +143,7 @@ impl EffectiveSettings {
             };
         }
         fields!(mark_builtin);
+        mark_builtin!(capacity, slots);
         effective
             .provenance
             .insert(path(&["launcher", "use"]), vec![SettingOrigin::Builtin]);

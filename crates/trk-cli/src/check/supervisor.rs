@@ -73,9 +73,7 @@ impl Supervisor<'_> {
     }
 
     fn project_exists(&self) -> bool {
-        self.env.loc.root.is_dir()
-            && self.env.loc.home.dir.is_dir()
-            && self.env.loc.home.db.is_file()
+        self.env.loc.home.dir.is_dir() && self.env.loc.home.db.is_file()
     }
 
     fn heartbeat(&mut self) -> Result<()> {
@@ -89,7 +87,7 @@ impl Supervisor<'_> {
 impl Drop for Supervisor<'_> {
     fn drop(&mut self) {
         self.stop_child();
-        // Do not reopen a removed project or recreate its runtime files.
+        // Do not reopen a removed installation or recreate its runtime files.
         if self.project_exists()
             && let Err(error) = self
                 .store
@@ -106,7 +104,7 @@ impl Drop for Supervisor<'_> {
 fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .current_dir(&env.loc.root)
+        .current_dir(&env.loc.home.dir)
         .args([
             "--as",
             env.actor()?,
@@ -145,7 +143,7 @@ fn admission(env: &Env, name: &str) -> Result<Child> {
     // A short-lived child reloads current worker/launcher configuration. It has
     // no condition lock, so slow verification cannot delay dispatch.
     Ok(Command::new(std::env::current_exe()?)
-        .current_dir(&env.loc.root)
+        .current_dir(&env.loc.home.dir)
         .args([
             "--as",
             env.actor()?,

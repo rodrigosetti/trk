@@ -35,6 +35,15 @@ pub(crate) struct RunStatus {
 /// Inspect only the recorded launcher and harness identity. A failed RPC is an
 /// unknown observation, never evidence that a terminal or harness has exited.
 pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Result<RunStatus> {
+    inspect_with_probes(env, c, record, true)
+}
+
+pub(crate) fn inspect_with_probes(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    record: RunRecord,
+    probe: bool,
+) -> Result<RunStatus> {
     let issue = c.issue(&record.issue_id)?;
     let session = c.session_claim(&record.issue_id)?.filter(|claim| {
         record.ended_at.is_none()
@@ -72,7 +81,9 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         .flatten();
     let result = c.restoration_result(cause.as_ref())?;
 
-    let (terminal_presence, launcher_recovery) = if let Some(rex) = &record.rex {
+    let (terminal_presence, launcher_recovery) = if !probe {
+        (None, None)
+    } else if let Some(rex) = &record.rex {
         (crate::rex::terminal_presence(rex), None)
     } else {
         match crate::launcher::for_run(env, c, &record) {
@@ -84,8 +95,16 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
                 ),
                 None,
             ),
-            // No default launcher may stand in for missing recorded ownership.
-            Ok(_) => (None, None),
+            Ok(Some(_)) => (
+                None,
+                Some("Cannot inspect this Rex run without its recorded terminal binding.".into()),
+            ),
+            Ok(None) => (
+                None,
+                record.terminal.as_ref().map(|_| {
+                    "No recorded launcher profile; inspect the original terminal directly.".into()
+                }),
+            ),
             Err(error) if error.code() == Code::ConfigInvalid => (
                 None,
                 Some(format!(
@@ -111,7 +130,9 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         } else {
             None
         };
-    let (harness_ready, mut recovery) = if retired {
+    let (harness_ready, recovery) = if record.ended_at.is_some() {
+        (retired.then_some(false), launcher_recovery)
+    } else if retired {
         (
             Some(false),
             Some(format!(
@@ -119,6 +140,15 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
                 record.issue_id,
             )),
         )
+    } else if claim_authority == "expired" {
+        let mut advice = String::from(
+            "Claim lease expired; terminal presence does not restore authority. Stop claimant work and inspect the current issue and recorded run before choosing a next step; lease expiry alone does not establish recovery or justify a replacement.",
+        );
+        if let Some(route) = launcher_recovery {
+            advice.push(' ');
+            advice.push_str(&route);
+        }
+        (None, Some(advice))
     } else {
         let recovery = launcher_recovery.or_else(|| {
             (terminal_presence == Some(false)).then(|| format!(
@@ -128,14 +158,6 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         });
         (None, recovery)
     };
-    if record.ended_at.is_some() {
-        recovery = None;
-    } else if claim_authority == "expired" && !retired {
-        recovery = Some(
-            "Claim lease expired; terminal presence does not restore authority. Stop claimant work and inspect the current issue and recorded run before choosing a next step; lease expiry alone does not establish recovery or justify a replacement."
-                .into(),
-        );
-    }
 
     // Wake notes outlive the bounded condition journal. Attribute them through
     // immutable claim IDs, rather than assigning an issue's latest wake to every run.
@@ -254,6 +276,135 @@ mod tests {
             actor: Some(HUMAN.into()),
         };
         (dir, store, env, run)
+    }
+
+    #[test]
+    fn user_pin_survives_an_overlay_but_not_conflicting_history() {
+        let (dir, mut store, env, run) = fixture("true");
+        let profile = crate::launcher::for_claim(&env, run.launcher.as_deref())
+            .unwrap()
+            .unwrap();
+        let plan = json!({"launch_plan": {
+            "run_id": run.id,
+            "identity": {"launcher": run.launcher, "launcher_pin": crate::launcher::pin(&env, &profile, None)},
+        }});
+        store
+            .write(AGENT, false, |c| {
+                c.event(Some(&run.issue_id), "set", plan.clone())
+            })
+            .unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "schema = 2\n[launcher.profiles.recorded]\nexists = ['true']\n",
+        )
+        .unwrap();
+        let repo = dir.path().join("other");
+        std::fs::create_dir_all(repo.join(".trk")).unwrap();
+        crate::env::git(&repo, &["init", "-q"]).unwrap();
+        std::fs::write(
+            repo.join(".trk/config.toml"),
+            "schema = 2\n[launcher.profiles.recorded]\nexists = ['false']\n",
+        )
+        .unwrap();
+        let checkout = trk_core::repository::Checkout::discover(&repo).unwrap();
+        let overlay = env.for_repository(&checkout).unwrap();
+        let status = store
+            .read(None, |c| inspect(&overlay, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.terminal_presence, Some(true));
+        assert_eq!(
+            crate::launcher::recorded(&overlay, Some(&run.id), Some("recorded"))
+                .unwrap()
+                .unwrap()
+                .exists("owned-terminal"),
+            Some(true)
+        );
+        let mut conflict = plan;
+        conflict["launch_plan"]["identity"]["launcher"] = json!("other");
+        store
+            .write(AGENT, false, |c| {
+                c.event(Some(&run.issue_id), "set", conflict)
+            })
+            .unwrap();
+        let status = store
+            .read(None, |c| inspect(&overlay, c, c.run_record(&run.id)?))
+            .unwrap();
+        assert_eq!(status.terminal_presence, None);
+        assert!(status.recovery.unwrap().contains("ambiguous"));
+    }
+
+    #[test]
+    fn legacy_repository_pin_disambiguates_a_shadowed_profile_without_fallback() {
+        use sha2::{Digest, Sha256};
+
+        let (dir, mut store, env, _) = fixture("false");
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "schema = 2\n[launcher.profiles.recorded]\nexists = ['false']\n",
+        )
+        .unwrap();
+        let repo = dir.path().join("legacy");
+        std::fs::create_dir_all(repo.join(".trk")).unwrap();
+        crate::env::git(&repo, &["init", "-q"]).unwrap();
+        let overlay = repo.join(".trk/config.toml");
+        std::fs::write(
+            &overlay,
+            "schema = 2\n[launcher.profiles.recorded]\nexists = ['true']\n",
+        )
+        .unwrap();
+        let checkout = trk_core::repository::Checkout::discover(&repo).unwrap();
+        let id = store
+            .write(HUMAN, false, |c| {
+                c.create(NewIssue {
+                    title: "Legacy checkout session".into(),
+                    repository: Some(checkout),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let run = store
+            .write("agent:omp:legacy", false, |c| {
+                let claim = c.claim(
+                    &id,
+                    ClaimOpts {
+                        host: hostname().map(str::to_owned),
+                        launcher: Some("recorded".into()),
+                        terminal: Some("legacy-terminal".into()),
+                        ..Default::default()
+                    },
+                )?;
+                c.prepare_run(claim.id, Default::default())
+            })
+            .unwrap();
+        let status = |store: &Store| {
+            store
+                .read(None, |c| inspect(&env, c, c.run_record(&run.id)?))
+                .unwrap()
+        };
+        let ambiguous = status(&store);
+        assert_eq!(ambiguous.terminal_presence, None);
+        assert!(ambiguous.recovery.unwrap().contains("ambiguous"));
+
+        // The previous on-disk format hashed only the eight control fields.
+        let digest = Sha256::digest(br#"[null,null,null,null,["true"],null,null,null]"#);
+        let pin = format!("sha256:{}", data_encoding::HEXLOWER.encode(&digest));
+        store
+            .write(HUMAN, false, |c| {
+                c.event(
+                    Some(&id),
+                    "set",
+                    json!({"launch_plan": {
+                        "run_id": run.id,
+                        "identity": {"launcher": "recorded", "repository_launcher": pin},
+                    }}),
+                )
+            })
+            .unwrap();
+        assert_eq!(status(&store).terminal_presence, Some(true));
+        std::fs::remove_file(overlay).unwrap();
+        let missing = status(&store);
+        assert_eq!(missing.terminal_presence, None);
+        assert!(missing.recovery.unwrap().contains("missing"));
     }
 
     #[test]

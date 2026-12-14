@@ -27,6 +27,10 @@ fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
                 }
             }
         },
+        env.loc
+            .project_git
+            .as_ref()
+            .map_or(&env.loc.home.dir, |git| &git.primary),
     );
     for candidate in plan.launchers.iter_mut().take(evaluated) {
         if let Some(decision) = plan.availability.iter().find(|decision| {
@@ -405,11 +409,12 @@ pub(super) fn run(
         "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()),
         "session_dir": session_dir, "home": env.loc.home.dir,
     });
-    if let Some(pin) = selected
-        .as_ref()
-        .and_then(|launcher| launcher::repository_pin(env, launcher))
-    {
-        identity["repository_launcher"] = json!(pin);
+    if let Some(launcher) = &selected {
+        identity["launcher_pin"] = json!(launcher::pin(
+            env,
+            launcher,
+            repository.as_ref().map(|repo| repo.id.as_str())
+        ));
     }
     if branch.is_some() {
         identity["verification"] = json!(crate::gates::verification_pin(env));
@@ -619,6 +624,7 @@ pub(super) fn run(
     }
     let (output, placement) = if launcher.is_rex() {
         terminal = super::rex_start(
+            env,
             &mut store,
             &run,
             &launcher,
@@ -656,6 +662,7 @@ pub(super) fn run(
         let output = match launcher::capture(
             launcher.profile.start.as_deref().expect("validated start"),
             &vars,
+            launcher.cwd.as_deref(),
         ) {
             Ok(output) if output.success => output,
             result => {
@@ -727,6 +734,7 @@ pub(super) fn run(
             &vars,
             launcher.send_retries,
             launcher.send_retry_delay,
+            launcher.cwd.as_deref(),
         ) {
             Ok(result) => result,
             // A replacement already started. Report its identity even when

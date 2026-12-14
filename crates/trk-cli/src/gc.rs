@@ -179,11 +179,17 @@ fn session(
     if let Some(record) = rex {
         return crate::rex::close(record, protected, dry_run);
     }
-    let Some(launcher) =
-        crate::launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())?
-    else {
-        return legacy_hc::recover(env, recovered, claim, protected, dry_run, recovery);
-    };
+    let launcher =
+        match crate::launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref()) {
+            Ok(Some(launcher)) => launcher,
+            Ok(None) => {
+                return legacy_hc::recover(env, recovered, claim, protected, dry_run, recovery);
+            }
+            Err(error) if error.code() == Code::ConfigInvalid => {
+                return Ok(Resource::new("skipped", error.message()));
+            }
+            Err(error) => return Err(error),
+        };
     if launcher.is_rex() {
         return Ok(Resource::new(
             "skipped",

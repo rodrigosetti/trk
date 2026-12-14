@@ -1,6 +1,7 @@
 //! Named terminal launcher profiles.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -16,6 +17,8 @@ pub struct Launcher {
     /// Selected profile key, distinct from the profile's terminal name template.
     pub name: Option<String>,
     pub profile: settings::LauncherProfile,
+    /// Custom argv runs in the recorded primary checkout or installation, never caller cwd.
+    pub cwd: Option<PathBuf>,
     pub send_delay: Option<u64>,
     pub send_retries: Option<u64>,
     pub send_retry_delay: Option<u64>,
@@ -38,6 +41,7 @@ pub(crate) fn from_schema2(
     Launcher {
         name: Some(name.to_owned()),
         profile: profile.clone(),
+        cwd: None,
         send_delay: profile.send_delay.or(defaults.send_delay),
         send_retries: profile.send_retries.or(defaults.send_retries),
         send_retry_delay: profile.send_retry_delay.or(defaults.send_retry_delay),
@@ -49,8 +53,9 @@ pub(crate) fn select<'a>(
     candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
     defaults: &settings::Launcher,
     observe: impl FnMut(&str, bool),
+    cwd: &Path,
 ) -> Result<Launcher> {
-    select_available(candidates, defaults, observe)?.ok_or_else(|| {
+    select_available(candidates, defaults, observe, cwd)?.ok_or_else(|| {
         Error::new(Code::ConfigInvalid, "launcher.use: no available launcher")
             .with_hint("select a usable named profile in [launcher] use, for example [\"tmux\"] or [\"hc\"], or configure a qualified local Rex endpoint; `trk run --foreground` needs no launcher")
     })
@@ -60,9 +65,11 @@ fn select_available<'a>(
     candidates: impl IntoIterator<Item = (&'a str, &'a settings::LauncherProfile)>,
     defaults: &settings::Launcher,
     mut observe: impl FnMut(&str, bool),
+    cwd: &Path,
 ) -> Result<Option<Launcher>> {
     for (name, profile) in candidates {
-        let launcher = from_schema2(name, profile, defaults);
+        let mut launcher = from_schema2(name, profile, defaults);
+        launcher.cwd = Some(cwd.to_owned());
         // Rex qualification follows reservation for runs, or explicit human binding.
         let available = launcher.is_rex() || launcher.is_available();
         observe(name, available);
@@ -89,7 +96,7 @@ fn select_available<'a>(
 
 /// Inspect selection before worker enablement. Unavailable legacy launchers leave
 /// intent admissible; dispatch still reports their ordinary availability failure.
-pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Option<Launcher>> {
+pub(crate) fn selected(config: &crate::schema2::Schema2, cwd: &Path) -> Result<Option<Launcher>> {
     let defaults = &config.catalog.settings.launcher;
     let names = defaults.use_profiles.as_deref().unwrap_or_default();
     // Like compilation, reject every undefined reference, even after a usable entry.
@@ -110,49 +117,141 @@ pub(crate) fn selected(config: &crate::schema2::Schema2) -> Result<Option<Launch
             .map(|name| (name.as_str(), &defaults.profiles[name])),
         defaults,
         |_, _| {},
+        cwd,
     )
 }
 
-/// An unnamed claim has no known launcher ownership, not a default profile.
-pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
-    name.filter(|name| !name.is_empty())
-        .map(|name| {
-            let launcher = &env.schema2.catalog.settings.launcher;
-            let (_, profile) = launcher
-                .profiles
-                .iter()
-                .find(|(key, _)| key.as_str() == name)
-                .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
-            Ok(from_schema2(name, profile, launcher))
-        })
-        .transpose()
+fn named(profiles: &settings::Launcher, name: &str, cwd: &Path) -> Result<Launcher> {
+    let (_, profile) = profiles
+        .profiles
+        .iter()
+        .find(|(key, _)| key.as_str() == name)
+        .ok_or_else(|| invalid(format!("missing launcher.profiles.{name}")))?;
+    let mut launcher = from_schema2(name, profile, profiles);
+    launcher.cwd = Some(cwd.to_owned());
+    Ok(launcher)
 }
 
-/// An overlay can replace a whole installation profile with the same name.
-/// Pin its control operations without logging commands or credentials.
-pub(crate) fn repository_pin(env: &Env, launcher: &Launcher) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    use trk_core::config_v2::effective_settings::SettingOrigin;
-
-    let name = launcher.name.as_ref()?;
+/// Only an explicitly selected, distinct checkout manifest is a repository layer.
+pub(crate) fn repository_profile(env: &Env, name: &str) -> bool {
     let schema = &env.schema2;
-    schema.user.as_ref()?;
-    let key = vec!["launcher".into(), "profiles".into(), name.clone()];
-    let SettingOrigin::Source(source) = schema.catalog.settings.provenance.get(&key)?.last()?
-    else {
-        return None;
-    };
-    if source.bundle != schema.project.root {
-        return None;
+    env.loc.project_git.is_some()
+        && schema.user.is_some()
+        && schema
+            .project
+            .manifest(&schema.project.root)
+            .launcher
+            .profiles
+            .keys()
+            .any(|key| key.as_str() == name)
+}
+
+fn user_profiles(env: &Env) -> &settings::Launcher {
+    // A queue, worker or wait caller may already have selected a repository.
+    // Its merged catalog can hide the installation profile entirely.
+    if env.loc.project_git.is_some()
+        && let Some(user) = &env.schema2.user
+    {
+        return &user.manifest(&user.root).launcher;
     }
-    let p = &launcher.profile;
+    &env.schema2.catalog.settings.launcher
+}
+
+/// Pre-run claims have no repository binding. Never borrow an overlay's commands.
+pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
+    let Some(name) = name.filter(|name| !name.is_empty()) else {
+        return Ok(None);
+    };
+    if repository_profile(env, name) {
+        return Err(invalid(format!("ambiguous historical launcher {name}")));
+    }
+    named(user_profiles(env), name, &env.loc.home.dir).map(Some)
+}
+
+/// Preserve the original repository-only digest format. Startup, selection and
+/// naming rules are irrelevant once a terminal is bound. Never log argv or secrets.
+fn control_pin(p: &settings::LauncherProfile) -> String {
+    use sha2::{Digest, Sha256};
+
     let route = (
         &p.driver, &p.server, &p.attach, &p.send, &p.exists, &p.focus, &p.close, &p.rename,
     );
     let bytes = serde_json::to_vec(&route).expect("serializable launcher operations");
     let mut pin = String::from("sha256:");
     data_encoding::HEXLOWER.encode_append(&Sha256::digest(bytes), &mut pin);
-    Some(pin)
+    pin
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Pin {
+    User {
+        control: String,
+    },
+    Repository {
+        repository_id: String,
+        control: String,
+    },
+}
+
+pub(crate) fn pin(env: &Env, launcher: &Launcher, repository_id: Option<&str>) -> Pin {
+    let control = control_pin(&launcher.profile);
+    if let Some(id) = repository_id
+        && repository_profile(env, launcher.name.as_deref().expect("selected profile"))
+    {
+        Pin::Repository {
+            repository_id: id.to_owned(),
+            control,
+        }
+    } else {
+        Pin::User { control }
+    }
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    launcher: String,
+    launcher_pin: Option<Pin>,
+    repository_launcher: Option<String>,
+}
+
+fn recorded_pin(
+    c: &trk_core::Ctx<'_>,
+    run: &trk_core::run::RunRecord,
+    name: &str,
+) -> Result<Option<Pin>> {
+    let mut stmt = c.conn.prepare(
+        "SELECT json_extract(payload, '$.launch_plan.identity')
+         FROM event WHERE issue_id = ?1 AND op = 'set'
+         AND json_extract(payload, '$.launch_plan.run_id') = ?2",
+    )?;
+    let mut rows = stmt.query([&run.issue_id, &run.id])?;
+    let Some(row) = rows.next()? else {
+        if run.launch_intent.is_some() {
+            return Err(invalid("missing recorded launcher identity"));
+        }
+        return Ok(None);
+    };
+    let identity: Identity = serde_json::from_str(
+        row.get_ref(0)?
+            .as_str()
+            .map_err(|_| invalid("missing recorded launcher identity"))?,
+    )
+    .map_err(|_| invalid("invalid recorded launcher identity"))?;
+    if rows.next()?.is_some() || identity.launcher != name {
+        return Err(invalid("ambiguous recorded launcher identity"));
+    }
+    match (identity.launcher_pin, identity.repository_launcher) {
+        (pin, None) => Ok(pin),
+        (None, Some(control)) => Ok(Some(Pin::Repository {
+            repository_id: run
+                .repository_id
+                .clone()
+                .ok_or_else(|| invalid("missing recorded launcher repository"))?,
+            control,
+        })),
+        (Some(_), Some(_)) => Err(invalid("ambiguous recorded launcher pins")),
+    }
 }
 
 pub(crate) fn for_run(
@@ -160,8 +259,6 @@ pub(crate) fn for_run(
     c: &trk_core::Ctx<'_>,
     run: &trk_core::run::RunRecord,
 ) -> Result<Option<Launcher>> {
-    use rusqlite::OptionalExtension;
-
     if run.rex.is_some() {
         return Ok(Some(Launcher {
             name: run.launcher.clone(),
@@ -172,38 +269,57 @@ pub(crate) fn for_run(
             ..Default::default()
         }));
     }
-    let name = run.launcher.as_deref();
-    let Some(checkout) = run.checkout.as_ref().filter(|_| name.is_some()) else {
-        return for_claim(env, name);
+    let Some(name) = run.launcher.as_deref().filter(|name| !name.is_empty()) else {
+        return Ok(None);
     };
-    let pin: Option<String> = c
-        .conn
-        .query_row(
-            "SELECT json_extract(payload, '$.launch_plan.identity.repository_launcher')
-         FROM event WHERE issue_id = ?1 AND op = 'set'
-         AND json_extract(payload, '$.launch_plan.run_id') = ?2 LIMIT 1",
-            [&run.issue_id, &run.id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
-    let Some(pin) = pin else {
-        return for_claim(env, name);
+    let pin = recorded_pin(c, run, name)?;
+    let cwd = match (&run.checkout, &run.repository_id) {
+        (Some(checkout), Some(_)) => {
+            checkout.check_metadata().map_err(invalid)?;
+            Path::new(&checkout.primary_root)
+        }
+        (None, None) => &env.loc.home.dir,
+        _ => return Err(invalid("missing recorded launcher checkout identity")),
     };
-    checkout.check_metadata().map_err(invalid)?;
-    let selected = env.for_repository(checkout)?;
-    let launcher = for_claim(&selected, name)?;
-    if launcher
-        .as_ref()
-        .and_then(|l| repository_pin(&selected, l))
-        .as_ref()
-        != Some(&pin)
-    {
-        return Err(invalid(
-            "recorded repository launcher changed or was removed; restore the original profile",
-        ));
+    let (launcher, control) = match pin {
+        Some(Pin::User { control }) => (named(user_profiles(env), name, cwd)?, control),
+        Some(Pin::Repository {
+            repository_id,
+            control,
+        }) => {
+            let checkout = run
+                .checkout
+                .as_ref()
+                .filter(|_| run.repository_id.as_ref() == Some(&repository_id))
+                .ok_or_else(|| invalid("recorded launcher repository does not match the run"))?;
+            let selected = env.for_repository(checkout)?;
+            if !repository_profile(&selected, name) {
+                return Err(invalid(format!(
+                    "missing recorded repository launcher {name}"
+                )));
+            }
+            (
+                named(&selected.schema2.catalog.settings.launcher, name, cwd)?,
+                control,
+            )
+        }
+        None => {
+            // Before scoped pins, only repository replacements were fingerprinted.
+            // A bare historical name cannot authorize a same-named overlay.
+            if let Some(checkout) = &run.checkout
+                && repository_profile(&env.for_repository(checkout)?, name)
+            {
+                return Err(invalid(format!("ambiguous historical launcher {name}")));
+            }
+            return named(user_profiles(env), name, cwd).map(Some);
+        }
+    };
+    if control_pin(&launcher.profile) != control {
+        return Err(invalid(format!(
+            "recorded launcher {name} changed; restore the original control operations"
+        )));
     }
-    Ok(launcher)
+    Ok(Some(launcher))
 }
 
 pub(crate) fn recorded(
@@ -212,9 +328,13 @@ pub(crate) fn recorded(
     name: Option<&str>,
 ) -> Result<Option<Launcher>> {
     match run {
-        Some(id) => env
-            .store()?
-            .read(None, |c| for_run(env, c, &c.run_record(id)?)),
+        Some(id) => env.store()?.read(None, |c| {
+            let record = c.run_record(id)?;
+            if record.rex.is_none() && record.launcher.as_deref() != name {
+                return Err(invalid("claim and run disagree on the recorded launcher"));
+            }
+            for_run(env, c, &record)
+        }),
         None => for_claim(env, name),
     }
 }
@@ -321,15 +441,14 @@ impl Launcher {
             ("text", text.unwrap_or_default().to_owned()),
             ("title", text.unwrap_or_default().to_owned()),
         ]);
-        run_template(template, &vars, inherit).map(Some)
+        run_template(template, &vars, inherit, self.cwd.as_deref()).map(Some)
     }
 
     pub fn exists(&self, name: &str) -> Option<bool> {
         if let Some(template) = &self.profile.exists {
-            let (program, args) = template.split_first()?;
             let vars = BTreeMap::from([("name", name.to_owned())]);
-            let status = Command::new(subst(program, &vars))
-                .args(args.iter().map(|arg| subst(arg, &vars)))
+            let status = template_command(template, &vars, self.cwd.as_deref())
+                .ok()?
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -397,15 +516,29 @@ pub struct Output {
     pub text: String,
 }
 
-pub fn capture(tmpl: &[String], vars: &BTreeMap<&str, String>) -> Result<Output> {
-    let argv: Vec<String> = tmpl.iter().map(|a| subst(a, vars)).collect();
-    let (program, args) = argv
+fn template_command(
+    tmpl: &[String],
+    vars: &BTreeMap<&str, String>,
+    cwd: Option<&Path>,
+) -> Result<Command> {
+    let (program, args) = tmpl
         .split_first()
         .ok_or_else(|| invalid("empty launcher template"))?;
-    let out = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| Error::new(Code::Internal, format!("cannot run {program}: {e}")))?;
+    let mut command = Command::new(subst(program, vars));
+    if let Some(cwd) = cwd {
+        crate::env::clear_git_context(&mut command).current_dir(cwd);
+    }
+    command.args(args.iter().map(|arg| subst(arg, vars)));
+    Ok(command)
+}
+
+pub fn capture(
+    tmpl: &[String],
+    vars: &BTreeMap<&str, String>,
+    cwd: Option<&Path>,
+) -> Result<Output> {
+    let mut command = template_command(tmpl, vars, cwd)?;
+    let out = command.output().map_err(|e| command_error(&command, e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut text = stdout.trim().to_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -422,23 +555,23 @@ pub fn capture(tmpl: &[String], vars: &BTreeMap<&str, String>) -> Result<Output>
     })
 }
 
+fn command_error(command: &Command, error: std::io::Error) -> Error {
+    let program = command.get_program().to_string_lossy();
+    Error::new(Code::Internal, format!("cannot run {program}: {error}"))
+}
+
 pub fn run_template(
     tmpl: &[String],
     vars: &BTreeMap<&str, String>,
     inherit: bool,
+    cwd: Option<&Path>,
 ) -> Result<(bool, String)> {
     if !inherit {
-        let out = capture(tmpl, vars)?;
+        let out = capture(tmpl, vars, cwd)?;
         return Ok((out.success, out.text));
     }
-    let argv: Vec<String> = tmpl.iter().map(|a| subst(a, vars)).collect();
-    let (program, args) = argv
-        .split_first()
-        .ok_or_else(|| invalid("empty launcher template"))?;
-    let status = Command::new(program)
-        .args(args)
-        .status()
-        .map_err(|e| Error::new(Code::Internal, format!("cannot run {program}: {e}")))?;
+    let mut command = template_command(tmpl, vars, cwd)?;
+    let status = command.status().map_err(|e| command_error(&command, e))?;
     Ok((status.success(), String::new()))
 }
 

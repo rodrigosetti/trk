@@ -46,7 +46,7 @@ fn renew(
     actor: &str,
     issue: &str,
     run_id: Option<&str>,
-    worker_slots: impl FnOnce() -> Result<std::collections::BTreeMap<String, usize>>,
+    env: &Env,
 ) -> Result<Renewal> {
     store.write(actor, false, |c| {
         let mut result = Renewal::Current;
@@ -67,7 +67,22 @@ fn renew(
             if latest.release_reason.as_deref() == Some("expired")
                 && run.outcome.as_deref() == Some("expired")
             {
-                c.recover_claim(issue, &worker_slots()?)?;
+                if let Some(slots) = crate::worker::original_slots(env, &run)? {
+                    // A long-lived supervisor may predate a lowered installation limit.
+                    let opts = trk_core::StoreOpts {
+                        worker_capacity: slots.installation,
+                        ..c.opts.clone()
+                    };
+                    let current = Ctx {
+                        opts: &opts,
+                        actor: c.actor.clone(),
+                        ..*c
+                    };
+                    let workers = [(run.worker.expect("worker slots"), slots.worker)].into();
+                    current.recover_claim(issue, &workers)?;
+                } else {
+                    c.recover_claim(issue, &Default::default())?;
+                }
                 result = Renewal::Recovered;
             }
             // Waiting and deliberate lifecycle actions are not ownership loss.
@@ -287,14 +302,7 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             return Ok(128 + sig as i32);
         }
         if Instant::now() >= next_renewal {
-            match renew(&mut store, actor, issue, run_id.as_deref(), || {
-                Ok(Env::new(&global)?
-                    .user
-                    .workers
-                    .into_iter()
-                    .map(|(name, worker)| (name, worker.slots.get()))
-                    .collect())
-            }) {
+            match renew(&mut store, actor, issue, run_id.as_deref(), &env) {
                 Ok(Renewal::Current) => {}
                 Ok(Renewal::Recovered) => {
                     eprintln!(

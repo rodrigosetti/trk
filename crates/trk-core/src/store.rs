@@ -30,6 +30,8 @@ pub struct StoreOpts {
     pub max_wakes: u32,
     /// Allow the original waiting session without a condition to report a human chat reply.
     pub chat_resume: bool,
+    /// Installation-wide worker slots; None applies only per-worker limits.
+    pub worker_capacity: Option<usize>,
     /// Installed launchers usable by automatic wake routing; None skips admission checks.
     pub routable_launchers: Option<Vec<String>>,
     /// Type assigned to issues created without an explicit type.
@@ -56,6 +58,7 @@ impl Default for StoreOpts {
             check_interval: jiff::SignedDuration::from_mins(5),
             max_wakes: 5,
             chat_resume: true,
+            worker_capacity: None,
             routable_launchers: None,
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],

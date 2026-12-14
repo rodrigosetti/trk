@@ -2242,6 +2242,87 @@ fn rex_native_omp_gc_removes_only_its_owned_moved_pane() {
 }
 
 #[test]
+fn rex_worker_binding_cannot_follow_another_profile_at_the_same_endpoint() {
+    let rex = Rex::native(false, false, false);
+    rex.worker();
+    let old = rex.worker_destination();
+    assert_eq!(old["launcher"], "local-rex");
+    let issue = rex.issue();
+    let path = rex.project.join(".trk/config.toml");
+    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let profile = config["launcher"]["profiles"]["local-rex"].clone();
+    config["launcher"]["profiles"]
+        .as_table_mut()
+        .unwrap()
+        .insert("another".into(), profile);
+    config["launcher"]["use"] = toml::Value::try_from(["another"]).unwrap();
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+    let (ok, result) = rex.response(&["worker", "tick", "research"]);
+    assert!(!ok, "{result}");
+    assert!(result.to_string().contains("launcher profile identity"));
+    assert_eq!(rex.worker_destination(), old);
+    assert_eq!(rex.ok(&["show", &issue])["state"], "open");
+    assert!(rex.requests("session.new_window").is_empty());
+}
+
+#[test]
+fn rex_worker_destinations_do_not_cross_checkout_or_profile_scopes() {
+    let rex = Rex::native(false, false, false);
+    rex.worker();
+    let local = |repo: &str, extra: &[&str]| {
+        let mut args = vec!["worker", "destination", "research", "--repo", repo];
+        args.extend_from_slice(extra);
+        rex.ok(&args)
+    };
+    for name in ["api", "web"] {
+        let root = rex.project.join(name);
+        assert!(
+            StdCommand::new("git")
+                .args(["init", "-q"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::create_dir(root.join(".trk")).unwrap();
+        std::fs::write(
+            root.join(".trk/config.toml"),
+            r#"schema = 2
+[workers.research]
+query = "state=open"
+slots = 1
+[launcher.profiles.local-rex]
+driver = "rex"
+server = "unix:///fixture/rex.sock"
+"#,
+        )
+        .unwrap();
+        assert!(local(name, &[])["destination"].is_null());
+    }
+    let api = local("api", &["--rebind"]);
+    let mut state = rex.state();
+    let other = "session:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    state["caller_target"]["session_id"] = other.into();
+    state["session_targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"session", "session_id":other, "label":"Web"}));
+    rex.save_state(&state);
+    let web = local("web", &["--rebind"]);
+    assert_ne!(api["worker"], web["worker"]);
+    assert_ne!(
+        api["destination"]["launcher"],
+        web["destination"]["launcher"]
+    );
+    assert_eq!(
+        local("api", &[])["destination"]["session_id"],
+        CALLER_SESSION
+    );
+    assert_eq!(local("web", &[])["destination"]["session_id"], other);
+    assert_eq!(rex.worker_destination()["session_id"], CALLER_SESSION);
+}
+
+#[test]
 fn rex_native_worker_destination_survives_closed_origin_pane() {
     let rex = Rex::native(false, false, false);
     rex.worker();

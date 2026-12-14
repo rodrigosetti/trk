@@ -873,8 +873,12 @@ fn worker_destination_is_human_owned_durable_and_does_not_rewrite_runs() {
     let retained = prepare(&mut store, &run);
     let mut first = target(SESSION);
     first.endpoint = "unix:///tmp/rex.sock".into();
+    let first = trk_core::rex::WorkerDestination {
+        launcher: Some("rex".into()),
+        target: first,
+    };
     let mut second = first.clone();
-    second.session_id = SECOND_SESSION.into();
+    second.target.session_id = SECOND_SESSION.into();
     store
         .write(HUMAN, false, |ctx| {
             ctx.set_worker_rex_destination("bugs", &first)?;
@@ -934,6 +938,10 @@ fn fresh_install_does_not_invent_a_worker_destination() {
     );
     let mut destination = target(SESSION);
     destination.endpoint = "unix:///tmp/rex.sock".into();
+    let destination = trk_core::rex::WorkerDestination {
+        launcher: Some("rex".into()),
+        target: destination,
+    };
     store
         .write(HUMAN, false, |ctx| {
             ctx.set_worker_rex_destination("bugs", &destination)

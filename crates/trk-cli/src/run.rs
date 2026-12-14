@@ -94,6 +94,7 @@ fn herdr_launch_error(
 
 /// Rex owns the terminal; native harnesses keep their compiled CLI contracts.
 fn rex_start(
+    env: &Env,
     store: &mut trk_core::Store,
     run: &trk_core::run::RunRecord,
     launcher: &Launcher,
@@ -118,9 +119,10 @@ fn rex_start(
     ];
     bootstrap.extend_from_slice(input.argv);
     match crate::rex::start(
+        env,
         store,
         run,
-        launcher.profile.server.as_deref().unwrap_or_default(),
+        launcher,
         cwd,
         &bootstrap,
         input.environment,
@@ -186,6 +188,7 @@ fn send_with_retry(
     vars: &BTreeMap<&str, String>,
     retries: Option<u64>,
     retry_delay: Option<u64>,
+    cwd: Option<&Path>,
 ) -> Result<(bool, String)> {
     let mut last = (false, String::new());
     let delay = std::time::Duration::from_secs(retry_delay.unwrap_or(3));
@@ -193,7 +196,7 @@ fn send_with_retry(
         if attempt > 0 {
             std::thread::sleep(delay);
         }
-        last = run_template(tmpl, vars, false)?;
+        last = run_template(tmpl, vars, false, cwd)?;
         if last.0 {
             break;
         }
@@ -733,10 +736,12 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
     else {
         return Ok(None);
     };
-    let Some(launcher) =
-        launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())?
-    else {
-        return Ok(None);
+    let launcher = match launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())
+    {
+        Ok(Some(launcher)) => launcher,
+        Ok(None) => return Ok(None),
+        Err(error) if error.code() == Code::ConfigInvalid => return Ok(None),
+        Err(error) => return Err(error),
     };
     if launcher.is_rex() {
         return Ok(None);
@@ -1070,7 +1075,13 @@ pub fn send(env: &Env, id: &str, text: &str) -> Result<Out> {
     let mut vars = BTreeMap::new();
     vars.insert("name", name.clone());
     vars.insert("text", delivery("trk-send", env.actor()?, text));
-    let (ok, out) = send_with_retry(tmpl, &vars, l.send_retries, l.send_retry_delay)?;
+    let (ok, out) = send_with_retry(
+        tmpl,
+        &vars,
+        l.send_retries,
+        l.send_retry_delay,
+        l.cwd.as_deref(),
+    )?;
     if !ok {
         return Err(
             Error::new(Code::Internal, format!("send to {name} failed: {out}")).with_issue(&id),
@@ -1258,19 +1269,7 @@ pub(crate) fn replace_gate_session(
     let worker = run
         .worker
         .as_deref()
-        .map(|name| {
-            env.user
-                .workers
-                .get(name)
-                .map(|worker| (name, worker.slots.get()))
-                .ok_or_else(|| {
-                    Error::new(
-                        Code::ConfigInvalid,
-                        format!("original worker {name} is no longer configured"),
-                    )
-                })
-        })
-        .transpose()?;
+        .zip(crate::worker::original_slots(env, &run)?.map(|slots| slots.worker));
     let request = trk_core::ops::GateReplacement { worker, ..request };
     let args = RunArgs {
         note: Some(delivery(
@@ -1320,6 +1319,7 @@ impl WaitingSession {
             &vars,
             self.launcher.send_retries,
             self.launcher.send_retry_delay,
+            self.launcher.cwd.as_deref(),
         )?;
         if !ok {
             return Err(Error::new(

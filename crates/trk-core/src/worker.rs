@@ -112,6 +112,19 @@ fn row_to_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerAttempt> {
     })
 }
 
+pub(crate) fn check_worker_scope(name: &str, issue: &crate::model::Issue) -> Result<()> {
+    if let (Some(repository), _) = crate::worker_scope::split(name)?
+        && issue.repository_id.as_deref() != Some(repository)
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!("worker '{name}' cannot own an issue outside its repository"),
+        )
+        .with_issue(&issue.id));
+    }
+    Ok(())
+}
+
 impl Ctx<'_> {
     /// Persisted workers and outstanding manual attempts, including removed configuration.
     pub fn worker_names(&self) -> Result<Vec<String>> {
@@ -305,6 +318,39 @@ impl Ctx<'_> {
             .collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Free installation slots, including all scopes and even removed workers'
+    /// outstanding attempts. Lowering the limit does not evict existing owners.
+    pub fn worker_capacity_remaining(&self) -> Result<Option<usize>> {
+        let Some(limit) = self.opts.worker_capacity else {
+            return Ok(None);
+        };
+        let occupied: usize = self.conn.query_row(
+            "SELECT count(*) FROM worker_attempt WHERE phase <> 'ended'",
+            [],
+            |row| row.get::<_, isize>(0).map(|count| count as usize),
+        )?;
+        Ok(Some(limit.saturating_sub(occupied)))
+    }
+
+    pub(crate) fn worker_slot_blocker(
+        &self,
+        name: &str,
+        slots: usize,
+    ) -> Result<Option<&'static str>> {
+        let occupied: usize = self.conn.query_row(
+            "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
+            [name],
+            |row| row.get::<_, isize>(0).map(|count| count as usize),
+        )?;
+        if occupied >= slots {
+            return Ok(Some("the original worker has no free slots"));
+        }
+        if self.worker_capacity_remaining()? == Some(0) {
+            return Ok(Some("the installation has no free worker slots"));
+        }
+        Ok(None)
+    }
+
     /// Check capacity, claim ready work and persist its identity in one write transaction.
     /// `None` means full; claim/readiness errors retain their ordinary domain errors.
     pub fn reserve_worker(
@@ -330,18 +376,13 @@ impl Ctx<'_> {
         if slots == 0 {
             return Err(bad_args("worker slots must be positive"));
         }
-        let occupied: i64 = self.conn.query_row(
-            "SELECT count(*) FROM worker_attempt WHERE worker = ?1 AND phase <> 'ended'",
-            [name],
-            |row| row.get(0),
-        )?;
-        let occupied = usize::try_from(occupied)
-            .map_err(|_| Error::new(Code::Internal, "worker occupancy is out of range"))?;
-        if occupied >= slots {
+        if self.worker_slot_blocker(name, slots)?.is_some() {
             return Ok(None);
         }
         let issue = self.resolve_id(issue)?;
-        if self.issue(&issue)?.state != State::Open {
+        let target = self.issue(&issue)?;
+        check_worker_scope(name, &target)?;
+        if target.state != State::Open {
             return Err(
                 Error::new(Code::InvalidState, "workers may reserve only open issues")
                     .with_issue(&issue),

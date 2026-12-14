@@ -126,6 +126,91 @@ fn reservation_capacity_persists_across_connections_and_rejects_duplicate_issues
 }
 
 #[test]
+fn scoped_workers_share_installation_capacity_but_not_issues_or_local_slots() {
+    let (_dir, mut store) = setup();
+    let remaining = |store: &Store| store.read(None, |c| c.worker_capacity_remaining()).unwrap();
+    let global = create(&mut store);
+    let create_local = |store: &mut Store, clone: &str| {
+        store
+            .write(HUMAN, false, |c| {
+                let id = c.create(NewIssue {
+                    title: "Local task".into(),
+                    repository: Some(trk_core::repository::Checkout {
+                        primary_root: format!("/work/{clone}/api"),
+                        git_common_dir: format!("/work/{clone}/api/.git"),
+                        git_identity: format!("device:inode:{clone}"),
+                    }),
+                    ..Default::default()
+                })?;
+                let repository = c.issue(&id)?.repository_id.unwrap();
+                Ok((id, format!("repo:{repository}:bugs")))
+            })
+            .unwrap()
+    };
+    let (local, worker) = create_local(&mut store, "one");
+    let (other, second_worker) = create_local(&mut store, "two");
+    assert_eq!(
+        store
+            .write(OTHER, false, |c| {
+                c.reserve_worker(&worker, 1, &other, ClaimOpts::default())
+            })
+            .unwrap_err()
+            .code(),
+        Code::InvalidState
+    );
+    assert_eq!(remaining(&store), None);
+    store.opts.worker_capacity = Some(2);
+    assert_eq!(
+        store
+            .write(OTHER, false, |c| {
+                c.reserve_worker(&worker, 1, &global, ClaimOpts::default())
+            })
+            .unwrap_err()
+            .code(),
+        Code::InvalidState
+    );
+    let attempt = reserve(&mut store, &global);
+    phase(&mut store, &attempt, "launching");
+    phase(&mut store, &attempt, "started");
+    wait(&mut store, &global, None);
+    assert_eq!(remaining(&store), Some(1));
+    store
+        .write(OTHER, false, |c| {
+            c.reserve_worker(&worker, 1, &local, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(remaining(&store), Some(0));
+    assert!(
+        store
+            .write("agent:omp:third", false, |c| {
+                c.reserve_worker("another", 1, &other, ClaimOpts::default())
+            })
+            .unwrap()
+            .is_none()
+    );
+    store.opts.worker_capacity = Some(1);
+    assert_eq!(remaining(&store), Some(0));
+    store
+        .write(OWNER, false, |c| c.resume_chat(&global, "Continue"))
+        .unwrap();
+    store
+        .write(OWNER, false, |c| c.release_claim(&global, false, None))
+        .unwrap();
+    assert_eq!(remaining(&store), Some(0));
+    store
+        .write(OTHER, false, |c| c.release_claim(&local, false, None))
+        .unwrap();
+    assert_eq!(remaining(&store), Some(1));
+    store
+        .write("agent:omp:third", false, |c| {
+            c.reserve_worker(&second_worker, 1, &other, ClaimOpts::default())
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
 fn reservation_failure_rolls_back_claim_and_capacity() {
     let (_dir, mut store) = setup();
     let issue = create(&mut store);
@@ -551,10 +636,12 @@ fn cancellation_never_retries_uncertain_launches_or_releases_replacement_claims(
 
 #[test]
 fn overlapping_reservations_cannot_oversubscribe_or_claim_the_same_issue() {
-    for shared_worker in [true, false] {
+    for (shared_worker, capacity) in [(true, None), (false, None), (false, Some(1))] {
         let (dir, mut store) = setup();
+        store.opts.worker_capacity = capacity;
+        let competing_for_slot = shared_worker || capacity.is_some();
         let first = create(&mut store);
-        let second = if shared_worker {
+        let second = if competing_for_slot {
             create(&mut store)
         } else {
             first.clone()
@@ -590,7 +677,7 @@ fn overlapping_reservations_cannot_oversubscribe_or_claim_the_same_issue() {
                 .count(),
             1
         );
-        if shared_worker {
+        if competing_for_slot {
             assert_eq!(
                 outcomes
                     .iter()

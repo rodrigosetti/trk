@@ -540,8 +540,11 @@ enum Cmd {
         #[arg(long)]
         full: bool,
     },
-    /// Inspect capacity-limited project workers and manage ongoing admissions or one-off ticks
+    /// Inspect and control installation or repository workers
     Worker {
+        /// Select workers defined by this checkout, not the installation
+        #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
+        repo: Option<PathBuf>,
         #[command(subcommand)]
         cmd: WorkerCmd,
     },
@@ -846,11 +849,11 @@ enum HerdrCmd {
 enum WorkerCmd {
     /// Inspect all configured workers and retained ownership alongside waiting checks
     List,
-    /// Enable named workers and start or adopt the project supervisor (human only)
+    /// Enable named workers and start or adopt the installation supervisor (human only)
     Start {
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
-        /// Define one project worker; requires --slots
+        /// Define one worker; requires --slots
         #[arg(long, requires = "slots")]
         query: Option<String>,
         /// Positive owned-session capacity; requires --query
@@ -862,7 +865,7 @@ enum WorkerCmd {
         /// Worker names; cannot be combined with --all
         #[arg(required_unless_present = "all", num_args = 1.., conflicts_with = "all")]
         names: Vec<String>,
-        /// Disable every enabled project worker, including removed definitions
+        /// Include removed definitions; disable all workers or just the selected --repo
         #[arg(long)]
         all: bool,
     },
@@ -882,7 +885,7 @@ enum WorkerCmd {
     Admit { name: String },
     /// Fill this worker's free slots once; never enables ongoing admissions or waiting checks
     Tick {
-        /// Name from [workers.NAME] in project config.toml
+        /// Name from [workers.NAME] in the selected config.toml
         name: String,
         /// Preview selection and durable occupancy without changing anything
         #[arg(long)]

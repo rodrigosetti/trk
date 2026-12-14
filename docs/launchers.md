@@ -37,7 +37,10 @@ installed, keep that profile definition and set:
 use = ["tmux"] # or ["hc"]; this is a choice, not a fallback for an existing run
 ```
 
-The selected profile name and actual address are recorded on each attempt.
+Each new attempt records its profile name, defining scope, a fingerprint of
+its control operations and the actual terminal address. Custom launcher commands
+run from the recorded primary checkout, or the installation for unassociated
+work. Restore a changed or missing control profile before operating the session.
 Attach/focus, send, resume, conditions and GC never reselect from today's `use`
 order. Keep the original profiles needed by active, waiting and historical
 attempts; do not repurpose an old profile name for a different launcher. A current
@@ -142,6 +145,11 @@ with a selected Rex profile captures the invoking live pane's full session ID,
 endpoint, host ID and server instance ID before enabling admissions. The binding
 lives in the installation database (`TRK_HOME/trk.db`), in
 `worker_rex_destination`, not in the pane or shared supervisor environment.
+The row records the selected launcher name qualified by its defining scope.
+A different profile, including a checkout override with the same spelling
+and endpoint, cannot use this binding. A user worker cannot borrow a checkout
+worker's destination. Use a checkout worker for a checkout-specific Rex
+profile. Historical destinations without a profile require a human rebind.
 Restarting a worker validates and reuses its binding without resolving a new
 `REX_BLOCK`. Closing or moving the original pane, renaming the destination, or
 starting another worker from another session does not retarget it.

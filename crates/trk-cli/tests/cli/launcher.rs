@@ -255,6 +255,82 @@ fn named_tmux_run_binds_only_first_stdout_line_and_pins_send_and_attach() {
 }
 
 #[test]
+fn launcher_operations_use_the_recorded_checkout_even_from_outside_git() {
+    let tmux = Tmux::new();
+    tmux.e.configure(|config| {
+        config["launcher"]["profiles"]["tmux"] = toml::Value::try_from(json!({
+            "available": ["sh", "-c", "test -d .git"],
+            "start": ["sh", "-c", "pwd > launch-cwd; echo address"],
+            "exists": ["sh", "-c", "test -f launch-cwd"],
+            "focus": ["sh", "-c", "pwd > focus-cwd"],
+            "send": ["sh", "-c", "pwd > send-cwd"],
+        }))
+        .unwrap();
+    });
+    let id = tmux.e.create(&["Outside Git", "--type", "research"]);
+    let outside = |args: &[&str]| {
+        let mut command = tmux.cmd();
+        command.current_dir(tmux.e.dir.path());
+        resume::success(command, args)
+    };
+    outside(&["run", &id, "--harness", "harnesses.omp"]);
+    assert_eq!(outside(&["runs", &id])[0]["terminal_presence"], true);
+    outside(&["attach", &id]);
+    outside(&["send", &id, "stay in the original checkout"]);
+    for file in ["launch-cwd", "focus-cwd", "send-cwd"] {
+        let cwd = std::fs::read_to_string(tmux.e.repo().join(file)).unwrap();
+        assert_eq!(Path::new(cwd.trim()), tmux.e.repo().canonicalize().unwrap());
+    }
+    std::fs::rename(tmux.e.repo().join(".git"), tmux.e.repo().join(".old-git")).unwrap();
+    assert!(outside(&["runs", &id])[0]["terminal_presence"].is_null());
+}
+
+#[test]
+fn changed_user_control_route_cannot_probe_send_or_attach_until_restored() {
+    let tmux = Tmux::new();
+    let id = tmux.launch();
+    let claim = tmux.e.ok(&["show", &id])["claim"].clone();
+    let run = claim["run_id"].as_str().unwrap();
+    let mut probe = toml::Value::try_from([
+        "sh",
+        "-c",
+        "touch \"$TRK_TEST_LAUNCHER/wrong-probe\"; exit 1",
+    ])
+    .unwrap();
+    let mut swap_probe = |config: &mut toml::Table| {
+        std::mem::swap(
+            &mut config["launcher"]["profiles"]["tmux"]["exists"],
+            &mut probe,
+        );
+    };
+    tmux.e.configure(&mut swap_probe);
+    let sessions = tmux.ok(&["sessions"]);
+    assert!(sessions[0]["terminal_presence"].is_null());
+    assert!(
+        sessions[0]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("changed")
+    );
+    for args in [
+        vec!["attach", &id],
+        vec!["attach", &id, "--run", run],
+        vec!["send", &id, "not delivered"],
+    ] {
+        let out = tmux.cmd().arg("--json").args(&args).output().unwrap();
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(response["error"]["code"], "config_invalid", "{response}");
+    }
+    assert!(!tmux.e.dir.path().join("wrong-probe").exists());
+    assert_eq!(tmux.text("messages"), "");
+    assert_eq!(tmux.text("attachments"), "");
+    assert_eq!(tmux.e.ok(&["show", &id])["claim"], claim);
+    tmux.e.configure(swap_probe);
+    tmux.ok(&["send", &id, "original route restored"]);
+    assert!(tmux.text("messages").contains("original route restored"));
+}
+
+#[test]
 fn runs_retains_distinct_attempts_across_cli_restarts_and_offline_launchers() {
     let tmux = hc_with_output(r#"{"address":"worker/t147"}"#);
     let id = tmux.launch();
@@ -744,32 +820,33 @@ fn named_missing_operations_are_skipped_and_do_not_borrow_other_profiles() {
             .unwrap(),
         );
     });
-    let (id, gate) = tmux.launch_with_gate("exit 1");
+    let id = tmux.launch();
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["launcher"], "bare");
     tmux.ok(&["attach", &id]);
     tmux.ok(&["send", &id, "not delivered"]);
     assert_eq!(tmux.text("attachments"), "");
     assert_eq!(tmux.text("messages"), "");
-    // Accept while the route exists, then exercise its loss before delivery.
+    // Adding a send operation after launch cannot grant control of this terminal.
     tmux.e.configure(|config| {
         config["launcher"]["profiles"]["bare"]
             .as_table_mut()
             .unwrap()
-            .insert("send".into(), toml::Value::try_from(["false"]).unwrap());
+            .insert("send".into(), toml::Value::try_from(["true"]).unwrap());
     });
-    tmux.e.wait_named(&id, &gate, &[]);
+    let out = tmux
+        .cmd()
+        .args(["--json", "send", &id, "not authorized"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "config_invalid");
     tmux.e.configure(|config| {
         config["launcher"]["profiles"]["bare"]
             .as_table_mut()
             .unwrap()
             .remove("send");
     });
-    assert_eq!(
-        tmux.ok(&["queue", "run", &id])["results"][0]["result"],
-        "failed"
-    );
-    assert_eq!(tmux.e.ok(&["show", &id])["state"], "open");
-    tmux.e.ok(&["close", &id]);
+    tmux.e.ok(&["close", &id, "--force"]);
     tmux.ok(&["gc", &id]);
     assert_eq!(tmux.text("closes"), "");
     assert!(tmux.e.dir.path().join("sessions/$41").exists());
@@ -1028,11 +1105,16 @@ fn queue_replacement_respects_wake_eligibility_and_opt_out() {
         ("zero", "wake_cap_exhausted", "failed"),
         ("live", "delivered", "woken"),
         ("unknown", "liveness_unknown", "failed"),
-        ("no-send", "send_unavailable", "failed"),
+        ("no-send", "launcher_unavailable", "failed"),
         ("send-error", "delivery_failed", "failed"),
         ("blocked", "replacement_failed", "failed"),
     ] {
         let tmux = Tmux::new();
+        if mode == "send-error" {
+            tmux.e.configure(|config| {
+                config["launcher"]["profiles"]["tmux"]["send"][0] = "missing-send-program".into();
+            });
+        }
         let (id, gate) = tmux.launch_with_gate("exit 1");
         tmux.e.wait_named(&id, &gate, &[]);
         if !matches!(mode, "live" | "send-error") {
@@ -1051,9 +1133,6 @@ fn queue_replacement_respects_wake_eligibility_and_opt_out() {
                     .as_table_mut()
                     .unwrap()
                     .remove("send");
-            }),
-            "send-error" => tmux.e.configure(|config| {
-                config["launcher"]["profiles"]["tmux"]["send"][0] = "missing-send-program".into();
             }),
             "blocked" => {
                 let blocker = tmux.e.create(&["New prerequisite"]);
@@ -1241,10 +1320,13 @@ fn resume_replacement_refuses_unknown_liveness_and_blockers() {
         );
     };
     tmux.e.configure(&mut swap_probe);
-    tmux.cmd()
+    let out = tmux
+        .cmd()
         .args(["--json", "resume", &id, "--start-if-gone", "Continue"])
-        .assert()
-        .code(4);
+        .output()
+        .unwrap();
+    let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "config_invalid", "{error}");
     assert_eq!(tmux.e.ok(&["show", &id, "--with", "all"]), before);
     tmux.e.configure(swap_probe);
 
@@ -1973,6 +2055,17 @@ fn dashboard_starts_explicit_legacy_profiles_with_or_without_rex() {
 fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_targets() {
     for profile in ["tmux", "hc"] {
         let fixture = compatibility_profile(profile, true);
+        // The probe is part of the launch route. Its execution failure is
+        // unknown liveness, distinct from changing the recorded operation.
+        fixture.e.configure(|config| {
+            config["launcher"]["profiles"][profile]
+                .as_table_mut()
+                .unwrap()
+                .insert(
+                    "exists".into(),
+                    toml::Value::try_from(["missing-liveness-probe"]).unwrap(),
+                );
+        });
         let id = fixture
             .e
             .create(&["Unverified legacy worker", "--type", "research"]);
@@ -1981,19 +2074,9 @@ fn mixed_launcher_unknown_liveness_never_wakes_reaps_or_cleans_up_unverified_tar
         let original = fixture.e.ok(&["show", &id])["claim"].clone();
         let before_operations = ["messages", "hc-messages", "closes", "rex-calls"]
             .map(|file| (file, fixture.text(file)));
-        let path = fixture.e.trk_dir().join("config.toml");
-        let mut config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        config["launcher"]["use"] = toml::Value::try_from(vec!["rex"]).unwrap();
-        // A failed probe execution is unknown, not a confirmed missing session.
-        config["launcher"]["profiles"][profile]
-            .as_table_mut()
-            .unwrap()
-            .insert(
-                "exists".into(),
-                toml::Value::try_from(vec!["missing-liveness-probe"]).unwrap(),
-            );
-        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        fixture.e.configure(|config| {
+            config["launcher"]["use"] = toml::Value::try_from(["rex"]).unwrap();
+        });
         fixture.e.wait_named(&id, &gate, &[]);
         let sessions = resume::success(legacy_command(&fixture), &["sessions"]);
         let session = sessions

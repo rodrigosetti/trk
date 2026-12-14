@@ -24,6 +24,10 @@ fn live(env: &Env, args: &[&str]) -> Value {
 
 impl Session {
     fn new(tail: &str) -> Self {
+        Self::launch(tail, false)
+    }
+
+    fn launch(tail: &str, local_worker: bool) -> Self {
         let env = Env::new();
         let output = env.dir.path().join("results");
         std::fs::create_dir(&output).unwrap();
@@ -56,10 +60,39 @@ while [ ! -f continue ]; do sleep 0.02; done
                 "args": [harness.to_str().unwrap()],
             })).unwrap());
         });
-        let id = env.create(&["Recover original execution"]);
-        let gate = env.gate(&id, "echo repair; exit 1");
-        std::fs::write(output.join("gate"), gate).unwrap();
-        live(&env, &["run", &id, "--harness", "harnesses.idle"]);
+        let id = if local_worker {
+            assert!(
+                StdCommand::new("git")
+                    .current_dir(env.repo())
+                    .args(["clone", "-q", ".", "../api"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let dir = env.dir.path().join("api/.trk");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(
+                dir.join("config.toml"),
+                "schema = 2\n[workers.default]\nquery = 'state=open'\nslots = 1\n",
+            )
+            .unwrap();
+            env.configure(|config| {
+                config["compute"]["profiles"]["test"]["harness"] = "harnesses.idle".into();
+            });
+            let issue = live(
+                &env,
+                &["create", "Recover checkout worker", "--repo", "../api"],
+            );
+            let tick = live(&env, &["worker", "tick", "default", "--repo", "../api"]);
+            assert_eq!(tick["attempts"][0]["issue"], issue["id"]);
+            issue["id"].as_str().unwrap().to_owned()
+        } else {
+            let id = env.create(&["Recover original execution"]);
+            let gate = env.gate(&id, "echo repair; exit 1");
+            std::fs::write(output.join("gate"), gate).unwrap();
+            live(&env, &["run", &id, "--harness", "harnesses.idle"]);
+            id
+        };
         let shell = std::fs::read_to_string(output.join("shell")).unwrap();
         let mut command = StdCommand::new("sh");
         command
@@ -121,6 +154,29 @@ while [ ! -f continue ]; do sleep 0.02; done
             std::fs::read_to_string(self.output.join("stderr")).unwrap()
         );
     }
+}
+
+#[test]
+fn scoped_worker_recovers_expired_attempt_from_its_stored_checkout() {
+    let mut session = Session::launch("exit 0", true);
+    let status = || {
+        live(
+            &session.env,
+            &["worker", "status", "default", "--repo", "../api"],
+        )
+    };
+    let original = status()["attempts"][0].clone();
+    session.pause_until_expired();
+    assert_eq!(status()["occupied"], 0);
+    session.runner.signal("-CONT");
+    let recovered = session.recovered();
+    assert_eq!(recovered["claim"]["authority_generation"], 2);
+    let resumed = status();
+    assert_eq!(resumed["occupied"], 1);
+    for field in ["id", "worker", "run_id", "actor"] {
+        assert_eq!(resumed["attempts"][0][field], original[field]);
+    }
+    session.finish();
 }
 
 #[test]

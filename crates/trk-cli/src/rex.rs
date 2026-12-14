@@ -631,15 +631,43 @@ pub(crate) fn validate_worker_destination(server: &str, target: &RexTarget) -> R
     validate_destination(&rex, target, &host, &instance)
 }
 
+fn profile_key(
+    env: &crate::env::Env,
+    repository: Option<&str>,
+    launcher: &crate::launcher::Launcher,
+) -> String {
+    let name = launcher
+        .name
+        .as_deref()
+        .expect("selected named Rex profile");
+    let owner = repository.filter(|_| crate::launcher::repository_profile(env, name));
+    trk_core::worker_scope::key(owner, name)
+}
+
+fn check_binding(
+    name: &str,
+    destination: &trk_core::rex::WorkerDestination,
+    profile: &str,
+) -> Result<()> {
+    if destination.launcher.as_deref() != Some(profile) {
+        return Err(worker_destination_error(
+            name,
+            "missing or mismatched launcher profile identity",
+        ));
+    }
+    Ok(())
+}
+
 /// Called only by human worker control, not supervisor startup or dispatch.
 /// Existing bindings are re-attested without consulting the invoking pane.
 pub(crate) fn bind_worker(
+    env: &crate::env::Env,
     store: &mut Store,
     actor: &str,
     name: &str,
-    server: &str,
+    launcher: &crate::launcher::Launcher,
     rebind: bool,
-) -> Result<RexTarget> {
+) -> Result<trk_core::rex::WorkerDestination> {
     if !matches!(
         trk_core::model::ActorId::parse(actor)?,
         trk_core::model::ActorId::Human { .. }
@@ -649,12 +677,20 @@ pub(crate) fn bind_worker(
             "only a human may bind a worker Rex destination",
         ));
     }
+    let server = launcher.profile.server.as_deref().ok_or_else(|| {
+        Error::new(
+            Code::ConfigInvalid,
+            "Rex launcher requires an explicit server",
+        )
+    })?;
+    let profile = profile_key(env, trk_core::worker_scope::split(name)?.0, launcher);
     let bind = || -> Result<RexTarget> {
         if !rebind
             && let Some(target) = store.read(Some(actor), |ctx| ctx.worker_rex_destination(name))?
         {
-            validate_worker_destination(server, &target)?;
-            return Ok(target);
+            check_binding(name, &target, &profile)?;
+            validate_worker_destination(server, &target.target)?;
+            return Ok(target.target);
         }
         local_endpoint(server)?;
         let rex = Rex { server };
@@ -669,6 +705,10 @@ pub(crate) fn bind_worker(
         Ok(target)
     };
     let target = bind().map_err(|error| worker_destination_error(name, error))?;
+    let target = trk_core::rex::WorkerDestination {
+        launcher: Some(profile),
+        target,
+    };
     store.write(actor, false, |ctx| {
         ctx.set_worker_rex_destination(name, &target)
     })?;
@@ -715,13 +755,15 @@ fn window_label(id: &str, title: &str) -> String {
 }
 
 pub(crate) fn start(
+    env: &crate::env::Env,
     store: &mut Store,
     run: &RunRecord,
-    server: &str,
+    launcher: &crate::launcher::Launcher,
     cwd: &Path,
     argv: &[String],
     environment: &BTreeMap<String, String>,
 ) -> std::result::Result<String, LaunchFailure> {
+    let server = launcher.profile.server.as_deref().unwrap_or_default();
     let existing = store
         .read(Some(&run.actor), |ctx| ctx.rex_run(&run.id))
         .map_err(|error| failure(run, server, None, error, true))?;
@@ -769,9 +811,15 @@ pub(crate) fn start(
         .worker
         .as_deref()
         .map(|name| {
-            store
+            let destination = store
                 .read(Some(&run.actor), |ctx| ctx.worker_rex_destination(name))?
-                .ok_or_else(|| worker_destination_error(name, "no durable destination is bound"))
+                .ok_or_else(|| worker_destination_error(name, "no durable destination is bound"))?;
+            check_binding(
+                name,
+                &destination,
+                &profile_key(env, run.repository_id.as_deref(), launcher),
+            )?;
+            Ok::<_, Error>(destination.target)
         })
         .transpose()
         .map_err(|error| failure(run, server, None, error, false))?;

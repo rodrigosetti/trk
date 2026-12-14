@@ -192,8 +192,14 @@ See [queries](queries.md) for filtering and [configuration](configuration.md) fo
 
 `worker list.data.workers` and `dashboard.data.workers` contain identical
 WorkerStatus rows; `worker status NAME.data` is the same row plus `queue`.
-The union includes project definitions, persisted worker settings and outstanding
+The union includes installation definitions, persisted worker settings and outstanding
 ownership, so removing configuration does not hide a session's capacity.
+`--repo PATH` restricts worker commands to one checkout and includes that
+checkout's inactive definitions. `worker` and `name` use `NAME` for installation
+workers and `repo:REPOSITORY_ID:NAME` for local workers. The qualified identity
+also appears on attempts, runs and destinations, and is accepted instead of
+`NAME --repo PATH`. An unused checkout shows `repo:unregistered:NAME` on
+inspection only. `available` respects both the worker and installation limits.
 
 | WorkerStatus fields | Meaning |
 | --- | --- |

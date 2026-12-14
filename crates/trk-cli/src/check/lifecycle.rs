@@ -261,7 +261,7 @@ pub(crate) fn start_runner(
         .open(env.loc.home.dir.join("queue.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .current_dir(&env.loc.root)
+        .current_dir(&env.loc.home.dir)
         .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
         .env("TRK_HOME", &env.loc.home.dir)
         .env_remove("TRK_RUN_ID")

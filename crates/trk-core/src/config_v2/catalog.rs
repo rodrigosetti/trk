@@ -66,6 +66,12 @@ impl Catalog {
         user: Option<&ImportGraph<'_>>,
         project: &ImportGraph<'_>,
     ) -> Result<Self, GraphError> {
+        if user.is_some() && project.manifest(&project.root).capacity.slots.is_some() {
+            return Err(error(
+                Some(project.location(&project.root, &["capacity", "slots"])),
+                "capacity is user-only; configure it in TRK_HOME/config.toml",
+            ));
+        }
         let mut builder = Builder::new(user, project);
         builder.activate(user, project)?;
         Ok(builder.catalog)
@@ -94,7 +100,6 @@ impl Catalog {
                     || queue.gc.is_some()
                     || queue.gc_grace.is_some(),
             ),
-            ("workers", !manifest.workers.is_empty()),
             (
                 "skill",
                 manifest.skill.path.is_some() || manifest.skill.links.is_some(),

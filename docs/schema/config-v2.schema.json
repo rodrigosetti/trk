@@ -187,6 +187,10 @@
       "$ref": "#/$defs/Queue",
       "default": {}
     },
+    "capacity": {
+      "$ref": "#/$defs/Capacity",
+      "default": {}
+    },
     "run": {
       "$ref": "#/$defs/Run",
       "default": {}
@@ -212,7 +216,7 @@
       "default": {}
     },
     "workers": {
-      "description": "Only the project root contributes workers; user and imported workers are inert.",
+      "description": "Workers belong to their defining root; imported workers are inert.",
       "type": "object",
       "additionalProperties": false,
       "patternProperties": {
@@ -2287,6 +2291,21 @@
       },
       "additionalProperties": false
     },
+    "Capacity": {
+      "description": "Installation-wide limit on outstanding worker attempts, across all scopes.",
+      "type": "object",
+      "properties": {
+        "slots": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "Run": {
       "type": "object",
       "properties": {
@@ -2579,7 +2598,7 @@
       "additionalProperties": false
     },
     "Worker": {
-      "description": "Complete project-local admission policy, never inherited per field.",
+      "description": "Complete admission policy for one worker, never inherited per field.",
       "type": "object",
       "properties": {
         "query": {

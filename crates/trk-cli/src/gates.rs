@@ -388,6 +388,15 @@ pub(crate) fn accept(
     let issue = &origin.issue;
     let claim = &origin.claim;
     let plan = &origin.plan;
+    if requested_on_pass.unwrap_or(selected.default_on_pass) == GateOnPass::Wake
+        && let Some(run_id) = claim.as_ref().and_then(|claim| claim.run_id.as_deref())
+    {
+        store.read(None, |c| {
+            let run = c.run_record(run_id)?;
+            crate::launcher::for_run(env, c, &run).map_err(admission_error)?;
+            Ok(())
+        })?;
+    }
     let current_workflow =
         workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
     let default_worktree = issue["repository"]["id"]

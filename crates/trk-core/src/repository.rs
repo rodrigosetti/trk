@@ -113,9 +113,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// Only inside the issue's BEGIN IMMEDIATE write. No preview or lookup
-    /// may register an unused checkout.
-    pub(crate) fn associate(&self, checkout: &Checkout) -> Result<String> {
+    /// Associate an issue or human-controlled worker with this checkout in a
+    /// write transaction. Previews and ordinary lookups use `repository_id`.
+    pub fn associate(&self, checkout: &Checkout) -> Result<String> {
         if let Some(id) = self.repository_id(checkout)? {
             return Ok(id);
         }

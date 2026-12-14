@@ -29,6 +29,7 @@ pub mod view;
 pub mod waits;
 pub mod wake;
 pub mod worker;
+pub mod worker_scope;
 
 pub use error::{Code, Error, Result};
 pub use model::State;

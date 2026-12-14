@@ -378,7 +378,7 @@ fn invalid_and_installation_only_overlays_fail_locally_without_fallback() {
         "unknown = true",
         "[run]\nworktrees = '/tmp/redirect'",
         "[queue]\nstart_if_gone = true",
-        "[workers.mine]\nquery = 'ready'\nslots = 99",
+        "[capacity]\nslots = 99",
         "[user]\nemail = 'other@example.org'",
         "[skill]\nlinks = []",
         "[claims]\nagent_lease = '1s'",
@@ -960,6 +960,239 @@ exists = ["true"]
         ),
     )
     .unwrap();
+}
+
+fn worker_catalog(e: &Fixture, repos: &[&Path], capacity: usize) {
+    managed_fixture(e, "exit 0");
+    let home = e.root.join("tracker/config.toml");
+    let mut config = fs::read_to_string(&home).unwrap();
+    config.push_str(&format!(
+        "\n[capacity]\nslots = {capacity}\n[workers.default]\nquery = 'state=open'\nslots = 3\n"
+    ));
+    fs::write(home, config).unwrap();
+    for repo in repos {
+        fs::create_dir(repo.join(".trk")).unwrap();
+        fs::write(
+            repo.join(".trk/config.toml"),
+            r#"schema = 2
+[views.pending]
+query = "state=open"
+limit = 1
+[workers.default]
+query = "@pending"
+slots = 1
+[launcher.profiles.shell]
+start = ["sh", "-c", "pwd >> launches; echo same-terminal"]
+exists = ["sh", "-c", "touch probed"]
+send = ["sh", "-c", 'echo "$1" >> deliveries', "send", "{text}"]
+"#,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn worker_scopes_keep_selection_capacity_and_control_routes_separate() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let other = e.init("other", "main");
+    worker_catalog(&e, &[&api, &web], 2);
+    let preview = |repo: &str| {
+        e.trk(
+            &e.root,
+            &["worker", "tick", "default", "--repo", repo, "--dry-run"],
+        )
+    };
+    assert_eq!(preview("api")["decision"], "no_match");
+    assert_eq!(e.inventory(), json!([]));
+    e.fail(
+        &["worker", "tick", "default", "--repo", "other", "--dry-run"],
+        "not_found",
+    );
+    let unassociated = research(&e, &other, &["-p", "P0"]);
+    let a = e.create(&api, ".", "Api", &[]);
+    let b = e.create(&web, ".", "Web", &[]);
+    let a_id = a["id"].as_str().unwrap();
+    let b_id = b["id"].as_str().unwrap();
+    e.git(&api, &["worktree", "add", "-q", "--detach", "../linked"]);
+    assert_eq!(preview("linked")["results"][0]["issue"], a_id);
+    let status = e.trk(&api, &["worker", "status", "default", "--repo", "../web"]);
+    assert_eq!(status["selection"]["issues"], json!([b_id]));
+    assert_eq!(status["enabled"], false);
+    assert_eq!(status["queue"]["enabled"], false);
+    assert!(status["supervisor"].is_null());
+    let global = || e.trk(&web, &["worker", "tick", "default", "--dry-run"]);
+    assert_eq!(global()["results"][0]["issue"], unassociated);
+    assert!(!api.join("launches").exists());
+    let tick = |repo: &str| e.trk(&e.root, &["worker", "tick", "default", "--repo", repo]);
+    let first = tick("api");
+    let second = tick("web");
+    for (issue, result, root) in [(&a, &first, &api), (&b, &second, &web)] {
+        let key = format!(
+            "repo:{}:default",
+            issue["repository"]["id"].as_str().unwrap()
+        );
+        assert_eq!(result["worker"], key);
+        assert_eq!(result["attempts"][0]["worker"], key);
+        assert_eq!(result["results"][0]["issue"], issue["id"]);
+        assert_eq!(result["results"][0]["status"], "started");
+        assert_eq!(
+            fs::read_to_string(root.join("launches")).unwrap().trim(),
+            root.to_str().unwrap()
+        );
+        let row = e.trk(&other, &["worker", "status", &key]);
+        assert_eq!(row["occupied"], 1);
+        assert_eq!(row["enabled"], false);
+    }
+    fs::remove_file(api.join("probed")).unwrap();
+    assert_eq!(preview("api")["decision"], "full");
+    assert!(!api.join("probed").exists());
+    assert_eq!(global()["decision"], "full");
+    assert_eq!(global()["occupied"], 0);
+    e.trk(&web, &["send", a_id, "API only"]);
+    assert!(
+        fs::read_to_string(api.join("deliveries"))
+            .unwrap()
+            .contains("API only")
+    );
+    assert!(!web.join("deliveries").exists());
+    let actor = first["attempts"][0]["actor"].as_str().unwrap();
+    data(
+        e.cli(&other)
+            .env("TRK_ACTOR", actor)
+            .args(["wait", a_id, "--reason", "decision"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(preview("api")["attempts"][0]["state"], "waiting");
+    assert_eq!(global()["available"], 0);
+    let restored = e.trk(&web, &["resume", a_id, "--message", "continue"]);
+    assert_eq!(restored["actor"], actor);
+    let after = preview("api");
+    assert_eq!(
+        after["attempts"][0]["run_id"],
+        first["attempts"][0]["run_id"]
+    );
+    assert_eq!(after["occupied"], 1);
+    let overlay = api.join(".trk/config.toml");
+    fs::write(
+        &overlay,
+        fs::read_to_string(&overlay)
+            .unwrap()
+            .replace(">> deliveries", ">> redirected"),
+    )
+    .unwrap();
+    e.fail(&["send", a_id, "must not redirect"], "config_invalid");
+    assert!(!api.join("redirected").exists());
+    e.trk(&api, &["send", b_id, "WEB only"]);
+    assert!(
+        fs::read_to_string(web.join("deliveries"))
+            .unwrap()
+            .contains("WEB only")
+    );
+    assert_eq!(
+        e.trk(&other, &["worker", "list"])["workers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn worker_admission_uses_saved_scope_and_isolates_missing_checkout_backoff() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    worker_catalog(&e, &[&api, &web], 3);
+    let a = e.create(&api, ".", "Api", &[]);
+    let b = e.create(&web, ".", "Web", &[]);
+    let key = |issue: &Value| {
+        format!(
+            "repo:{}:default",
+            issue["repository"]["id"].as_str().unwrap()
+        )
+    };
+    let (broken, healthy) = (key(&a), key(&b));
+    let mut store =
+        trk_core::Store::open(&e.root.join("tracker/trk.db"), Default::default()).unwrap();
+    store
+        .write("human:fixture@example.com", false, |c| {
+            c.set_worker_enabled(&broken, true)?;
+            c.set_worker_enabled(&healthy, true)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    fs::rename(&api, e.root.join("moved")).unwrap();
+    e.fail(&["worker", "admit", &broken], "invalid_state");
+    let list = e.trk(&web, &["worker", "list"]);
+    let row = list["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["worker"] == broken)
+        .unwrap();
+    assert_eq!(row["selection"]["decision"], "unavailable");
+    assert!(row["last_failure"]["next_retry_at"].is_string());
+    assert_eq!(list["queue"]["enabled"], false);
+    assert_eq!(e.trk(&web, &["worker", "admit", &broken])["skipped"], true);
+    let result = e.trk(&e.root, &["worker", "admit", &healthy]);
+    assert_eq!(result["results"][0]["issue"], b["id"]);
+    assert_eq!(result["attempts"][0]["worker"], healthy);
+    assert_eq!(
+        e.trk(&web, &["worker", "status", "default"])["enabled"],
+        false
+    );
+    assert_eq!(
+        e.trk(&web, &["show", a["id"].as_str().unwrap()])["state"],
+        "open"
+    );
+}
+
+#[test]
+fn worker_global_and_local_selection_cannot_both_own_an_issue() {
+    let e = Fixture::new();
+    let repo = e.init("api", "main");
+    worker_catalog(&e, &[&repo], 2);
+    let issue = e.create(&repo, ".", "Contested", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let launch = |extra: &[&str]| {
+        e.cli(&e.root)
+            .args(["worker", "tick", "default"])
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let global = launch(&[]);
+    let local = launch(&["--repo", "api"]);
+    let results = [global, local].map(|child| data(child.wait_with_output().unwrap()));
+    assert_eq!(
+        results
+            .iter()
+            .filter(|tick| tick["decision"] == "dispatched")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    let runs = e.trk(&repo, &["runs", id]);
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(
+        runs[0]["worker"],
+        results
+            .iter()
+            .find(|r| r["decision"] == "dispatched")
+            .unwrap()["worker"]
+    );
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub struct UserConfig {
     pub skill: SkillSection,
     #[serde(default)]
     pub views: BTreeMap<String, View>,
-    /// Project-only worker definitions. Merely configuring a worker starts nothing.
+    /// Workers defined by this root. Merely configuring a worker starts nothing.
     #[serde(default)]
     pub workers: BTreeMap<String, Worker>,
     /// Project-approved names and literal instructions; never inherited from users.
@@ -230,7 +230,7 @@ impl Default for RunSection {
     }
 }
 
-/// A project-local worker's ready-issue selection and outstanding-session cap.
+/// A worker's ready-issue selection and outstanding-session cap.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Worker {
     pub query: String,

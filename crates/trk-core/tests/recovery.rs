@@ -525,6 +525,51 @@ fn worker_recovery_requires_configured_capacity_and_revives_the_same_attempt() {
 }
 
 #[test]
+fn expired_workers_need_installation_capacity_but_manual_sessions_do_not() {
+    for worker in [true, false] {
+        let (_dir, mut store, issue) = setup();
+        store.opts.worker_capacity = Some(1);
+        let (_, run) = launch(&mut store, &issue, worker);
+        expire(&mut store);
+        let other = new_issue(&mut store);
+        store
+            .write(OTHER, false, |c| {
+                c.reserve_worker("frontend", 1, &other, ClaimOpts::default())
+            })
+            .unwrap()
+            .unwrap();
+        authorize(&mut store, &run, None);
+        let caps = BTreeMap::from([("backend".into(), 1)]);
+        if worker {
+            let error = store
+                .write(OWNER, false, |c| c.recover_claim(&issue, &caps))
+                .unwrap_err();
+            assert_eq!(error.code(), Code::InvalidState);
+            assert!(error.message().contains("installation"));
+            assert!(
+                store
+                    .read(None, |c| c.active_claim(&issue))
+                    .unwrap()
+                    .is_none()
+            );
+            store.opts.run_authority = None;
+            store
+                .write(OTHER, false, |c| c.release_claim(&other, false, None))
+                .unwrap();
+            authorize(&mut store, &run, None);
+        }
+        let claim = store
+            .write(OWNER, false, |c| c.recover_claim(&issue, &caps))
+            .unwrap();
+        assert_eq!(claim.run_id.as_deref(), Some(run.id.as_str()));
+        assert_eq!(
+            store.read(None, |c| c.worker_capacity_remaining()).unwrap(),
+            Some(0)
+        );
+    }
+}
+
+#[test]
 fn recovery_and_replacement_are_serialized_for_issue_and_worker_capacity() {
     for worker in [false, true] {
         let (dir, mut store, issue) = setup();

@@ -122,7 +122,8 @@ pub(super) fn dispatch(
                 cmd: crate::RepoCmd::List
             }
             | Cmd::Worker {
-                cmd: crate::WorkerCmd::Destination { rebind: false, .. }
+                cmd: crate::WorkerCmd::Destination { rebind: false, .. },
+                ..
             }
     );
     let checkout = match &cmd {
@@ -306,35 +307,7 @@ pub(super) fn dispatch(
                 full,
             },
         ),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::List,
-        } => crate::worker::list(&env),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Tick { name, dry_run },
-        } => crate::worker::tick(&env, &name, dry_run),
-        Cmd::Worker {
-            cmd:
-                crate::WorkerCmd::Start {
-                    names,
-                    query,
-                    slots,
-                },
-        } => crate::worker::start(&env, &names, query.as_deref(), slots),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Stop { names, all },
-        } => crate::worker::stop(&env, names, all),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Status { name },
-        } => crate::worker::status(&env, &name),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Destination { name, rebind },
-        } => crate::worker::destination(&env, &name, rebind),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Forget { name },
-        } => crate::worker::forget(&env, &name),
-        Cmd::Worker {
-            cmd: crate::WorkerCmd::Admit { name },
-        } => crate::worker::admit(&env, &name),
+        Cmd::Worker { repo, cmd } => crate::worker::command(&env, repo.as_deref(), cmd),
         Cmd::Sessions => run::sessions(&env),
         Cmd::Runs { id } => run::history(&env, &id),
         Cmd::Dashboard {

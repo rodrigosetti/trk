@@ -9,7 +9,55 @@ use crate::env::Env;
 use crate::render::Out;
 use crate::run::{self, RunArgs};
 
-fn describe(env: &Env, c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<Value> {
+mod scope;
+use scope::Scope;
+pub(crate) use scope::original_slots;
+use trk_core::worker_scope::split;
+
+pub(crate) fn command(
+    env: &Env,
+    repo: Option<&std::path::Path>,
+    mut cmd: crate::WorkerCmd,
+) -> Result<Out> {
+    use crate::WorkerCmd::*;
+    let names = match &mut cmd {
+        Admit { name } => {
+            if repo.is_some() {
+                return Err(trk_core::error::bad_args(
+                    "admission uses the saved worker identity",
+                ));
+            }
+            return admit(env, name);
+        }
+        List => &mut [][..],
+        Start { names, .. } | Stop { names, .. } => names.as_mut_slice(),
+        Tick { name, .. } | Status { name } | Destination { name, .. } | Forget { name } => {
+            std::slice::from_mut(name)
+        }
+    };
+    let mut scope = Scope::select(env, repo, names)?;
+    match cmd {
+        List => list(env, &scope),
+        Tick { name, dry_run } => tick_inner(env, &scope, &name, dry_run, false),
+        Start {
+            names,
+            query,
+            slots,
+        } => start(env, &mut scope, &names, query.as_deref(), slots),
+        Stop { names, all } => stop(env, &scope, names, all),
+        Status { name } => status(env, &scope, &scope.key(&name)),
+        Destination { name, rebind } => destination(env, &mut scope, &name, rebind),
+        Forget { name } => forget(env, &scope, &name),
+        Admit { .. } => unreachable!(),
+    }
+}
+
+fn describe(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    attempt: WorkerAttempt,
+    probe: bool,
+) -> Result<Value> {
     let diagnostic = match attempt.phase.as_str() {
         "reserved" => {
             format!(
@@ -36,7 +84,8 @@ fn describe(env: &Env, c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<
         _ => "owned session occupies a slot, including while waiting".to_string(),
     };
     let state = c.issue(&attempt.issue)?.state;
-    let status = crate::run_status::inspect(env, c, c.run_record(&attempt.run_id)?)?;
+    let status =
+        crate::run_status::inspect_with_probes(env, c, c.run_record(&attempt.run_id)?, probe)?;
     let diagnostic = format!(
         "{diagnostic}; claim {}; terminal {}; harness {}{}",
         status.claim_authority,
@@ -62,11 +111,13 @@ fn describe(env: &Env, c: &trk_core::Ctx<'_>, attempt: WorkerAttempt) -> Result<
     Ok(value)
 }
 
-pub fn tick(env: &Env, name: &str, dry_run: bool) -> Result<Out> {
-    tick_inner(env, name, dry_run, false)
-}
-
-fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<Out> {
+fn tick_inner(
+    env: &Env,
+    scope: &Scope,
+    local: &str,
+    dry_run: bool,
+    supervised: bool,
+) -> Result<Out> {
     // Concurrent admissions share this lock through their final diagnostics;
     // retirement excludes them. Reload after waiting for a retiring invocation.
     let _control = if dry_run {
@@ -74,22 +125,24 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     } else {
         Some(crate::check::lifecycle::worker_records(env, true)?)
     };
-    let current =
-        crate::schema2::Schema2::load(&env.config)?.user_config(env.loc.project_git.is_some())?;
-    let worker = current.workers.get(name).ok_or_else(|| {
-        Error::new(Code::NotFound, format!("no project worker '{name}'"))
-            .with_hint("define [workers.NAME] with query and positive slots in project config.toml")
+    let current = scope.load(env)?;
+    let key = scope.key(local);
+    let name = key.as_str();
+    let worker = current.user.workers.get(local).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("no worker '{name}' in this scope")).with_hint(
+            "define [workers.NAME] with query and positive slots in the selected config.toml",
+        )
     })?;
     let slots = worker.slots.get();
     let actor = env.actor()?;
-    let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
+    let query = crate::query::resolve(&current, &worker.query, None, None, None, true)?;
     let (_snapshot, mut store) = if dry_run {
         let (snapshot, store) = env.snapshot_store()?;
         (Some(snapshot), store)
     } else {
         (None, env.store()?)
     };
-    if !dry_run {
+    if !dry_run && !scope.unused() {
         // Only the reserved phase proves that no external launch was invoked.
         // The core rechecks phase and process ownership in the same transaction.
         let outstanding = store.read(Some(actor), |c| c.worker_attempts(name))?;
@@ -102,18 +155,26 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
             Ok(())
         })?;
     }
-    let (occupied, issues) = store.read(Some(actor), |c| {
+    let (occupied, available, issues) = store.read(Some(actor), |c| {
         let occupied = c.worker_attempts(name)?.len();
         let available = slots
             .saturating_sub(occupied)
-            .min(if supervised { 1 } else { usize::MAX });
+            .min(c.worker_capacity_remaining()?.unwrap_or(usize::MAX));
+        let limit = if scope.unused() {
+            0
+        } else if supervised {
+            available.min(1)
+        } else {
+            available
+        };
         // Parse and validate even when capacity or the saved view limit is zero.
-        let issues = c.list(
+        let issues = c.list_in_repository(
             &query.query,
             query.sort.as_deref(),
-            Some(query.limit.unwrap_or(available).min(available)),
+            Some(query.limit.unwrap_or(limit).min(limit)),
+            scope.checkout.as_ref(),
         )?;
-        Ok((occupied, issues))
+        Ok((occupied, available, issues))
     })?;
     let args = RunArgs {
         note: None,
@@ -169,7 +230,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     let attempts = store.read(Some(actor), |c| {
         c.worker_attempts(name)?
             .into_iter()
-            .map(|attempt| describe(env, c, attempt))
+            .map(|attempt| describe(env, c, attempt, !dry_run))
             .collect::<Result<Vec<_>>>()
     })?;
     let occupied_after = attempts.len();
@@ -179,14 +240,14 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
         "skipped"
     } else if !results.is_empty() {
         if dry_run { "preview" } else { "dispatched" }
-    } else if occupied >= slots {
+    } else if available == 0 {
         "full"
     } else if query.limit == Some(0) {
         "view_limit"
     } else {
         "no_match"
     };
-    if !dry_run {
+    if !dry_run && !scope.unused() {
         let dispatch_results: Vec<_> = results
             .iter()
             .map(|result| {
@@ -209,7 +270,7 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     }
     let data = json!({
         "worker": name, "slots": slots, "occupied": occupied,
-        "available": slots.saturating_sub(occupied), "occupied_after": occupied_after,
+        "available": available, "occupied_after": occupied_after,
         "dry_run": dry_run, "attempts": attempts, "results": results,
         "query": worker.query, "decision": decision,
     });
@@ -250,8 +311,9 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     Ok(Out::Text(text, data))
 }
 
-pub(crate) fn start(
+fn start(
     env: &Env,
+    scope: &mut Scope,
     names: &[String],
     query: Option<&str>,
     slots: Option<std::num::NonZeroUsize>,
@@ -277,8 +339,24 @@ pub(crate) fn start(
     let _control = crate::check::lifecycle::control(env)?;
     // Reload under the lifecycle lock: another start may have defined this name
     // after this invocation loaded its environment.
-    let path = env.config.path.join("config.toml");
-    let text = std::fs::read_to_string(&path)?;
+    let current = scope.load(env)?;
+    let directory = scope.checkout.as_ref().map_or_else(
+        || env.config.path.clone(),
+        |checkout| std::path::Path::new(&checkout.primary_root).join(crate::env::DIR_NAME),
+    );
+    let path = directory.join("config.toml");
+    if scope.checkout.is_some() && path == env.config.path.join("config.toml") {
+        return Err(trk_core::error::bad_args(
+            "this checkout has no distinct worker manifest",
+        ));
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && scope.checkout.is_some() => {
+            "schema = 2\n".into()
+        }
+        Err(error) => return Err(error.into()),
+    };
     let config: toml::Value = toml::from_str(&text)
         .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
     let mut definitions: std::collections::BTreeMap<String, trk_core::config::Worker> = config
@@ -293,7 +371,7 @@ pub(crate) fn start(
         if let Some(existing) = definitions.get(name) {
             if existing.query != query || existing.slots != slots {
                 return Err(trk_core::error::bad_args(format!(
-                    "worker '{name}' already has a different definition; edit its project configuration explicitly"
+                    "worker '{name}' already has a different definition; edit its configuration explicitly"
                 )));
             }
         } else {
@@ -323,37 +401,40 @@ pub(crate) fn start(
     let validation = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     // Validate the whole request before publishing definitions or changing intent.
     for name in names {
-        let worker = definitions
-            .get(name)
-            .ok_or_else(|| Error::new(Code::NotFound, format!("no project worker '{name}'")))?;
-        let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
+        let worker = definitions.get(name).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("no worker '{name}' in this scope"))
+        })?;
+        let query = crate::query::resolve(&current, &worker.query, None, None, None, true)?;
         validation.read(Some(actor), |c| {
-            c.list(&query.query, query.sort.as_deref(), Some(0))
+            c.list_in_repository(
+                &query.query,
+                query.sort.as_deref(),
+                Some(0),
+                scope.checkout.as_ref(),
+            )
         })?;
     }
     drop(validation);
-    let config = crate::schema2::Schema2::from_text(&env.config, &text)?;
-    let launcher = crate::launcher::selected(&config)?;
+    let launcher = crate::launcher::selected(&current.schema2, scope.cwd(env))?;
     let mut store = env.store()?;
+    scope.register(&mut store, actor)?;
+    let names: Vec<_> = names.iter().map(|name| scope.key(name)).collect();
     if let Some(launcher) = launcher.filter(|launcher| launcher.is_rex()) {
-        let server = launcher.profile.server.as_deref().ok_or_else(|| {
-            Error::new(
-                Code::ConfigInvalid,
-                "Rex launcher requires an explicit server",
-            )
-        })?;
-        for name in names {
-            crate::rex::bind_worker(&mut store, actor, name, server, false)?;
+        for name in &names {
+            crate::rex::bind_worker(&current, &mut store, actor, name, &launcher, false)?;
         }
     }
     if let Some(proposed) = proposed {
-        let mut file = tempfile::NamedTempFile::new_in(&env.config.path)?;
-        file.as_file()
-            .set_permissions(std::fs::metadata(&path)?.permissions())?;
+        std::fs::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        if path.exists() {
+            file.as_file()
+                .set_permissions(std::fs::metadata(&path)?.permissions())?;
+        }
         file.write_all(proposed.as_bytes())?;
         file.as_file().sync_all()?;
         file.persist(&path).map_err(|error| error.error)?;
-        std::fs::File::open(&env.config.path)?.sync_all()?;
+        std::fs::File::open(&directory)?.sync_all()?;
     }
     let workers = store.write(actor, false, |c| {
         names
@@ -372,16 +453,25 @@ pub(crate) fn start(
     ))
 }
 
-pub(crate) fn stop(env: &Env, mut names: Vec<String>, all: bool) -> Result<Out> {
+fn stop(env: &Env, scope: &Scope, mut names: Vec<String>, all: bool) -> Result<Out> {
     let actor = crate::check::lifecycle::human(env)?;
     let _control = crate::check::lifecycle::control(env)?;
     let mut store = env.store()?;
+    for name in &mut names {
+        *name = scope.key(name);
+    }
     let workers = store.write(actor, false, |c| {
         if all {
             names = c
                 .worker_settings()?
                 .into_iter()
-                .filter(|worker| worker.enabled)
+                .filter(|worker| {
+                    worker.enabled
+                        && (scope.checkout.is_none()
+                            || !scope.unused()
+                                && split(&worker.name)
+                                    .is_ok_and(|(id, _)| id == scope.id.as_deref()))
+                })
                 .map(|worker| worker.name)
                 .collect();
         }
@@ -400,15 +490,17 @@ pub(crate) fn stop(env: &Env, mut names: Vec<String>, all: bool) -> Result<Out> 
 }
 
 /// Remove only retired intent/diagnostics, never sessions or historical attempts.
-pub(crate) fn forget(env: &Env, name: &str) -> Result<Out> {
+fn forget(env: &Env, scope: &Scope, local: &str) -> Result<Out> {
+    let key = scope.key(local);
+    let name = key.as_str();
     let actor = env.actor()?;
     let _control = crate::check::lifecycle::control(env)?;
     let _admissions = crate::check::lifecycle::worker_records(env, false)?;
     let mut store = env.store()?;
     let removed = store.forget_worker(actor, name, || {
         // Read configuration after both lifecycle and database synchronization.
-        let current = crate::schema2::Schema2::load(&env.config)?.user_config(env.loc.project_git.is_some())?;
-        if current.workers.contains_key(name) {
+        let current = scope.load(env)?;
+        if current.user.workers.contains_key(local) {
             return Err(Error::new(
                 Code::InvalidState,
                 format!("worker '{name}' is still configured"),
@@ -431,7 +523,13 @@ pub(crate) fn forget(env: &Env, name: &str) -> Result<Out> {
 }
 
 /// Read-only selection uses the same ready query, view ordering and capacity as a tick.
-fn selection(env: &Env, c: &trk_core::Ctx<'_>, name: &str, occupied: usize) -> WorkerSelection {
+fn selection(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    scope: &Scope,
+    name: &str,
+    available: usize,
+) -> WorkerSelection {
     let Some(worker) = env.user.workers.get(name) else {
         return WorkerSelection {
             decision: "unconfigured".into(),
@@ -439,13 +537,13 @@ fn selection(env: &Env, c: &trk_core::Ctx<'_>, name: &str, occupied: usize) -> W
             error: None,
         };
     };
-    let available = worker.slots.get().saturating_sub(occupied);
     let selected = (|| {
         let query = crate::query::resolve(env, &worker.query, None, None, None, true)?;
-        let issues = c.list(
+        let issues = c.list_in_repository(
             &query.query,
             query.sort.as_deref(),
             Some(query.limit.unwrap_or(available).min(available)),
+            scope.checkout.as_ref(),
         )?;
         let decision = if available == 0 {
             "full"
@@ -474,16 +572,62 @@ pub(crate) fn snapshot(
     c: &trk_core::Ctx<'_>,
     queue: &trk_core::dashboard::QueueState,
 ) -> Result<Vec<WorkerStatus>> {
-    let mut names: std::collections::BTreeSet<_> = env.user.workers.keys().cloned().collect();
-    names.extend(c.worker_names()?);
+    fleet(env, c, queue, &Scope::default())
+}
+
+fn fleet(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    queue: &trk_core::dashboard::QueueState,
+    scope: &Scope,
+) -> Result<Vec<WorkerStatus>> {
+    let selected = scope
+        .checkout
+        .as_ref()
+        .map(|_| scope.load(env))
+        .transpose()?;
+    let current = selected.as_ref().unwrap_or(env);
+    let mut names: std::collections::BTreeSet<_> = current
+        .user
+        .workers
+        .keys()
+        .map(|local| scope.key(local))
+        .collect();
+    for name in c.worker_names()? {
+        if scope.checkout.is_none() || (!scope.unused() && split(&name)?.0 == scope.id.as_deref()) {
+            names.insert(name);
+        }
+    }
+    let remaining = c.worker_capacity_remaining()?.unwrap_or(usize::MAX);
+    // Resolve only scopes with retained ownership/intent, once each. An
+    // unavailable checkout must not break the rest of the fleet.
+    let mut owners = std::collections::BTreeMap::new();
     names.into_iter().map(|name| {
+        let (owner, local) = if scope.unused() {
+            (None, name.rsplit(':').next().unwrap())
+        } else {
+            split(&name)?
+        };
+        let context = if let Some(id) = owner.filter(|_| scope.checkout.is_none()) {
+            owners.entry(id.to_owned()).or_insert_with(|| {
+                let stored = Scope::stored(c, id)?;
+                let selected = stored.load(env)?;
+                Ok::<_, Error>((stored, selected))
+            }).as_ref().map(|(scope, selected)| (scope, selected))
+        } else {
+            Ok((scope, current))
+        };
         let setting = c.worker_setting(&name)?;
-        let worker = env.user.workers.get(&name);
+        let worker = context.ok().and_then(|(_, selected)| selected.user.workers.get(local));
         let attempts = c.worker_attempts(&name)?.into_iter()
-            .map(|attempt| describe(env, c, attempt)).collect::<Result<Vec<_>>>()?;
+            .map(|attempt| describe(env, c, attempt, true)).collect::<Result<Vec<_>>>()?;
         let occupied = attempts.len();
         let slots = worker.map(|worker| worker.slots.get());
-        let selection = selection(env, c, &name, occupied);
+        let available = slots.unwrap_or(0).saturating_sub(occupied).min(remaining);
+        let selection = match context {
+            Ok((owner, selected)) => selection(selected, c, owner, local, available),
+            Err(error) => WorkerSelection { decision: "unavailable".into(), issues: vec![], error: Some(error.to_json()) },
+        };
         let intent = if worker.is_none() { "unconfigured" }
             else if setting.enabled { "enabled" }
             else if setting.set_at.is_some() { "paused" } else { "configured" };
@@ -525,7 +669,7 @@ pub(crate) fn snapshot(
         Ok(WorkerStatus {
             worker: name, configured: worker.is_some(),
             query: worker.map(|worker| worker.query.clone()), slots, occupied,
-            available: slots.unwrap_or(0).saturating_sub(occupied),
+            available,
             intent: intent.into(), status: status.into(), selection, attempts,
             supervisor: queue.supervisor.clone(), log_path: env.loc.home.dir.join("queue.log"),
             next_action, setting,
@@ -634,11 +778,11 @@ fn queue_text(queue: &trk_core::dashboard::QueueState) -> Result<String> {
     Ok(text)
 }
 
-pub(crate) fn list(env: &Env) -> Result<Out> {
+fn list(env: &Env, scope: &Scope) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((snapshot(env, c, &queue)?, queue))
+        Ok((fleet(env, c, &queue, scope)?, queue))
     })?;
     let mut text = if workers.is_empty() {
         "No workers configured or retained; define [workers.NAME] with query and slots.".into()
@@ -653,18 +797,18 @@ pub(crate) fn list(env: &Env) -> Result<Out> {
     Ok(Out::Text(text, json!({"workers": workers, "queue": queue})))
 }
 
-pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
+fn status(env: &Env, scope: &Scope, name: &str) -> Result<Out> {
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
-        Ok((snapshot(env, c, &queue)?, queue))
+        Ok((fleet(env, c, &queue, scope)?, queue))
     })?;
     let worker = workers
         .into_iter()
         .find(|worker| worker.worker == name)
         .ok_or_else(|| {
-            Error::new(Code::NotFound, format!("no project worker '{name}'")).with_hint(
-                "inspect `trk worker list` or define [workers.NAME] in project config.toml",
+            Error::new(Code::NotFound, format!("no worker '{name}' in this scope")).with_hint(
+                "inspect `trk worker list` or define [workers.NAME] in the selected config.toml",
             )
         })?;
     let text = format!("{}\n\n{}", worker_text(&worker), queue_text(&queue)?);
@@ -673,11 +817,18 @@ pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
     Ok(Out::Text(text, data))
 }
 
-fn destination_output(name: &str, target: Option<trk_core::rex::RexTarget>) -> Out {
+fn destination_output(name: &str, target: Option<trk_core::rex::WorkerDestination>) -> Out {
     let text = match &target {
         Some(target) => format!(
-            "worker: {name}\nRex destination session: {}\nendpoint: {}\nhost ID: {}\nserver instance ID: {}",
-            target.session_id, target.endpoint, target.host_id, target.instance_id,
+            "worker: {name}\nlauncher: {}\nRex destination session: {}\nendpoint: {}\nhost ID: {}\nserver instance ID: {}",
+            target
+                .launcher
+                .as_deref()
+                .unwrap_or("unknown; human rebind required"),
+            target.target.session_id,
+            target.target.endpoint,
+            target.target.host_id,
+            target.target.instance_id,
         ),
         None => format!(
             "worker: {name}\nRex destination: not bound\nAsk a human to `trk worker destination {name} --rebind` from a live Rex pane on the configured server."
@@ -686,18 +837,20 @@ fn destination_output(name: &str, target: Option<trk_core::rex::RexTarget>) -> O
     Out::Text(text, json!({"worker": name, "destination": target}))
 }
 
-pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
+fn destination(env: &Env, scope: &mut Scope, local: &str, rebind: bool) -> Result<Out> {
     if !rebind {
+        let key = scope.key(local);
+        let name = key.as_str();
         let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
         let target = store.read(None, |c| {
             let target = c.worker_rex_destination(name)?;
             if target.is_none()
-                && !env.user.workers.contains_key(name)
+                && !scope.load(env)?.user.workers.contains_key(local)
                 && !c.worker_names()?.iter().any(|worker| worker == name)
             {
                 return Err(Error::new(
                     Code::NotFound,
-                    format!("no project worker '{name}'"),
+                    format!("no worker '{name}' in this scope"),
                 ));
             }
             Ok(target)
@@ -707,35 +860,26 @@ pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
 
     let actor = crate::check::lifecycle::human(env)?;
     let _control = crate::check::lifecycle::control(env)?;
-    let config = crate::schema2::Schema2::load(&env.config)?;
-    if !config
-        .catalog
-        .settings
-        .workers
-        .keys()
-        .any(|worker| worker.as_str() == name)
-    {
+    let current = scope.load(env)?;
+    if !current.user.workers.contains_key(local) {
         return Err(Error::new(
             Code::NotFound,
-            format!("no project worker '{name}'"),
+            format!("no worker '{local}' in this scope"),
         ));
     }
-    let Some(launcher) = crate::launcher::selected(&config)?.filter(|launcher| launcher.is_rex())
+    let Some(launcher) = crate::launcher::selected(&current.schema2, scope.cwd(env))?
+        .filter(|launcher| launcher.is_rex())
     else {
         return Err(
             Error::new(Code::NotPermitted, "the selected launcher is not Rex")
                 .with_hint("select the intended Rex profile in [launcher] use before rebinding"),
         );
     };
-    let server = launcher.profile.server.as_deref().ok_or_else(|| {
-        Error::new(
-            Code::ConfigInvalid,
-            "Rex launcher requires an explicit server",
-        )
-    })?;
     let mut store = env.store()?;
-    let target = crate::rex::bind_worker(&mut store, actor, name, server, true)?;
-    Ok(destination_output(name, Some(target)))
+    scope.register(&mut store, actor)?;
+    let name = scope.key(local);
+    let target = crate::rex::bind_worker(&current, &mut store, actor, &name, &launcher, true)?;
+    Ok(destination_output(&name, Some(target)))
 }
 
 /// One automatic admission, separately serialized from waiting conditions.
@@ -757,7 +901,14 @@ pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
     if !setting.enabled || retry_pending(&setting) {
         return Ok(Out::Silent(json!({"skipped": true})));
     }
-    let result = tick_inner(env, name, false, true);
+    let result = (|| {
+        let (owner, local) = split(name)?;
+        let scope = match owner {
+            Some(id) => env.store()?.read(None, |c| Scope::stored(c, id))?,
+            None => Scope::default(),
+        };
+        tick_inner(env, &scope, local, false, true)
+    })();
     match &result {
         Ok(_) => env
             .store()?

@@ -445,7 +445,7 @@ the same supervisor host, PID and kernel process birth identity. Actor labels,
 paths, run IDs or a live terminal elsewhere cannot substitute for that evidence.
 The issue must be open and ready, its latest claim must have expired for that run,
 with no current owner or intervening revocation or replacement. Worker-owned runs
-also require available capacity in their original worker. Unsupported process
+also require capacity in both their original worker and the installation. Unsupported process
 inspection and old sessions without original evidence fail closed.
 
 Process evidence is read from the local kernel on macOS and Linux and is bound
@@ -546,7 +546,11 @@ how to replace an old run.
 ## Named workers
 
 A named worker fills a durable capacity bound from ready issues matching a query.
-Define it in the installation's `TRK_HOME/config.toml`, not in a repository override:
+Define it in `TRK_HOME/config.toml` to select across the installation, or in
+the primary checkout's `.trk/config.toml` to select only that repository's
+issues. Checkout scope is applied before ordering and limits, without hiding
+external blockers. Neither the invocation directory nor an imported bundle
+selects a worker. Each issue uses its own catalog and workspace at dispatch.
 
 ```toml
 [workers.backend]
@@ -561,6 +565,12 @@ slots = 1
 `query` uses the same filters and saved views as `trk ready`. Saved-view ordering
 and limits apply, but projected fields do not change selection. `slots` is a
 required positive integer.
+
+The optional user-only `[capacity] slots = 4` setting limits outstanding worker
+attempts across the entire installation. Manual `trk run` sessions do not
+count. A lower limit blocks admissions, not existing sessions. A waiting
+session still owns its slot. Competing workers must reserve the issue and
+both limits in the same transaction.
 
 For `visual`, define `visual-proof` and its instructions in the shared project
 `[tags]` catalog ([tag configuration](configuration.md#project-approved-tags)),
@@ -585,7 +595,9 @@ trk worker start backend frontend --json # human-only: enable supervised admissi
 trk worker stop backend --json           # human-only: stop new admissions only
 trk worker stop --all --json              # human-only: stop admissions for every enabled worker
 trk worker status backend --json         # inspect intent, occupancy and retry timing
-trk worker list --json                   # all definitions, persisted intent and retained ownership
+trk worker list --json                   # home definitions and retained workers from all scopes
+trk worker list --repo ../api            # include inactive definitions in this checkout
+trk worker tick backend --repo ../api --dry-run
 trk worker destination backend --json    # read-only stored Rex session and server identity
 trk worker destination backend --rebind --json # human-only: capture intended live Rex session
 ```
@@ -598,7 +610,8 @@ trk worker start waiting-gates --query "epic=waiting-gates" --slots 1
 
 Both flags are required together, with exactly one nonblank name and positive
 integer slots. The query is validated before any definition or enablement is
-written. The definition is saved atomically in `TRK_HOME/config.toml`,
+written. The definition is saved atomically in `TRK_HOME/config.toml` or,
+with `--repo PATH`, in the selected primary checkout's `.trk/config.toml`,
 so supervision and normal list/status/stop/tick commands retain it after the CLI
 exits. Stop leaves the definition and existing sessions intact; name-only start
 can enable it again. Repeating the same query and slots is idempotent. A name
@@ -614,7 +627,7 @@ separately from definitions, with the human's attribution and timestamp.
 
 With Rex selected, the first human start captures a durable destination before
 enabling the worker: the invoking live pane's full session ID, configured
-endpoint, host ID and server instance ID. Each worker owns its own row in the
+endpoint, host ID, server instance ID and scoped profile. Each worker owns its own row in the
 tracker's SQLite database (`TRK_HOME/trk.db`), table `worker_rex_destination`.
 The binding is independent of the shared supervisor and its inherited
 `REX_BLOCK`. Later starts validate and reuse it, without following a different
@@ -633,7 +646,8 @@ pane as a replacement. Agent inspection and ticks remain available, while start,
 stop and destination rebind remain human-only.
 
 `worker stop --all` disables every enabled worker in this installation, including
-workers whose config entries were removed. Existing active and waiting sessions
+workers whose config entries were removed. Add `--repo PATH` to stop all
+workers of just that checkout. Existing active and waiting sessions
 and waiting-queue state are unchanged. It succeeds with no enabled workers or on
 repeated calls. Supply either one or more names or `--all`, never both.
 
