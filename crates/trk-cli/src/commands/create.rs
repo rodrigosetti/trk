@@ -62,6 +62,14 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
     let mut attempt = |new: NewIssue| -> Result<Value> {
+        env.schema2.catalog.select_for_filing(
+            new.issue_type.as_deref().map(str::trim),
+            env.loc.project_git.is_some(),
+        ).map_err(|error| {
+            Error::new(trk_core::error::Code::InvalidField, error.message)
+                .with_detail("allowed", serde_json::json!(env.schema2.catalog.types.keys().collect::<Vec<_>>()))
+                .with_hint("use trk fields --type TYPE to inspect the repository policy and required answers")
+        })?;
         store.write(&actor, dry_run, |c| {
             let id = c.create(new)?;
             c.show(&id, SHOWN)

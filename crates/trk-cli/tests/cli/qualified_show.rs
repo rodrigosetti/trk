@@ -293,6 +293,20 @@ fn qualified_show_outside_git_uses_project_root() {
     // Deliberately enclose the plain project in a disposable Git repository.
     // Worktree-local TMPDIR must not turn this into a Git-resolution test.
     let ceiling = std::fs::canonicalize(e.repo()).unwrap();
+    e.configure(|config| {
+        config["types"]["change"]
+            .as_table_mut()
+            .unwrap()
+            .insert("repository".into(), "optional".into());
+        config["routes"]["change"]["workflow"] = "workflows.scratch".into();
+        config["workflows"].as_table_mut().unwrap().insert(
+            "scratch".into(),
+            toml::Value::try_from(json!({
+                "workspace": "session_directory", "deliverable": "notes"
+            }))
+            .unwrap(),
+        );
+    });
     let ok = |cwd: &Path, args: &[&str]| {
         let out = e
             .cmd()

@@ -19,6 +19,7 @@ default_type = "bug"
 fields = ["report", "criteria"]
 guidance = ["prompts.type"]
 [types.research]
+repository = "optional"
 fields = []
 [routes.bug]
 agent = "agents.worker"
@@ -151,6 +152,11 @@ fn compile_with_epics(
             paths: &RunPaths {
                 project_root: dir.path().join("project"),
                 session_dir: session_dir.clone(),
+                configuration: Some(if is_git {
+                    checkout.join(".trk/config.toml")
+                } else {
+                    dir.path().join("user/config.toml")
+                }),
                 repository: is_git.then(|| RepositoryWorkspace {
                     primary: &checkout,
                     worktree: worktree.clone(),
@@ -354,7 +360,7 @@ fn missing_compute_default_recommends_configuration_not_a_cli_flag() {
 #[test]
 fn branch_work_requires_git_and_notes_never_get_branch_landing() {
     let error = compile(CONFIG, &issue("bug"), Overrides::default(), false, None).unwrap_err();
-    assert!(error.to_string().contains("branch delivery requires Git"));
+    assert!(error.to_string().contains("requires a repository"));
     for is_git in [false, true] {
         let plan = compile(
             CONFIG,
@@ -398,6 +404,42 @@ fn branch_work_requires_git_and_notes_never_get_branch_landing() {
         .to_string()
         .contains("branch landing")
     );
+}
+
+#[test]
+fn dual_context_workspaces_use_primary_or_scratch_without_implicit_landing() {
+    for workspace in ["repository_or_session", "tracker_configuration"] {
+        let config = CONFIG.replace("session_directory", workspace);
+        for checkout in [false, true] {
+            let plan = compile(
+                &config,
+                &issue("research"),
+                Overrides::default(),
+                checkout,
+                None,
+            )
+            .unwrap();
+            let cwd = &plan.workspace.cwd;
+            assert!(cwd.ends_with(if checkout {
+                "checkout"
+            } else {
+                "session-not-created"
+            }));
+            assert!(plan.workspace.worktree.is_none() && plan.landing.is_none());
+            assert_eq!(plan.inspection()["repository"], "optional");
+            if workspace == "tracker_configuration" {
+                let target = plan.workspace.configuration.unwrap();
+                assert!(target.ends_with(if checkout {
+                    "checkout/.trk/config.toml"
+                } else {
+                    "user/config.toml"
+                }));
+                assert!(plan.briefing.contains(target.to_str().unwrap()));
+            } else {
+                assert!(plan.workspace.configuration.is_none());
+            }
+        }
+    }
 }
 
 #[test]

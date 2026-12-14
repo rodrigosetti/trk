@@ -19,8 +19,8 @@ pub enum SettingOrigin {
 
 /// Resolved settings, retaining optionality only where no effective value exists.
 /// Launcher operations/driver and unconfigured view fields can remain absent.
-/// `issues.default_type` is deliberately absent unless authored: composition
-/// selection, not the legacy issue-type default, supplies its remaining default.
+/// Filing defaults stay absent unless authored; composition selection and
+/// repository policy, not legacy defaults, supply any fallback.
 #[derive(Debug, Clone)]
 pub struct EffectiveSettings {
     pub user: settings::User,
@@ -44,7 +44,12 @@ pub struct EffectiveSettings {
 macro_rules! fields {
     ($apply:ident) => {
         $apply!(user, email);
-        $apply!(issues, prefix, default_type);
+        $apply!(
+            issues,
+            prefix,
+            default_type,
+            default_type_without_repository
+        );
         $apply!(claims, agent_lease);
         $apply!(wait, chat_resume);
         $apply!(
@@ -93,6 +98,7 @@ impl EffectiveSettings {
             issues: settings::Issues {
                 prefix: Some(issues.prefix),
                 default_type: None,
+                default_type_without_repository: None,
             },
             claims: settings::Claims {
                 agent_lease: Some(claims.agent_lease),

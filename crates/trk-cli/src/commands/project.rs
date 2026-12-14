@@ -22,6 +22,7 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "worktrees": env.worktrees_dir(),
         "skill": skill::configured_state(&env.loc.root, &env.user.skill),
         "default_type": env.user.issues.default_type,
+        "default_type_without_repository": env.schema2.catalog.default_for(false).map(|field| &field.value),
         "install_source": install_source::status(&env.loc.home.dir),
         "issues": counts,
         "queue_running": lock.map(|(pid, host, started, pgid)| json!({"pid": pid, "host": host, "started_at": started, "pgid": pgid})),

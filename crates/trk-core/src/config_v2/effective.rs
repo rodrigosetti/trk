@@ -11,7 +11,8 @@ use super::graph::{
 };
 use super::{
     Bindings, Briefing, ComputeSelection, Deliverable, Integration, IntegrationTransport,
-    LandingKind, Name, Prompt, PromptRef, Reasoning, Route, ToolMode, ToolPolicy, Workspace,
+    LandingKind, Name, Prompt, PromptRef, Reasoning, RepositoryPolicy, Route, ToolMode, ToolPolicy,
+    Workspace,
 };
 
 /// Every declaration contributing to this field, oldest first, including replacements.
@@ -58,12 +59,25 @@ effective!(EffectiveComposition {
     bindings: BTreeMap<ResourceId, EffectiveLandingBinding>,
     compute: EffectiveComputeSelection,
     default_type: Name,
+    default_type_without_repository: Name,
 });
 effective!(EffectiveIssueType {
     description: String,
+    repository: RepositoryPolicy,
     fields: Vec<Name>,
     guidance: Vec<ResolvedReference>,
 });
+
+impl EffectiveIssueType {
+    /// No authored origin means the compatibility default, never a wider policy.
+    pub fn repository_policy(&self) -> RepositoryPolicy {
+        self.repository
+            .as_ref()
+            .map(|f| f.value)
+            .unwrap_or_default()
+    }
+}
+
 effective!(EffectiveAgent {
     description: String,
     instructions: Vec<ResolvedReference>,
@@ -569,6 +583,11 @@ impl<'g, 'p> Resolver<'g, 'p> {
                 bindings,
                 compute,
                 default_type: this.field(reference, "default_type", &authored.default_type),
+                default_type_without_repository: this.field(
+                    reference,
+                    "default_type_without_repository",
+                    &authored.default_type_without_repository,
+                ),
             }
         }
     );
@@ -615,6 +634,7 @@ impl<'g, 'p> Resolver<'g, 'p> {
             EffectiveIssueType {
                 lineage: vec![reference.clone()],
                 description: this.field(reference, "description", &authored.description),
+                repository: this.field(reference, "repository", &authored.repository),
                 fields: this.field(reference, "fields", &authored.fields),
                 guidance: this.prompts(reference, &authored.guidance, "guidance")?,
             }

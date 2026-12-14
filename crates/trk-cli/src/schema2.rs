@@ -18,6 +18,7 @@ pub struct Schema2 {
     pub user: Option<ImportGraph<'static>>,
     pub project: ImportGraph<'static>,
     pub catalog: Catalog,
+    pub user_manifest: Option<std::path::PathBuf>,
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {
@@ -78,6 +79,7 @@ impl Schema2 {
             user,
             project,
             catalog,
+            user_manifest: config.user_path.as_ref().map(|dir| dir.join("config.toml")),
         })
     }
 
@@ -131,7 +133,7 @@ impl Schema2 {
 
     /// Project only the already-resolved ordinary settings. Resource privileges
     /// remain typed in the catalog.
-    pub fn user_config(&self) -> Result<UserConfig> {
+    pub fn user_config(&self, has_repository: bool) -> Result<UserConfig> {
         let settings = &self.catalog.settings;
         let mut user = UserConfig {
             user: config::UserSection {
@@ -143,8 +145,7 @@ impl Schema2 {
                 // never a fallback to the legacy built-in issue type.
                 default_type: self
                     .catalog
-                    .default_type
-                    .as_ref()
+                    .default_for(has_repository)
                     .map(|field| field.value.clone())
                     .unwrap_or_default(),
             },
@@ -233,6 +234,11 @@ impl Schema2 {
                 "reference": active.selection.value,
                 "selection_origins": active.selection.origins,
                 "origins": fields.origins,
+                "repository": {
+                    "value": definition.repository_policy(),
+                    "compatibility_default": definition.repository.is_none(),
+                    "origins": definition.repository.as_ref().map_or(&[][..], |f| f.origins.as_slice()),
+                },
                 "lineage": definition.lineage,
             }),
         })

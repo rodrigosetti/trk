@@ -7,6 +7,12 @@ use crate::render::Out;
 pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<Out> {
     let schema = &env.schema2;
     let issue_type = issue_type.unwrap_or(&env.user.issues.default_type).trim();
+    if issue_type.is_empty() {
+        return Err(
+            Error::new(Code::InvalidField, "no default type for this context")
+                .with_hint("specify an active type with --type TYPE"),
+        );
+    }
     let active = schema.catalog.types.get(issue_type).ok_or_else(|| {
         Error::new(
             Code::InvalidField,
@@ -18,12 +24,17 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
         )
         .with_hint("select an active type from the resolved catalog")
     })?;
-    let fields = &schema.catalog.resources.types[&active.selection.value.identity]
+    let definition = &schema.catalog.resources.types[&active.selection.value.identity];
+    let policy = definition.repository_policy();
+    let fields = &definition
         .fields
         .as_ref()
         .expect("resolved active types declare or inherit fields")
         .value;
-    let mut text = format!("Required fields for {issue_type}:\n");
+    let mut text = format!(
+        "Repository: {}\nRequired fields for {issue_type}:\n",
+        policy.as_str()
+    );
     if fields.is_empty() {
         text.push_str("  (no required fields)\n");
     } else {
@@ -31,7 +42,7 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
             text.push_str(&format!("  --field {}=TEXT\n", name.as_str()));
         }
     }
-    let mut data = json!({"type": issue_type, "fields": fields});
+    let mut data = json!({"type": issue_type, "repository": policy, "fields": fields});
     if verbose {
         let detail = schema.type_field(issue_type).expect("active type");
         data["origin"] = detail.origin;

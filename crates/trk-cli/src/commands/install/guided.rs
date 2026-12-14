@@ -57,8 +57,7 @@ fn available(schema: &crate::schema2::Schema2, loc: &env::Location) -> Result<()
     use trk_agent::plan::{CompileInput, Overrides, SessionContext};
     let issue_type = schema
         .catalog
-        .default_type
-        .as_ref()
+        .default_for(loc.project_git.is_some())
         .expect("selected default")
         .value
         .as_str();
@@ -114,7 +113,11 @@ fn shared(loc: &env::Location) -> Result<bool> {
     // Invalid shared settings would also break the final layered install. Fail
     // before any project writes instead of silently ignoring that layer.
     let schema = crate::schema2::Schema2::load(&cfg)?;
-    if schema.catalog.select_type(None).is_err() {
+    if schema
+        .catalog
+        .default_for(loc.project_git.is_some())
+        .is_none()
+    {
         return Ok(false);
     }
     // Inheritance needs a usable default harness, not an available launcher.

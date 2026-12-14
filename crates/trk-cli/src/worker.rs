@@ -74,7 +74,8 @@ fn tick_inner(env: &Env, name: &str, dry_run: bool, supervised: bool) -> Result<
     } else {
         Some(crate::check::lifecycle::worker_records(env, true)?)
     };
-    let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+    let current =
+        crate::schema2::Schema2::load(&env.config)?.user_config(env.loc.project_git.is_some())?;
     let worker = current.workers.get(name).ok_or_else(|| {
         Error::new(Code::NotFound, format!("no project worker '{name}'"))
             .with_hint("define [workers.NAME] with query and positive slots in project config.toml")
@@ -406,7 +407,7 @@ pub(crate) fn forget(env: &Env, name: &str) -> Result<Out> {
     let mut store = env.store()?;
     let removed = store.forget_worker(actor, name, || {
         // Read configuration after both lifecycle and database synchronization.
-        let current = crate::schema2::Schema2::load(&env.config)?.user_config()?;
+        let current = crate::schema2::Schema2::load(&env.config)?.user_config(env.loc.project_git.is_some())?;
         if current.workers.contains_key(name) {
             return Err(Error::new(
                 Code::InvalidState,

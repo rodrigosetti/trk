@@ -11,9 +11,11 @@ roles = "./roles.toml"
 [issues]
 default_type = "change"
 [types.change]
+repository = "optional"
 fields = ["criteria"]
 guidance = ["prompts.type"]
 [types.bug]
+repository = "optional"
 fields = []
 guidance = ["prompts.bug"]
 [types.archived]

@@ -62,7 +62,7 @@ fn filing_research_json_consumers_can_opt_into_full_detail() {
     assert_eq!(routine["schema_version"], trk_core::SCHEMA_VERSION);
     assert_eq!(
         routine["data"],
-        json!({"type": "research", "fields": ["question", "scope"]})
+        json!({"type": "research", "repository": "required", "fields": ["question", "scope"]})
     );
     let (code, mut detailed) = e.run(&["fields", "--type", "research", "--verbose"]);
     assert_eq!(code, 0);
@@ -242,7 +242,7 @@ fn filing_routine_discovery_is_independent_of_provenance_depth() {
         let current = e.ok(&["fields", "--type", "discovery"]);
         assert_eq!(
             current,
-            json!({"type": "discovery", "fields": ["question", "scope"]})
+            json!({"type": "discovery", "repository": "required", "fields": ["question", "scope"]})
         );
         if let Some(previous) = &routine {
             assert_eq!(&current, previous);
@@ -592,4 +592,60 @@ fn filing_historical_descriptions_and_unrelated_edits_remain_compatible() {
         e.ok(&["show", &id, "--verbose"])["content"],
         converted["content"]
     );
+}
+
+#[test]
+fn discovery_explains_unavailable_types_and_uses_the_same_context_default_as_create() {
+    let e = Env::with_install(false);
+    custom_catalog(&e, "[]");
+    e.set_config(
+        "[issues]",
+        "[issues]\ndefault_type_without_repository = 'personal'",
+    );
+    e.set_config(
+        "[types.investigation]",
+        r#"[types.personal]
+extends = "types.investigation"
+repository = "forbidden"
+[workflows.scratch]
+extends = "workflows.notes"
+workspace = "session_directory"
+[routes.personal]
+agent = "agents.researcher"
+workflow = "workflows.scratch"
+[types.investigation]"#,
+    );
+    assert_eq!(e.ok(&["fields"])["type"], "investigation");
+    assert_eq!(
+        e.ok(&["fields", "--type", "personal"])["repository"],
+        "forbidden"
+    );
+    e.err(
+        &["create", "Wrong context", "--type", "personal"],
+        4,
+        "invalid_field",
+    );
+    std::fs::remove_dir_all(e.repo().join(".git")).unwrap();
+    let required = e.ok(&["fields", "--type", "investigation", "--verbose"]);
+    assert_eq!(required["repository"], "required");
+    assert_eq!(
+        required["origin"]["repository"]["compatibility_default"],
+        true
+    );
+    e.err(
+        &["create", "Missing checkout", "--type", "investigation"],
+        4,
+        "invalid_field",
+    );
+    assert_eq!(e.ok(&["list"]), json!([]));
+    let personal = e.ok(&["fields", "--verbose"]);
+    assert_eq!(personal["type"], "personal");
+    assert_eq!(personal["repository"], "forbidden");
+    assert_eq!(
+        personal["origin"]["repository"]["origins"][0]["field"],
+        json!(["types", "personal", "repository"])
+    );
+    assert_eq!(e.ok(&["whoami"])["default_type"], "personal");
+    let id = e.create(&["Without a checkout"]);
+    assert_eq!(e.ok(&["show", &id])["type"], "personal");
 }

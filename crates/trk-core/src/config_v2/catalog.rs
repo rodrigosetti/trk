@@ -48,6 +48,7 @@ pub struct Catalog {
     pub composition_fields: BTreeMap<&'static str, Vec<SourceLocation>>,
     pub types: BTreeMap<String, ActiveType>,
     pub default_type: Option<Field<String>>,
+    pub default_type_without_repository: Option<Field<String>>,
     pub compute: EffectiveComputeSelection,
     pub bindings: BTreeMap<ResourceId, Field<EffectiveLandingBinding>>,
     pub settings: EffectiveSettings,
@@ -99,6 +100,50 @@ impl Catalog {
                 .expect("project executor origin")
                 .clone(),
         })
+    }
+
+    /// Fallback is by policy, never by route, name or catalog iteration order.
+    pub fn default_for(&self, has_repository: bool) -> Option<&Field<String>> {
+        if has_repository {
+            return self.default_type.as_ref();
+        }
+        self.default_type_without_repository.as_ref().or_else(|| {
+            self.default_type.as_ref().filter(|field| {
+                let active = &self.types[&field.value];
+                self.resources.types[&active.selection.value.identity]
+                    .repository_policy()
+                    .allows(false)
+            })
+        })
+    }
+
+    /// Unlike introspection, filing and execution require a compatible context.
+    pub fn select_for_filing(
+        &self,
+        name: Option<&str>,
+        has_repository: bool,
+    ) -> Result<(&ActiveType, &EffectiveIssueType), GraphError> {
+        let name = name
+            .or_else(|| self.default_for(has_repository).map(|f| f.value.as_str()))
+            .ok_or_else(|| error(None, "no default type for this context; specify --type"))?;
+        let (active, definition) = self.select_type(Some(name))?;
+        if !definition.repository_policy().allows(has_repository) {
+            let reason = if has_repository {
+                "forbids a repository; omit --repo"
+            } else {
+                "requires a repository; use --repo . or --repo PATH"
+            };
+            return Err(error(
+                definition
+                    .repository
+                    .as_ref()
+                    .and_then(|f| f.origins.last())
+                    .or_else(|| active.selection.origins.last())
+                    .cloned(),
+                format!("type '{name}' {reason}"),
+            ));
+        }
+        Ok((active, definition))
     }
 
     /// Explicit and default selection share exactly the same required-field list.
@@ -172,6 +217,7 @@ impl<'g, 'p> Builder<'g, 'p> {
                 composition: None,
                 types: BTreeMap::new(),
                 default_type: None,
+                default_type_without_repository: None,
                 composition_lineage: Vec::new(),
                 composition_fields: BTreeMap::new(),
                 compute: EffectiveComputeSelection::default(),
@@ -327,8 +373,14 @@ impl<'g, 'p> Builder<'g, 'p> {
                     .insert("compute", field.origins);
                 self.catalog.compute = field.value;
             }
-            if let Some(field) = composition.default_type {
-                self.catalog.default_type = Some(Field {
+            for (slot, field) in [
+                (&mut self.catalog.default_type, composition.default_type),
+                (
+                    &mut self.catalog.default_type_without_repository,
+                    composition.default_type_without_repository,
+                ),
+            ] {
+                *slot = field.map(|field| Field {
                     value: field.value.as_str().into(),
                     origins: field.origins,
                 });
@@ -359,12 +411,25 @@ impl<'g, 'p> Builder<'g, 'p> {
                 &["compute"],
             )?;
             overlay_compute(&mut self.catalog.compute, compute);
-            if let Some(name) = &manifest.issues.default_type {
-                replace(
+            for (key, slot, name) in [
+                (
+                    "default_type",
                     &mut self.catalog.default_type,
-                    name.as_str().into(),
-                    graph.location(root, &["issues", "default_type"]),
-                );
+                    &manifest.issues.default_type,
+                ),
+                (
+                    "default_type_without_repository",
+                    &mut self.catalog.default_type_without_repository,
+                    &manifest.issues.default_type_without_repository,
+                ),
+            ] {
+                if let Some(name) = name {
+                    replace(
+                        slot,
+                        name.as_str().into(),
+                        graph.location(root, &["issues", key]),
+                    );
+                }
             }
         }
 
@@ -382,13 +447,30 @@ impl<'g, 'p> Builder<'g, 'p> {
                 .types
                 .insert(name, ActiveType { selection, route });
         }
-        if let Some(default) = &self.catalog.default_type
-            && !self.catalog.types.contains_key(&default.value)
-        {
-            return Err(error(
-                default.origins.last().cloned(),
-                format!("default type {:?} is not active", default.value),
-            ));
+        for (default, has_repository) in [
+            (&self.catalog.default_type, true),
+            (&self.catalog.default_type_without_repository, false),
+        ] {
+            let Some(default) = default else { continue };
+            let Some(active) = self.catalog.types.get(&default.value) else {
+                return Err(error(
+                    default.origins.last().cloned(),
+                    format!("default type {:?} is not active", default.value),
+                ));
+            };
+            let policy =
+                self.catalog.resources.types[&active.selection.value.identity].repository_policy();
+            if !policy.allows(has_repository) {
+                let context = if has_repository { "with" } else { "without" };
+                return Err(error(
+                    default.origins.last().cloned(),
+                    format!(
+                        "default type {:?} cannot be filed {context} a repository (repository = {})",
+                        default.value,
+                        policy.as_str()
+                    ),
+                ));
+            }
         }
         let compute = &self.catalog.compute;
         let selected: Vec<_> = [
@@ -447,9 +529,27 @@ impl<'g, 'p> Builder<'g, 'p> {
                 }
             }
         }
-        for active in self.catalog.types.values() {
+        for (name, active) in &self.catalog.types {
             let reference = &active.route.value.workflow;
             let workflow = &self.catalog.resources.workflows[&reference.identity];
+            let policy =
+                self.catalog.resources.types[&active.selection.value.identity].repository_policy();
+            let workspace = workflow.workspace.as_ref().expect("validated workflow");
+            if policy.allows(false)
+                && matches!(
+                    workspace.value,
+                    Workspace::IssueWorktree | Workspace::ProjectRoot
+                )
+            {
+                return Err(error(
+                    workspace.origins.last().cloned(),
+                    format!(
+                        "type {name:?} (repository = {}) permits filing without a repository, but workspace {} requires one",
+                        policy.as_str(),
+                        serde_json::to_value(workspace.value).unwrap()
+                    ),
+                ));
+            }
             if matches!(
                 workflow.deliverable.as_ref().map(|field| &field.value),
                 Some(Deliverable::Branch)
@@ -459,6 +559,34 @@ impl<'g, 'p> Builder<'g, 'p> {
                     Some(reference.origin.clone()),
                     "branch workflow requires an explicit landing binding",
                 ));
+            }
+            if self.catalog.compute.default.is_none() {
+                return Err(error(
+                    Some(active.route.value.origin.clone()),
+                    format!(
+                        "no default compute selection for type {name:?}; set [compute] default to a compute profile reference"
+                    ),
+                ));
+            }
+            let agent = &self.catalog.resources.agents[&active.route.value.agent.identity];
+            let mode = agent.tools.as_ref().expect("validated agent").value.mode();
+            for harness in self.catalog.resources.harnesses.values() {
+                let transports = agent
+                    .integrations
+                    .iter()
+                    .flat_map(|field| field.value.values().map(super::Integration::transport));
+                validate_execution(
+                    harness.tool_policy.as_ref().map(|f| &f.value),
+                    harness.integrations.as_ref().map(|f| f.value.as_slice()),
+                    mode,
+                    transports,
+                )
+                .map_err(|message| {
+                    error(
+                        harness.lineage.last().map(|r| r.origin.clone()),
+                        format!("type {name:?}: {message}"),
+                    )
+                })?;
             }
         }
         Ok(())
@@ -693,7 +821,11 @@ impl<'g, 'p> Builder<'g, 'p> {
         }
         let definition =
             Resolver::new(self.graphs[&reference.identity.bundle]).harness(reference)?;
-        if definition.command.is_none() {
+        if definition
+            .command
+            .as_ref()
+            .is_none_or(|f| f.value.trim().is_empty())
+        {
             return Err(error(
                 Some(reference.origin.clone()),
                 "active harness requires a declared/inherited command",
@@ -738,6 +870,24 @@ impl<'g, 'p> Builder<'g, 'p> {
             .insert(reference.identity.clone(), definition);
         self.load_guidance(guidance.as_ref())
     }
+}
+
+/// Shared by activation and final (possibly overridden) plan compilation.
+pub fn validate_execution(
+    policies: Option<&BTreeMap<super::ToolMode, Vec<String>>>,
+    supported: Option<&[super::IntegrationTransport]>,
+    mode: super::ToolMode,
+    transports: impl IntoIterator<Item = super::IntegrationTransport>,
+) -> Result<(), String> {
+    if !policies.is_some_and(|policies| policies.contains_key(&mode)) {
+        return Err(format!("adapter cannot enforce tool mode {mode:?}"));
+    }
+    for transport in transports {
+        if !supported.unwrap_or_default().contains(&transport) {
+            return Err(format!("adapter cannot deliver {transport:?} integrations"));
+        }
+    }
+    Ok(())
 }
 
 fn overlay_compute(target: &mut EffectiveComputeSelection, source: EffectiveComputeSelection) {

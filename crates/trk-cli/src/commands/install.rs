@@ -459,7 +459,7 @@ fn install(
         } else {
             preview_schema.expect("new configuration validated before confirmation")
         };
-        let user = schema.user_config()?;
+        let user = schema.user_config(loc.project_git.is_some())?;
         trk_core::store::check_prefix(&user.issues.prefix)?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
         trk_core::config::parse_duration(&user.check.interval)?;
@@ -604,7 +604,10 @@ fn install(
     {
         let schema2 = &env.schema2;
         text.push_str("\n\nNext: trk create \"First task\"");
-        if let Ok((_, issue_type)) = schema2.catalog.select_type(None) {
+        if let Ok((_, issue_type)) = schema2
+            .catalog
+            .select_for_filing(None, env.loc.project_git.is_some())
+        {
             if let Some(fields) = &issue_type.fields {
                 for field in &fields.value {
                     text.push_str(&format!(

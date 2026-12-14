@@ -281,6 +281,10 @@ impl Location {
         Ok(RunPaths {
             project_root,
             session_dir: self.home.sessions_dir().join(session),
+            configuration: match &repository {
+                Some(repo) => Some(repo.primary.join(DIR_NAME).join("config.toml")),
+                None => schema.user_manifest.clone(),
+            },
             repository,
         })
     }
@@ -326,7 +330,7 @@ impl Env {
     /// process-wide user directory (also useful to isolated consumers).
     pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
         let schema2 = Schema2::load(&config)?;
-        let user = schema2.user_config()?;
+        let user = schema2.user_config(loc.project_git.is_some())?;
         let actor = match &g.actor {
             Some(a) => Some(a.clone()),
             None => user.user.email.as_ref().map(|e| format!("human:{e}")),
@@ -528,6 +532,7 @@ local = "compositions.local"
 [exports.types]
 dormant = "types.dormant"
 [types.base]
+repository = "optional"
 fields = ["request", "testing"]
 [types.task]
 extends = "types.base"
@@ -539,9 +544,15 @@ tools = { mode = "none" }
 [workflows.notes]
 workspace = "session_directory"
 deliverable = "notes"
+[harnesses.test]
+command = "test"
+tool_policy = { none = [] }
+[compute.profiles.test]
+harness = "harnesses.test"
 [compositions.local]
 types = { filing = "types.task" }
 default_type = "filing"
+compute = { default = "compute.test" }
 [compositions.local.routes.filing]
 agent = "agents.reader"
 workflow = "workflows.notes"

@@ -21,6 +21,8 @@ pub struct Issues {
     pub prefix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_type: Option<Name>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_type_without_repository: Option<Name>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

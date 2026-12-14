@@ -18,7 +18,8 @@ use trk_core::config_v2::graph::{
 };
 use trk_core::config_v2::resources::BundleId;
 use trk_core::config_v2::{
-    Deliverable, Harness, Integration, LandingKind, Reasoning, ToolPolicy, Workspace,
+    Deliverable, Harness, Integration, LandingKind, Reasoning, RepositoryPolicy, ToolPolicy,
+    Workspace,
 };
 use trk_core::context::RunPaths;
 use trk_core::error::{Code, Error, Result};
@@ -86,6 +87,7 @@ pub struct Provenance {
     pub type_selection: Vec<SourceLocation>,
     pub default_type: Vec<SourceLocation>,
     pub compute_selection: Vec<SourceLocation>,
+    pub default_type_without_repository: Vec<SourceLocation>,
     pub landing_binding: Vec<SourceLocation>,
     pub settings: BTreeMap<String, Vec<SettingOrigin>>,
     pub overrides: Overrides,
@@ -97,6 +99,8 @@ pub struct WorkspacePlan {
     pub deliverable: Deliverable,
     pub cwd: PathBuf,
     pub worktree: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +141,7 @@ pub struct LauncherCandidate {
 #[derive(Debug)]
 pub struct RunPlan {
     pub issue_type: String,
+    pub repository: RepositoryPolicy,
     pub difficulty: Option<Difficulty>,
     pub issue: Value,
     pub type_resource: ResourceSelection,
@@ -196,6 +201,7 @@ impl RunPlan {
         json!({
             "issue_type": self.issue_type, "difficulty": self.difficulty, "issue": self.issue,
             "type": self.type_resource, "agent": self.agent, "workflow": self.workflow,
+            "repository": self.repository,
             "landing": self.landing, "landing_kind": self.landing_kind,
             "compute": self.compute, "harness": self.harness, "model": self.model,
             "reasoning": self.reasoning, "tools": self.tools, "integrations": integrations,
@@ -420,7 +426,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             })?;
         let (active, issue_type_def) = self
             .catalog
-            .select_type(Some(issue_type))
+            .select_for_filing(Some(issue_type), repository.is_some())
             .map_err(graph_error)?;
         let route = &active.route.value;
         let agent_ref = input
@@ -461,24 +467,47 @@ impl<'g, 'p> Compiler<'g, 'p> {
             .as_ref()
             .expect("catalog validates workflow")
             .value;
-        if matches!(deliverable, Deliverable::Branch) && repository.is_none() {
-            return Err(invalid(workflow_ref, "branch delivery requires Git; select an explicit non-branch workflow outside Git")
-                .with_hint("route this type to a session_directory or project_root workflow with a non-branch deliverable"));
-        }
         let (cwd, worktree) = match (workspace, repository) {
-            (Workspace::ProjectRoot, _) => (paths.project_root.clone(), None),
             (Workspace::IssueWorktree, Some(repo)) => {
                 (repo.cwd.clone(), Some(repo.worktree.clone()))
             }
-            (Workspace::SessionDirectory, _) | (Workspace::IssueWorktree, None) => {
+            (
+                Workspace::ProjectRoot
+                | Workspace::RepositoryOrSession
+                | Workspace::TrackerConfiguration,
+                Some(repo),
+            ) => (repo.primary.to_owned(), None),
+            (Workspace::SessionDirectory, _)
+            | (Workspace::RepositoryOrSession | Workspace::TrackerConfiguration, None) => {
                 (paths.session_dir.clone(), None)
             }
+            (Workspace::IssueWorktree | Workspace::ProjectRoot, None) => {
+                return Err(invalid(workflow_ref, "workspace requires a repository"));
+            }
+        };
+        let configuration = if matches!(workspace, Workspace::TrackerConfiguration) {
+            Some(
+                paths
+                    .configuration
+                    .as_ref()
+                    .filter(|path| path.is_absolute())
+                    .ok_or_else(|| {
+                        invalid(
+                            workflow_ref,
+                            "tracker_configuration requires an explicit absolute manifest path",
+                        )
+                    })?
+                    .clone(),
+            )
+        } else {
+            None
         };
         let workspace_plan = WorkspacePlan {
             kind: workspace,
             deliverable,
             cwd,
             worktree,
+            configuration,
         };
         let binding = self.catalog.bindings.get(&workflow_ref.identity);
         let landing = binding.map(|binding| {
@@ -647,9 +676,9 @@ impl<'g, 'p> Compiler<'g, 'p> {
             json!({
                 "epics": input.epics,
                 "project": { "name": paths.project_root.file_name().unwrap_or_default().to_string_lossy(), "root": paths.project_root, "prefix": settings.issues.prefix },
-                "type": { "name": issue_type, "description": issue_type_def.description.as_ref().map(|field| &field.value), "fields": issue_type_def.fields.as_ref().map(|field| &field.value) },
+                "type": { "name": issue_type, "description": issue_type_def.description.as_ref().map(|field| &field.value), "fields": issue_type_def.fields.as_ref().map(|field| &field.value), "repository": issue_type_def.repository_policy() },
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
-                "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable },
+                "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable, "configuration": workspace_plan.configuration },
                 "landing": landing_kind,
                 "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": session.base, "worktrees": settings.run.worktrees, "verify": settings.run.verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
                 "worktree": workspace_plan.worktree, "cwd": workspace_plan.cwd,
@@ -695,6 +724,12 @@ impl<'g, 'p> Compiler<'g, 'p> {
         if !instructions.is_empty() {
             briefing.push_str("\n## Instructions\n\n");
             briefing.push_str(&instructions);
+        }
+        if let Some(target) = &workspace_plan.configuration {
+            briefing.push_str(&format!(
+                "\n\nTracker configuration scope: only the manifest {}. The working directory is not a grant to edit other files.",
+                target.display()
+            ));
         }
         briefing.push_str("\n\n");
         briefing.push_str(&gates.briefing());
@@ -811,12 +846,14 @@ impl<'g, 'p> Compiler<'g, 'p> {
         }
         Ok(RunPlan {
             issue_type: issue_type.clone(),
+            repository: issue_type_def.repository_policy(),
             difficulty: *difficulty,
             issue,
             type_resource: selection!(
                 &active.selection.value,
                 issue_type_def,
                 description,
+                repository,
                 fields,
                 guidance
             ),
@@ -894,6 +931,11 @@ impl<'g, 'p> Compiler<'g, 'p> {
                     .catalog
                     .default_type
                     .as_ref()
+                    .map(|field| field.origins.clone())
+                    .unwrap_or_default(),
+                default_type_without_repository: self
+                    .catalog
+                    .default_for(false)
                     .map(|field| field.origins.clone())
                     .unwrap_or_default(),
                 compute_selection: compute_selection

@@ -456,6 +456,17 @@
             }
           ],
           "default": null
+        },
+        "default_type_without_repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "additionalProperties": false
@@ -597,6 +608,17 @@
           ],
           "default": null
         },
+        "repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fields": {
           "description": "Ordered required creation answers. Omitted inherits; a list replaces whole.",
           "type": [
@@ -627,6 +649,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "RepositoryPolicy": {
+      "description": "Checkout association, independent of the type's required answers and route.",
+      "type": "string",
+      "enum": [
+        "required",
+        "optional",
+        "forbidden"
+      ]
     },
     "Agent": {
       "type": "object",
@@ -1009,7 +1040,9 @@
       "enum": [
         "issue_worktree",
         "project_root",
-        "session_directory"
+        "session_directory",
+        "repository_or_session",
+        "tracker_configuration"
       ]
     },
     "Deliverable": {
@@ -2170,6 +2203,16 @@
           ]
         },
         "default_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "default_type_without_repository": {
           "anyOf": [
             {
               "$ref": "#/$defs/Name"

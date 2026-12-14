@@ -32,6 +32,8 @@ impl TrackerHome {
 pub struct RunPaths<'a> {
     pub project_root: PathBuf,
     pub session_dir: PathBuf,
+    /// Only the manifest authorized for this context, never its whole directory.
+    pub configuration: Option<PathBuf>,
     pub repository: Option<RepositoryWorkspace<'a>>,
 }
 

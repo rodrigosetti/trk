@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use tempfile::TempDir;
 use trk_core::config_v2::{
-    ToolPolicy,
+    RepositoryPolicy, ToolPolicy,
     catalog::Catalog,
     graph::{ImportGraph, ResourceKind},
 };
@@ -39,6 +39,7 @@ kind = "local_merge"
 [harnesses.test]
 command = "not-executed"
 args = ["--read-only"]
+tool_policy = { none = [], allow = [] }
 [compute.profiles.normal]
 harness = "harnesses.test"
 model = "normal"
@@ -48,7 +49,7 @@ model = "deep"
 "#;
 
 fn custom(extra: &str) -> String {
-    format!("schema = 2\n{extra}\n{RESOURCES}")
+    format!("schema = 2\n{extra}\n{RESOURCES}\n[compute]\ndefault = 'compute.normal'\n")
 }
 
 const COMPOSITION: &str = r#"
@@ -341,7 +342,7 @@ fn inactive_exports_can_be_selected_only_by_explicit_public_reference() {
     );
     let root = |reference: &str| {
         format!(
-            "schema = 2\n[imports]\nteam = 'bundle.toml'\n[routes.custom]\ntype = '{reference}'\nagent = 'agents.reader'\nworkflow = 'workflows.notes'\n{RESOURCES}"
+            "schema = 2\n[imports]\nteam = 'bundle.toml'\n[routes.custom]\ntype = '{reference}'\nagent = 'agents.reader'\nworkflow = 'workflows.notes'\n{RESOURCES}\n[compute]\ndefault = 'compute.normal'"
         )
     };
     for (name, reference, succeeds) in [
@@ -437,6 +438,7 @@ use = "compositions.delivery"
 [compositions.delivery]
 types = {{ task = "types.task", notes = "types.task" }}
 default_type = "task"
+compute = {{ default = "compute.normal" }}
 [compositions.delivery.routes.task]
 agent = "agents.writer"
 workflow = "workflows.branch"
@@ -495,4 +497,160 @@ fn user_default_setting_is_not_silently_rebound_by_project_composition() {
     let error = Catalog::resolve(Some(&user), &project).unwrap_err();
     assert!(error.message.contains("user_only"));
     assert_eq!(error.origin.unwrap().bundle, user.root);
+}
+
+const POLICIES: &str = r#"
+use = "compositions.selected"
+[types.both]
+extends = "types.task"
+repository = "optional"
+[types.personal]
+extends = "types.both"
+repository = "forbidden"
+[types.child]
+extends = "types.personal"
+fields = ["repository"]
+[workflows.either]
+extends = "workflows.notes"
+workspace = "repository_or_session"
+[compositions.base]
+default_type = "task"
+default_type_without_repository = "both"
+[compositions.base.routes]
+task = { agent = "agents.reader", workflow = "workflows.notes" }
+both = { agent = "agents.reader", workflow = "workflows.either" }
+memo = { type = "types.child", agent = "agents.reader", workflow = "workflows.either" }
+[compositions.selected]
+extends = "compositions.base"
+default_type_without_repository = "memo"
+"#;
+
+#[test]
+fn filing_policy_is_inherited_replaced_and_independent_of_answers() {
+    let f = Fixture::new();
+    let path = f.write("project.toml", &custom(POLICIES));
+    let graph = ImportGraph::load(&path, &()).unwrap();
+    let catalog = Catalog::resolve(None, &graph).unwrap();
+    for (name, policy, with, without) in [
+        ("task", RepositoryPolicy::Required, true, false),
+        ("both", RepositoryPolicy::Optional, true, true),
+        ("memo", RepositoryPolicy::Forbidden, false, true),
+    ] {
+        let (_, ty) = catalog.select_type(Some(name)).unwrap();
+        assert_eq!(ty.repository_policy(), policy);
+        for (checkout, allowed) in [(false, without), (true, with)] {
+            let result = catalog.select_for_filing(Some(name), checkout);
+            if allowed {
+                assert!(std::ptr::eq(result.unwrap().1, ty));
+            } else {
+                let hint = if checkout { "omit --repo" } else { "--repo ." };
+                assert!(result.unwrap_err().message.contains(hint));
+            }
+        }
+    }
+    let (_, memo) = catalog.select_for_filing(None, false).unwrap();
+    assert_eq!(
+        memo.fields.as_ref().unwrap().value[0].as_str(),
+        "repository"
+    );
+    let sources = &memo.repository.as_ref().unwrap().origins;
+    assert_eq!(sources[0].field, ["types", "both", "repository"]);
+    assert_eq!(sources[1].field, ["types", "personal", "repository"]);
+    assert_eq!(catalog.default_for(false).unwrap().origins.len(), 2);
+    assert_eq!(catalog.default_for(true).unwrap().value, "task");
+
+    let project = f.write(
+        "override.toml",
+        "schema = 2\n[issues]\ndefault_type_without_repository = 'both'",
+    );
+    let overlay = ImportGraph::load(&project, &()).unwrap();
+    let replaced = Catalog::resolve(Some(&graph), &overlay).unwrap();
+    let default = replaced.default_for(false).unwrap();
+    assert_eq!(default.value, "both");
+    assert_eq!(default.origins[2].bundle, overlay.root);
+    assert_eq!(replaced.default_for(true).unwrap().value, "task");
+}
+
+#[test]
+fn omitted_defaults_never_select_an_incompatible_or_first_type() {
+    let f = Fixture::new();
+    let base = "[routes.task]\nagent = 'agents.reader'\nworkflow = 'workflows.notes'";
+    for (settings, optional, with, without) in [
+        ("", true, None, None),
+        ("default_type = 'task'", false, Some("task"), None),
+        ("default_type = 'task'", true, Some("task"), Some("task")),
+        (
+            "default_type_without_repository = 'task'",
+            true,
+            None,
+            Some("task"),
+        ),
+    ] {
+        let mut text = custom(&format!("[issues]\n{settings}\n{base}"));
+        if optional {
+            text = text.replace("[types.task]", "[types.task]\nrepository = 'optional'");
+        }
+        let path = f.write("defaults.toml", &text);
+        let graph = ImportGraph::load(&path, &()).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        for (checkout, expected) in [(true, with), (false, without)] {
+            assert_eq!(
+                catalog.default_for(checkout).map(|f| f.value.as_str()),
+                expected
+            );
+            assert_eq!(
+                catalog.select_for_filing(None, checkout).is_ok(),
+                expected.is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn activation_rejects_incompatible_contexts_and_missing_execution_before_launch() {
+    let f = Fixture::new();
+    let text = custom(POLICIES);
+    for (candidate, reason) in [
+        (
+            text.replace("repository_or_session", "issue_worktree"),
+            "issue_worktree",
+        ),
+        (
+            text.replace("repository_or_session", "project_root"),
+            "project_root",
+        ),
+        (
+            text.replace("default_type = \"task\"", "default_type = \"memo\""),
+            "with a repository",
+        ),
+        (
+            text.replace("= \"memo\"", "= \"task\""),
+            "without a repository",
+        ),
+        (text.replace("= \"memo\"", "= \"missing\""), "not active"),
+        (
+            text.replace("default = 'compute.normal'", ""),
+            "default compute",
+        ),
+        (text.replace("none = [], ", ""), "cannot enforce tool mode"),
+        (text.replace("not-executed", " "), "command"),
+        (
+            format!(
+                "{text}\n[agents.reader.integrations.search]\ntransport = 'stdio'\ncommand = 'never'"
+            ),
+            "cannot deliver",
+        ),
+        (
+            format!("{text}\n[bindings.landing]\n'workflows.either' = 'landings.local'"),
+            "branch landing",
+        ),
+    ] {
+        let path = f.write("invalid.toml", &candidate);
+        let graph = ImportGraph::load(&path, &()).unwrap();
+        let error = Catalog::resolve(None, &graph).unwrap_err();
+        assert!(
+            error.origin.is_some() && error.message.contains(reason),
+            "{error}"
+        );
+    }
 }

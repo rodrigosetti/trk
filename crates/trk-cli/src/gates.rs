@@ -815,7 +815,7 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
 /// Never use the queue process's cached configuration as revocation authority.
 pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
     let schema2 = crate::schema2::Schema2::load(&env.config)?;
-    let user = schema2.user_config()?;
+    let user = schema2.user_config(env.loc.project_git.is_some())?;
     let fresh = Env {
         loc: env.loc.clone(),
         config: env.config.clone(),

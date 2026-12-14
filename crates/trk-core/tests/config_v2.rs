@@ -31,6 +31,24 @@ fn independent_examples_match_the_published_schema_and_typed_model() {
         ("github", GITHUB),
         ("import-only", IMPORT_ONLY),
         ("custom", CUSTOM),
+        (
+            "policies",
+            r#"schema = 2
+[issues]
+default_type_without_repository = "memo"
+[compositions.sample]
+default_type_without_repository = "memo"
+[types.change]
+repository = "required"
+[types.memo]
+repository = "forbidden"
+[types.inquiry]
+repository = "optional"
+[workflows.notes]
+workspace = "repository_or_session"
+[workflows.configure]
+workspace = "tracker_configuration""#,
+        ),
         ("bundle", BUNDLE),
         (
             "standard-compute",
@@ -138,6 +156,10 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "[queue]\nmax_wakes = -1",
         "[run]\nlanding = 'merge'",
         "[types.bug]\nagent = 'agents.writer'",
+        "[types.bug]\nrepository = 'sometimes'",
+        "[types.bug]\nrepository = true",
+        "[issues]\ndefault_type_without_repository = 'types.note'",
+        "[compositions.mine]\ndefault_type_without_repository = ''",
         "[types.bug]\nfields = 'how_to_reproduce'",
         "[types.bug]\nfields = [1]",
         "[types.bug]\nfields = ['bad.field']",

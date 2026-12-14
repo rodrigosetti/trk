@@ -529,7 +529,13 @@ pub(super) fn run(
             title,
             &cwd,
             &vars["shell_command"],
-            matches!(plan.workspace.kind, Workspace::ProjectRoot),
+            checkout.is_some()
+                && matches!(
+                    plan.workspace.kind,
+                    Workspace::ProjectRoot
+                        | Workspace::RepositoryOrSession
+                        | Workspace::TrackerConfiguration
+                ),
             session_dir,
         ) {
             Ok(launched) => launched,

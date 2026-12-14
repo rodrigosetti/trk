@@ -18,6 +18,7 @@ schema = 2
 prefix = "test"
 default_type = "change"
 [types.change]
+repository = "optional"
 fields = []
 [routes.change]
 agent = "agents.worker"
@@ -27,6 +28,13 @@ tools = { mode = "unrestricted" }
 [workflows.notes]
 workspace = "session_directory"
 deliverable = "notes"
+[compute]
+default = "compute.test"
+[compute.profiles.test]
+harness = "harnesses.test"
+[harnesses.test]
+command = "test"
+tool_policy = { unrestricted = [] }
 [launcher.profiles.fixture]
 start = ["/usr/bin/true"]
 exists = ["/usr/bin/true", "{name}"]

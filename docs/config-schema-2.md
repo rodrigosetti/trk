@@ -232,8 +232,8 @@ kind shown by their name. All `extends` parents are single, same-kind references
 
 | Definition | Fields |
 | --- | --- |
-| `compositions.<name>` | `extends?`, `description?` string, `types?` map of local type names to type refs, `routes?` map of names to routes, `bindings?`, `compute?` selection, `default_type?` name |
-| `types.<name>` | `extends?`, `description?` catalog string, `fields?` ordered field names[], `guidance?` prompt refs[], `append_guidance` prompt refs[] |
+| `compositions.<name>` | `extends?`, `description?` string, `types?` map of local type names to type refs, `routes?` map of names to routes, `bindings?`, `compute?` selection, `default_type?` and `default_type_without_repository?` names |
+| `types.<name>` | `extends?`, `description?` catalog string, `repository?` policy, `fields?` ordered field names[], `guidance?` prompt refs[], `append_guidance` prompt refs[] |
 | `agents.<name>` | `extends?`, `description?` string, `instructions?` prompt refs[], `guidance?` prompt refs[], `append_guidance` prompt refs[], `tools?`, `integrations?` named integration map |
 | `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gates?` optional prerequisite gate refs[] |
 | `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gate?` completion gate ref |
@@ -241,7 +241,25 @@ kind shown by their name. All `extends` parents are single, same-kind references
 | `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
 | `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
 
-`workspace` is `issue_worktree`, `project_root`, or `session_directory`.
+`repository` is `required` (checkout only), `optional` (either context), or
+`forbidden` (no checkout). It inherits through `extends`; setting it replaces the
+parent policy. Without any declaration it is `required`. It is not an answer,
+tool grant, role or delivery rule. `trk fields --type NAME --verbose` reports the
+policy and its origins even when filing that type here would fail.
+
+| `workspace` | With a checkout | Without a checkout |
+| --- | --- | --- |
+| `issue_worktree` | Issue Git worktree | Invalid |
+| `project_root` | Primary checkout | Invalid |
+| `session_directory` | Session scratch | Session scratch |
+| `repository_or_session` | Primary checkout | Session scratch |
+| `tracker_configuration` | Repository manifest | User manifest, working in session scratch |
+
+A configuration target authorizes only the selected manifest, not its directory.
+Every active route must support **all** contexts allowed by the type, even if
+the catalog is being inspected inside Git. For example, an optional notes type
+can use `repository_or_session`, but not `issue_worktree` or `project_root`.
+
 `deliverable` is `branch`, `notes`, `service_operation`, or
 `project_configuration`. Landing `kind` is `local_merge` or `github_pr`.
 Reasoning is `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
@@ -482,9 +500,9 @@ type, workflow and landing fragments in preview, check and launch:
 | `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
 | `epics` | Active curated epic menu |
 | `project.name`, `project.root`, `project.prefix` | Project directory name, primary project root (not issue worktree), configured ID prefix |
-| `type.name`, `type.description`, `type.fields` | Selected type's name, catalog description and current effective field list; description can be null |
+| `type.name`, `type.description`, `type.fields`, `type.repository` | Selected type's name, catalog description, effective field list and repository policy; description can be null |
 | `agent.name`, `agent.description` | Selected agent metadata; description can be null |
-| `workflow.name`, `workflow.workspace`, `workflow.deliverable` | Selected workflow metadata |
+| `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
 | `landing` | `local_merge`, `github_pr`, or null for no landing |
 | `config.queue`, `config.wait`, `config.claims` | Effective queue, chat-resume and lease settings |
 | `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; this last value is not a schema-2 configuration key |
@@ -626,19 +644,40 @@ type. Every active type needs a route; no similar-name or discovery-order fallba
 Root landing bindings replace by defining workflow identity, preserving other
 bindings. Landing requires a branch deliverable with an `issue_worktree` workspace;
 every active branch route requires an explicit landing. Notes/service operations
-receive none. Git availability and adapter capability checks belong to run-plan
-compilation, not catalog activation.
+receive none. Active routes require a default compute selection. Each selected
+harness must declare a command and support the routed agent's tool mode and
+integration transports. Run-plan compilation rechecks the final binding after
+overrides and validates model and reasoning support. Neither step runs a probe.
 
 Composition compute selection supplies defaults. Explicit root user then project
 compute selections override only the supplied default/difficulty keys. They do
 not change type fields or agent authority. Resource inheritance still replaces
 whole maps/lists, including adapter model matrices, tool policies and integrations.
 
-`issues.default_type` resolves user then project over the selected composition's
-default. It must name an active type; no legacy `change` or first-type fallback
-is inserted. `Catalog::select_type(None)` uses that default and returns the same
-effective required fields as explicit selection. An absent default requires
-explicit selection. Effective types require a declared/inherited `fields` list;
+`default_type` selects a type with a checkout. `default_type_without_repository`
+selects one without a checkout. Both are active catalog names. Each resolves
+independently: composition, then user `[issues]`, then project `[issues]`.
+Explicit defaults must be valid in their context. If the second is omitted,
+the first is reused only when its policy allows filing without a checkout.
+Otherwise specify `--type`; a Git-only catalog needs no second default.
+No selection falls back to the first type or a substitute role.
+
+```toml
+[issues]
+default_type = "delivery"
+default_type_without_repository = "inquiry"
+
+[types.inquiry]
+repository = "optional"
+fields = ["question"]
+
+[workflows.inquiry]
+workspace = "repository_or_session"
+deliverable = "notes"
+```
+
+This fragment assumes the catalog activates both types and routes `inquiry`
+to the shown workflow. Effective types require a declared/inherited `fields` list;
 duplicates and malformed names are errors, and `[]` explicitly requires no answers.
 
 The catalog retains defining resource identities, public reference/re-export
@@ -755,7 +794,7 @@ The optional settings fields are:
 | Table | Fields and types |
 | --- | --- |
 | `user` | `email` string |
-| `issues` | `prefix` string, `default_type` name |
+| `issues` | `prefix` string, `default_type` and `default_type_without_repository` names |
 | `claims` | `agent_lease` string |
 | `wait` | `chat_resume` boolean |
 | `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |

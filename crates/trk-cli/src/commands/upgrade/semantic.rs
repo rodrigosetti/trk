@@ -222,8 +222,7 @@ pub(super) fn preview(
     let old_default = match &existing {
         Ok(schema) => schema
             .catalog
-            .default_type
-            .as_ref()
+            .default_for(loc.project_git.is_some())
             .map(|f| f.value.clone()),
         Err(_) => None,
     };
@@ -280,7 +279,7 @@ pub(super) fn preview(
         } else { None };
         if let Some(user) = &user { graph_identities(user, &mut identities); }
         let catalog = Catalog::resolve(user.as_ref(), &project).map_err(|e| e.to_string())?;
-        Ok(Schema2 {user,project,catalog})
+        Ok(Schema2 {user,project,catalog, user_manifest: config.user_path.as_ref().map(|dir| dir.join("config.toml"))})
     });
     if let Err(error) = &proposed {
         diagnostics.push(error.clone());
@@ -297,7 +296,7 @@ pub(super) fn preview(
     let new_default = proposed
         .as_ref()
         .ok()
-        .and_then(|s| s.catalog.default_type.as_ref());
+        .and_then(|s| s.catalog.default_for(loc.project_git.is_some()));
     let mut types = Vec::new();
     for name in names {
         let matching: Vec<_> = persisted.iter().filter(|i| i["type"] == name).collect();

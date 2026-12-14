@@ -12,6 +12,7 @@ default_type = "change"
 [skill]
 path = ""
 [types.change]
+repository = "optional"
 fields = []
 [types.keep]
 fields = []
@@ -319,10 +320,13 @@ fn completion_requires_actual_issue_worktree_not_the_primary_checkout() {
         "-m",
         "initial",
     ]);
-    let config = CONFIG.replace(
-        "[workflows.notes]\nworkspace = \"session_directory\"\ndeliverable = \"notes\"",
-        "[workflows.notes]\nworkspace = \"issue_worktree\"\ndeliverable = \"branch\"",
-    ) + r#"
+    let config = CONFIG
+        .replace("repository = \"optional\"", "repository = \"required\"")
+        .replace(
+            "[workflows.notes]\nworkspace = \"session_directory\"\ndeliverable = \"notes\"",
+            "[workflows.notes]\nworkspace = \"issue_worktree\"\ndeliverable = \"branch\"",
+        )
+        + r#"
 [run]
 base = "main"
 [landings.local]

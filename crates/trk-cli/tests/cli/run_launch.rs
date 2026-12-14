@@ -417,11 +417,12 @@ fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
             toml::Value::String("agents.restricted".into()),
         );
         config.insert("compute".into(), toml::Value::try_from(json!({
-            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.unsupported"}}
+            "default": "compute.test", "profiles": {"test": {"harness": "harnesses.enforcing"}},
+            "by_difficulty": {"small": "compute.test", "standard": "compute.test", "hard": "compute.test"}
         })).unwrap());
         for (name, policy) in [
             ("unsupported", json!({"unrestricted": []})),
-            ("enforcing", json!({"none": ["--no-tools"]})),
+            ("enforcing", json!({"unrestricted": [], "none": ["--no-tools"]})),
         ] {
             config["harnesses"].as_table_mut().unwrap().insert(
                 name.into(),
@@ -436,6 +437,14 @@ fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
     let id = e.create(&["Enforce tool policy"]);
     for mode in ["--dry-run", "--print", "--foreground"] {
         for explicit in [false, true] {
+            e.configure(|config| {
+                config["compute"]["profiles"]["test"]["harness"] = if explicit {
+                    "harnesses.enforcing"
+                } else {
+                    "harnesses.unsupported"
+                }
+                .into();
+            });
             let mut args = vec!["run", &id, mode];
             if explicit {
                 args.extend(["--harness", "harnesses.unsupported"]);
@@ -448,6 +457,11 @@ fn run_refuses_harnesses_without_the_agents_tool_policy_before_claiming() {
                     .contains("cannot enforce tool mode None"),
                 "{error:#}"
             );
+            if !explicit {
+                e.configure(|config| {
+                    config["compute"]["profiles"]["test"]["harness"] = "harnesses.enforcing".into();
+                });
+            }
             let issue = e.ok(&["show", &id]);
             assert_eq!(issue["state"], "open");
             assert!(issue["claim"].is_null());

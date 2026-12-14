@@ -83,6 +83,7 @@ fn compile_with_overrides(
             paths: &RunPaths {
                 project_root: root.to_owned(),
                 session_dir: session_dir.clone(),
+                configuration: Some(root.join("config.toml")),
                 repository: is_git.then(|| RepositoryWorkspace {
                     primary: root,
                     worktree: worktree.clone(),
@@ -180,7 +181,7 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                             | ("github", Some(LandingKind::GithubPr))
                     ));
                     let error = compile(dir.path(), &graph, &catalog, &input, false).unwrap_err();
-                    assert!(error.to_string().contains("branch delivery requires Git"));
+                    assert!(error.to_string().contains("requires a repository"));
                 } else {
                     assert!(plan.landing.is_none() && plan.landing_kind.is_none());
                     assert!(plan.workspace.worktree.is_none());
@@ -193,7 +194,7 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                     ));
                     assert!(!plan.instructions.contains("local_condition="));
                     assert!(!plan.instructions.contains("pr_condition="));
-                    compile(dir.path(), &graph, &catalog, &input, false).unwrap();
+                    assert!(compile(dir.path(), &graph, &catalog, &input, false).is_err());
                 }
                 // References carry intentionally different import/activation chains.
                 // Defining identities and rendered non-landing content must match.
@@ -348,7 +349,7 @@ fn import_only_custom_route_and_explicit_review_opt_in_do_not_acquire_landing() 
         assert_eq!(catalog.types.len(), expected_names);
         if let Some(name) = active_name {
             let input = issue(&catalog, name, false);
-            let plan = compile(dir.path(), &graph, &catalog, &input, false).unwrap();
+            let plan = compile(dir.path(), &graph, &catalog, &input, true).unwrap();
             assert_eq!(plan.type_resource.reference.identity.name, "review");
             assert_eq!(plan.agent.reference.identity.name, "reviewer");
             assert_eq!(plan.workflow.reference.identity.name, "notes");

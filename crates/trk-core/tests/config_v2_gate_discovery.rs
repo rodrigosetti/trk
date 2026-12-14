@@ -9,6 +9,13 @@ use trk_core::config_v2::{
 };
 
 const ROUTES: &str = r#"
+[compute]
+default = "compute.test"
+[compute.profiles.test]
+harness = "harnesses.test"
+[harnesses.test]
+command = "test"
+tool_policy = { none = [] }
 [types.task]
 fields = []
 [agents.reader]
@@ -725,6 +732,13 @@ fn imported_and_user_policy_cannot_grant_but_public_aliases_resolve_defining_ide
     .unwrap();
     let user = ImportGraph::load(&user_path, &()).unwrap();
     let routes = r#"
+[compute]
+default = "compute.test"
+[compute.profiles.test]
+harness = "harnesses.test"
+[harnesses.test]
+command = "test"
+tool_policy = { none = [] }
 [types.task]
 fields = []
 [agents.reader]

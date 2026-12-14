@@ -54,14 +54,34 @@ fn commands_require_an_installed_project() {
     assert_eq!(v["data"]["prefix"], "bare");
     assert_eq!(v["data"]["db_created"], true);
     assert!(bare.join(".trk/trk.db").is_file());
-    let (_, v) = trk(&[
-        "create",
-        "First",
-        "--field",
-        "scope=Initial issue",
-        "--field",
-        "acceptance_criteria=Saved",
-    ]);
+    let (code, v) = trk(&["fields", "--type", "change"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["data"]["repository"], "required");
+    let (code, v) = trk(&["create", "First", "--type", "change"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("invalid_field"))
+    );
+    let path = bare.join(".trk/config.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            r#"{text}
+[types.local]
+fields = []
+repository = "optional"
+[routes.local]
+agent = "std.agents.researcher"
+workflow = "workflows.scratch"
+[workflows.scratch]
+workspace = "session_directory"
+deliverable = "notes"
+"#
+        ),
+    )
+    .unwrap();
+    let (_, v) = trk(&["create", "First", "--type", "local"]);
     assert!(v["data"]["id"].as_str().unwrap().starts_with("bare-"));
     // The removed commands and scopes are gone.
     for args in [

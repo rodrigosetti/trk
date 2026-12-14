@@ -15,6 +15,7 @@ default_type = "change"
 [skill]
 path = ""
 [types.change]
+repository = "optional"
 fields = []
 [routes.change]
 agent = "agents.worker"

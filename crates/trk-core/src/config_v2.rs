@@ -281,6 +281,35 @@ pub struct Composition {
     pub bindings: Option<Bindings>,
     pub compute: Option<ComputeSelection>,
     pub default_type: Option<Name>,
+    pub default_type_without_repository: Option<Name>,
+}
+
+/// Checkout association, independent of the type's required answers and route.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryPolicy {
+    #[default]
+    Required,
+    Optional,
+    Forbidden,
+}
+
+impl RepositoryPolicy {
+    pub fn allows(self, has_repository: bool) -> bool {
+        match self {
+            Self::Required => has_repository,
+            Self::Optional => true,
+            Self::Forbidden => !has_repository,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Optional => "optional",
+            Self::Forbidden => "forbidden",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -288,6 +317,7 @@ pub struct Composition {
 pub struct IssueType {
     pub extends: Option<TypeRef>,
     pub description: Option<String>,
+    pub repository: Option<RepositoryPolicy>,
     /// Ordered required creation answers. Omitted inherits; a list replaces whole.
     pub fields: Option<Vec<Name>>,
     pub guidance: Option<Vec<PromptRef>>,
@@ -315,6 +345,17 @@ pub enum ToolPolicy {
     None {},
 }
 
+impl ToolPolicy {
+    pub fn mode(&self) -> ToolMode {
+        match self {
+            Self::Unrestricted {} => ToolMode::Unrestricted,
+            Self::Allow { .. } => ToolMode::Allow,
+            Self::Deny { .. } => ToolMode::Deny,
+            Self::None {} => ToolMode::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Integration {
@@ -330,6 +371,15 @@ pub enum Integration {
         #[serde(default)]
         headers: BTreeMap<String, String>,
     },
+}
+
+impl Integration {
+    pub fn transport(&self) -> IntegrationTransport {
+        match self {
+            Self::Stdio { .. } => IntegrationTransport::Stdio,
+            Self::Http { .. } => IntegrationTransport::Http,
+        }
+    }
 }
 
 /// Exactly one source per fragment. Paths and includes are bundle-local.
@@ -375,6 +425,8 @@ pub enum Workspace {
     IssueWorktree,
     ProjectRoot,
     SessionDirectory,
+    RepositoryOrSession,
+    TrackerConfiguration,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -508,7 +560,7 @@ pub enum Briefing {
     Send,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationTransport {
     Stdio,

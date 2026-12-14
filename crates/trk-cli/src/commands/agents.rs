@@ -99,6 +99,15 @@ fn schema2_exports(schema2: &crate::schema2::Schema2, diagnostics: &mut Vec<Valu
 pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
     use trk_agent::plan::{Difficulty, Overrides};
     let schema2 = &env.schema2;
+    let has_repository = env.loc.project_git.is_some();
+    let compatible_types = || {
+        schema2.catalog.types.iter().filter_map(|(name, active)| {
+            schema2.catalog.resources.types[&active.selection.value.identity]
+                .repository_policy()
+                .allows(has_repository)
+                .then_some(name)
+        })
+    };
     let heading = if matches!(&cmd, AgentCmd::List) {
         "Prospective schema-2 plans per active issue type"
     } else {
@@ -125,15 +134,15 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     })?
                 }
                 None => {
-                    schema2
-                        .catalog
-                        .select_type(None)
-                        .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
                     let name = &schema2
                         .catalog
-                        .default_type
-                        .as_ref()
-                        .expect("validated default type selection")
+                        .default_for(has_repository)
+                        .ok_or_else(|| {
+                            Error::new(
+                                Code::ConfigInvalid,
+                                "no default type for this context; preview an explicit issue",
+                            )
+                        })?
                         .value;
                     (schema2_sample(env, name), vec![])
                 }
@@ -149,10 +158,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             )?
         }
         AgentCmd::List => {
-            let plans = schema2
-                .catalog
-                .types
-                .keys()
+            let plans = compatible_types()
                 .map(|name| {
                     schema2_plan(env, &schema2_sample(env, name), &[], Overrides::default())
                 })
@@ -163,7 +169,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             let mut diagnostics = Vec::new();
             let exports = schema2_exports(schema2, &mut diagnostics);
             let mut plans = Vec::new();
-            for name in schema2.catalog.types.keys() {
+            for name in compatible_types() {
                 let mut issue = schema2_sample(env, name);
                 for difficulty in [
                     None,

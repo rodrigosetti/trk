@@ -473,9 +473,18 @@ fn non_git_projects_preview_and_print_in_the_session_without_worktrees() {
     let id = f.e.create(&["Run without Git metadata"]);
     std::fs::remove_dir_all(f.e.repo().join(".git")).unwrap();
     let error = f.e.err(&["run", &id, "--dry-run"], 4, "config_invalid");
-    assert!(error["message"].as_str().unwrap().contains("requires Git"));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires a repository")
+    );
     f.assert_unlaunched(&id);
     f.e.configure(|config| {
+        config["types"]["change"]
+            .as_table_mut()
+            .unwrap()
+            .insert("repository".into(), "optional".into());
         config["workflows"].as_table_mut().unwrap().insert(
             "fixture".into(),
             toml::Value::try_from(json!({

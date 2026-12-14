@@ -20,30 +20,13 @@ pub fn validate_binding(
     integrations: &[IntegrationTransport],
 ) -> Result<()> {
     let invalid = |message: String| Error::new(Code::ConfigInvalid, message);
-    if !adapter
-        .tool_policy
-        .as_ref()
-        .is_some_and(|policies| policies.contains_key(&tools))
-    {
-        return Err(invalid(format!(
-            "adapter cannot enforce tool mode {tools:?}"
-        )));
-    }
-    for transport in integrations {
-        if !adapter.integrations.as_ref().is_some_and(|supported| {
-            supported.iter().any(|candidate| {
-                matches!(
-                    (candidate, transport),
-                    (IntegrationTransport::Stdio, IntegrationTransport::Stdio)
-                        | (IntegrationTransport::Http, IntegrationTransport::Http)
-                )
-            })
-        }) {
-            return Err(invalid(format!(
-                "adapter cannot deliver {transport:?} integrations"
-            )));
-        }
-    }
+    trk_core::config_v2::catalog::validate_execution(
+        adapter.tool_policy.as_ref(),
+        adapter.integrations.as_deref(),
+        tools,
+        integrations.iter().copied(),
+    )
+    .map_err(invalid)?;
     if let Some(models) = &adapter.models {
         let model = model.ok_or_else(|| invalid("adapter requires an explicit model".into()))?;
         if !models.contains_key(model) {

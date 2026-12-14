@@ -54,9 +54,12 @@ it from the directory name: lowercase ASCII letters, keep only ASCII letters and
 digits, then remove leading digits; use `trk` if nothing remains. For example,
 `123-My_Project` becomes `myproject`. Override it with `trk install --prefix NAME`.
 Changing it later only affects new issues.
-`[issues] default_type` selects the type for CLI and editor creation
-when no explicit type is supplied; `trk whoami` reports it. The default is `change`.
-Set it to an active catalog type before removing or renaming the current type.
+`[issues] default_type` selects the type with a checkout; use
+`default_type_without_repository` for the no-checkout context. If omitted,
+the latter reuses the former only if the type allows filing without a checkout.
+Otherwise select a type explicitly. `trk fields`, CLI and editor creation, and
+`trk whoami` use the same context default. See [type policies and workspace
+compatibility](config-schema-2.md#effective-catalog-and-layered-activation).
 Agents, types, prompts and workflows resolve through explicit manifests and imports.
 Includes are bundle-local, not searched project-first or in the user directory.
 Managed launches preserve project selection with `TRK_DIR`.

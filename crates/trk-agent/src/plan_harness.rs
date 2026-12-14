@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
-use trk_core::config_v2::{
-    Briefing, Harness, Integration, IntegrationTransport, Name, Reasoning, ToolMode, ToolPolicy,
-};
+use trk_core::config_v2::{Briefing, Harness, Integration, Name, Reasoning, ToolPolicy};
 use trk_core::error::{Code, Error, Result};
 
 use crate::harness::template::{Renderer, uses_briefing};
@@ -50,19 +48,11 @@ enum TemplateServer<'a> {
 /// Validate the final selection before interpreting any adapter templates. This
 /// function never looks up commands, expands the environment, or writes files.
 pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
-    let mode = match input.tools {
-        ToolPolicy::Unrestricted {} => ToolMode::Unrestricted,
-        ToolPolicy::Allow { .. } => ToolMode::Allow,
-        ToolPolicy::Deny { .. } => ToolMode::Deny,
-        ToolPolicy::None {} => ToolMode::None,
-    };
+    let mode = input.tools.mode();
     let transports: Vec<_> = input
         .integrations
         .values()
-        .map(|integration| match integration {
-            Integration::Stdio { .. } => IntegrationTransport::Stdio,
-            Integration::Http { .. } => IntegrationTransport::Http,
-        })
+        .map(Integration::transport)
         .collect();
     crate::harness::validate_binding(
         input.adapter,

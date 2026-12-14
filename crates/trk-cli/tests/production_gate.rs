@@ -19,6 +19,7 @@ default_type = "ops"
 [skill]
 path = ""
 [types.ops]
+repository = "optional"
 fields = []
 [routes.ops]
 agent = "agents.operator"
