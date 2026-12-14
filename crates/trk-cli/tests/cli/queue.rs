@@ -1358,9 +1358,18 @@ fn lifecycle_disable_racing_child_exit_does_not_restart_or_record_failure() {
     let e = Env::new();
     let cleanup = DetachedQueue::new(&e);
     let started = cleanup.start(&["queue", "start", "--no-gc"]);
-    assert!(check_signal(started["pid"].as_i64().unwrap(), "-STOP"));
-    queue_enabled(&e, false);
-    assert!(check_signal(started["pid"].as_i64().unwrap(), "-KILL"));
+    let pid = started["pid"].as_i64().unwrap();
+    let mut store =
+        trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
+    store
+        .write("human:alice@example.com", false, |c| {
+            // Acquire the SQLite writer before suspending the runner. Otherwise
+            // SIGSTOP can freeze a heartbeat holding the lock we need to disable it.
+            assert!(check_signal(pid, "-STOP"));
+            c.set_queue_enabled(false)
+        })
+        .unwrap();
+    assert!(check_signal(pid, "-KILL"));
     check_wait_until("the disabled supervisor to exit after its child", || {
         !check_group_alive(started["supervisor_pid"].as_i64().unwrap())
     });
