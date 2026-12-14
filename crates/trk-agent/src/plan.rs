@@ -471,12 +471,10 @@ impl<'g, 'p> Compiler<'g, 'p> {
             (Workspace::IssueWorktree, Some(repo)) => {
                 (repo.cwd.clone(), Some(repo.worktree.clone()))
             }
-            (
-                Workspace::ProjectRoot
-                | Workspace::RepositoryOrSession
-                | Workspace::TrackerConfiguration,
-                Some(repo),
-            ) => (repo.primary.to_owned(), None),
+            (Workspace::ProjectRoot, Some(_)) => (paths.project_root.clone(), None),
+            (Workspace::RepositoryOrSession | Workspace::TrackerConfiguration, Some(repo)) => {
+                (repo.primary.to_owned(), None)
+            }
             (Workspace::SessionDirectory, _)
             | (Workspace::RepositoryOrSession | Workspace::TrackerConfiguration, None) => {
                 (paths.session_dir.clone(), None)

@@ -250,7 +250,7 @@ policy and its origins even when filing that type here would fail.
 | `workspace` | With a checkout | Without a checkout |
 | --- | --- | --- |
 | `issue_worktree` | Issue Git worktree | Invalid |
-| `project_root` | Primary checkout | Invalid |
+| `project_root` | Selected project root (can be nested in the checkout) | Invalid |
 | `session_directory` | Session scratch | Session scratch |
 | `repository_or_session` | Primary checkout | Session scratch |
 | `tracker_configuration` | Repository manifest | User manifest, working in session scratch |
