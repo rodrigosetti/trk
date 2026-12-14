@@ -2158,14 +2158,19 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
         );
         assert_eq!(fixture.e.ok(&["show", &id])["claim"], original);
     }
+    let alias = fixture.e.dir.path().join("home-alias");
+    std::os::unix::fs::symlink(fixture.e.trk_dir(), &alias).unwrap();
     let mut identity_command = legacy_command(&fixture);
     identity_command
-        .env("TRK_HOME", fixture.e.trk_dir())
+        .env("TRK_HOME", &alias)
         .env("TRK_ACTOR", original["actor"].as_str().unwrap())
         .env("TRK_RUN_ID", original["run_id"].as_str().unwrap());
     let identity = resume::success(identity_command, &["whoami"]);
     assert_eq!(identity["actor"], original["actor"]);
-    assert_eq!(identity["dir"], json!(fixture.e.trk_dir()));
+    assert_eq!(
+        identity["dir"],
+        json!(fixture.e.trk_dir().canonicalize().unwrap())
+    );
     let mut command = legacy_command(&fixture);
     command
         .env("TRK_HOME", fixture.e.trk_dir())
