@@ -2576,8 +2576,6 @@ mod tests {
             "implementer (omp) in t7",
             "gated project.gates.landed · due · no runner · for the merge into main",
             "blocks 1",
-            "blocked by t-",
-            "Lay the foundation (open)",
             "queue: stopped · no runner, 1 due",
             "Activity",
             "waiting on gate project.gates.landed: the merge into main",
@@ -2586,6 +2584,19 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
+        let foundation = ui
+            .snap
+            .issues
+            .iter()
+            .find(|i| i.title == "Lay the foundation")
+            .unwrap();
+        assert!(
+            text.contains(&format!(
+                "blocked by {} Lay the foundation (open)",
+                foundation.id
+            )),
+            "{text}"
+        );
         assert!(text.contains("› P2"));
         for i in &ui.snap.issues {
             let prefix = format!("{} {} ", i.priority, i.id);
@@ -2708,7 +2719,11 @@ mod tests {
         ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
         assert!(text.contains("› P2") && text.contains("Build the roof"));
-        assert!(text.contains("blocked by t-"), "second line shown:\n{text}");
+        let blocker = &ui.issue().unwrap().blocked_by[0];
+        assert!(
+            text.contains(&format!("blocked by {} {}", blocker.id, blocker.title)),
+            "second line shown:\n{text}"
+        );
         let id = ui.snap.issues[0].id.clone();
         ui.refilter(Some(&id));
         let text = screen(&mut ui, 90, 9);
@@ -2907,7 +2922,10 @@ mod tests {
         ui.mode = Mode::Filter;
         let text = screen(&mut ui, 120, 30);
         assert!(text.contains("Issues · 1 of 4 · /roof"));
-        assert!(text.contains("← t-"), "blocker shown:\n{text}");
+        assert!(
+            text.contains(&format!("← {keep}")),
+            "blocker shown:\n{text}"
+        );
         ui.mode = Mode::CloseReason;
         assert!(screen(&mut ui, 120, 30).contains("d done    a abandoned"));
         ui.mode = Mode::Help;
