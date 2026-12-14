@@ -1556,7 +1556,7 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
         let id = rex.launch_claim(true, phase);
         rex.issue();
         let shown = rex.history(&id);
-        let occupied = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+        let occupied = rex.ok(&["worker", "status", "research"]);
         assert_eq!(occupied["occupied"], 1);
         let mut state = rex.state();
         state["blocks"] = json!([]);
@@ -1564,7 +1564,9 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
 
         let reaped = rex.ok(&["reap"]);
         let after = rex.history(&id);
-        let worker = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+        let preview = rex.ok(&["worker", "tick", "research", "--dry-run"]);
+        let worker = rex.ok(&["worker", "status", "research"]);
+        assert_eq!(preview["occupied"], worker["occupied"]);
         if phase == "started" {
             assert_eq!(reaped.as_array().unwrap().len(), 1, "{reaped:#}");
             assert_eq!(after["state"], "open");
@@ -1574,6 +1576,7 @@ fn rex_reap_releases_known_missing_started_workers_but_retains_pending_reservati
             assert_eq!(reaped, json!([]));
             assert_eq!(after, shown);
             assert_eq!(worker["occupied"], 1);
+            assert!(preview["attempts"][0]["diagnostics"]["terminal_presence"].is_null());
             // Ownership is durable; reachability is a fresh observation.
             let ownership = |attempts: &Value| {
                 attempts

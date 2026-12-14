@@ -540,7 +540,7 @@ enum Cmd {
         #[arg(long)]
         full: bool,
     },
-    /// Inspect and control installation or repository workers
+    /// Inspect installation or repository workers; manage ongoing admissions or one-off ticks
     Worker {
         /// Select workers defined by this checkout, not the installation
         #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]

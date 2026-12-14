@@ -1281,7 +1281,7 @@ fn lifecycle_detached_restart_preserves_pid_registration_and_open_log() {
     std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::rename(&replacement, &binary).unwrap();
     check_wait_until("the detached idle watcher to exec its replacement", || {
-        std::fs::read_to_string(e.repo().join("detached-restart-pid"))
+        std::fs::read_to_string(e.trk_dir().join("detached-restart-pid"))
             .is_ok_and(|text| text.trim() == pid.to_string())
     });
     let mut after = Value::Null;
@@ -2166,6 +2166,8 @@ fn dashboard_automation_waiting_ownership_down_services_and_action_errors() {
             let claim = c.active_claim(&id)?.unwrap();
             plan["run_id"] = json!(claim.run_id);
             plan["identity"]["run_id"] = json!(claim.run_id);
+            plan["identity"]["launcher"] = json!(claim.launcher);
+            plan["identity"]["terminal"] = json!(claim.terminal);
             c.event(
                 Some(&id),
                 "set",
