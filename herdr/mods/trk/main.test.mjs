@@ -115,7 +115,7 @@ function spaceState() {
   };
 }
 
-const reply = (data, schema_version = 11) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
+const reply = (data, schema_version = 12) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 async function pollingDashboard(overrides = {}) {
@@ -184,12 +184,13 @@ test("long polls return their etag, stay single-flight, and maintain snapshots/d
       assert.equal(h.polls.length, 1);
       assert.equal(h.plain.length, 1, "render ticks must not fetch snapshots");
 
-      h.view.selected = "fresh";
+      const id = "00001";
+      h.view.selected = id;
       h.view.open = true;
       h.view.expandedChecks.add(9);
       h.view.render();
       h.polls[0].resolve(reply({
-        etag: "next", issues: [{ ...sortIssues()[0], id: "fresh", attention: ["review"] }],
+        etag: "next", issues: [{ ...sortIssues()[0], id, repository: null, attention: ["review"] }],
         condition_runs: [],
       }));
       await flush();
@@ -197,13 +198,15 @@ test("long polls return their etag, stay single-flight, and maintain snapshots/d
       assert.equal(h.polls[1].args.at(-3), "next");
       assert.equal(h.view.detail.notes[0].body, "fresh detail");
       assert.equal(h.view.expandedChecks.size, 0);
-      assert.equal(h.view.data.issues[0].id, "fresh");
-      assert.ok(h.notifications.some((n) => n.title === "fresh needs you"));
-      h.polls[1].resolve(reply({ etag: "removed", issues: [] }, 7));
+      assert.equal(h.view.data.issues[0].id, id);
+      assert.ok(h.notifications.some((n) => n.title === `${id} needs you`));
+      assert.deepEqual(h.executions.find((e) => e.args.includes("show")).args,
+        ["--json", "show", id, "--with", "notes,events,deps"]);
+      h.polls[1].resolve(reply({ etag: "removed", issues: [] }));
       await flush();
       assert.equal(h.view.selected, null);
       assert.equal(h.view.detail, null);
-      assert.match(h.view.error, /installed trk writes 7/);
+      assert.equal(h.view.error, null);
     } finally { await h.close(); }
   }
 });
@@ -877,19 +880,24 @@ send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "
   }
 });
 
-test("an incompatible CLI version still renders the refresh warning", async () => {
-  const state = spaceState();
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-    ok: true, schema_version: 10, data: { issues: [] },
-  }) };
-  const { view } = await dashboard(state);
-  view.context = { cwd: "/current-project", root: "/current-project" };
-  let pending;
-  const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
-  view.load(cx);
-  await pending;
-  assert.ok(view.error);
-  assert.ok(content(view.render()).includes(view.error));
+test("incompatible dashboard or identity responses show the version warning without using their data", async () => {
+  for (const command of ["dashboard", "whoami"]) {
+    const state = spaceState();
+    state.exec = (_command, args) => {
+      if (args[1] === command) return reply(null, 11);
+      return reply(args.includes("whoami") ? { home: "/user/.trk" } : { issues: [], etag: "current" });
+    };
+    const { view } = await dashboard(state);
+    view.context = { cwd: "/current-project" };
+    let pending;
+    const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
+    view.load(cx);
+    await pending;
+    assert.equal(view.data, null);
+    assert.equal(view.context.root, undefined);
+    assert.match(view.error, /version 12; the installed trk writes 11/);
+    assert.ok(content(view.render()).includes(view.error));
+  }
 });
 
 function findElement(node, id) {
@@ -961,12 +969,8 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   assert.equal(executions.length, 1, "arming must not dispatch");
 
   // Exercise the real snapshot/detail refresh, not just a repaint.
-  state.exec = async (_command, args) => ({
-    code: 0, stderr: "", stdout: JSON.stringify({
-      ok: true, schema_version: 11,
-      data: args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" },
-    }),
-  });
+  state.exec = async (_command, args) =>
+    reply(args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" });
   view.load(cx);
   await pending.shift();
   assert.deepEqual(content(findElement(view.render(), "run-b")), ["Run?"]);
@@ -986,12 +990,11 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   finish({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, data: {} }) });
   await pending.shift();
   assert.equal(view.busy, null);
-  state.exec = async (_command, args) => ({
-    code: args.includes("run") ? 5 : 0, stderr: "", stdout: JSON.stringify(
-      args.includes("run")
-        ? { ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" } }
-        : { ok: true, schema_version: 11, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
-  });
+  state.exec = async (_command, args) => args.includes("run")
+    ? { code: 5, stderr: "", stdout: JSON.stringify({
+        ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" },
+      }) }
+    : reply(args.includes("dashboard") ? { issues } : { id: "b" });
   clickRun();
   clickRun();
   await pending.shift();
@@ -1213,7 +1216,7 @@ test("sort stays within groups and drives navigation and agent order without los
     view.key({ key_char }, sortContext);
     assert.equal(view.selected, selected);
   }
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues: [...issues, attention].reverse() } }) };
+  state.output = reply({ issues: [...issues, attention].reverse() });
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1497,7 +1500,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   findElement(tree, "group-epic").click({}, sortContext);
   view.context = { root: "/current-project", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues: refreshed } }) };
+  state.output = reply({ issues: refreshed });
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1562,7 +1565,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   view.selected = "b";
   view.context = { root: "/current-project", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues } }) };
+  state.output = reply({ issues });
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1689,9 +1692,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     let pending;
     const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
     const refresh = async (runs) => {
-      state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-        ok: true, schema_version: 11, data: { issues: [], condition_runs: runs },
-      }) };
+      state.output = reply({ issues: [], condition_runs: runs });
       view.load(cx);
       await pending;
     };

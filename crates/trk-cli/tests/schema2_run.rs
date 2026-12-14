@@ -265,6 +265,7 @@ fn assert_compute(
 
 fn assert_compact_receipt(receipt: &Value, plan: &Value, status: &str) {
     assert_eq!(receipt["issue"], plan["issue"]["id"]);
+    assert_eq!(receipt.get("repository"), plan["issue"].get("repository"));
     assert_eq!(
         receipt["agent"],
         plan["agent"]["reference"]["identity"]["name"]

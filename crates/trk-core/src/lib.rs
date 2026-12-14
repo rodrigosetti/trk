@@ -10,6 +10,7 @@ pub mod epic;
 pub mod error;
 pub mod gate;
 pub mod inbox;
+pub mod mentions;
 pub mod model;
 pub mod omp;
 pub mod ops;
@@ -34,4 +35,4 @@ pub use model::State;
 pub use store::{Ctx, Store, StoreOpts};
 
 /// The version of the JSON output format.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;

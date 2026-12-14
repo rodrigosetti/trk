@@ -80,6 +80,7 @@ fn data(output: Output) -> Value {
     );
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["ok"], true, "{envelope:#}");
+    assert_eq!(envelope["schema_version"], 12);
     envelope["data"].clone()
 }
 

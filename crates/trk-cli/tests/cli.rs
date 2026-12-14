@@ -93,8 +93,8 @@ mod issue_commands;
 #[path = "cli/filing.rs"]
 mod filing;
 
-#[path = "cli/qualified_show.rs"]
-mod qualified_show;
+#[path = "cli/issue_contracts.rs"]
+mod issue_contracts;
 
 #[path = "cli/check_execution.rs"]
 mod check_execution;

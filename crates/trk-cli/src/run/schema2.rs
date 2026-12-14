@@ -135,6 +135,7 @@ fn write_files(
 fn receipt(plan: &RunPlan, identity: &Value, status: &str, delivery: &str) -> Value {
     json!({
         "issue": plan.issue["id"],
+        "repository": plan.issue["repository"],
         "run_id": identity["run_id"],
         "actor": identity["actor"],
         "agent": plan.agent.reference.identity.name,
@@ -365,7 +366,6 @@ pub(super) fn run(
             snapshot
         } else {
             let mut data = receipt(&plan, &identity, "preview", "not_started");
-            data["repository"] = plan.issue["repository"].clone();
             data["manifests"] = json!(plan.provenance.manifests);
             data
         };

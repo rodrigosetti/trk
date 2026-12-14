@@ -77,7 +77,8 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 
 | Key | Content |
 | --- | --- |
-| `id`, `title`, `description`, `priority`, `type` | the authored issue |
+| `id`, `title`, `description`, `priority`, `type` | the authored issue; `id` is an exact string, preserving leading zeroes |
+| `repository` | recorded checkout object, or null if unassociated |
 | `epic` | optional curated epic name, or null |
 | `blocker_mode` | incoming blocker policy: `"all"` (default) or `"any"` |
 | `state`, `close_reason` | where it is |
@@ -91,6 +92,7 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 Pretty `trk show` explains whether one or every blocker must finish as done, even with no blockers, and marks abandoned edges as not satisfied. It displays the same nonzero wake count as a `wakes` line while claimed or waiting.
 
 `trk dashboard --json` includes `blocker_mode` on every issue, `close_reason` on every edge, and `epic` (name or null) on every issue and both `blocked_by` and `blocks` edges. Edges carry the other issue's epic. Core keeps the dashboard ordered by group, priority, then age; UIs choose their own epic buckets.
+Each dashboard issue row includes the same nullable `repository`.
 
 ## Commands
 
@@ -100,7 +102,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 | Command | Purpose |
 | --- | --- |
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
-| `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
+| `trk show <ID>... [--with notes,events,deps,claims] [--mentions]` | Full issues by exact ID; opt in to read-only `#ID` mention metadata. |
+| `trk import lookup OLD_ID [--source TOKEN]` | Translate an old ID using the selected installation's import ledger, never a source database. |
 | `trk create [TITLE] [--repo PATH] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | File without a repository unless selected; discover answers with `trk fields` in the same context. |
 | `trk edit <ID> [--repo PATH or --clear-repo] [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Preserve the association unless explicitly changed. Type or field changes require complete destination answers. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
@@ -140,7 +143,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
 | `trk install`, `trk install --list-bundles` | Initialize a user tracker and shared skill. Choose one of `--guided`, `--bundle local` (default), `--bundle github`, `--from FILE.toml` or `--minimal`. Directory imports are unsupported. |
-| `trk whoami`, `trk backup <PATH>` | Environment and backup |
+| `trk whoami [--repo PATH]`, `trk backup <PATH>` | Identity (`home`, `db`, nullable selected `repository`) and backup |
 
 `-d` and `-c` take text, `@file`, or `@-` for stdin.
 
@@ -563,7 +566,7 @@ recovery receipt above. An unchanged second run adds no cleanup note.
 | Exit | Meaning | Codes |
 | --- | --- | --- |
 | 1 | Internal error | `internal`, `db_corrupt`, `newer_database` |
-| 2 | Usage | `bad_args`, `bad_query` |
+| 2 | Usage or ambiguous historical reference | `bad_args`, `bad_query`, `ambiguous_reference` (see `candidates`) |
 | 3 | Not found | `not_found`, `not_installed` |
 | 4 | Validation | `invalid_field` (see `allowed`), `invalid_state` (see `state`), `cycle`, `config_invalid` |
 | 5 | Conflict | `claimed_by_other` (see `claimant`), `not_claimant`, `blocked` (see `blocked_by`), `busy`, `not_permitted` |

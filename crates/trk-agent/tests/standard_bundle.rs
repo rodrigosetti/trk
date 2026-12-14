@@ -180,7 +180,10 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                 )));
                 let branch = workflow == "repository_change";
                 assert!(plan.type_resource.fields.contains_key("repository"));
-                assert_eq!(plan.issue["repository"]["root"], json!(dir.path()));
+                assert_eq!(
+                    plan.issue["repository"],
+                    json!({"id": null, "primary_root": dir.path()})
+                );
                 if branch {
                     assert!(matches!(plan.workspace.kind, Workspace::IssueWorktree));
                     assert!(matches!(plan.workspace.deliverable, Deliverable::Branch));

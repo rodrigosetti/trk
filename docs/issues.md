@@ -74,7 +74,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 11`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 12`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use
@@ -115,6 +115,11 @@ files, non-Git directories and bare repositories cannot be associated.
 issues, without changing how cross-repository blockers are evaluated. An unused
 checkout returns an empty list. Previews and failed filing attempts do not add
 inventory records.
+
+`trk whoami --json` reports the tracker directory as `data.home`. It reports
+`data.repository: null` unless you pass `--repo PATH`, even inside Git. An
+explicitly selected but unrecorded checkout has a repository object with a
+null `id`; inspecting it does not associate an issue.
 
 `trk repo list` shows recorded checkouts by their full paths, including checkouts
 that are missing. Global issue reads, history and dependency operations still
@@ -190,44 +195,62 @@ their descriptions on reads and unrelated edits; passing a complete `--field`
 set explicitly converts one to named answers. Unversioned project configuration
 is not supported.
 
-Use the exact, case-sensitive issue ID, including leading zeroes. For example,
-`04kq7` matches neither `4kq7` nor `04KQ7`. The same rule applies inside
-`path:ID` references. Existing legacy IDs remain usable exactly as stored.
+## Issue IDs
 
-## Showing issues in another local project
+Issue IDs are exact, case-sensitive strings: `04kq7` matches neither `4kq7`
+nor `04KQ7`. New IDs are prefix-free; repository association is separate from
+identity. `trk show ID` looks up only the supplied string in the selected
+installation, without consulting import mappings. A legacy spelling still works
+if it is the stored ID, including before migration to a new installation.
 
-`trk show path:issue-id` reads an issue from the tracker installed at an explicit
-local project path, without switching directories:
+The `install --prefix` option is gone. Remove the obsolete `prefix` key from
+`[issues]` when [upgrading a compatible home](install-upgrade.md); this does not
+rename stored issues. For imported issues, use their recorded ID mappings
+rather than stripping an old prefix.
+
+For dynamic shell completions, run `eval "$(COMPLETE=bash trk)"` in Bash,
+`eval "$(COMPLETE=zsh trk)"` in Zsh, or `COMPLETE=fish trk | source` in Fish.
+Source completions again after upgrading. Issue completions use exact IDs from
+the selected installation, not historical mappings.
+
+## Historical issue references
+
+`trk show path:ID` no longer opens another tracker. It returns `bad_args` and
+points to `trk import lookup OLD_ID --source TOKEN`. For example:
 
 ```sh
-trk show ../api:8d1np
-trk show .:04kq7                     # explicitly the current project
-trk show 04kq7 ../api:8d1np         # local and qualified references together
+trk import lookup app-4kq --source api --json
 ```
 
-Relative paths are based on the current project's **primary Git checkout root**,
-not the invocation directory or linked worktree. The same reference therefore
-works from the root, a nested directory, and an issue worktree. Outside Git, paths
-are relative to the current project root. Absolute paths are also accepted.
-`.` explicitly selects the current project, including a subdirectory project.
-Paths into linked worktrees use the corresponding project in their primary checkout.
+Lookup reads the immutable import ledger of the selected installation, not the
+source database. Use the exact source token from the import report. Tokens are
+opaque labels that may be chosen during import; they are not filesystem paths or
+checkout basenames. Lookup succeeds without `--source` only when exactly one
+mapping matches. The JSON result is `{source, old_id, id}`, all strings. Multiple
+matches return `ambiguous_reference` (exit 2) with an `error.candidates` array of
+the same objects; no match returns `not_found` (exit 3) with no fallback. Use
+the returned `id` with `trk show`.
 
-Bare IDs refer only to the current tracker.
-Qualified paths select exactly that project; trk does not search other repositories or fall
-back to an ancestor tracker, and there are no project aliases. Quote the whole
-reference when its path contains spaces.
+## Mentions in issue text
 
-Qualified reads use a temporary database/WAL snapshot under SQLite-compatible
-file locks. No files are created or changed in the target, even SQLite's WAL/SHM
-coordination files, and its tracker is never installed or upgraded implicitly.
-Taking a snapshot briefly blocks writers; an active write or checkpoint can
-return `busy` with a retry hint. When no WAL-index exists, acquiring the exclusive
-snapshot lock requires opening the database with read/write permission, but
-does not write any target bytes.
+A canonical prose mention uses a standalone `#ID`, for example `See #04kq7.`
+It must contain at least five characters from the exact lowercase base32 alphabet
+`0123456789abcdefghjkmnpqrstvwxyz` after the `#`. Bare words, tokens embedded in
+other words and URL fragments are not mentions. A mention resolves only if its
+ID exists in the local database; unknown references stay ordinary text. CLI
+arguments and JSON IDs omit the `#`.
 
-A missing checkout, missing installation, or unknown issue reports the target
-and how to fix the reference or installation. An older target database must be
-upgraded explicitly with `trk install` in that project before reading it.
+Use `trk show ID --mentions --json` to inspect [mention metadata](json.md#prose-mention-metadata).
+This reports locations and whether each candidate resolves; it does not add
+navigation to the issue-detail UI.
+
+Resolving a historical `path:ID` in imported text requires recorded migration
+provenance to identify the source token, then a mapping for that token and old
+ID. The current directory never selects a source. Cross-source resolution
+depends on the importer supplying that provenance.
+
+Resolution is read-only: it preserves the original text and URLs, creates no
+backlinks or blocker edges, and does not change readiness or `trk link` behavior.
 
 ## Difficulty
 

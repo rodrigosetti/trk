@@ -9,13 +9,19 @@ trk whoami --json                         # actor, tracker home, database
 trk list 'state=open' --json              # open issues across the installation
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # content, notes, blockers, claim, waiting, derived
+trk import lookup app-4kq --source api --json  # translate a historical ID
 trk log <ID> --json                       # every change and note, attributed
 ```
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
-Use the exact ID returned by the tracker. Changing directories does not select
-another tracker. Never change homes or install implicitly to resolve a missing ID.
+Use exact IDs, preserving leading zeroes. Changing directories does not select
+another tracker. `trk show path:ID` is not supported; for imported IDs only,
+use `trk import lookup OLD_ID --source TOKEN --json`, then pass the returned
+`id` to `show`. Use the exact token from the import report, not a path or basename.
+Never change homes or install implicitly to resolve a missing ID.
+
+In prose, `#ID` is a read-only mention, not an edge or a link to an artifact.
 
 ## Filing and difficulty
 

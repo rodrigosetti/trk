@@ -2,21 +2,35 @@ use std::path::Path;
 
 use serde_json::json;
 use trk_core::error::Result;
+use trk_core::repository::Checkout;
 
 use crate::env::Env;
 use crate::render::Out;
 use crate::{install_source, skill};
 
-pub(super) fn whoami(env: &Env) -> Result<Out> {
+pub(super) fn whoami(env: &Env, checkout: Option<&Checkout>) -> Result<Out> {
     let store = env.store()?;
-    let (counts, lock, queue) =
-        store.read(None, |c| Ok((c.counts()?, c.check_lock()?, c.queue()?)))?;
+    let (counts, lock, queue, repository) = store.read(None, |c| {
+        let repository = match checkout {
+            None => serde_json::Value::Null,
+            Some(checkout) => match c.repository_id(checkout)? {
+                Some(id) => json!(c.repository(&id)?),
+                None => {
+                    let mut value = json!(checkout);
+                    value["id"] = serde_json::Value::Null;
+                    value["label"] = serde_json::Value::Null;
+                    value["unavailable_since"] = serde_json::Value::Null;
+                    value
+                }
+            },
+        };
+        Ok((c.counts()?, c.check_lock()?, c.queue()?, repository))
+    })?;
     let data = json!({
         "version": env!("TRK_VERSION"),
         "actor": env.actor,
         "home": env.loc.home.dir,
-        "dir": env.loc.home.dir,
-        "user_dir": env.loc.home.dir,
+        "repository": repository,
         "db": env.loc.home.db,
         "worktrees": env.worktrees_dir(),
         "skill": skill::configured_state(&crate::env::user_home()?, &env.user.skill),

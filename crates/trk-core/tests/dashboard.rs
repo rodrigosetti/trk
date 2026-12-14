@@ -3,6 +3,7 @@ mod common;
 use serde_json::{Value, json};
 use trk_core::model::OnPass;
 use trk_core::ops::{Edit, NewIssue};
+use trk_core::repository::Checkout;
 use trk_core::view::With;
 use trk_core::{Store, StoreOpts};
 
@@ -24,6 +25,112 @@ fn row<'a>(dashboard: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|issue| issue["id"] == id)
         .unwrap()
+}
+
+#[test]
+fn dashboard_repository_contract_and_reassociation_etag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::install(
+        &dir.path().join("trk.db"),
+        StoreOpts {
+            now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Neither checkout exists, and both have the same basename.
+    let checkout = |clone: &str| Checkout {
+        primary_root: dir.path().join(clone).join("api").display().to_string(),
+        git_common_dir: dir
+            .path()
+            .join(clone)
+            .join("api/.git")
+            .display()
+            .to_string(),
+        git_identity: format!("device:inode:{clone}"),
+    };
+    let left = checkout("left");
+    let right = checkout("right");
+    store
+        .write(HUMAN, false, |c| {
+            for (id, repository) in [
+                ("00001", None),
+                ("00002", Some(left.clone())),
+                ("00003", Some(right.clone())),
+            ] {
+                c.create(NewIssue {
+                    id: Some(id.into()),
+                    repository,
+                    title: format!("Issue {id}"),
+                    ..Default::default()
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let repo_id = |checkout: &Checkout| {
+        store
+            .read(None, |c| c.repository_id(checkout))
+            .unwrap()
+            .unwrap()
+    };
+    let left_id = repo_id(&left);
+    let right_id = repo_id(&right);
+    let unavailable = "2026-11-19T10:00:00Z";
+    store
+        .conn()
+        .execute(
+            "UPDATE repository SET label = 'Missing clone', unavailable_since = ?1 WHERE id = ?2",
+            [unavailable, left_id.as_str()],
+        )
+        .unwrap();
+    let before = snapshot(&store);
+    assert_eq!(row(&before, "00001").get("repository"), Some(&Value::Null));
+    assert_eq!(
+        row(&before, "00002")["repository"],
+        json!({
+            "id": left_id,
+            "primary_root": left.primary_root,
+            "git_common_dir": left.git_common_dir,
+            "git_identity": left.git_identity,
+            "label": "Missing clone",
+            "unavailable_since": unavailable,
+        })
+    );
+    assert_eq!(
+        row(&before, "00003")["repository"],
+        json!({
+            "id": right_id,
+            "primary_root": right.primary_root,
+            "git_common_dir": right.git_common_dir,
+            "git_identity": right.git_identity,
+            "label": null,
+            "unavailable_since": null,
+        })
+    );
+
+    store
+        .write(HUMAN, false, |c| {
+            c.edit(
+                "00002",
+                Edit {
+                    repository: Some(Some(right)),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let after = snapshot(&store);
+    assert_eq!(
+        row(&after, "00002")["repository"],
+        row(&before, "00003")["repository"]
+    );
+    assert_eq!(
+        row(&after, "00002")["updated_at"],
+        row(&before, "00002")["updated_at"]
+    );
+    assert_eq!(after["activity"], before["activity"]);
+    assert_ne!(after["etag"], before["etag"]);
 }
 
 #[test]

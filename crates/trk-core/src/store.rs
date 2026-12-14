@@ -101,7 +101,9 @@ impl Store {
                 Code::NotInstalled,
                 format!("no trk database at {}", path.display()),
             )
-            .with_hint("run `trk install` in the project's root directory"));
+            .with_hint(
+                "run `trk install` once in the selected user home (TRK_HOME, default ~/.trk)",
+            ));
         }
         Self::connect(path, opts, false)
     }
@@ -114,7 +116,9 @@ impl Store {
                 Code::NotInstalled,
                 format!("no trk database at {}", path.display()),
             )
-            .with_hint("run `trk install` in the project's root directory"));
+            .with_hint(
+                "run `trk install` once in the selected user home (TRK_HOME, default ~/.trk)",
+            ));
         }
         let conn = Connection::open_with_flags(
             path,
@@ -465,6 +469,23 @@ impl<'a> Ctx<'a> {
             .query_row("SELECT 1 FROM issue WHERE id = ?1", [id], |_| Ok(()))
             .optional()?
             .is_some())
+    }
+
+    /// Shell completion only. Prefix matching here never changes ID resolution.
+    pub fn complete_issue_ids(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM issue WHERE id >= ?1 ORDER BY id")?;
+        let mut rows = stmt.query([prefix])?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str().expect("issue ID is text");
+            if !id.starts_with(prefix) {
+                break;
+            }
+            matches.push(id.to_owned());
+        }
+        Ok(matches)
     }
 
     pub fn issue(&self, id: &str) -> Result<Issue> {

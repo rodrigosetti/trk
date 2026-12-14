@@ -24,6 +24,10 @@ const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
 const MIN_ID_LEN: usize = 5;
 const ID_ATTEMPTS_PER_LENGTH: usize = 8;
 
+pub(crate) fn is_canonical_issue_id(id: &str) -> bool {
+    id.len() >= MIN_ID_LEN && id.bytes().all(|c| ID_ALPHABET.as_bytes().contains(&c))
+}
+
 /// How much of a failed condition's output is kept in the note.
 pub const CHECK_OUTPUT_TAIL: usize = 4096;
 
@@ -626,8 +630,7 @@ impl Ctx<'_> {
             .collect::<Result<Vec<_>>>()?;
         let id = match &new.id {
             Some(id) => {
-                if id.len() < MIN_ID_LEN || !id.bytes().all(|c| ID_ALPHABET.as_bytes().contains(&c))
-                {
+                if !is_canonical_issue_id(id) {
                     return Err(bad_args(format!(
                         "id '{id}' must contain at least {MIN_ID_LEN} lowercase base32 characters ({ID_ALPHABET})"
                     )));

@@ -36,6 +36,7 @@ pub enum Code {
     DbCorrupt,
     BadArgs,
     BadQuery,
+    AmbiguousReference,
     NotFound,
     NotInstalled,
     InvalidField,
@@ -58,6 +59,7 @@ impl Code {
             Code::DbCorrupt => "db_corrupt",
             Code::BadArgs => "bad_args",
             Code::BadQuery => "bad_query",
+            Code::AmbiguousReference => "ambiguous_reference",
             Code::NotFound => "not_found",
             Code::NotInstalled => "not_installed",
             Code::InvalidField => "invalid_field",
@@ -77,7 +79,7 @@ impl Code {
     pub fn exit_code(self) -> i32 {
         match self {
             Code::Internal | Code::DbCorrupt | Code::NewerDatabase | Code::UnsupportedDatabase => 1,
-            Code::BadArgs | Code::BadQuery => 2,
+            Code::BadArgs | Code::BadQuery | Code::AmbiguousReference => 2,
             Code::NotFound | Code::NotInstalled => 3,
             Code::InvalidField | Code::InvalidState | Code::Cycle | Code::ConfigInvalid => 4,
             Code::ClaimedByOther

@@ -2168,7 +2168,7 @@ fn managed_tool_context_loss_refuses_authority_and_explicit_original_context_wor
     let identity = resume::success(identity_command, &["whoami"]);
     assert_eq!(identity["actor"], original["actor"]);
     assert_eq!(
-        identity["dir"],
+        identity["home"],
         json!(fixture.e.trk_dir().canonicalize().unwrap())
     );
     let mut command = legacy_command(&fixture);

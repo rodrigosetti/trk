@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::model::*;
+use crate::repository::Repository;
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
 use crate::wake::{WakeDisposition, WakeStatus};
 
@@ -108,6 +109,7 @@ pub type Waiting = crate::view::WaitingView;
 #[derive(Debug, Clone, Serialize)]
 pub struct DashIssue {
     pub id: String,
+    pub repository: Option<Repository>,
     pub title: String,
     pub priority: String,
     pub epic: Option<String>,
@@ -748,6 +750,16 @@ impl Ctx<'_> {
             .collect::<std::result::Result<_, _>>()?;
         drop(st);
 
+        let inventory = if issues.iter().any(|issue| issue.repository_id.is_some()) {
+            self.repositories()?
+        } else {
+            Vec::new()
+        };
+        let repositories: HashMap<_, _> = inventory
+            .iter()
+            .map(|repository| (repository.id.as_str(), repository))
+            .collect();
+
         // Sessions: the active claim, or the one released to wait.
         let mut st = self.conn.prepare(&format!(
             "SELECT {CLAIM_COLS}, a.harness
@@ -962,6 +974,10 @@ impl Ctx<'_> {
             };
             out.push(DashIssue {
                 id: i.id,
+                repository: i
+                    .repository_id
+                    .as_deref()
+                    .map(|id| repositories[id].clone()),
                 title: i.title,
                 priority: i.priority,
                 epic: i.epic,

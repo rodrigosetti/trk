@@ -517,7 +517,7 @@ type, workflow and landing fragments in preview, check and launch:
 | Input | Value |
 | --- | --- |
 | `issue` | Issue object with ID, title, type, state, blockers/derived data, notes and normalized `content`; `issue.epic` is membership when present |
-| `issue.repository` | Object with `root` (primary checkout), or null. Guard checkout-only inputs with `{% if issue.repository %}`. |
+| `issue.repository` | Stored repository object or null; use `primary_root` instead of the former `root` key. A synthetic checkout preview has only `primary_root` and a null `id`. Guard checkout-only inputs with `{% if issue.repository %}`. |
 | `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
 | `epics` | Active curated epic menu |
 | `project.name`, `project.root` | Project directory name and root (both null without a repository) |

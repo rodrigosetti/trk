@@ -208,7 +208,7 @@ fn complete_home_uses_only_its_own_settings_even_with_legacy_configuration() {
     };
     command_data(cli(), &["install"]);
     let who = command_data(cli(), &["whoami"]);
-    assert_eq!(who["user_dir"], json!(e.trk_dir().canonicalize().unwrap()));
+    assert_eq!(who["home"], json!(e.trk_dir().canonicalize().unwrap()));
     assert_eq!(command_data(cli(), &["list", "@shared"]), json!([]));
     let output = cli().args(["--json", "list", "@legacy"]).output().unwrap();
     assert!(!output.status.success());
@@ -221,7 +221,7 @@ fn home_resources_report_origins_in_json_and_real_pretty_output() {
     shared_config(&home);
     write_file(&e.repo(), "prompts/rules.md.j2", "PROJECT RULES");
     let who = e.ok(&["whoami"]);
-    assert_eq!(who["user_dir"], json!(home));
+    assert_eq!(who["home"], json!(home));
     assert!(pretty(&e, &["whoami"]).contains(&home.display().to_string()));
     let id = e.create(&["Use shared resources"]);
     let agents = e.ok(&["agent", "list", "--repo", "."]);

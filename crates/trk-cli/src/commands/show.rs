@@ -1,73 +1,31 @@
-use trk_core::error::{Code, Error, Result, bad_args};
+use trk_core::error::{Result, bad_args};
 
+use crate::Cmd;
 use crate::env::Env;
 use crate::render::Out;
-use crate::{Cmd, Global};
 
 use serde_json::json;
 use trk_core::view::With;
 
-pub(super) fn run(env: &Env, g: &Global, cmd: Cmd) -> Result<Out> {
+pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
     match cmd {
-        Cmd::Show { ids, with, verbose } => {
-            let mut local = None;
-            let w = With::parse(&with);
-            let mut items = vec![];
-            for id in &ids {
-                let issue = if let Some((path, id_part)) = id.rsplit_once(':') {
-                    if path.is_empty() || id_part.trim().is_empty() {
-                        return Err(bad_args("expected path:issue-id")
-                            .with_hint("use e.g. `trk show ../api:api-4kq` or `trk show .:ID`"));
-                    }
-                    // Closing any source descriptor releases this process's
-                    // POSIX locks, so never retain a local SQLite connection
-                    // while taking a qualified snapshot (which may be `.`).
-                    drop(local.take());
-                    let target = Env::at(env.reference_location(path)?, g)?;
-                    let snapshot = tempfile::tempdir()?;
-                    let database = snapshot.path().join(crate::env::DB_NAME);
-                    super::show_snapshot::copy(&target.loc.home.db, &database)?;
-                    let store = trk_core::Store::open_read_only(&database, target.store_opts()?)
-                        .map_err(|error| {
-                            Error::new(
-                                error.code(),
-                                format!(
-                                    "cannot read tracker in {}: {error}",
-                                    target.loc.root.display()
-                                ),
-                            )
-                            .with_hint(
-                                error
-                                    .hint()
-                                    .unwrap_or("check that the target tracker is readable"),
-                            )
-                        })?;
-                    show_issue(&target, &store, id_part, w, verbose).map_err(|error| {
-                        if error.code() == Code::NotFound {
-                            Error::new(
-                                Code::NotFound,
-                                format!(
-                                    "issue '{id_part}' not found in {}",
-                                    target.loc.root.display()
-                                ),
-                            )
-                            .with_issue(id)
-                            .with_hint(format!(
-                                "check the issue ID with `trk list` in {}",
-                                target.loc.root.display()
-                            ))
-                        } else {
-                            error
-                        }
-                    })?
-                } else {
-                    if local.is_none() {
-                        local = Some(env.store()?);
-                    }
-                    show_issue(env, local.as_ref().unwrap(), id, w, verbose)?
-                };
-                items.push(issue);
+        Cmd::Show {
+            ids,
+            with,
+            verbose,
+            mentions,
+        } => {
+            if let Some(qualified) = ids.iter().find(|id| id.contains(':')) {
+                return Err(bad_args("project-qualified issue references are no longer supported")
+                    .with_detail("reference", qualified.as_str())
+                    .with_hint("use a canonical ID, or `trk import lookup OLD_ID --source TOKEN` for imported history"));
             }
+            let store = env.store()?;
+            let w = With::parse(&with);
+            let mut items = ids
+                .iter()
+                .map(|id| show_issue(env, &store, id, w, verbose, mentions))
+                .collect::<Result<Vec<_>>>()?;
             if items.len() == 1 {
                 Ok(Out::Issue(items.pop().unwrap()))
             } else {
@@ -84,8 +42,36 @@ fn show_issue(
     id: &str,
     with: With,
     verbose: bool,
+    mentions: bool,
 ) -> Result<serde_json::Value> {
-    let mut issue = store.read(env.actor.as_deref(), |c| c.show(id, with))?;
+    let mut issue = store.read(env.actor.as_deref(), |c| {
+        let mut issue = c.show(id, with)?;
+        if mentions {
+            let description =
+                c.issue_mentions(issue["description"].as_str().unwrap_or_default())?;
+            let mut answers = serde_json::Map::new();
+            if let Some(fields) = issue["content"]["answers"].as_object() {
+                for (field, text) in fields {
+                    let found = c.issue_mentions(text.as_str().unwrap_or_default())?;
+                    if !found.is_empty() {
+                        answers.insert(field.clone(), json!(found));
+                    }
+                }
+            }
+            let mut notes = Vec::new();
+            if let Some(rows) = issue["notes"].as_array() {
+                for note in rows {
+                    let found = c.issue_mentions(note["body"].as_str().unwrap_or_default())?;
+                    if !found.is_empty() {
+                        notes.push(json!({"seq": note["seq"], "mentions": found}));
+                    }
+                }
+            }
+            issue["mentions"] =
+                json!({"description": description, "answers": answers, "notes": notes});
+        }
+        Ok(issue)
+    })?;
     // Historical content stays readable when today's checkout or catalog is
     // unavailable. Never present the user's route as the repository's route.
     let selected = env.for_issue(&issue);

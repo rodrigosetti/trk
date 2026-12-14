@@ -26,7 +26,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 11,
+  "schema_version": 12,
   "data": [
     {"id": "04kq7", "state": "open", "type": "change"}
   ]
@@ -35,7 +35,7 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**11**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**12**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -53,8 +53,14 @@ return compact receipts by default, including preview, preparation and batch
 results; `--full` preserves its previous full output shapes. Stored launch-plan
 snapshots are unchanged. Version 11 removes `prefix` from installation receipts
 and `whoami` data and drops the `ambiguous_id` error: only exact, case-sensitive
-issue IDs resolve. Treat IDs as strings, preserving leading zeroes. The public
-envelope version is independent of database schema and configuration grammar versions.
+issue IDs resolve. Version 12 uses `whoami.data.home` in place of `dir` and
+`user_dir`, exposes repository context separately from issue IDs, and replaces
+qualified `show` with explicit [import lookup](issues.md#historical-issue-references).
+The public envelope version is independent of database schema and configuration
+grammar versions.
+The [machine-readable schema](schema/cli-v12.schema.json) covers the envelope
+and defines the issue identity, checkout, `whoami`, import lookup and mention
+shapes.
 See the [upgrade boundary](waiting-and-queue.md#upgrade-boundary).
 `fields` returns `type`, `repository` (`required`, `optional` or `forbidden`)
 and ordered `fields`. `trk fields --type TYPE --verbose --json` adds `origin`,
@@ -69,12 +75,19 @@ Pass `--repo PATH` to inspect a checkout without associating an issue.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
-An associated issue has a `repository` object with `id`, `primary_root`,
+Treat issue IDs as exact, case-sensitive strings, preserving leading zeroes.
+The `repository` field on full issue objects and `dashboard.data.issues` rows
+is null for unassociated issues; otherwise it contains `id`, `primary_root`,
 `git_common_dir`, `git_identity`, and nullable `label` and `unavailable_since`.
 These are also the checkout objects returned by `repo list` and `repo move`.
 Treat `id` and `git_identity` as opaque strings. Inventory reads report stored
 metadata, not a live filesystem probe. Relocation preserves `id`; it does not
 change old issue events, runs or accepted waits.
+
+`trk whoami --json` reports the tracker home in `data.home`. Its
+`data.repository` is null without `--repo`, even when invoked inside Git.
+`trk whoami --repo PATH --json` returns the selected checkout in the same
+object shape, but its `id` is null if the checkout is not recorded.
 
 `create` without `--repo PATH` files unassociated work. `edit` preserves the
 association unless given `--repo PATH` or `--clear-repo`. A change produces
@@ -107,8 +120,9 @@ The type of `data` depends on the command:
 | `list`, `ready` | Installation-wide issue array, or projected objects with `--fields`. `--repo PATH` and `repo=none` restrict rows, not `deps` or `derived.blocked_by`. Empty results are `[]`. |
 | `repo list` | Array of recorded checkout objects ordered by `primary_root`, including checkouts that are no longer present on disk. |
 | `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
-| `show <ID>` | One issue object. |
+| `show <ID>` | One issue object from the selected installation. No import mapping is consulted. `path:ID` returns `bad_args` with a `trk import lookup OLD_ID --source TOKEN` hint. |
 | `show <ID> <ID>...` | Array of issue objects. |
+| `import lookup OLD_ID [--source TOKEN]` | One `{source, old_id, id}` object, all strings, from the immutable import ledger in the selected installation. |
 | `fields [--repo PATH] [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds catalog `origin` and `context`. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic edit`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
@@ -130,6 +144,25 @@ The type of `data` depends on the command:
 | Human `resume` | `outcome` is `resumed` for original-session restoration (`delivered: true` means launcher delivery only) or `replacement_started` for a fresh tracked launch with the instructions in its starting briefing. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume). |
 | `inbox ID` | Read-only `{issue, run_id, messages}` history. Each row retains IDs, generation, source, actor, text, state, timestamps and reason; a staged row can have a null grant. |
 | `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
+
+An import source token is an exact, opaque label from an import report, not a
+filesystem path or checkout basename. Without `--source`, lookup succeeds only
+when exactly one mapping matches. Multiple matches return `ambiguous_reference`
+(exit 2) with `error.candidates`, an array of `{source, old_id, id}` objects.
+No match returns `not_found` (exit 3), without falling back to canonical issue
+lookup or opening another database.
+
+### Prose mention metadata
+
+`trk show ID --mentions --json` adds a `mentions` object without changing
+stored text. `description` is an array, `answers` maps field names to arrays
+(only fields with candidates), and `notes` is an array of `{seq, mentions}`
+objects (only included notes with candidates, respecting `--with`). Each item
+is `{start, end, id, resolved}`: `start` and `end` are half-open UTF-8 byte
+offsets into the original text, including the `#`, and `resolved` is a boolean.
+Unknown IDs remain unchanged and are marked `resolved: false`.
+
+### Other result conventions
 
 Native OMP, Claude, Codex and pi on Rex and legacy launchers use terminal
 delivery, without inbox receipts. Historical pi-host runs, messages and receipts
@@ -193,7 +226,7 @@ the ordinary success envelope.
 
 `trk run` returns a compact receipt by default, including read-only `--dry-run`
 previews and claim-creating `--print` preparation. It contains `issue` (an ID
-string), `run_id` (null in previews), `actor`, `agent` and `harness` names,
+string), its nullable `repository`, `run_id` (null in previews), `actor`, `agent` and `harness` names,
 `routing` (`type`, `workflow`, `landing`, `compute`), `model`, `reasoning`,
 the `workspace` summary and `base`, `worktree`, `session_dir`, `terminal`, `launcher`,
 `status`, `warnings` and `briefing_delivery`. Status is `preview`, `prepared`,
@@ -203,8 +236,12 @@ details and a `diagnostics.command` pointing to `trk log ID --json`.
 `harness_invocation` for argument/file delivery, `launcher_delivered` for a
 successful terminal send, or `not_delivered`. These report launch/delivery only,
 not harness acknowledgement or completion. Prompt text, provenance, `execution`
-and `plan` are omitted. Compact previews include `repository` and `manifests`;
-full plans include `issue.repository` and `provenance.manifests`.
+and `plan` are omitted. Compact previews also include `manifests`; full plans
+include `issue.repository` and `provenance.manifests`.
+In version 12 a plan for a stored issue retains the full issue repository object;
+use `issue.repository.primary_root` instead of `issue.repository.root`.
+An agent preview without an issue can use a synthetic checkout object with
+`primary_root` and a null `id`. Retained historical plan snapshots are unchanged.
 
 `--full` preserves the previous full output shape: the redacted plan is the
 top-level `data` for previews and `--print`, and the `plan` field for started
@@ -302,7 +339,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":11,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":12,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -700,7 +737,7 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 11,
+  "schema_version": 12,
   "error": {
     "code": "blocked",
     "message": "9xaj2 is blocked by 04kq7",
@@ -720,7 +757,7 @@ every failure supplies a hint or issue ID.
 | --- | --- | --- |
 | 0 | Successful command/result | No error code. |
 | 1 | Internal or compatibility error | `internal`, `db_corrupt`, `newer_database`, `unsupported_database` |
-| 2 | Usage error | `bad_args`, `bad_query`; parser failures have no envelope or error code. |
+| 2 | Usage error or ambiguous reference | `bad_args`, `bad_query`, `ambiguous_reference`; parser failures have no envelope or error code. |
 | 3 | Not found | `not_found`, `not_installed` |
 | 4 | Validation failure | `invalid_field`, `invalid_state`, `cycle`, `config_invalid` |
 | 5 | Conflict or claimant restriction | `claimed_by_other`, `not_claimant`, `blocked`, `busy`, `not_permitted` |

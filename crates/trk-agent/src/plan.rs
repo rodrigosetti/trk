@@ -697,12 +697,16 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 "fold_instructions": true, "instructions": null,
             }),
         );
-        // Only the resolved workspace supplies checkout facts, never the
-        // invoking directory, a filing answer or the session scratch path.
-        context["issue"]["repository"] = match repository {
-            Some(repo) => json!({ "root": repo.primary }),
-            None => Value::Null,
-        };
+        // Retain a stored association verbatim. Synthetic previews have no
+        // stored issue, so describe only the checkout selected for the sample.
+        let issue_repository = &mut context["issue"]["repository"];
+        match repository {
+            None => *issue_repository = Value::Null,
+            Some(repo) if issue_repository.is_null() => {
+                *issue_repository = json!({"id": null, "primary_root": repo.primary});
+            }
+            Some(_) => {}
+        }
         let renderer = PlanRenderer::new(self.user, self.project);
         let mut fragments = Vec::new();
         let landing_guidance = landing.and_then(|(_, resource)| resource.guidance.as_ref());

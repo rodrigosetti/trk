@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trk CLI JSON v12",
+  "description": "The --json envelope. Use the named definitions for the data shape of each command; JSONL and raw output do not use this envelope.",
+  "type": "object",
+  "required": ["ok", "schema_version"],
+  "properties": {
+    "schema_version": { "const": 12 },
+    "ok": { "type": "boolean" }
+  },
+  "oneOf": [
+    { "properties": { "ok": { "const": true }, "error": false }, "required": ["data"] },
+    { "properties": { "ok": { "const": false }, "data": false, "error": { "$ref": "#/$defs/error" } }, "required": ["error"] }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact issue ID, including leading zeroes. Existing installations may still contain an exact legacy ID."
+    },
+    "checkout": {
+      "type": "object",
+      "required": ["id", "primary_root", "label", "git_common_dir", "git_identity", "unavailable_since"],
+      "properties": {
+        "id": { "type": ["string", "null"] },
+        "primary_root": { "type": "string" },
+        "label": { "type": ["string", "null"] },
+        "git_common_dir": { "type": "string" },
+        "git_identity": { "type": "string" },
+        "unavailable_since": { "type": ["string", "null"] }
+      }
+    },
+    "repository": {
+      "allOf": [
+        { "$ref": "#/$defs/checkout" },
+        { "properties": { "id": { "type": "string" } } }
+      ]
+    },
+    "issue": {
+      "description": "Identity and association on full issue objects and dashboard issue rows, not on projections that omit either field.",
+      "type": "object",
+      "required": ["id", "repository"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "repository": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/repository" }] },
+        "mentions": { "$ref": "#/$defs/mentions" }
+      }
+    },
+    "whoami": {
+      "type": "object",
+      "required": ["home", "repository"],
+      "properties": {
+        "home": { "type": "string" },
+        "repository": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/checkout" }] },
+        "dir": false,
+        "user_dir": false,
+        "prefix": false
+      }
+    },
+    "importLookup": {
+      "type": "object",
+      "required": ["source", "old_id", "id"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "old_id": { "type": "string", "minLength": 1 },
+        "id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "mention": {
+      "type": "object",
+      "required": ["start", "end", "id", "resolved"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 6 },
+        "id": { "type": "string", "pattern": "^[0123456789abcdefghjkmnpqrstvwxyz]{5,}$" },
+        "resolved": { "type": "boolean" }
+      }
+    },
+    "mentionList": { "type": "array", "items": { "$ref": "#/$defs/mention" } },
+    "mentions": {
+      "type": "object",
+      "required": ["description", "answers", "notes"],
+      "properties": {
+        "description": { "$ref": "#/$defs/mentionList" },
+        "answers": { "type": "object", "additionalProperties": { "$ref": "#/$defs/mentionList" } },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["seq", "mentions"],
+            "properties": {
+              "seq": { "type": "integer" },
+              "mentions": { "$ref": "#/$defs/mentionList" }
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "code": { "const": "ambiguous_reference" } } },
+      "then": {
+        "required": ["old_id", "candidates"],
+        "properties": {
+          "old_id": { "type": "string" },
+          "candidates": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/importLookup" } }
+        }
+      }
+    }
+  }
+}

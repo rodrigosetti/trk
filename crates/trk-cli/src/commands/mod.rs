@@ -25,7 +25,7 @@ use trk_core::view::With;
 
 use crate::env::Env;
 use crate::render::{Out, Renderer};
-use crate::{Cmd, Global, HerdrCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
+use crate::{Cmd, Global, HerdrCmd, ImportCmd, QueueCmd, check, dashboard, gc, herdr_ui, run};
 
 /// A value given as text, `@file`, or `@-` for stdin.
 fn read_value(v: &str) -> Result<String> {
@@ -69,6 +69,14 @@ pub(super) fn dispatch(
 ) -> Result<Out> {
     if matches!(cmd, Cmd::Install { .. }) {
         return install::run(g, cmd);
+    }
+    if let Cmd::Import {
+        cmd: ImportCmd::Lookup { old_id, source },
+    } = &cmd
+    {
+        let store = crate::env::read_installation()?;
+        let issue = store.read(None, |c| c.lookup_imported_issue(old_id, source.as_deref()))?;
+        return Ok(Out::Text(issue.id.clone(), serde_json::to_value(issue)?));
     }
     if let Cmd::Upgrade {
         bundle,
@@ -142,14 +150,16 @@ pub(super) fn dispatch(
         show_snapshot::check_upgrade(&env.loc.home.db)?;
     }
     match cmd {
-        Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) => unreachable!(),
+        Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) | Cmd::Import { .. } => {
+            unreachable!()
+        }
         Cmd::Repo { cmd } => repo::run(&env, cmd),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),
         Cmd::Herdr { .. } => unreachable!(),
         Cmd::List { .. } | Cmd::Ready { .. } => list::run(&env, cmd),
-        Cmd::Show { .. } => show::run(&env, g, cmd),
+        Cmd::Show { .. } => show::run(&env, cmd),
         Cmd::Observe {
             target,
             timeout,
@@ -351,7 +361,7 @@ pub(super) fn dispatch(
         Cmd::Reap => run::reap(&env),
         Cmd::Session { .. } => unreachable!(),
         Cmd::Agent { cmd, .. } => agents::agent_cmd(&env, cmd),
-        Cmd::Whoami { .. } => project::whoami(&env),
+        Cmd::Whoami { .. } => project::whoami(&env, checkout.as_ref()),
         Cmd::Backup { path } => project::backup(&env, &path),
     }
 }

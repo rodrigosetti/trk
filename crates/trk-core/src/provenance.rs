@@ -2,6 +2,8 @@
 //! composite source keys must all retain their original spelling.
 
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::json;
 
 use crate::error::{Code, Error, Result};
 use crate::store::Ctx;
@@ -15,7 +17,56 @@ pub struct ImportMapping {
     pub original: Option<Vec<u8>>,
 }
 
+/// An issue translation from a single immutable import source.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ImportedIssue {
+    pub source: String,
+    pub old_id: String,
+    pub id: String,
+}
+
 impl Ctx<'_> {
+    /// Resolve a historical issue key in this installation's ledger only.
+    /// `source` is an exact import token, not a path or a repository name.
+    pub fn lookup_imported_issue(
+        &self,
+        old_id: &str,
+        source: Option<&str>,
+    ) -> Result<ImportedIssue> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_token, old_key, issue_id FROM import_mapping
+             WHERE entity_kind = 'issue' AND old_key = ?1
+               AND (?2 IS NULL OR source_token = ?2)
+             ORDER BY source_token",
+        )?;
+        let mut matches = stmt
+            .query_map(params![old_id, source], |row| {
+                Ok(ImportedIssue {
+                    source: row.get(0)?,
+                    old_id: row.get(1)?,
+                    id: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        match matches.len() {
+            1 => Ok(matches.pop().unwrap()),
+            0 => Err(Error::new(
+                Code::NotFound,
+                format!("no imported issue matches '{old_id}'"),
+            )
+            .with_detail("old_id", old_id)
+            .with_detail("source", json!(source))
+            .with_hint("check the exact old ID and source token in the import report")),
+            _ => Err(Error::new(
+                Code::AmbiguousReference,
+                format!("'{old_id}' was imported from more than one source"),
+            )
+            .with_detail("old_id", old_id)
+            .with_detail("candidates", json!(matches))
+            .with_hint("repeat the lookup with --source TOKEN from the candidates")),
+        }
+    }
+
     pub fn import_fingerprint(&self, source: &str) -> Result<Option<String>> {
         Ok(self
             .conn

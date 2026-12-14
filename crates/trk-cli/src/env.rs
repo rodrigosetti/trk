@@ -224,6 +224,29 @@ fn tracker_home() -> Result<TrackerHome> {
     Ok(TrackerHome::new(dir))
 }
 
+fn installed(home: &TrackerHome) -> bool {
+    home.db.is_file()
+        && home.dir.join("config.toml").is_file()
+        && std::fs::read(home.dir.join(HOME_VERSION)).is_ok_and(|v| v == b"1\n")
+}
+
+/// Ledger and completion reads need neither Git discovery nor catalog policy.
+pub(crate) fn read_installation() -> Result<Store> {
+    let home = tracker_home()?;
+    if !installed(&home) {
+        return Err(not_installed(&home));
+    }
+    Store::open_read_only(&home.db, StoreOpts::default())
+}
+
+fn not_installed(home: &TrackerHome) -> Error {
+    Error::new(
+        Code::NotInstalled,
+        format!("no supported user installation at {}", home.dir.display()),
+    )
+    .with_hint("run `trk install` once in an empty TRK_HOME (default ~/.trk); preserve old project trackers for offline migration")
+}
+
 pub fn user_home() -> Result<PathBuf> {
     let home = home();
     if !home.is_absolute() {
@@ -307,17 +330,11 @@ impl Location {
     }
 
     pub fn installed(&self) -> bool {
-        self.home.db.is_file()
-            && self.home.dir.join("config.toml").is_file()
-            && std::fs::read(self.home.dir.join(HOME_VERSION)).is_ok_and(|v| v == b"1\n")
+        installed(&self.home)
     }
 
     pub fn not_installed(&self) -> Error {
-        Error::new(
-            Code::NotInstalled,
-            format!("no supported user installation at {}", self.home.dir.display()),
-        )
-        .with_hint("run `trk install` once in an empty TRK_HOME (default ~/.trk); preserve old project trackers for offline migration")
+        not_installed(&self.home)
     }
 }
 
@@ -383,8 +400,8 @@ impl Env {
     }
 
     pub fn at(mut loc: Location, g: &Global) -> Result<Env> {
-        // Invocation metadata is useful to manual claims and historical
-        // references, but never selects a catalog, default or run workspace.
+        // Invocation metadata is useful to manual claims, but never selects a
+        // catalog, default or run workspace.
         loc.project_git = None;
         let config = ConfigDir::new(&loc.home.dir);
         Self::with_config(loc, g, config)
@@ -528,54 +545,7 @@ impl Env {
         Ok((snapshot, store))
     }
 
-    /// An explicit project path, relative to the primary checkout, never
-    /// discovered by searching ancestors. `.` selects this same project.
-    pub fn reference_location(&self, path: &str) -> Result<Location> {
-        let root = if path == "." {
-            self.loc.root.clone()
-        } else {
-            self.checkout()
-                .unwrap_or_else(|| self.loc.root.clone())
-                .join(path)
-        };
-        let missing = |root: &Path| {
-            Error::new(
-                Code::NotFound,
-                format!(
-                    "project checkout is missing or is not a directory: {}",
-                    root.display()
-                ),
-            )
-            .with_hint("check the project path or restore its local checkout")
-        };
-        if !root.is_dir() {
-            return Err(missing(&root));
-        }
-        let root = std::fs::canonicalize(root)?;
-        let git = git_info(&root);
-        let root = match &git {
-            Some(g) => g.primary.join(root.strip_prefix(&g.toplevel).map_err(|_| {
-                Error::new(Code::Internal, "project path is outside its Git checkout")
-            })?),
-            None => root,
-        };
-        if !root.is_dir() {
-            return Err(missing(&root));
-        }
-        let loc = Location {
-            home: TrackerHome::new(root.join(DIR_NAME)),
-            project_git: git_info(&root),
-            root,
-            git,
-        };
-        // Explicit historical references read snapshots only, never live storage.
-        if !loc.home.db.is_file() || !loc.home.dir.join("config.toml").is_file() {
-            return Err(loc.not_installed());
-        }
-        Ok(loc)
-    }
-
-    /// Invocation checkout for legacy references and cleanup, not a catalog selector.
+    /// Invocation checkout for cleanup and manual claims, not a catalog selector.
     pub fn checkout(&self) -> Option<PathBuf> {
         self.loc.git.as_ref().map(|g| g.primary.clone())
     }

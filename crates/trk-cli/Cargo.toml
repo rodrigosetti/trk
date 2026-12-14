@@ -23,6 +23,7 @@ data-encoding.workspace = true
 jiff.workspace = true
 uuid.workspace = true
 clap.workspace = true
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 anstream.workspace = true
 owo-colors.workspace = true
 comfy-table.workspace = true

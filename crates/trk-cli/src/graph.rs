@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use clap::Args;
+use clap_complete::engine::ArgValueCompleter;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::{BlockerMode, State};
 use trk_core::view::{IssueView, With};
@@ -18,6 +19,7 @@ use crate::{Global, env::Env};
 #[command(group(clap::ArgGroup::new("graph_selection").required(true).args(["id", "query"])))]
 pub(crate) struct GraphArgs {
     /// Exact issue ID; defaults to one hop of prerequisites
+    #[arg(value_name = "ID", add = ArgValueCompleter::new(crate::completion::issue_ids))]
     pub id: Option<String>,
     /// Select seeds using trk list syntax or @saved-view; defaults to depth 0
     #[arg(long, value_name = "QUERY")]

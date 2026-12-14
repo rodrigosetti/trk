@@ -486,6 +486,10 @@ limit = 2
     ]);
     assert_eq!(launched["results"].as_array().unwrap().len(), 2);
     assert_eq!(launched["results"][0]["issue"], newer["id"]);
+    assert_eq!(
+        launched["results"][0]["data"]["repository"],
+        newer["repository"]
+    );
     assert_eq!(launched["results"][1]["issue"], older);
     assert_eq!(e.ok(&["show", &unrelated])["state"], "open");
     assert_eq!(
@@ -507,6 +511,10 @@ limit = 2
     assert_eq!(prepared["results"][0]["issue"], newest["id"]);
     assert_eq!(prepared["results"][0]["status"], "prepared");
     assert_eq!(prepared["results"][0]["data"]["status"], "prepared");
+    assert_eq!(
+        prepared["results"][0]["data"]["repository"],
+        newest["repository"]
+    );
     assert_eq!(
         prepared["results"][0]["data"]["briefing_delivery"],
         "not_started"

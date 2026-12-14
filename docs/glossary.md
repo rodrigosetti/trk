@@ -13,6 +13,9 @@ Use these terms consistently in commands, prompts and discussion:
 | **Manual wait** | An accepted wait for human action, with no handler, schedule or automatic execution. |
 | **Terminal** | A session's recorded launcher address. A Herdr **space** contains terminals and tabs; a **pane** is a genuine Herdr layout region, not a synonym for a session. |
 | **Blocker** | An issue whose completion can make another issue ready. Only `closed` as `done` satisfies a blocker; `abandoned` never does. The blocked issue's mode requires every blocker (`all`, the default) or at least one (`any`); no blockers satisfies either mode. Say “B is **blocked by** A.” `trk dep` and JSON keys such as `deps` retain their command/API spelling. |
+| **Issue ID** | Exact, case-sensitive string identifying an issue within one installation. New IDs are prefix-free; preserve leading zeroes and keep checkout association separate. |
+| **Issue mention** | A standalone `#ID` in prose that names an existing issue. A mention is read-only, not a blocker or a `trk link` URL. |
+| **Import source token** | Exact, opaque label from an import report used to disambiguate historical IDs. It is not a filesystem path or checkout basename. |
 | **Cleanup** | Resource removal through `trk gc` or automatic waiting-queue cleanup. **Reap** ends claims of confirmed-gone local sessions; **lease expiry** ends expired claims. These are different operations. |
 | **Landing** | Delivery under the selected policy. Standard completion gates are `local-merged` (guarded local publication) and `pr-merged` (bound PR merge evidence). |
 | **Verify** | The trusted shell command configured as `[run] verify` for local landing. An empty command skips verification, not landing. |

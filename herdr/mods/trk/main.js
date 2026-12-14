@@ -19,7 +19,7 @@ import {
 } from "herdr";
 
 /** The envelope version of `trk --json` this mod was written against. */
-const SCHEMA = 11;
+const SCHEMA = 12;
 const GROUPS = [
   { id: "attention", label: "Needs you", color: "blocked" },
   { id: "running", label: "In flight", color: "working" },
@@ -366,6 +366,10 @@ export default class Trk extends View {
     if (!context.cwd) throw new Error("This space has no folder yet.");
     const [out, who] = await Promise.all([this.trk(args, timeout), context.root ? null : this.trk(["whoami"])]);
     if (this.context !== context || context.revision !== revision) return;
+    const incompatible = out.schema_version !== SCHEMA ? out : who && who.schema_version !== SCHEMA ? who : null;
+    if (incompatible) {
+      throw new Error(`This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${incompatible.schema_version}. Run \`trk herdr install\` to refresh the mod.`);
+    }
     if (who) {
       context.root = context.cwd;
       context.dir = who.data.home;
@@ -375,7 +379,7 @@ export default class Trk extends View {
     this.data = out.data;
     const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
     this.expandedChecks = new Set([...this.expandedChecks].filter((seq) => runs.has(seq)));
-    this.error = out.schema_version === SCHEMA ? null : `This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${out.schema_version}. Run \`trk herdr install\` to refresh the mod.`;
+    this.error = null;
     this.readSessions();
     this.publishCounts();
     this.announce(context);

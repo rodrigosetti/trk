@@ -3,6 +3,7 @@
 mod chat_resume;
 mod check;
 mod commands;
+mod completion;
 mod dashboard;
 mod editor;
 mod env;
@@ -27,7 +28,8 @@ mod worker;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
+use clap_complete::{CompleteEnv, engine::ArgValueCompleter};
 
 use crate::render::{Format, Renderer};
 
@@ -36,7 +38,10 @@ use crate::render::{Format, Renderer};
     name = "trk",
     version = env!("TRK_VERSION"),
     about = "A local issue tracker and agent launcher",
-    after_help = "Installation: TRK_HOME (default ~/.trk); run `trk install` once, from anywhere.\nManual: https://rodrigosetti.github.io/trk/",
+    after_help = "Installation: TRK_HOME (default ~/.trk); run `trk install` once, from anywhere.\n\
+    Issue IDs are exact strings such as 04kq7; use #04kq7 only in prose.\n\
+    Shell completions: `eval \"$(COMPLETE=bash trk)\"` (or use zsh).\n\
+    Manual: https://rodrigosetti.github.io/trk/",
     max_term_width = 100
 )]
 struct Cli {
@@ -117,6 +122,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
+    /// Translate historical issue IDs from the local import ledger
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
     /// Query installation-wide issues; use `repo=none` for unassociated work
     List {
         /// Restrict to this checkout
@@ -155,8 +165,8 @@ enum Cmd {
     Graph(graph::GraphArgs),
     /// Full issue with derived state
     Show {
-        /// Exact local IDs; path:ID selects another project
-        #[arg(required = true)]
+        /// Exact installation-wide IDs; for old imported IDs use `trk import lookup`
+        #[arg(required = true, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         ids: Vec<String>,
         /// Extra sections: notes,events,deps,claims,runs (or all); claims/runs include both histories
         #[arg(long, default_value = "deps,notes")]
@@ -164,16 +174,20 @@ enum Cmd {
         /// Include retained launch plans and detailed routing/content provenance
         #[arg(long)]
         verbose: bool,
+        /// Include read-only #ID mention positions and resolution in JSON
+        #[arg(long)]
+        mentions: bool,
     },
     /// Block until an exact local issue ID is closed as done (read-only, not a durable wait)
     Observe {
-        /// Exact local target ID; cross-project qualification is unsupported
+        /// Exact installation-wide target ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         target: String,
         /// Positive bounded duration with ms/s/m/h/d/w unit
         #[arg(long)]
         timeout: String,
-        /// Exact local observer ID for self/dependency checks (inferred for managed runs)
-        #[arg(long)]
+        /// Exact observer ID for self/dependency checks (inferred for managed runs)
+        #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         observer: Option<String>,
     },
     /// Discover the selected type's required named text fields without filing an issue
@@ -191,13 +205,13 @@ enum Cmd {
     /// Discover waiting gates for an issue without probing or running handlers
     Gates {
         /// Exact issue ID
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         issue: String,
     },
     /// Create an issue; discover required answers with `trk fields --type TYPE`
     Create {
         /// Associate a Git checkout (. or PATH); omission means no repository, even inside Git
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// The title (same as -t)
         #[arg(value_name = "TITLE", conflicts_with = "title")]
@@ -227,10 +241,10 @@ enum Cmd {
         #[arg(long = "tag", value_name = "NAME")]
         tags: Vec<String>,
         /// An incoming blocker; only closing as done can satisfy it (repeatable)
-        #[arg(long = "blocked-by", value_name = "ID")]
+        #[arg(long = "blocked-by", value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         blocked_by: Vec<String>,
         /// An issue for which this one is a blocker; only done counts (repeatable)
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         blocks: Vec<String>,
         /// Require every blocker (all) or one blocker (any) to finish as done
         #[arg(long, value_parser = ["all", "any"], default_value = "all")]
@@ -248,9 +262,10 @@ enum Cmd {
     /// Change authored fields; $EDITOR with no options
     Edit {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Assign an open, unclaimed issue to a Git checkout; omission preserves the association
-        #[arg(long, value_name = "PATH", conflicts_with = "clear_repo")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath, conflicts_with = "clear_repo")]
         repo: Option<PathBuf>,
         /// Detach an eligible issue from its repository
         #[arg(long)]
@@ -301,6 +316,7 @@ enum Cmd {
     /// Claim a ready issue: open → claimed
     Claim {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Lease, e.g. 30m (agent claims default to the configured lease)
         #[arg(long)]
@@ -315,6 +331,7 @@ enum Cmd {
     /// Release the claim: claimed → open
     Release {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Override another claimant (human actors only)
         #[arg(long)]
@@ -326,6 +343,7 @@ enum Cmd {
     /// Extend the lease
     Renew {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// New lease duration, e.g. 30m (default: configured agent lease for leased claims)
         #[arg(long)]
@@ -334,6 +352,7 @@ enum Cmd {
     /// Close an open, claimed or waiting issue
     Close {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Close as abandoned instead of done
         #[arg(long)]
@@ -362,6 +381,7 @@ enum Cmd {
     )]
     Wait {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Eligible named gate (inspect with trk gates --issue ID)
         #[arg(long)]
@@ -391,6 +411,7 @@ enum Cmd {
     /// Return a waiting or closed issue to open
     Reopen {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Note recorded with the reopen
         #[arg(short = 'm', long)]
@@ -405,6 +426,7 @@ enum Cmd {
     )]
     Resume {
         /// Exact waiting issue ID to resume
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Resume instructions or the verbatim human chat reply
         #[arg(
@@ -439,6 +461,7 @@ enum Cmd {
     /// Append a note (text, or - / nothing for stdin)
     Note {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Note body; omit or pass - to read stdin
         text: Option<String>,
@@ -459,6 +482,7 @@ enum Cmd {
     /// Attach a web address to an issue (a pull request, a preview); the dashboard opens it
     Link {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Web address to attach
         url: String,
@@ -469,6 +493,7 @@ enum Cmd {
     /// Remove a link from an issue
     Unlink {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Web address to remove
         url: String,
@@ -476,11 +501,13 @@ enum Cmd {
     /// Timeline of one issue, or all events including epic changes
     Log {
         /// Exact issue ID (omit for all events)
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: Option<String>,
     },
     /// Start an agent session; defaults to the first ready issue
     Run {
         /// Exact issue ID (default: first ready issue)
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: Option<String>,
         /// One-time note appended to this issue's initial prompt
         #[arg(requires = "id")]
@@ -523,6 +550,7 @@ enum Cmd {
     /// Durable managed run history, including ended and offline attempts
     Runs {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
     },
     /// Live overview: what needs you, sessions, waiting queue, ready and blocked work
@@ -547,6 +575,7 @@ enum Cmd {
     /// Attach to the session's terminal
     Attach {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Inspect a specific immutable managed run, including historical attempts
         #[arg(long, value_name = "RUN_ID")]
@@ -555,6 +584,7 @@ enum Cmd {
     /// Deliver instructions without restoring a claim through the recorded terminal
     Send {
         /// Exact issue ID
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
         /// Text to deliver to the session
         text: String,
@@ -564,6 +594,7 @@ enum Cmd {
     /// Remove safe leftovers of closed issues (done by default)
     Gc {
         /// Issues to inspect (default: all closed issues)
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         ids: Vec<String>,
         /// Report what would be removed without changing anything
         #[arg(long)]
@@ -610,8 +641,8 @@ enum Cmd {
     },
     /// Resolved actor, installation and effective catalog
     Whoami {
-        /// Inspect the effective catalog for this checkout
-        #[arg(long, value_name = "PATH")]
+        /// Select a checkout explicitly; omission reports the user context even inside Git
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
     },
     /// Consistent copy via VACUUM INTO
@@ -631,6 +662,18 @@ enum RepoCmd {
         old_path: PathBuf,
         /// New location of the same checkout
         new_path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// Translate an exact old issue ID without opening the source tracker
+    Lookup {
+        #[arg(value_name = "OLD_ID", allow_hyphen_values = true)]
+        old_id: String,
+        /// Exact source token from the import report (required when ambiguous)
+        #[arg(long, value_name = "TOKEN")]
+        source: Option<String>,
     },
 }
 
@@ -666,6 +709,7 @@ enum QueueCmd {
     /// Observe due named gates serially
     Run {
         /// Observe this issue's named gate, respecting its replay policy
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: Option<String>,
         /// Observe every named gate, respecting each gate's replay policy
         #[arg(long)]
@@ -746,12 +790,13 @@ enum DepCmd {
 #[command(group(clap::ArgGroup::new("direction").required(true).args(["blocks", "blocked_by"])))]
 struct DepArgs {
     /// Exact issue ID at this end of the relationship
+    #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
     id: String,
     /// Issue blocked by this issue
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
     blocks: Option<String>,
     /// Issue blocking this issue
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
     blocked_by: Option<String>,
 }
 
@@ -863,7 +908,7 @@ enum AgentCmd {
         /// Agent resource reference to preview (e.g. std.agents.implementer)
         agent: String,
         /// Render for this issue instead of a sample
-        #[arg(long)]
+        #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         issue: Option<String>,
     },
     /// Check declared exports and active type plans, templates and harness adapters
@@ -876,6 +921,7 @@ fn main() {
         eprintln!("trk: cannot resume queue runner after restart: {e}");
         std::process::exit(1);
     });
+    CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     let g = cli.global.clone();
     let format = if g.json {

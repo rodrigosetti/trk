@@ -245,7 +245,7 @@ default_type = "feature"
             &["agent", "preview", "std.agents.implementer", "--issue", id],
         );
         for p in [&plan, &preview] {
-            assert_eq!(p["issue"]["repository"]["root"], json!(root));
+            assert_eq!(p["issue"]["repository"], issue["repository"]);
             assert_eq!(p["base"], base);
             assert_eq!(p["landing_kind"], landing);
             assert_eq!(
