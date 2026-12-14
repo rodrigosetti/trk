@@ -349,7 +349,7 @@ fn install_layout(app: &Path) -> Result<()> {
     })
 }
 
-/// The panels `trk herdr open` made, by space, in the project's `.trk/`.
+/// The panels `trk herdr open` made, by space, in the user's tracker home.
 const PANELS_FILE: &str = "herdr.json";
 
 const KEYS_HINT: &str = "keys      optional, in ~/.config/herdr-app/keys.json:\n            \"global\": { \"ctrl-shift-i\": \"trk.new\" }   (new issue from anywhere a panel shows)";
@@ -457,7 +457,7 @@ pub fn install(app: &Path, opts: InstallOpts) -> Result<Out> {
     let mut text = format!("herdr     {}", lines.join("\n          "));
     if !opts.if_installed {
         text.push_str(&format!(
-            "\n{KEYS_HINT}\n\nNext, in a project:\n  trk herdr open                   (the panel as a tab in this Herdr space)"
+            "\n{KEYS_HINT}\n\nNext, in Herdr:\n  trk herdr open                   (the panel as a tab in this Herdr space)"
         ));
     }
     Ok(Out::Text(
@@ -534,7 +534,7 @@ fn tabs(space: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The space named with `--space`, else the one this terminal is in, else
-/// the only one whose folder is the project.
+/// the only one matching the invocation checkout or folder.
 fn pick_space(
     ui: &Value,
     explicit: Option<&str>,
@@ -580,7 +580,7 @@ fn pick_space(
     };
     if !space["machine"].is_null() {
         return Err(bad_args(format!(
-            "that space is on another machine ({}); the panel reads this machine's project",
+            "that space is on another machine ({}); the panel reads this machine's tracker",
             space["machine"].as_str().unwrap_or_default()
         )));
     }
@@ -603,8 +603,7 @@ fn herdr(e: String) -> Error {
     Error::new(Code::Internal, e)
 }
 
-/// `trk herdr open`: the panel for this project in a Herdr space. Opening
-/// again goes to the panel that is there.
+/// Open this user's tracker in a Herdr space, or reveal its existing panel.
 pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<Out> {
     if state(app) == "absent" {
         return Err(no_herdr(app));
@@ -649,7 +648,7 @@ pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<
         }
     }
 
-    let props = json!({"folder": env.loc.root}).to_string();
+    let props = json!({"home": env.loc.home.dir}).to_string();
     let made = match place {
         Place::Tab => json_command(
             "herdr-app",
@@ -681,15 +680,9 @@ pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<
     if let Some(line) = &installed {
         text.push_str(&format!("{line}\n"));
     }
-    text.push_str(&match place {
-        Place::Tab => format!(
-            "opened the trk panel for {} as a tab",
-            env.loc.root.display()
-        ),
-        _ => format!(
-            "opened the trk panel for {} beside this pane",
-            env.loc.root.display()
-        ),
+    text.push_str(match place {
+        Place::Tab => "opened the trk dashboard as a tab",
+        _ => "opened the trk dashboard beside this pane",
     });
     text.push_str("\nIt stays in this space until you close it in Herdr.");
     Ok(Out::Text(
@@ -928,14 +921,14 @@ mod tests {
     }
 
     #[test]
-    fn the_space_is_this_terminals_then_the_projects() {
+    fn the_space_is_this_terminals_then_the_invocation_folders() {
         let ui = ui();
-        // This terminal's space wins over the project's folder.
+        // This terminal's space wins over the invocation folder.
         let t = pick_space(&ui, None, Some("t3"), Path::new("/src/a")).unwrap();
         assert_eq!(t.space, "sp-b");
         assert!(!t.active);
         assert_eq!(t.own, Some(("tb-3".into(), "p3".into())));
-        // Outside Herdr: the only space in the project.
+        // Outside Herdr: the only space in that folder.
         let t = pick_space(&ui, None, None, Path::new("/src/a")).unwrap();
         assert_eq!((t.space.as_str(), t.active, t.own), ("sp-a", true, None));
         // A terminal Herdr does not show falls back the same way.

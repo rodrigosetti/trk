@@ -140,11 +140,13 @@ omit the adapter's UI flag instead. Existing projects using the standard bundle
 get this default with the updated trk binary; independently authored/vendored
 harness definitions remain their owner's responsibility.
 
-The widget shows assigned ID, state, first stored link label (or its URL),
+The widget shows assigned ID, state, repository label (or **No repository**), first stored link label (or its URL),
 `+N` remaining links, then title. Narrow terminals clip the title before the ID.
-`/trk` refreshes and opens read-only, scrollable details: full title, wait reason
-when present, and every URL with its stored label. Use ↑/↓ (or j/k) to scroll;
-Esc, Enter or q closes it. Labels (including truncated status labels) and detail
+`/trk` refreshes and opens read-only details: title, checkout path, wait reason,
+links, description or answers, and notes. Use ↑/↓ (or j/k) to scroll. Press `#`
+to cycle through mentions, Enter to follow one, and Esc to go back. A failed
+lookup keeps the current issue open. `q` closes the viewer. Following a mention
+does not change the assignment or widget. Labels and detail
 URLs use terminal OSC 8 hyperlinks to the exact stored URL, without URL parsing.
 Cmd-click in Rex on macOS; other terminals use their configured hyperlink gesture
 (often Ctrl-click). The extension never fetches links. Without OSC 8 support,
@@ -152,8 +154,8 @@ open `/trk` and copy the full displayed URL into a browser or appropriate app.
 
 Lookups run at startup, conversation switches, after an agent turn, and on `/trk`;
 there is no polling. Links added after launch appear on the next refresh.
-Only `trk show "$TRK_ISSUE" --json` is executed, using the inherited tracker
-environment and current working directory. No assigned `TRK_ISSUE` means no
+Only `trk show ID --json` (with `--mentions` for details) is executed, using
+the inherited tracker environment. No assigned `TRK_ISSUE` means no
 widget, command registration or lookup. A failed/timed-out lookup clears old
 state and links but retains the assigned ID; `/trk` reports the failure.
 Noninteractive sessions do not query the tracker or write UI.

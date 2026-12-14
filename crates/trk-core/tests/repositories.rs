@@ -593,6 +593,85 @@ fn import_ledger_namespaces_keys_and_preserves_binary_evidence_atomically() {
 }
 
 #[test]
+fn historical_mentions_use_the_origin_ledger_and_never_guess_a_source() {
+    let (_dir, mut store) = setup();
+    let mapping = |old: &str, new: &str| ImportMapping {
+        entity_kind: "issue".into(),
+        old_key: old.into(),
+        destination_key: new.into(),
+        original: None,
+    };
+    store
+        .write(HUMAN, false, |c| {
+            for id in ["00001", "00002", "00003", "00004"] {
+                c.create(NewIssue {
+                    id: Some(id.into()),
+                    ..filing(None)
+                })?;
+            }
+            c.record_import(
+                "left",
+                "hash-a",
+                &[
+                    mapping("old-app-1", "00001"),
+                    mapping("001", "00003"),
+                    ImportMapping::source_path("../api", "right"),
+                    ImportMapping::source_path("/old/repos/api", "right"),
+                ],
+            )?;
+            c.record_import(
+                "right",
+                "hash-b",
+                &[
+                    mapping("old-app-1", "00002"),
+                    ImportMapping::source_path("../api", "left"),
+                ],
+            )
+        })
+        .unwrap();
+    store
+        .read(None, |c| {
+            let body = "先 (../api:old-app-1), .:old-app-1 ./:001 /old/repos/api:old-app-1 #00004";
+            let found = c.issue_references("00001", body)?;
+            let ids = found.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+            assert_eq!(ids, ["00002", "00001", "00003", "00002", "00004"]);
+            for reference in &found {
+                assert!(reference.resolved && reference.error.is_none());
+                assert_eq!(reference.text, &body[reference.start..reference.end]);
+            }
+            assert_eq!(found[0].text, "../api:old-app-1");
+            assert_eq!(found[4].text, "#00004");
+            let local = c.issue_mentions(body)?;
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0].id, "00004");
+            let reverse = c.issue_references("00002", "../api:old-app-1")?;
+            assert_eq!(reverse[0].id, "00001");
+
+            // `left` is a token, not a path. Neither a unique old ID nor a
+            // matching live ID is evidence about the intended destination.
+            let missing =
+                c.issue_references("00001", "left:001 api:old-app-1 ../api:001 ../api:00004")?;
+            assert_eq!(missing.len(), 4);
+            for reference in &missing {
+                assert!(!reference.resolved);
+                assert!(reference.error.is_some());
+            }
+            assert_eq!(missing[0].id, "001");
+            assert_eq!(missing[1].id, "old-app-1");
+            assert!(missing[1].error.as_ref().unwrap().contains("ambiguous"));
+            assert!(missing[2].error.as_ref().unwrap().contains("001"));
+            let native = c.issue_references("00004", "../api:old-app-1 .:001")?;
+            assert_eq!(native.len(), 2);
+            assert!(native.iter().all(|r| !r.resolved));
+            let urls = "https://example.test:8443/../api:old-app-1 https://host/#00004 \
+                        [story](../api:old-app-1) user@example.test:001 09:10";
+            assert!(c.issue_references("00001", urls)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn imported_edges_require_exact_source_mappings_and_share_the_live_dag() {
     let (_dir, mut store) = setup();
     let mapping = |id: &str| ImportMapping {

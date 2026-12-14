@@ -48,11 +48,11 @@ fn show_issue(
         let mut issue = c.show(id, with)?;
         if mentions {
             let description =
-                c.issue_mentions(issue["description"].as_str().unwrap_or_default())?;
+                c.issue_references(id, issue["description"].as_str().unwrap_or_default())?;
             let mut answers = serde_json::Map::new();
             if let Some(fields) = issue["content"]["answers"].as_object() {
                 for (field, text) in fields {
-                    let found = c.issue_mentions(text.as_str().unwrap_or_default())?;
+                    let found = c.issue_references(id, text.as_str().unwrap_or_default())?;
                     if !found.is_empty() {
                         answers.insert(field.clone(), json!(found));
                     }
@@ -61,7 +61,8 @@ fn show_issue(
             let mut notes = Vec::new();
             if let Some(rows) = issue["notes"].as_array() {
                 for note in rows {
-                    let found = c.issue_mentions(note["body"].as_str().unwrap_or_default())?;
+                    let found =
+                        c.issue_references(id, note["body"].as_str().unwrap_or_default())?;
                     if !found.is_empty() {
                         notes.push(json!({"seq": note["seq"], "mentions": found}));
                     }

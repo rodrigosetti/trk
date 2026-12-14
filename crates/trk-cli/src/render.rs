@@ -8,7 +8,7 @@ use owo_colors::OwoColorize;
 use serde_json::{Value, json};
 use trk_core::error::Error;
 
-fn repo_name(root: &str) -> &str {
+pub(crate) fn repo_name(root: &str) -> &str {
     root.rsplit('/').next().unwrap_or(root)
 }
 
@@ -401,11 +401,14 @@ impl Renderer {
         );
         let mut roots = std::collections::HashMap::new();
         if cols.iter().any(|c| c == "repository") {
-            for root in items
-                .iter()
-                .filter_map(|i| i["repository"]["primary_root"].as_str())
-            {
-                let entry = roots.entry(repo_name(root)).or_insert(Some(root));
+            for repository in items.iter().map(|i| &i["repository"]) {
+                let Some(root) = repository["primary_root"].as_str() else {
+                    continue;
+                };
+                let name = repository["label"]
+                    .as_str()
+                    .unwrap_or_else(|| repo_name(root));
+                let entry = roots.entry(name).or_insert(Some(root));
                 if *entry != Some(root) {
                     *entry = None;
                 }
@@ -419,7 +422,9 @@ impl Renderer {
                         let root = i["repository"]["primary_root"].as_str();
                         Cell::new(match root {
                             Some(root) => {
-                                let name = repo_name(root);
+                                let name = i["repository"]["label"]
+                                    .as_str()
+                                    .unwrap_or_else(|| repo_name(root));
                                 if roots.get(name) == Some(&Some(root)) {
                                     name
                                 } else {
@@ -486,9 +491,10 @@ impl Renderer {
                 .unwrap_or_default()
         );
         s.push_str(&format!("{}\n", self.dim(&meta)));
-        if let Some(root) = i["repository"]["primary_root"].as_str() {
-            s.push_str(&format!("{} {root}\n", self.dim("repository")));
-        }
+        let repository = i["repository"]["primary_root"]
+            .as_str()
+            .unwrap_or("No repository");
+        s.push_str(&format!("{} {repository}\n", self.dim("repository")));
         let blocker_mode = i["blocker_mode"].as_str().unwrap_or("all");
         let requirement = if blocker_mode == "any" {
             "one blocker must finish as done"
@@ -759,9 +765,12 @@ impl Renderer {
             _ => self.state_label(state),
         };
         format!(
-            "{}  {label}  {}",
+            "{}  {label}  {}  · {}",
             self.issue_id(e["id"].as_str().unwrap_or("")),
-            e["title"].as_str().unwrap_or("")
+            e["title"].as_str().unwrap_or(""),
+            e["repository"]["primary_root"]
+                .as_str()
+                .unwrap_or("No repository")
         )
     }
 
@@ -1102,6 +1111,9 @@ pub fn kv(v: &Value, indent: usize) -> String {
             let mut s = String::new();
             for (k, x) in m {
                 match x {
+                    Value::Null if k == "repository" => {
+                        s.push_str(&format!("{pad}{k}: No repository\n"))
+                    }
                     Value::Object(o) if !o.is_empty() => {
                         s.push_str(&format!("{pad}{k}:\n{}", kv(x, indent + 2)))
                     }

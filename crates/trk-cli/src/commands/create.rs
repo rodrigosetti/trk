@@ -61,46 +61,58 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
     }
 }
 
-fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
+fn create(env: &Env, mut new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
     let interactive = new.title.trim().is_empty() && editor::is_tty() && !dry_run;
-    let editor_type = if interactive {
-        Some(
-            store
-                .opts
-                .filing_type(new.issue_type.as_deref(), new.repository.is_some())?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
-    let mut attempt = |new: NewIssue| -> Result<Value> {
+    let attempt = |store: &mut trk_core::Store, new: NewIssue| -> Result<Value> {
         store.write(&actor, dry_run, |c| {
             let id = c.create(new)?;
             c.show(&id, SHOWN)
         })
     };
-    let v = if let Some(issue_type) = editor_type {
-        let type_fields = env.schema2.type_fields();
+    let v = if interactive {
+        let issue_type = store
+            .opts
+            .filing_type(new.issue_type.as_deref(), new.repository.is_some())?
+            .to_owned();
+        let checkout = new.repository.as_ref();
+        let label = match checkout {
+            Some(repo) => store.read(None, |c| {
+                let Some(id) = c.repository_id(repo)? else {
+                    return Ok(None);
+                };
+                Ok(c.repository(&id)?.label)
+            })?,
+            None => None,
+        };
+        let target = editor::Target::Create {
+            checkout,
+            label: label.as_deref(),
+        };
         let mut doc = editor::Doc {
             title: String::new(),
             priority: new
                 .priority
-                .clone()
+                .take()
                 .unwrap_or_else(|| DEFAULT_PRIORITY.to_string()),
             issue_type,
-            epic: new.epic.clone().unwrap_or_default(),
-            difficulty: new.difficulty.clone().unwrap_or_default(),
-            tags: new.tags.clone(),
-            answers: new.answers.clone(),
-            description: new.description.clone(),
+            epic: new.epic.take().unwrap_or_default(),
+            difficulty: new.difficulty.take().unwrap_or_default(),
+            tags: std::mem::take(&mut new.tags),
+            answers: new.answers.take(),
+            description: std::mem::take(&mut new.description),
         };
-        if let Some(fields) = type_fields.get(&doc.issue_type) {
+        if let Some(fields) = store
+            .opts
+            .type_fields
+            .as_ref()
+            .and_then(|types| types.get(&doc.issue_type))
+        {
             doc.set_fields(&fields.fields);
         }
-        editor::edit_loop(&doc, Some(&type_fields), &env.user.tags, |d| {
-            attempt(NewIssue {
+        editor::edit_loop(env, &doc, target, |d| {
+            let draft = NewIssue {
                 title: d.title,
                 priority: Some(d.priority).filter(|p| !p.trim().is_empty()),
                 difficulty: (!d.difficulty.trim().is_empty()).then_some(d.difficulty),
@@ -110,10 +122,11 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 description: d.description,
                 answers: d.answers,
                 ..new.clone()
-            })
+            };
+            attempt(&mut store, draft)
         })?
     } else {
-        attempt(new)?
+        attempt(&mut store, new)?
     };
     if run {
         let id = v["id"].as_str().unwrap_or_default();

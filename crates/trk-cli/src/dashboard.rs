@@ -1,4 +1,4 @@
-//! `trk dashboard`: a live overview of the project in the terminal.
+//! `trk dashboard`: a live installation-wide overview in the terminal.
 //!
 //! The view is `trk_core::dashboard`'s snapshot, re-read when the database
 //! changes. Quick writes (note, close, reopen, priority) go through the
@@ -7,6 +7,7 @@
 //! exactly as they do from the shell.
 
 mod attention;
+mod navigation;
 mod rex;
 mod ui;
 
@@ -28,6 +29,7 @@ use serde_json::Value;
 use trk_core::dashboard::Dashboard;
 use trk_core::error::{Code, Error, Result};
 use trk_core::ops::Edit;
+use trk_core::repository::Checkout;
 use trk_core::{State, Store};
 
 use crate::env::Env;
@@ -59,6 +61,10 @@ fn open_url(url: &str) -> std::io::Result<()> {
 }
 
 pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
+    snapshot_for(store, env, None)
+}
+
+fn snapshot_for(store: &Store, env: &Env, checkout: Option<&Checkout>) -> Result<Dashboard> {
     store.read(None, |c| {
         let workers = crate::worker::snapshot(env, c, &c.queue()?)?;
         let worker_runs: std::collections::HashMap<_, _> = workers
@@ -66,7 +72,7 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
             .flat_map(|worker| &worker.attempts)
             .filter_map(|attempt| Some((attempt["run_id"].as_str()?, &attempt["diagnostics"])))
             .collect();
-        let mut dashboard = c.dashboard_with_sessions(ACTIVITY, &|session| {
+        let mut dashboard = c.dashboard_with_sessions(ACTIVITY, checkout, &|session| {
             if let Some(run_id) = &session.run_id {
                 let status = match worker_runs.get(run_id.as_str()) {
                     Some(status) => (*status).clone(),
@@ -91,8 +97,10 @@ pub fn snapshot(store: &Store, env: &Env) -> Result<Dashboard> {
             }
             Ok(())
         })?;
-        dashboard.workers = workers;
-        dashboard.etag = dashboard.content_etag()?;
+        if !workers.is_empty() {
+            dashboard.workers = workers;
+            dashboard.etag = dashboard.content_etag()?;
+        }
         Ok(dashboard)
     })
 }
@@ -126,6 +134,7 @@ struct App<'a> {
 /// `trk dashboard`: a TUI, one snapshot, or one bounded JSON long poll.
 pub fn dashboard(
     env: &Env,
+    checkout: Option<&Checkout>,
     json: bool,
     wait_change: Option<&str>,
     timeout: Option<&str>,
@@ -137,7 +146,7 @@ pub fn dashboard(
     }
     if let Some(etag) = wait_change {
         let timeout = timeout.unwrap_or(Duration::from_secs(240));
-        let snap = wait_snapshot(env, etag, timeout)?;
+        let snap = wait_snapshot(env, checkout, etag, timeout)?;
         return Ok(Out::Data(serde_json::to_value(snap)?));
     }
     let interactive = !json && std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
@@ -146,18 +155,15 @@ pub fn dashboard(
     } else {
         Store::open_read_only(&env.loc.home.db, env.store_opts()?)?
     };
-    let snap = snapshot(&store, env)?;
+    // Interactive filters are local: details, workers and attention always
+    // have the global view. A JSON reader receives only the requested rows.
+    let snap = snapshot_for(&store, env, if interactive { None } else { checkout })?;
     if !interactive {
         return Ok(Out::Data(serde_json::to_value(&snap)?));
     }
-    let project = env
-        .loc
-        .root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let project = String::from("All repositories");
     let (jobs_tx, jobs) = mpsc::channel();
-    let rex = rex::start(&env.loc.root, &project);
+    let rex = rex::start(&env.loc.home.dir, &project);
     let reporter = rex.as_ref().map(|_| attention::Reporter::default());
     let mut app = App {
         ui: Ui::new(project, snap, store.now()),
@@ -172,6 +178,11 @@ pub fn dashboard(
         rex,
         reporter,
     };
+    if let Some(checkout) = checkout {
+        app.store.read(None, |c| c.repository_id(checkout))?;
+        app.ui.scope = navigation::Scope::Unregistered(checkout.clone());
+        app.ui.refilter(None);
+    }
     // Probe only for the interactive dashboard, before its event loop owns stdin.
     app.ui.light = terminal_light::luma().is_ok_and(|luma| luma > 0.6);
     app.data_version = app.read_version();
@@ -191,7 +202,12 @@ fn wait_timeout(value: &str) -> Result<Duration> {
     Ok(Duration::from_secs(timeout.as_secs().clamp(0, 300) as u64))
 }
 
-fn wait_snapshot(env: &Env, etag: &str, timeout: Duration) -> Result<Dashboard> {
+fn wait_snapshot(
+    env: &Env,
+    checkout: Option<&Checkout>,
+    etag: &str,
+    timeout: Duration,
+) -> Result<Dashboard> {
     // Rust ignores SIGPIPE by default. Restore prompt cancellation for clients
     // that explicitly send it; SIGTERM retains its default terminating action.
     struct PipeSignal(signal_hook::SigId);
@@ -215,7 +231,7 @@ fn wait_snapshot(env: &Env, etag: &str, timeout: Duration) -> Result<Dashboard> 
     // Read the version BEFORE each snapshot, never after it: a writer that
     // commits during the read must still be noticed by the next poll.
     let mut data_version = version()?;
-    let mut snap = snapshot(&store, env)?;
+    let mut snap = snapshot_for(&store, env, checkout)?;
     let mut refreshed = Instant::now();
     loop {
         // A closed stdout pipe does not deliver SIGPIPE until the next write.
@@ -252,7 +268,7 @@ fn wait_snapshot(env: &Env, etag: &str, timeout: Duration) -> Result<Dashboard> 
             || started.elapsed() >= timeout
         {
             data_version = current_version;
-            snap = snapshot(&store, env)?;
+            snap = snapshot_for(&store, env, checkout)?;
             refreshed = Instant::now();
         }
     }
@@ -347,10 +363,21 @@ impl App<'_> {
                 let zoom = self.ui.zoom;
                 let worker = self.ui.worker().map(|w| w.worker.clone());
                 let slot = self.ui.slot_issue().map(str::to_owned);
+                let inventory_changed = self.ui.snap.repositories != snap.repositories;
                 self.ui.snap = snap;
+                if inventory_changed {
+                    self.ui.update_labels();
+                }
                 self.ui.refilter(None);
                 self.ui.restore_focus(keep.clone());
                 self.ui.zoom = zoom && self.ui.issue().is_some() && self.ui.focus() == keep;
+                // Never apply a pending mention to a different source issue.
+                if self.ui.reader.is_none()
+                    && self.ui.focus() != keep
+                    && matches!(&self.ui.mode, Mode::Pick(menu) if menu.is_reference())
+                {
+                    self.ui.mode = Mode::Normal;
+                }
                 // Resume owns its target rather than acting on the current selection.
                 if self.ui.focus() != keep
                     && matches!(
@@ -404,6 +431,10 @@ impl App<'_> {
         if let Some(rex) = &mut self.rex {
             rex.refresh();
         }
+        if self.ui.reader.is_some() {
+            self.refresh_reader();
+            return;
+        }
         self.load_detail();
     }
 
@@ -453,6 +484,7 @@ impl App<'_> {
         }
         match &mut self.ui.mode {
             Mode::Normal => self.normal_key(key, terminal)?,
+            Mode::Pick(_) => self.pick(key.code, terminal)?,
             Mode::Help => self.ui.mode = Mode::Normal,
             Mode::Filter => match key.code {
                 KeyCode::Esc => {
@@ -574,6 +606,11 @@ impl App<'_> {
     }
 
     fn normal_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+        let page = (terminal.size()?.height / 2).max(1) as i32;
+        if self.ui.reader.is_some() {
+            self.reader_key(key.code, page);
+            return Ok(());
+        }
         if key.code == KeyCode::Char('!') && self.ui.attention.is_some() {
             self.ui.show_attention();
             self.load_detail();
@@ -603,7 +640,6 @@ impl App<'_> {
             }
             return Ok(());
         }
-        let page = (terminal.size()?.height / 2).max(1) as i32;
         // With the details full screen, the plain movement keys scroll them.
         let zoom = self.ui.zoom;
         let issue = self.selected();
@@ -618,10 +654,12 @@ impl App<'_> {
             KeyCode::Esc
                 if !self.ui.filter.is_empty()
                     || self.ui.tag_filter.is_some()
+                    || self.ui.scope != navigation::Scope::All
                     || self.ui.attention_only =>
             {
                 self.ui.filter.clear();
                 self.ui.tag_filter = None;
+                self.ui.scope = navigation::Scope::All;
                 self.ui.attention_only = false;
                 self.refilter();
             }
@@ -666,8 +704,17 @@ impl App<'_> {
                 self.scroll(-page)
             }
             KeyCode::Char('R') => self.ui.mode = Mode::Confirm(Confirm::Reap),
+            KeyCode::Char('#') if zoom => self.mentions(),
+            KeyCode::Char('B') => self.ui.repositories(false, None),
             KeyCode::Char('c') => {
-                self.shell(terminal, &["create"])?;
+                self.ui.repositories(
+                    true,
+                    self.env
+                        .loc
+                        .git
+                        .as_ref()
+                        .and_then(|git| git.primary.to_str()),
+                );
             }
             _ => {
                 let Some((id, state)) = issue else {

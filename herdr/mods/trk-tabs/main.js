@@ -4,9 +4,9 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import {
   spaces, panes, run, openOverlay, theme, window, shared, setShared,
-  layout, settings, exec, checking, nextCommand, watchFolder,
+  layout, settings, checking, nextCommand,
 } from "herdr";
-import { projectLocation, probeProject } from "./project.js";
+import { projectLocation } from "./project.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -36,14 +36,9 @@ export default class Tabs extends View {
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
-    this.projects = new Map();
     this.selections = new Map();
     this.epoch = 0;
-    this.closed = false;
     if (checking()) return;
-    // Render only records demand. Work uses a task/timer context, never a render context.
-    // A timer tick does no I/O or redraw unless a probe is due.
-    cx.timer.every(1000, (cx) => this.pump(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -57,67 +52,22 @@ export default class Tabs extends View {
   }
 
   close() {
-    this.closed = true;
-    for (const entry of this.projects.values()) entry.watch?.cancel();
     setShared("trk-tabs.project", null);
   }
 
   current() {
     const space = spaces().find((s) => s.active);
-    if (!space) return { space: null, state: null, entry: null };
-    const loc = projectLocation(space, panes());
-    const key = JSON.stringify(loc);
-    let entry = this.projects.get(key);
-    if (!entry) {
-      entry = { loc, key, project: null, at: 0, pending: false, dirty: true };
-      this.projects.set(key, entry);
-    }
+    if (!space) return { space: null, state: null };
     let state = this.selections.get(space.id);
-    if (!state || state.key !== key) {
-      state = { key, dashboard: false, epoch: 0, native: null };
+    if (!state || state.machine !== space.machine) {
+      state = { machine: space.machine, dashboard: false, epoch: 0, native: null };
       this.selections.set(space.id, state);
     }
-    if (!entry.project) state.dashboard = false;
-    return { space, state, entry };
-  }
-
-  pump(cx) {
-    if (this.closed || !window()?.visible) return;
-    const { entry } = this.current();
-    if (!entry || entry.pending || !entry.loc.cwd) return;
-    if (!entry.watch && !entry.loc.on && entry.project) this.watch(entry, cx);
-    const age = Date.now() - entry.at;
-    if ((!entry.dirty || age < 5000) && age < 60000) return;
-    entry.pending = true;
-    entry.dirty = false;
-    cx.spawn(async (cx) => {
-      entry.project = await probeProject(exec, entry.loc);
-      entry.at = Date.now();
-      entry.pending = false;
-      if (this.closed) return;
-      if (!entry.watch && !entry.loc.on && entry.project) this.watch(entry, cx);
-      this.sync();
-      cx.notify();
-    });
-  }
-
-  watch(entry, cx) {
-    cx.spawn(async (cx) => {
-      try {
-        while (!this.closed && this.current().entry === entry) {
-          entry.watch = watchFolder(entry.project.cwd);
-          const paths = await entry.watch;
-          entry.watch = null;
-          const root = entry.project?.cwd;
-          if (!root) return;
-          if (paths.some((p) => [root, `${root}/.git`, `${root}/.trk`, `${root}/.trk/trk.db`].includes(p))) entry.dirty = true;
-        }
-      } catch { /* bounded periodic fallback, including remote and unavailable watches */ }
-    });
+    return { space, state };
   }
 
   sync() {
-    const { space, state, entry } = this.current();
+    const { space, state } = this.current();
     const native = space?.tabs.find((t) => t.active)?.id ?? null;
     // Reveal is navigation intent from the selected dashboard, not a focus event.
     // Consume it once, including when Go to session navigates to another space.
@@ -136,12 +86,9 @@ export default class Tabs extends View {
       if (this.shownSpace === space.id && state.native !== null && native !== state.native) state.dashboard = false;
       state.native = native;
     }
-    for (const cached of this.projects.values()) {
-      if (cached !== entry) cached.watch?.cancel();
-    }
     this.shownSpace = space?.id;
-    const value = state?.dashboard && entry?.project
-      ? { ...entry.project, space: space.id, epoch: state.epoch }
+    const value = state?.dashboard
+      ? { ...projectLocation(space, panes()), space: space.id, epoch: state.epoch }
       : null;
     const previous = shared("trk-tabs.project");
     if (Boolean(previous) !== Boolean(value) || (value && ["cwd", "on", "space", "epoch"].some((key) => previous?.[key] !== value[key]))) {
@@ -150,12 +97,12 @@ export default class Tabs extends View {
     const child = value ? "trk-dashboard" : "work-body";
     if (find(layout(), "trk-content")?.active !== child) run("layout.select", { stack: "trk-content", child });
     if (restoring) run("trk.focus");
-    return { space, state, entry };
+    return { space, state };
   }
 
   dashboard() {
-    const { space, state, entry } = this.current();
-    if (!state || !entry.project) return;
+    const { space, state } = this.current();
+    if (!state) return;
     state.dashboard = true;
     state.native = space.tabs.find((t) => t.active)?.id ?? null;
     this.handle.focus();
@@ -178,8 +125,8 @@ export default class Tabs extends View {
   }
 
   dispatch(command, args = {}) {
-    const { space, state, entry } = this.sync();
-    if (entry?.project && space) {
+    const { space, state } = this.sync();
+    if (space) {
       const tabs = space.tabs;
       if (command === "tab.next" || command === "tab.prev") {
         const at = state.dashboard ? 0 : tabs.findIndex((t) => t.active) + 1;
@@ -243,10 +190,10 @@ export default class Tabs extends View {
   }
 
   render() {
-    const { space, state, entry } = this.sync();
+    const { space, state } = this.sync();
     const t = theme();
     const shown = space?.tabs ?? [];
-    const pinned = Boolean(entry?.project);
+    const pinned = Boolean(space);
     const dashboard = Boolean(state?.dashboard);
     const active = dashboard ? 0 : shown.findIndex((tab) => tab.active) + Number(pinned);
     const selected = dashboard ? "dashboard" : shown.find((tab) => tab.active)?.id;

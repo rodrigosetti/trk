@@ -270,6 +270,8 @@ pub struct Event {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Edge {
     pub id: String,
+    #[serde(default)]
+    pub repository: Option<crate::repository::Repository>,
     pub title: String,
     pub state: State,
     pub priority: String,

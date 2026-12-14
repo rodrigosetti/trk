@@ -60,9 +60,26 @@ as Cmd-click or Ctrl-click may instead invoke the terminal's own URL detection,
 which cannot reliably resolve labeled or truncated chips. Lowercase `l` still opens
 the selected issue's first link without a mouse. In Herdr the links are clickable.
 
+`trk dashboard` opens all repositories and unassociated issues, regardless of
+the current directory. `--repo PATH` starts with a checkout filter. Press `B`
+to choose all work, **No repository**, or a checkout; combine with `/` and `T`
+and clear with Esc. The repository column shows a short name or distinguishing
+path (`—` for no repository). Enter shows full paths, including blockers outside
+the filter. Activity, automation and attention remain installation-wide.
+
+Press `c` to create. **No repository** is always selected first, even in a
+filtered view. Deliberately choose the current checkout or a listed path for
+repository work. `r` runs the selected issue using its saved context.
+
+In details press `#` to pick a mention in the description, answers or notes.
+Enter opens a read-only view, even for closed or filtered-out issues. Esc
+returns one step. An unresolved `#ID` or imported `path:ID` stays as written;
+activation explains the failure. Historical paths require recorded import
+mappings, not access to an old checkout. Mentions do not affect readiness.
+
 The terminal dashboard keeps **Needs you**, **In flight**, **Waiting**, **Ready**, and
 **Blocked** as its top-level groups. Press **`E`** (uppercase; `e` edits) to toggle
-epic grouping inside every state group. Grouping starts off for each dashboard session;
+epic grouping inside every state group. Grouping starts on for each dashboard session;
 flat rows show dim epic tags, truncated or dropped before the title, link, or status
 loses space on narrow terminals.
 
@@ -90,7 +107,7 @@ including **No epic** for an unassigned blocker. `?` and the footer show the tog
 The header shows the queue's **running**, **working**, **stopped**, **down**,
 **unmanaged**, or **restarting** status, plus recorded failures and restart backoff.
 The header keeps queue health visible; queue controls live in Automation. Press
-**`w`** to open the project's **Automation** overview, then focus **Waiting checks**
+**`w`** to open the installation's **Automation** overview, then focus **Waiting checks**
 to start the queue with **`S`**, stop it with **`X`** (confirmation required), or
 follow `trk queue log -f` with **`L`**. Start and stop run in the background; errors
 appear in the footer. Stopping disables automatic restarts; starting enables the
@@ -98,7 +115,7 @@ queue, including session-requested merges. The log temporarily takes over the
 terminal: Ctrl-C, then Enter returns to the dashboard. See
 [Waiting and the queue](waiting-and-queue.md) for lifecycle details.
 
-Press **`w`** for the project's **Automation** overview: separate **Workers** and
+Press **`w`** for the installation's **Automation** overview: separate **Workers** and
 **Waiting checks** sections, using the CLI's read-only status model. `Tab` cycles the
 worker list, selected worker details and waiting checks; `j`/`k`, arrows, `g`/`G`
 and page keys navigate. Worker rows show occupied/total slots and explicit paused,

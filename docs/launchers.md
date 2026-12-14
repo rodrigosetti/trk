@@ -196,15 +196,15 @@ harness acknowledgement, conversation identity or completion.
 
 An explicitly opened interactive `trk dashboard` labels its Rex pane without
 changing shell titles or session names. A single-pane tab is also named
-`Dashboard` when every pane in the session reports a directory inside the project;
-mixed or unknown sessions use `trk · <project>`. Explicit Rex pane/tab labels
+`Dashboard` when every pane in the session reports a directory inside the tracker home;
+mixed or unknown sessions use `trk · All repositories`. Explicit Rex pane/tab labels
 are preserved. Splits and floating panes keep their shared tab name. Names set
 by the dashboard are restored on exit only if the user has not changed them.
 
-The dashboard reports native Rex program status only for actionable project
+The dashboard reports native Rex program status only for actionable installation
 state: manual decisions, recovery work, overdue checks, or gated waits stranded
 by an enabled-but-down queue. Normal work and healthy CI/landing waits remain
-idle. `!` shows the issues behind the summary, clearing text/tag filters; `w`
+idle. `!` shows the issues behind the summary, clearing text/tag/repository filters; `w`
 opens Automation for queue diagnostics. Viewing does not dismiss attention;
 resolving the underlying state does. No dashboard opens implicitly on `trk run`.
 Other terminals and `dashboard --json` do not opt into this integration.

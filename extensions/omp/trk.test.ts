@@ -21,7 +21,7 @@ type Rows = { render(width: number): readonly string[]; handleInput(data: string
 type Context = { cwd: string; hasUI: boolean; mode: string; ui: object };
 type Handler = (event: object, ctx: Context) => Promise<void>;
 type Command = { handler(args: string, ctx: Context): Promise<void> };
-type Response = { ok: boolean; data?: { id: string | undefined; state: string; title: string; waiting?: { pending_work: string }; links?: { url: string; label: string | null }[] }; error?: { code: string } };
+type Response = { ok: boolean; data?: { id: string | undefined; state: string; title: string; repository?: {primary_root: string} | null; description?: string; mentions?: object; waiting?: { pending_work: string }; links?: { url: string; label: string | null }[] }; error?: { code: string } };
 const withoutLinks = (text: string) => text.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "");
 
 function setup(id: string | undefined = "01234", mode = "tui") {
@@ -105,6 +105,28 @@ test("fresh command and turn refresh preserve link order, labels and generic URL
 	app.view!.handleInput("\x1b");
 	assert.equal(app.closed, true);
 });
+test("repository and read-only mention traversal use stored identities, not cwd", async () => {
+	const app = setup();
+	app.response = { ok: true, data: { id: "01234", title: "Origin", state: "claimed",
+		repository: { primary_root: "/work/one/api" }, description: "See #00002 ../api:old-x",
+		mentions: { description: [{ id: "00002", resolved: true },
+			{ id: "old-x", text: "../api:old-x", resolved: false, error: "ambiguous source" }], answers: {}, notes: [] } } };
+	assert.match(await app.details(), /\/work\/one\/api/);
+	assert.match(app.widget![0], /claimed · api · Origin/);
+	const view = app.view!;
+	app.response = { ok: true, data: { id: "00002", title: "Elsewhere", state: "closed", repository: null } };
+	await view.handleInput("#");
+	await view.handleInput("\r");
+	assert.match(view.render(120).join(" "), /Elsewhere No repository/);
+	assert.match(app.widget![0], /01234 · claimed/);
+	await view.handleInput("\x1b");
+	assert.match(view.render(120).join(" "), /See #00002 \.\.\/api:old-x/);
+	await view.handleInput("#");
+	await view.handleInput("\r");
+	assert.match(view.render(120).join(" "), /ambiguous source/);
+	assert.equal(app.calls.length, 2);
+});
+
 test("lookup failure clears old state and links, including command details", async () => {
 	const app = setup("Legacy-A7");
 	await app.event("session_start");

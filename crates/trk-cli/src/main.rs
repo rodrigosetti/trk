@@ -130,7 +130,7 @@ enum Cmd {
     /// Query installation-wide issues; use `repo=none` for unassociated work
     List {
         /// Restrict to this checkout
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Query expression (e.g. text~"phrase") or @saved-view; omit to list all
         query: Vec<String>,
@@ -147,7 +147,7 @@ enum Cmd {
     /// Open issues whose blocker mode is satisfied by completed work: `trk list 'ready …'`
     Ready {
         /// Restrict to this checkout
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Additional query or @saved-view; use repo=none for unassociated work
         query: Vec<String>,
@@ -174,7 +174,7 @@ enum Cmd {
         /// Include retained launch plans and detailed routing/content provenance
         #[arg(long)]
         verbose: bool,
-        /// Include read-only #ID mention positions and resolution in JSON
+        /// Include read-only #ID and historical path:ID mention positions and resolution in JSON
         #[arg(long)]
         mentions: bool,
     },
@@ -193,7 +193,7 @@ enum Cmd {
     /// Discover the selected type's required named text fields without filing an issue
     Fields {
         /// Discover fields for a selected checkout
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Active issue type (default: the selected context's filing type)
         #[arg(long = "type")]
@@ -562,6 +562,9 @@ enum Cmd {
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
     )]
     Dashboard {
+        /// Filter issues to this checkout; omission shows all repositories and unassociated work
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
+        repo: Option<PathBuf>,
         /// Revive an enabled queue with no live runner or supervisor (human only)
         #[arg(long)]
         revive_queue: bool,
@@ -618,7 +621,7 @@ enum Cmd {
     /// Inspect agent definitions
     Agent {
         /// Inspect this checkout's catalog instead of the user catalog
-        #[arg(long, global = true, value_name = "PATH")]
+        #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         #[command(subcommand)]
         cmd: AgentCmd,
@@ -758,7 +761,7 @@ enum EpicCmd {
         #[arg(long)]
         all: bool,
         /// Count only members associated with this checkout
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Restrict members by query or @saved-view, e.g. repo=none
         query: Vec<String>,

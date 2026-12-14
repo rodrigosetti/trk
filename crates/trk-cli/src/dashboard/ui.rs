@@ -17,6 +17,9 @@ use trk_core::model::{Edge, Event, OnPass, parse_ts};
 use trk_core::worker::WorkerStatus;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::navigation::{Picker, Scope};
+use trk_core::repository::Repository;
+
 /// Text the person is typing in the footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -48,6 +51,7 @@ pub enum Confirm {
 pub enum Mode {
     Normal,
     Filter,
+    Pick(Picker),
     Tags {
         id: Option<String>,
         selected: usize,
@@ -103,7 +107,7 @@ pub enum Node {
 
 struct LinkTarget {
     area: Rect,
-    issue: usize,
+    issue: Option<usize>,
     link: usize,
 }
 
@@ -115,6 +119,11 @@ pub struct Ui {
     pub(super) attention_only: bool,
     pub now: jiff::Timestamp,
     pub filter: String,
+    pub(super) scope: Scope,
+    last_scope: Scope,
+    labels: BTreeMap<String, String>,
+    pub(super) reader: Option<trk_core::view::IssueView>,
+    pub(super) back: Vec<(String, u16)>,
     /// `Some("")` selects issues with no assigned tags.
     pub tag_filter: Option<String>,
     /// Add epic buckets inside each state group; never changes the snapshot.
@@ -162,6 +171,11 @@ impl Ui {
             attention_only: false,
             now,
             filter: String::new(),
+            scope: Scope::All,
+            last_scope: Scope::All,
+            labels: BTreeMap::new(),
+            reader: None,
+            back: Vec::new(),
             tag_filter: None,
             group_epics: true,
             rows: vec![],
@@ -189,8 +203,55 @@ impl Ui {
             previews: BTreeMap::new(),
             link_targets: Vec::new(),
         };
+        ui.update_labels();
         ui.refilter(None);
         ui
+    }
+
+    pub(super) fn update_labels(&mut self) {
+        let repositories = &self.snap.repositories;
+        let name = |r: &Repository| {
+            r.label
+                .as_deref()
+                .unwrap_or_else(|| crate::render::repo_name(&r.checkout.primary_root))
+                .to_owned()
+        };
+        let mut names = BTreeMap::new();
+        for repo in repositories {
+            *names.entry(name(repo)).or_insert(0) += 1;
+        }
+        self.labels.clear();
+        for repo in repositories {
+            let mut label = name(repo);
+            if names[&label] > 1 {
+                // Keep enough of the path to distinguish same-named checkouts.
+                let root = std::path::Path::new(&repo.checkout.primary_root);
+                for parent in root.ancestors().skip(1) {
+                    let suffix = root.strip_prefix(parent).unwrap();
+                    if repositories.iter().all(|other| {
+                        other.id == repo.id
+                            || !std::path::Path::new(&other.checkout.primary_root).ends_with(suffix)
+                    }) {
+                        label = suffix.display().to_string();
+                        break;
+                    }
+                    label.clone_from(&repo.checkout.primary_root);
+                }
+            }
+            self.labels.insert(repo.id.clone(), label);
+        }
+    }
+
+    fn repository_label(&self, issue: &DashIssue) -> &str {
+        issue
+            .repository
+            .as_ref()
+            .and_then(|r| self.labels.get(&r.id))
+            .map_or("—", String::as_str)
+    }
+
+    fn filtered(&self) -> bool {
+        !self.filter.is_empty() || self.tag_filter.is_some() || self.scope != Scope::All
     }
 
     pub fn link_at(&self, column: u16, row: u16) -> Option<&str> {
@@ -201,7 +262,11 @@ impl Ui {
             .link_targets
             .iter()
             .find(|target| target.area.contains(Position::new(column, row)))?;
-        Some(&self.snap.issues[target.issue].links[target.link].url)
+        let links = match target.issue {
+            Some(index) => &self.snap.issues[index].links,
+            None => &self.reader.as_ref()?.links,
+        };
+        Some(&links[target.link].url)
     }
 
     pub fn issue(&self) -> Option<&DashIssue> {
@@ -309,7 +374,7 @@ impl Ui {
     }
 
     fn is_folded(&self, key: &Focus) -> bool {
-        if self.filter.is_empty() && self.tag_filter.is_none() {
+        if !self.filtered() {
             self.folded.contains(key)
         } else {
             self.filtered_folds.contains(key)
@@ -320,7 +385,7 @@ impl Ui {
         let Some(key @ (Focus::Section(_) | Focus::Epic(..))) = self.focus() else {
             return false;
         };
-        let folds = if self.filter.is_empty() && self.tag_filter.is_none() {
+        let folds = if !self.filtered() {
             &mut self.folded
         } else {
             &mut self.filtered_folds
@@ -369,6 +434,8 @@ impl Ui {
             .remove(&Focus::Epic(issue.group, issue.epic.clone()));
         self.filter.clear();
         self.tag_filter = None;
+        self.scope = Scope::All;
+        self.attention_only = false;
         self.refilter(Some(&id));
         self.automation = false;
         self.zoom = true;
@@ -485,6 +552,7 @@ impl Ui {
         self.attention_only = !self.attention_only;
         self.filter.clear();
         self.tag_filter = None;
+        self.scope = Scope::All;
         self.folded.clear();
         self.filtered_folds.clear();
         self.automation = false;
@@ -499,7 +567,20 @@ impl Ui {
         let keep = keep
             .map(|id| Focus::Issue(id.to_owned()))
             .or_else(|| self.focus());
-        if self.filter != self.last_filter || self.tag_filter != self.last_tag_filter {
+        if let Scope::Unregistered(checkout) = &self.scope
+            && let Some(repo) = self
+                .snap
+                .repositories
+                .iter()
+                .find(|r| &r.checkout == checkout)
+        {
+            self.scope = Scope::Repository(repo.id.clone());
+        }
+        if self.filter != self.last_filter
+            || self.tag_filter != self.last_tag_filter
+            || self.scope != self.last_scope
+        {
+            self.last_scope.clone_from(&self.scope);
             self.filtered_folds.clear();
             self.last_filter.clone_from(&self.filter);
             self.last_tag_filter.clone_from(&self.tag_filter);
@@ -510,6 +591,7 @@ impl Ui {
             .issues
             .iter()
             .enumerate()
+            .filter(|(_, i)| self.scope.matches(i.repository.as_ref()))
             .filter(|(_, i)| {
                 !self.attention_only
                     || self
@@ -893,8 +975,11 @@ fn header(ui: &Ui) -> Line<'static> {
     let c = &ui.snap.counts;
     let mut spans = vec![
         Span::styled(" trk ", bold().add_modifier(Modifier::REVERSED)),
-        Span::styled(format!(" {}  ", ui.project), bold()),
+        Span::styled(format!(" {}  ", ui.scope_title()), bold()),
     ];
+    if ui.scope != Scope::All {
+        spans.push(Span::styled("global: ", dim()));
+    }
     for (index, (g, n, label)) in [
         (Group::Attention, c.attention, "attention"),
         (Group::Running, c.running, "wip"),
@@ -1196,7 +1281,7 @@ fn disclosure(
 }
 
 fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
-    let mut title = if ui.filter.is_empty() && ui.tag_filter.is_none() {
+    let mut title = if !ui.filtered() {
         format!(" Issues · {} ", ui.rows.len())
     } else {
         format!(" Issues · {} of {} ", ui.rows.len(), ui.snap.issues.len())
@@ -1217,7 +1302,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
         let text = if ui.snap.issues.is_empty() {
             "No open issues. Press c to create one."
         } else {
-            "Nothing matches the filter. Esc clears text and tag filters."
+            "Nothing matches the filter. Esc clears all filters."
         };
         frame.render_widget(Paragraph::new(text).style(dim()), inner);
         return;
@@ -1283,7 +1368,19 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
         .unwrap_or(0);
     let id_width = id_width.min(width.saturating_sub(gutter + 20));
     let type_width = type_width.min(width.saturating_sub(gutter + id_width + 18));
-    let title_indent = 2 + 2 + 1 + id_width + 2 + type_width + 2;
+    let fixed = 2 + 2 + 1 + id_width + 2 + type_width + 2;
+    let repo_width = if ui.labels.is_empty() {
+        0
+    } else {
+        ui.rows
+            .iter()
+            .map(|idx| ui.repository_label(&ui.snap.issues[*idx]).width())
+            .max()
+            .unwrap_or(0)
+            .min(24)
+            .min(width.saturating_sub(gutter + fixed + 14))
+    };
+    let title_indent = fixed + if repo_width > 0 { repo_width + 2 } else { 0 };
     let mut targets = Vec::new();
     let lines: Vec<Line> = rows
         .iter()
@@ -1357,7 +1454,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                                 label_width as u16,
                                 1,
                             ),
-                            issue: *index,
+                            issue: Some(*index),
                             link: 0,
                         });
                     }
@@ -1366,6 +1463,12 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                     } else {
                         dim()
                     };
+                    let mut repository = fit(ui.repository_label(i), repo_width);
+                    if repo_width > 0 {
+                        repository.push_str(
+                            &" ".repeat(repo_width.saturating_sub(repository.width()) + 2),
+                        );
+                    }
                     let line = Line::from(vec![
                         Span::raw(" ".repeat(*indent)),
                         Span::raw(if selected { "› " } else { "  " }),
@@ -1379,6 +1482,7 @@ fn list(frame: &mut Frame, area: Rect, ui: &mut Ui) {
                             st(dim()),
                         ),
                         Span::raw("  "),
+                        Span::styled(repository, st(Style::new().fg(Color::Cyan))),
                         Span::raw(title),
                         Span::styled(chip, st(Style::new().fg(Color::Cyan))),
                         Span::styled(tag, st(dim())),
@@ -1523,6 +1627,10 @@ fn edge(e: &Edge, light: bool) -> Line<'static> {
             ),
             dim(),
         ),
+        Span::styled(
+            format!(" · {}", repository_path(e.repository.as_ref())),
+            dim(),
+        ),
     ])
 }
 
@@ -1543,6 +1651,10 @@ fn markdown(text: &str, out: &mut Vec<Line<'static>>) {
         };
         out.push(Line::from(Span::styled(format!("  {l}"), style)));
     }
+}
+
+fn repository_path(repository: Option<&Repository>) -> &str {
+    repository.map_or("No repository", |r| &r.checkout.primary_root)
 }
 
 fn detail_lines(
@@ -1575,6 +1687,7 @@ fn detail_lines(
             ),
         ]),
     ];
+    out.push(field("repository", repository_path(i.repository.as_ref())));
     out.push(Line::default());
     out.push(section("Tags"));
     if i.tags.is_empty() {
@@ -1635,30 +1748,7 @@ fn detail_lines(
         ));
     }
 
-    if !i.links.is_empty() {
-        out.push(Line::default());
-        out.push(section("Links"));
-        for (n, l) in i.links.iter().enumerate() {
-            links.push((out.len(), n));
-            let style = Style::new()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::UNDERLINED);
-            let mut spans = vec![Span::raw("  "), Span::styled("↗ ", style)];
-            if let Some(label) = &l.label {
-                spans.push(Span::styled(format!("{label}  "), style));
-            }
-            spans.push(Span::styled(
-                l.url.clone(),
-                Style::new()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::UNDERLINED),
-            ));
-            if n == 0 {
-                spans.push(Span::styled("  (l opens it)", dim()));
-            }
-            out.push(Line::from(spans));
-        }
-    }
+    link_lines(&i.links, &mut out, &mut links);
 
     if let Some(s) = &i.session {
         out.push(Line::default());
@@ -1813,14 +1903,56 @@ fn detail_lines(
     let Some(d) = detail else {
         return (out, links);
     };
-    match &d.content {
+    prose(&d.content, &d.notes, &d.events, now, &mut out);
+    (out, links)
+}
+
+fn link_lines(
+    items: &[trk_core::model::Link],
+    out: &mut Vec<Line<'static>>,
+    links: &mut Vec<(usize, usize)>,
+) {
+    if !items.is_empty() {
+        out.push(Line::default());
+        out.push(section("Links"));
+        for (n, l) in items.iter().enumerate() {
+            links.push((out.len(), n));
+            let style = Style::new()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::UNDERLINED);
+            let mut spans = vec![Span::raw("  "), Span::styled("↗ ", style)];
+            if let Some(label) = &l.label {
+                spans.push(Span::styled(format!("{label}  "), style));
+            }
+            spans.push(Span::styled(
+                l.url.clone(),
+                Style::new()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::UNDERLINED),
+            ));
+            if n == 0 {
+                spans.push(Span::styled("  (l opens it)", dim()));
+            }
+            out.push(Line::from(spans));
+        }
+    }
+}
+
+fn prose(
+    content: &IssueContent,
+    notes: &[Value],
+    events: &[Event],
+    now: jiff::Timestamp,
+    out: &mut Vec<Line<'static>>,
+) {
+    match content {
         IssueContent::LegacyDescription { text } => {
             out.push(Line::default());
             out.push(section("Description"));
             if text.trim().is_empty() {
                 out.push(Line::from(Span::styled("  (none)", dim())));
             } else {
-                markdown(text, &mut out);
+                markdown(text, out);
             }
         }
         IssueContent::Fields {
@@ -1829,12 +1961,12 @@ fn detail_lines(
             for label in fields {
                 out.push(Line::default());
                 out.push(section(label));
-                markdown(&answers[label], &mut out);
+                markdown(&answers[label], out);
             }
         }
     }
 
-    let notes: Vec<&Value> = d.notes.iter().filter(|n| n["body"].is_string()).collect();
+    let notes: Vec<&Value> = notes.iter().filter(|n| n["body"].is_string()).collect();
     if !notes.is_empty() {
         out.push(Line::default());
         out.push(section(&format!("Notes · {}", notes.len())));
@@ -1850,36 +1982,62 @@ fn detail_lines(
                 ),
                 Style::new().fg(Color::Yellow),
             )));
-            markdown(n["body"].as_str().unwrap_or(""), &mut out);
+            markdown(n["body"].as_str().unwrap_or(""), out);
         }
     }
 
     out.push(Line::default());
     out.push(section("History"));
-    for e in d.events.iter().rev().filter(|e| e.op != "note") {
+    for e in events.iter().rev().filter(|e| e.op != "note") {
         out.push(Line::from(vec![
             Span::styled(format!("  {:>8}  ", relative(&e.at, now)), dim()),
             Span::raw(describe(e)),
             Span::styled(format!("  {}", short_actor(&e.actor)), dim()),
         ]));
     }
-    (out, links)
 }
 
 fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
-    let Some(i) = ui.issue() else {
+    let (id, index, lines, links) = if let Some(view) = &ui.reader {
+        let mut lines = vec![
+            Line::from(Span::styled(view.title.clone(), bold())),
+            field("state", view.state.as_str()),
+            field("repository", repository_path(view.repository.as_ref())),
+        ];
+        let mut links = Vec::new();
+        link_lines(&view.links, &mut lines, &mut links);
+        if let Some(deps) = &view.deps
+            && !deps.blocked_by.is_empty()
+        {
+            lines.push(section("Blockers"));
+            lines.extend(deps.blocked_by.iter().map(|e| edge(e, ui.light)));
+        }
+        prose(
+            &view.content,
+            view.notes.as_deref().unwrap_or_default(),
+            view.events.as_deref().unwrap_or_default(),
+            ui.now,
+            &mut lines,
+        );
+        (&view.id, None, lines, links)
+    } else if let Some(i) = ui.issue() {
+        let loaded = ui
+            .detail
+            .as_ref()
+            .filter(|(id, _)| *id == i.id)
+            .map(|(_, d)| d);
+        let (lines, links) = detail_lines(i, loaded, ui);
+        let Node::Issue { index, .. } = ui.visible[ui.selected] else {
+            unreachable!()
+        };
+        (&i.id, Some(index), lines, links)
+    } else {
         frame.render_widget(Block::bordered().title(" Details "), area);
         return;
     };
-    let loaded = ui
-        .detail
-        .as_ref()
-        .filter(|(id, _)| *id == i.id)
-        .map(|(_, d)| d);
-    let (lines, links) = detail_lines(i, loaded, ui);
     let block = Block::bordered().title(Line::from(vec![
         Span::raw(" "),
-        Span::styled(i.id.as_str(), id_style(ui.light)),
+        Span::styled(id.as_str(), id_style(ui.light)),
         Span::raw(" "),
     ]));
     let inner = block.inner(area);
@@ -1901,9 +2059,6 @@ fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
             .saturating_sub(inner.height as usize)
             .min(u16::MAX as usize) as u16,
     );
-    let Node::Issue { index, .. } = ui.visible[ui.selected] else {
-        return;
-    };
     let mut top = 0;
     let mut links = links.into_iter().peekable();
     for (line, (paragraph, height)) in paragraphs.into_iter().enumerate() {
@@ -1956,7 +2111,11 @@ fn detail(frame: &mut Frame, area: Rect, ui: &mut Ui) {
 }
 
 fn activity(frame: &mut Frame, area: Rect, ui: &Ui) {
-    let block = Block::bordered().title(" Activity ");
+    let block = Block::bordered().title(if ui.scope == Scope::All {
+        " Activity "
+    } else {
+        " Activity · all repositories "
+    });
     let inner = block.inner(area);
     let width = inner.width as usize;
     let lines: Vec<Line> = ui
@@ -2310,6 +2469,9 @@ fn automation(frame: &mut Frame, area: Rect, ui: &mut Ui) {
 }
 
 fn hints(ui: &Ui) -> String {
+    if ui.reader.is_some() {
+        return " Esc back  # mentions  j/k scroll  l open link  q quit".into();
+    }
     if ui.automation {
         return match ui.automation_focus {
             AutomationFocus::Workers => {
@@ -2320,7 +2482,10 @@ fn hints(ui: &Ui) -> String {
         }
         .into();
     }
-    let mut keys = vec!["w Automation", "j/k move", "T filter tags"];
+    let mut keys = vec!["w Automation", "j/k move", "B repo", "T filter tags"];
+    if ui.zoom {
+        keys.insert(0, "# mentions");
+    }
     if ui.attention.is_some() {
         keys.insert(0, "! attention");
     }
@@ -2338,15 +2503,15 @@ fn hints(ui: &Ui) -> String {
     });
     keys.extend(["? help", "q quit"]);
     if let Some(i) = ui.issue() {
+        if !i.links.is_empty() {
+            keys.push("l open link");
+        }
         if runnable(i) {
             keys.push("r run");
         }
         if i.session.as_ref().is_some_and(|s| s.terminal.is_some()) {
             keys.push("a attach");
             keys.push("s send");
-        }
-        if !i.links.is_empty() {
-            keys.push("l open link");
         }
         keys.push("m note");
         keys.push("x close");
@@ -2359,7 +2524,7 @@ fn hints(ui: &Ui) -> String {
         keys.push("p priority");
         keys.push("e edit");
     }
-    keys.extend(["c create", "/ filter", "? help", "q quit"]);
+    keys.extend(["c create", "/ filter"]);
     format!(" {}", keys.join("  "))
 }
 
@@ -2479,6 +2644,19 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
 
 const HELP: &[(&str, &str)] = &[
     (
+        "B",
+        "filter: all repositories, no repository, or a checkout",
+    ),
+    (
+        "c",
+        "create: No repository by default, or choose a checkout",
+    ),
+    (
+        "#",
+        "in details: follow a mention; Esc returns to the origin",
+    ),
+    ("r", "run: start an agent session on a ready issue"),
+    (
         "click",
         "open a link chip or a link in details (no modifier)",
     ),
@@ -2538,7 +2716,6 @@ const HELP: &[(&str, &str)] = &[
         "group: epic/off; toggle epic grouping inside every state group",
     ),
     ("", ""),
-    ("r", "run: start an agent session on a ready issue"),
     (
         "a",
         "attach: go to the existing session terminal (focus or attach)",
@@ -2559,7 +2736,7 @@ const HELP: &[(&str, &str)] = &[
     ("u", "release: return the claimed issue to open"),
     ("R", "reap: end claims whose session has ended"),
     ("p", "set the priority"),
-    ("e edit / c create", " ($EDITOR)"),
+    ("e edit", " ($EDITOR)"),
     ("", ""),
     ("?", "this help"),
     ("q  Ctrl-C", "quit"),
@@ -2704,6 +2881,49 @@ fn overlay(frame: &mut Frame, ui: &mut Ui) {
     let id = ui.issue().map(|i| i.id.clone()).unwrap_or_default();
     let keys = |text: &str| Line::from(Span::styled(text.to_string(), dim()));
     match &ui.mode {
+        Mode::Pick(menu) => {
+            let count = usize::from(frame.area().height.saturating_sub(5)).max(1);
+            let start = menu
+                .selected
+                .saturating_sub(count / 2)
+                .min(menu.choices.len().saturating_sub(count));
+            let mut lines: Vec<_> = menu
+                .choices
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(count)
+                .map(|(index, (label, _))| {
+                    let width = frame.area().width.saturating_sub(6) as usize;
+                    // Paths frequently share a long prefix. Preserve the distinguishing
+                    // end on narrow terminals and wrap the selected entry in full.
+                    let text = if index == menu.selected || label.width() <= width {
+                        label.clone()
+                    } else {
+                        let mut start = label.len();
+                        let mut used = 1;
+                        for (pos, ch) in label.char_indices().rev() {
+                            used += ch.width().unwrap_or(0);
+                            if used > width {
+                                break;
+                            }
+                            start = pos;
+                        }
+                        format!("…{}", &label[start..])
+                    };
+                    if index == menu.selected {
+                        Line::from(Span::styled(
+                            format!("› {text}"),
+                            bold().add_modifier(Modifier::REVERSED),
+                        ))
+                    } else {
+                        Line::from(format!("  {text}"))
+                    }
+                })
+                .collect();
+            lines.push(keys("↑↓ choose   Enter select   Esc cancel"));
+            popup(frame, menu.title, lines);
+        }
         Mode::Tags { id, selected, tags } => {
             ui.tag_scroll = tag_picker(frame, ui, id.as_deref(), *selected, tags);
         }
@@ -2810,7 +3030,7 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
         return;
     }
     let activity_height = match area.height {
-        _ if ui.zoom => 0,
+        _ if ui.zoom || ui.reader.is_some() => 0,
         0..18 => 0,
         18..30 => 6,
         _ => 9,
@@ -2841,7 +3061,7 @@ pub fn draw(frame: &mut Frame, ui: &mut Ui) {
         _ => checks_status(ui),
     };
     frame.render_widget(Paragraph::new(vec![header(ui), status]), top);
-    if ui.zoom {
+    if ui.zoom || ui.reader.is_some() {
         detail(frame, body, ui);
     } else {
         list(frame, body, ui);

@@ -5,6 +5,7 @@ import { SourceTextModule, SyntheticModule } from "node:vm";
 
 const source = await readFile(new URL("./main.js", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("../trk/main.js", import.meta.url), "utf8");
+const locationSource = await readFile(new URL("./project.js", import.meta.url), "utf8");
 class Element {
   constructor() {
     this.nodes = [];
@@ -24,7 +25,7 @@ function find(node, id) {
   for (const child of node?.nodes ?? []) { const found = find(child, id); if (found) return found; }
 }
 
-async function setup(probe = async (_exec, loc) => ({ ...loc })) {
+async function setup() {
   const state = {
     spaces: [
       { id: "a", active: true, folder: "/a", machine: null, tabs: [{ id: "a1", active: true }, { id: "a2", active: false }] },
@@ -43,10 +44,7 @@ async function setup(probe = async (_exec, loc) => ({ ...loc })) {
       Input: {}, TextView: {}, Tabs: {}, Tab: {},
       ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     },
-    "./project.js": {
-      projectLocation: (space, all) => ({ cwd: space.tabs.map((t) => all.find((p) => p.tab === t.id && p.cwd)?.cwd).find(Boolean) ?? space.folder, on: space.machine }),
-      probeProject: probe,
-    },
+    "./project.js": await import(`data:text/javascript;base64,${Buffer.from(locationSource).toString("base64")}`),
     herdr: {
       spaces: () => state.spaces, panes: () => state.panes, focused: () => state.focus,
       layout: () => state.layout, settings: () => ({ zoom: 1 }), theme: () => ({}),
@@ -95,9 +93,7 @@ async function setup(probe = async (_exec, loc) => ({ ...loc })) {
   panel.agentsBy = new Map();
   panel.panesBy = new Map(state.panes.map((pane) => [pane.terminal, pane]));
   panel.liveTerminals = new Set(state.panes.map((pane) => pane.terminal));
-  const pending = [];
-  const cx = { notify() {}, stop_propagation() {}, spawn: (work) => { const promise = work(cx); pending.push(promise); } };
-  const qualify = async () => { view.pump(cx); await Promise.all(pending.splice(0)); };
+  const cx = { notify() {}, stop_propagation() {} };
   const switchSpace = (id) => {
     for (const space of state.spaces) space.active = space.id === id;
     const tab = state.spaces.find((s) => s.active).tabs.find((t) => t.active);
@@ -111,14 +107,11 @@ async function setup(probe = async (_exec, loc) => ({ ...loc })) {
     panel.follow(cx);
     return view.render();
   };
-  return { view, panel, follow, state, cx, qualify, switchSpace, pending };
+  return { view, panel, follow, state, cx, switchSpace };
 }
 
-test("discovery does not steal selection or create native tabs; fixed entry is first and has no close/drag handlers", async () => {
-  const { view, state, qualify, cx } = await setup();
-  view.render();
-  assert.equal(find(view.render(), "trk-fixed-tab"), undefined);
-  await qualify();
+test("the fixed entry needs no repository or discovery, steals no selection, and has no close or drag handlers", async () => {
+  const { view, state, cx } = await setup();
   const tree = view.render();
   assert.equal(state.layout.active, "work-body");
   const strip = find(tree, "tab-scroll");
@@ -136,8 +129,7 @@ test("discovery does not steal selection or create native tabs; fixed entry is f
 });
 
 test("virtual next/previous/index selection includes the fixed tab without changing native ordering", async () => {
-  const { view, state, qualify } = await setup();
-  await qualify();
+  const { view, state } = await setup();
   view.dispatch("tab.select", { index: 1 });
   assert.equal(state.layout.active, "trk-dashboard");
   view.dispatch("tab.next");
@@ -154,13 +146,11 @@ test("virtual next/previous/index selection includes the fixed tab without chang
   assert.deepEqual(state.spaces[0].tabs.map((t) => t.id), ["a1", "a2"]);
 });
 
-test("dashboard selection is per space, pinned to its machine, and invalidated by project changes", async () => {
-  const { view, state, qualify, switchSpace } = await setup();
-  await qualify();
+test("the dashboard stays selected when the checkout changes and follows the space's machine", async () => {
+  const { view, state, switchSpace } = await setup();
   view.dashboard();
   switchSpace("b");
   assert.equal(state.shared.get("trk-tabs.project"), null);
-  await qualify();
   assert.equal(state.layout.active, "work-body");
   view.dashboard();
   assert.equal(state.shared.get("trk-tabs.project").on, "remote");
@@ -169,13 +159,13 @@ test("dashboard selection is per space, pinned to its machine, and invalidated b
   assert.equal(state.shared.get("trk-tabs.project").cwd, "/a");
   state.panes[0].cwd = "/different";
   view.sync();
-  assert.equal(state.layout.active, "work-body");
-  assert.equal(state.shared.get("trk-tabs.project"), null);
+  assert.equal(state.layout.active, "trk-dashboard");
+  assert.equal(state.shared.get("trk-tabs.project").cwd, "/different");
+  assert.deepEqual(state.executions, []);
 });
 
 test("Peek, unrelated focus transfers, prompts and background activity preserve the fixed selection", async () => {
-  const { view, panel, follow, state, qualify, cx } = await setup();
-  await qualify();
+  const { view, panel, follow, state, cx } = await setup();
   view.dashboard();
   follow();
   const pin = state.shared.get("trk-tabs.project");
@@ -221,8 +211,7 @@ test("Peek, unrelated focus transfers, prompts and background activity preserve 
 });
 
 test("deliberate same-tab clicks, Go to session, keyboard and direct native tab navigation reveal work", async () => {
-  const { view, panel, follow, state, qualify, cx } = await setup();
-  await qualify();
+  const { view, panel, follow, state, cx } = await setup();
   view.dashboard();
   follow();
   find(view.render(), "tab-a1").handlers["up-left"]({}, cx);
@@ -274,13 +263,11 @@ test("deliberate same-tab clicks, Go to session, keyboard and direct native tab 
 });
 
 test("cross-space Go reveals its destination once and preserves per-space restore and stale-event protection", async () => {
-  const { view, panel, follow, state, qualify, switchSpace } = await setup();
-  await qualify();
+  const { view, panel, follow, state, switchSpace } = await setup();
   view.dashboard();
   follow();
   const oldPin = state.shared.get("trk-tabs.project");
   switchSpace("b");
-  await qualify();
   view.dashboard();
   switchSpace("a");
   follow();
@@ -301,8 +288,7 @@ test("cross-space Go reveals its destination once and preserves per-space restor
 });
 
 test("all layout close paths are harmless on dashboard, and forward normally on native work", async () => {
-  const { view, state, qualify } = await setup();
-  await qualify();
+  const { view, state } = await setup();
   view.dashboard();
   const before = state.commands.length;
   for (const command of ["tab.close", "pane.close", "space.close"]) view.dispatch(command);
@@ -313,20 +299,13 @@ test("all layout close paths are harmless on dashboard, and forward normally on 
   assert.deepEqual(state.commands.slice(-3).map((c) => c.command), ["tab.close", "pane.close", "space.close"]);
 });
 
-test("an obsolete asynchronous probe cannot pin another shown space; failed eligibility returns to work", async () => {
-  let answer;
-  const { view, state, cx, pending, switchSpace } = await setup(() => new Promise((resolve) => { answer = resolve; }));
-  view.pump(cx);
+test("even a remote space without a terminal folder has a dashboard, never a local fallback", async () => {
+  const { view, panel, state, switchSpace } = await setup();
+  state.spaces[1].folder = "";
+  state.panes[2].cwd = null;
   switchSpace("b");
-  answer({ cwd: "/a", on: null });
-  await Promise.all(pending.splice(0));
-  assert.equal(state.shared.get("trk-tabs.project")?.cwd, undefined);
-  assert.equal(state.layout.active, "work-body");
-  switchSpace("a");
   view.dashboard();
-  const entry = view.current().entry;
-  entry.project = null;
-  view.sync();
-  assert.equal(state.shared.get("trk-tabs.project"), null);
-  assert.equal(state.layout.active, "work-body");
+  assert.equal(state.layout.active, "trk-dashboard");
+  assert.equal(panel.location().on, "remote");
+  assert.equal(panel.location().cwd, null);
 });

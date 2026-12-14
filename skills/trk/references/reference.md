@@ -86,14 +86,14 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 | `claim` | the active claim: `actor`, `claimed_at`, `lease_until`, `worktree`, `agent`, `terminal` |
 | `waiting` | Accepted snapshot with `kind` (`manual` or `gated`), wait identity, revision, pending work and original claim. Only gated waits contain gate inputs, schedule, continuation policy and optional exact result. |
 | `wake_count` | top-level automatic failed-condition wake count; included only when nonzero and the issue is claimed or waiting; human resume and successful pass wake preserve it |
-| `deps` | `blocked_by` and `blocks`, each a list of `{id, title, state, close_reason, priority, epic}`; close reason is done, abandoned or null; epic is the other issue's name or null |
+| `deps` | `blocked_by` and `blocks`, each a list of `{id, repository, title, state, close_reason, priority, epic}`; repository and epic are the other issue's or null |
 | `derived` | `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, `progress` (`{total, closed}`; closed counts only done blockers), `unblocks_higher_priority` |
 | `notes`, `events`, `claims` | with `--with notes,events,claims` (notes are included by default) |
 
 Pretty `trk show` explains whether one or every blocker must finish as done, even with no blockers, and marks abandoned edges as not satisfied. It displays the same nonzero wake count as a `wakes` line while claimed or waiting.
 
 `trk dashboard --json` includes `blocker_mode` on every issue, `close_reason` on every edge, and `epic` (name or null) on every issue and both `blocked_by` and `blocks` edges. Edges carry the other issue's epic. Core keeps the dashboard ordered by group, priority, then age; UIs choose their own epic buckets.
-Each dashboard issue row includes the same nullable `repository`.
+Issue rows and edges carry the same nullable `repository`. `dashboard --repo PATH --json` filters issues, not dependencies, readiness or execution. `repositories` is the global inventory and `repository_filter` is the primary root or null. Repeat the selector on `--wait-change ETAG`.
 
 ## Commands
 
@@ -102,8 +102,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 
 | Command | Purpose |
 | --- | --- |
-| `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
-| `trk show <ID>... [--with notes,events,deps,claims] [--mentions]` | Full issues by exact ID; opt in to read-only `#ID` mention metadata. |
+| `trk list [--repo PATH] [QUERY]`, `trk ready [--repo PATH] [QUERY]` | Global by default; use `repo=none` for unassociated work |
+| `trk show <ID>... [--with notes,events,deps,claims] [--mentions]` | Full issues by exact ID; `--mentions` adds read-only `#ID` and imported `path:ID` metadata. Follow only resolved IDs. |
 | `trk import lookup OLD_ID [--source TOKEN]` | Translate an old ID using the selected installation's import ledger, never a source database. |
 | `trk create [TITLE] [--repo PATH] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | File without a repository unless selected; discover answers with `trk fields` in the same context. |
 | `trk edit <ID> [--repo PATH or --clear-repo] [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Preserve the association unless explicitly changed. Type or field changes require complete destination answers. |

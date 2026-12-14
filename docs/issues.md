@@ -110,6 +110,27 @@ records the primary checkout. Nested Git repositories, submodules and separate
 clones have distinct IDs, even if their names or origin URLs match. Missing paths,
 files, non-Git directories and bare repositories cannot be associated.
 
+In a terminal, omit the title to open `$VISUAL` or `$EDITOR`:
+
+```sh
+trk create                         # No repository, even inside a checkout
+trk create --repo .                # explicitly choose this checkout
+trk create --repo ~/src/api        # choose another checkout
+trk edit 04kq7                     # use this issue's saved association
+```
+
+The editor shows **No repository** or a label and the full primary path. Check
+the path when two checkouts have the same name. This is a read-only comment,
+not a TOML setting. To change the destination, cancel by emptying the file
+and start again with the intended selector. For an existing issue, use the
+move commands below. A dashboard filter does not select a checkout for creation.
+
+The initial type and answer sections match `trk fields` with the same `--repo`
+and `--type` options. Any supplied `--field` values are filled in by name.
+On edit, the form starts with the saved answers. Changing the type does not
+switch repositories. If validation fails, the editor reopens with the error
+and your draft; remove any answers the new type no longer accepts.
+
 `trk fields --repo PATH` discovers filing fields without adding to the inventory.
 `trk list --repo PATH` and `trk ready --repo PATH` show only that checkout's
 issues, without changing how cross-repository blockers are evaluated. An unused
@@ -159,13 +180,13 @@ unchanged. This command updates tracker bookkeeping, not the Git worktrees.
 
 ## Required text fields
 
-Schema-2 projects require one nonblank answer per field of the selected type.
-Discover fields without creating an issue; omit `--type` to inspect the project default:
+Each field of the selected type requires a nonblank answer.
+Discover fields without creating an issue; omit `--type` to inspect the selected default:
 
 ```sh
-trk fields --type bug
-trk fields --json
-trk create "Fix login timeout" --type bug \
+trk fields --repo . --type bug
+trk fields --json                          # default without a repository
+trk create "Fix login timeout" --repo . --type bug \
   --field how_to_reproduce="Log in after the session expires; the request times out." \
   --field testing_criteria="Expired sessions return to login without timing out."
 ```
@@ -176,8 +197,8 @@ No JSON document is required. The title is separate; `-d` cannot substitute for
 named answers. Missing, blank, duplicate and unknown answers are rejected.
 An explicitly empty field list needs no answers.
 
-Routine discovery returns only the type and ordered field names, independent of
-inheritance depth. Use `trk fields --type bug --verbose --json` for full catalog
+Routine discovery returns the type, repository policy and ordered field names,
+independent of inheritance depth. Use `trk fields --repo . --type bug --verbose --json` for full catalog
 provenance and lineage (or `--verbose --format pretty` for readable diagnostics).
 
 Edits replace the complete answer set. To change type, provide the new type and
@@ -241,13 +262,12 @@ ID exists in the local database; unknown references stay ordinary text. CLI
 arguments and JSON IDs omit the `#`.
 
 Use `trk show ID --mentions --json` to inspect [mention metadata](json.md#prose-mention-metadata).
-This reports locations and whether each candidate resolves; it does not add
-navigation to the issue-detail UI.
+This reports locations and whether each candidate resolves. In the dashboard,
+follow a mention from the issue details and return to the original issue.
 
-Resolving a historical `path:ID` in imported text requires recorded migration
-provenance to identify the source token, then a mapping for that token and old
-ID. The current directory never selects a source. Cross-source resolution
-depends on the importer supplying that provenance.
+Historical `path:ID` text stays as written. Navigation uses recorded import
+mappings, never the current directory. If the reference is unknown or
+ambiguous, opening it explains why rather than choosing a different issue.
 
 Resolution is read-only: it preserves the original text and URLs, creates no
 backlinks or blocker edges, and does not change readiness or `trk link` behavior.
@@ -260,7 +280,7 @@ it leaves it unset, including for existing issues upgraded from an older databas
 trk never infers an estimate or fills in `standard`.
 
 ```sh
-trk create "Fix a typo" -p P0 --difficulty small \
+trk create "Fix a typo" --repo . -p P0 --difficulty small \
   --field scope="Correct the help-text typo." \
   --field acceptance_criteria="Help displays the corrected spelling."
 trk edit 04kq7 --difficulty hard
@@ -382,7 +402,7 @@ text filter and issue scope. Choose **Unset** for issues without tags, or clear
 the tag filter to restore that scope. `t` edits the selected issue's tags:
 Space toggles a name, `c` clears the draft, Enter saves, and Esc cancels.
 Removed definitions remain visible and removable. List chips use spare width;
-details show full names and literal instructions. `c` (create) and `e` (edit)
-open the issue editor with the allowed tag catalog alongside the tags array.
+details show full names and literal instructions. The create and edit actions
+open the issue editor with the selected catalog alongside the tags array.
 
 

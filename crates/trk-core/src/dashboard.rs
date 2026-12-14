@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::model::*;
-use crate::repository::Repository;
+use crate::repository::{Checkout, Repository};
 use crate::store::{CLAIM_COLS, Ctx, ISSUE_COLS, SESSION_CLAIM_FILTER, row_to_claim, row_to_issue};
 use crate::wake::{WakeDisposition, WakeStatus};
 
@@ -209,7 +209,11 @@ pub struct Dashboard {
     pub generated_at: String,
     pub max_wakes: u32,
     pub counts: Counts,
-    /// Every issue that is not closed: by group, then priority, then age.
+    /// Primary root selected by --repo, or null for the global view.
+    pub repository_filter: Option<String>,
+    /// Includes checkouts without open issues, so filters survive the last close.
+    pub repositories: Vec<Repository>,
+    /// Matching non-closed issues: by group, then priority, then age.
     pub issues: Vec<DashIssue>,
     /// All members of each epic, including closed issues, independent of UI filters.
     pub epic_totals: BTreeMap<String, usize>,
@@ -235,6 +239,8 @@ impl Dashboard {
             generated_at: _,
             max_wakes,
             counts,
+            repository_filter,
+            repositories,
             issues,
             epic_totals,
             tags,
@@ -352,6 +358,8 @@ impl Dashboard {
             &(
                 max_wakes,
                 counts,
+                repository_filter,
+                repositories,
                 issues,
                 epic_totals,
                 tags,
@@ -721,7 +729,7 @@ impl Ctx<'_> {
     /// The snapshot. The caller probes terminal liveness from the pinned
     /// launcher, host and terminal.
     pub fn dashboard(&self, activity: usize, alive: &TerminalAlive<'_>) -> Result<Dashboard> {
-        self.dashboard_with_sessions(activity, &|session| {
+        self.dashboard_with_sessions(activity, None, &|session| {
             if session.actor.starts_with("agent:") && session.run_id.is_none() {
                 session.alive = alive(
                     session.launcher.as_deref(),
@@ -738,23 +746,28 @@ impl Ctx<'_> {
     pub fn dashboard_with_sessions(
         &self,
         activity: usize,
+        checkout: Option<&Checkout>,
         observe: &dyn Fn(&mut Session) -> Result<()>,
     ) -> Result<Dashboard> {
         let now = self.ts();
+        // Resolve identity without registering an empty checkout. An unknown
+        // checkout must match nothing, not the unassociated issues.
+        let repository_id = checkout
+            .map(|r| self.repository_id(r))
+            .transpose()?
+            .flatten();
+        let filter = rusqlite::params![checkout.is_none(), repository_id];
         let mut st = self.conn.prepare(&format!(
             "SELECT {ISSUE_COLS} FROM issue i WHERE i.state != 'closed'
+             AND (?1 OR i.repository_id = ?2)
              ORDER BY i.priority, i.created_at, i.id"
         ))?;
         let issues: Vec<Issue> = st
-            .query_map([], row_to_issue)?
+            .query_map(filter, row_to_issue)?
             .collect::<std::result::Result<_, _>>()?;
         drop(st);
 
-        let inventory = if issues.iter().any(|issue| issue.repository_id.is_some()) {
-            self.repositories()?
-        } else {
-            Vec::new()
-        };
+        let inventory = self.repositories()?;
         let repositories: HashMap<_, _> = inventory
             .iter()
             .map(|repository| (repository.id.as_str(), repository))
@@ -764,10 +777,11 @@ impl Ctx<'_> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {CLAIM_COLS}, a.harness
              FROM claim c JOIN actor a ON a.id = c.actor JOIN issue i ON i.id = c.issue_id
-             WHERE {SESSION_CLAIM_FILTER} ORDER BY c.released_at IS NULL"
+             WHERE {SESSION_CLAIM_FILTER} AND (?1 OR i.repository_id = ?2)
+             ORDER BY c.released_at IS NULL"
         ))?;
         let mut sessions: HashMap<String, Session> = HashMap::new();
-        let rows = st.query_map([], |r| {
+        let rows = st.query_map(filter, |r| {
             Ok((row_to_claim(r)?, r.get::<_, Option<String>>(15)?))
         })?;
         for row in rows {
@@ -1003,7 +1017,11 @@ impl Ctx<'_> {
         out.sort_by_key(|i| i.group);
 
         let mut counts = Counts {
-            closed: self.counts()?.get("closed").copied().unwrap_or(0) as usize,
+            closed: self.conn.query_row(
+                "SELECT count(*) FROM issue WHERE state = 'closed' AND (?1 OR repository_id = ?2)",
+                filter,
+                |row| row.get::<_, i64>(0),
+            )? as usize,
             ..Default::default()
         };
         for i in &out {
@@ -1018,29 +1036,35 @@ impl Ctx<'_> {
 
         let mut st = self.conn.prepare(
             "SELECT seq, issue_id, actor, at, op, payload FROM event
-             WHERE issue_id IS NOT NULL OR (op = 'set' AND json_type(payload, '$.queue.to') IN ('true', 'false'))
-             ORDER BY seq DESC LIMIT ?1",
+             WHERE (issue_id IS NOT NULL AND (?1 OR issue_id IN
+                 (SELECT id FROM issue WHERE repository_id = ?2)))
+                OR (op = 'set' AND json_type(payload, '$.queue.to') IN ('true', 'false'))
+             ORDER BY seq DESC LIMIT ?3",
         )?;
         let activity = st
-            .query_map([activity as i64], |r| {
-                let payload: String = r.get(5)?;
-                Ok(Event {
-                    seq: r.get(0)?,
-                    issue_id: r.get(1)?,
-                    actor: r.get(2)?,
-                    at: r.get(3)?,
-                    op: r.get(4)?,
-                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
-                })
-            })?
+            .query_map(
+                rusqlite::params![checkout.is_none(), repository_id, activity as i64],
+                |r| {
+                    let payload: String = r.get(5)?;
+                    Ok(Event {
+                        seq: r.get(0)?,
+                        issue_id: r.get(1)?,
+                        actor: r.get(2)?,
+                        at: r.get(3)?,
+                        op: r.get(4)?,
+                        payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                    })
+                },
+            )?
             .collect::<std::result::Result<_, _>>()?;
 
         let mut st = self.conn.prepare(
             "SELECT seq, issue_id, result, at, duration_ms, exit, timed_out, output, output_truncated, wake
-             FROM check_run ORDER BY seq DESC LIMIT 100",
+             FROM check_run WHERE ?1 OR issue_id IN (SELECT id FROM issue WHERE repository_id = ?2)
+             ORDER BY seq DESC LIMIT 100",
         )?;
         let check_runs = st
-            .query_map([], |r| {
+            .query_map(filter, |r| {
                 Ok(RecentCheckRun {
                     seq: r.get(0)?,
                     issue_id: r.get(1)?,
@@ -1072,6 +1096,8 @@ impl Ctx<'_> {
             generated_at: now,
             max_wakes: self.opts.max_wakes,
             counts,
+            repository_filter: checkout.map(|r| r.primary_root.clone()),
+            repositories: inventory,
             issues: out,
             epic_totals,
             tags: self.opts.tags.clone(),

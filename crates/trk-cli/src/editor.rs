@@ -6,12 +6,53 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::Command;
 
-use trk_core::content::FieldList;
 use trk_core::error::{Code, Error, Result};
+use trk_core::repository::{Checkout, Repository};
 
 pub fn is_tty() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// The destination is selected before opening the editor, never parsed from
+/// the draft. First-use checkouts have a path but no inventory entry yet.
+pub enum Target<'a> {
+    Create {
+        checkout: Option<&'a Checkout>,
+        label: Option<&'a str>,
+    },
+    Edit(Option<&'a Repository>),
+}
+
+impl<'a> Target<'a> {
+    fn context(self) -> (Option<&'a Checkout>, String) {
+        let (checkout, label, hint) = match self {
+            Self::Create { checkout, label } => (
+                checkout,
+                label,
+                "Cancel and run trk create --repo PATH for a checkout, or omit --repo for none.",
+            ),
+            Self::Edit(repo) => (
+                repo.map(|r| &r.checkout),
+                repo.and_then(|r| r.label.as_deref()),
+                "To move, cancel and use trk edit ID --repo PATH or --clear-repo.",
+            ),
+        };
+        // Escape control characters: even a newline in a Git path must not
+        // introduce front matter or close the block.
+        let name = match checkout {
+            None => "No repository".to_owned(),
+            Some(repo) => {
+                let root = &repo.primary_root;
+                let label = label.unwrap_or_else(|| crate::render::repo_name(root));
+                format!("{label:?} ({root:?})")
+            }
+        };
+        (
+            checkout,
+            format!("# Repository: {name}\n# Read-only here. {hint}\n"),
+        )
+    }
 }
 
 /// The authored fields of an issue, as edited.
@@ -57,11 +98,8 @@ fn multiline(s: &str) -> String {
         .to_toml_value()
 }
 
-pub fn document(errors: &[String], d: &Doc, catalog: &BTreeMap<String, String>) -> String {
-    let mut s = String::from("+++\n");
-    for e in errors {
-        s.push_str(&format!("# error: {e}\n"));
-    }
+fn document(header: &str, d: &Doc, catalog: &BTreeMap<String, String>) -> String {
+    let mut s = format!("+++\n{header}");
     s.push_str(&format!("title    = {}\n", toml_str(&d.title)));
     s.push_str(&format!(
         "priority = {}  # P0 urgent, P1 high, P2 normal, P3 low\n",
@@ -84,7 +122,7 @@ pub fn document(errors: &[String], d: &Doc, catalog: &BTreeMap<String, String>) 
         s.push_str(&toml_str(tag));
     }
     s.push_str("]  # configured tags; empty clears them\n");
-    s.push_str("# Allowed tags (definitions stay in project config):\n");
+    s.push_str("# Allowed tags (definitions stay in the selected catalog):\n");
     if catalog.is_empty() {
         s.push_str("#   none configured\n");
     }
@@ -206,6 +244,9 @@ pub fn parse(doc: &str) -> Result<Doc> {
             "type" => d.issue_type = v,
             "epic" => d.epic = v,
             "difficulty" => d.difficulty = v,
+            "repo" | "repository" => {
+                return Err(bad("the repository is read-only in the editor".into()));
+            }
             other => return Err(bad(format!("unknown key '{other}' in the front matter"))),
         }
     }
@@ -214,9 +255,9 @@ pub fn parse(doc: &str) -> Result<Doc> {
 
 /// Open `$EDITOR` on the document until `apply` accepts it. Returns `apply`'s result.
 pub fn edit_loop<T>(
+    env: &crate::env::Env,
     initial: &Doc,
-    type_fields: Option<&BTreeMap<String, FieldList>>,
-    catalog: &BTreeMap<String, String>,
+    target: Target<'_>,
     mut apply: impl FnMut(Doc) -> Result<T>,
 ) -> Result<T> {
     let editor = std::env::var("VISUAL")
@@ -229,7 +270,8 @@ pub fn edit_loop<T>(
     let path = file.path();
     let mut displayed_type = initial.issue_type.trim().to_owned();
     let mut displayed_fields = initial.answers.is_some();
-    let mut doc = document(&[], initial, catalog);
+    let (checkout, header) = target.context();
+    let mut doc = document(&header, initial, &env.user.tags);
     loop {
         std::fs::File::create(path)?.write_all(doc.as_bytes())?;
         let status = Command::new("sh")
@@ -250,7 +292,10 @@ pub fn edit_loop<T>(
         }
         // Remove only our leading comments, never similarly named answer text.
         let mut cleaned = if let Some(mut rest) = edited.strip_prefix("+++\n") {
-            while rest.starts_with("# error:") {
+            while rest.starts_with("# error:")
+                || rest.starts_with("# Repository:")
+                || rest.starts_with("# Read-only here.")
+            {
                 rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
             }
             format!("+++\n{rest}")
@@ -262,14 +307,18 @@ pub fn edit_loop<T>(
                 d.answers = Some(Vec::new());
             }
             if d.issue_type.trim() != displayed_type
-                && let Some(fields) = type_fields.and_then(|types| types.get(d.issue_type.trim()))
+                && let Some(fields) = env.schema2.type_field(d.issue_type.trim())
+                && fields.repository.allows(checkout.is_some())
             {
                 d.set_fields(&fields.fields);
                 displayed_type = d.issue_type.trim().to_owned();
                 displayed_fields = true;
                 // Prepare missing target sections without dropping historical
                 // text, but let validation accept a complete draft on this save.
-                cleaned = document(&[], &d, catalog);
+                cleaned = document("", &d, &env.user.tags);
+            }
+            if let Some(checkout) = checkout {
+                checkout.check_metadata()?;
             }
             apply(d)
         });
@@ -304,8 +353,10 @@ pub fn edit_loop<T>(
                     .collect();
                 // Keep what the user typed; put the errors where they will be seen.
                 doc = match cleaned.trim_start().strip_prefix("+++") {
-                    Some(rest) => format!("+++\n{notes}{}\n", rest.trim_start_matches('\n')),
-                    None => format!("{notes}{cleaned}\n"),
+                    Some(rest) => {
+                        format!("+++\n{notes}{header}{}\n", rest.trim_start_matches('\n'))
+                    }
+                    None => format!("{notes}{header}{cleaned}\n"),
                 };
             }
         }
@@ -328,8 +379,18 @@ mod tests {
             description: "Some context\n\nMore.".into(),
             answers: None,
         };
-        let text = document(&["bad priority".into()], &d, &BTreeMap::new());
-        assert!(text.contains("# error: bad priority"));
+        let checkout = Checkout {
+            primary_root: "/work/api\n+++\nextra = true".into(),
+            git_common_dir: "/work/git".into(),
+            git_identity: "identity".into(),
+        };
+        let (_, header) = Target::Create {
+            checkout: Some(&checkout),
+            label: Some("API\nteam"),
+        }
+        .context();
+        let text = document(&header, &d, &BTreeMap::new());
+        assert!(text.contains(r#""API\nteam" ("/work/api\n+++\nextra = true")"#));
         let mut structured = d.clone();
         structured.description.clear();
         structured.answers = Some(vec![
@@ -340,7 +401,7 @@ mod tests {
             ("acceptance_criteria".into(), "second".into()),
         ]);
         assert_eq!(
-            parse(&document(&[], &structured, &BTreeMap::new())).unwrap(),
+            parse(&document(&header, &structured, &BTreeMap::new())).unwrap(),
             structured
         );
         assert_eq!(parse(&text).unwrap(), d);
@@ -367,7 +428,7 @@ mod tests {
                 answers: Some(vec![("scope".into(), answer.into())]),
                 ..Default::default()
             };
-            let text = document(&[], &d, &BTreeMap::new());
+            let text = document("", &d, &BTreeMap::new());
             assert!(text.contains("text = \"\"\""), "{text}");
             assert_eq!(parse(&text).unwrap(), d, "{answer:?}");
             if answer == "first\nsecond" {
@@ -401,7 +462,7 @@ mod tests {
             issue_type: "change".into(),
             ..Default::default()
         };
-        assert_eq!(parse(&document(&[], &d, &BTreeMap::new())).unwrap(), d);
+        assert_eq!(parse(&document("", &d, &BTreeMap::new())).unwrap(), d);
         assert!(
             parse("+++\ntype = \"change\"\n+++\n")
                 .unwrap()
@@ -448,7 +509,7 @@ mod tests {
             "measure-first".into(),
             "Measure {{ literal }}\n+++\nthen compare".into(),
         )]);
-        let text = document(&[], &d, &catalog);
+        let text = document("", &d, &catalog);
         assert!(text.contains(
             "#   measure-first\n#     Measure {{ literal }}\n#     +++\n#     then compare"
         ));

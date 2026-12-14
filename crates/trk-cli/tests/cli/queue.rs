@@ -1815,6 +1815,130 @@ impl Drop for DashboardTerminal {
 }
 
 #[test]
+fn dashboard_repository_and_mention_navigation_in_a_pty() {
+    use trk_core::ops::NewIssue;
+    use trk_core::provenance::ImportMapping;
+    use trk_core::repository::Checkout;
+
+    let e = Env::new();
+    let checkout = |name: &str| {
+        let path = e.dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(
+            StdCommand::new("git")
+                .current_dir(&path)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        Checkout::discover(&path).unwrap()
+    };
+    let left = checkout("left/api");
+    let right = checkout("right/api");
+    let mut store = trk_core::Store::open(&e.trk_dir().join("trk.db"), Default::default()).unwrap();
+    let mapping = |old: &str, new: &str| ImportMapping {
+        entity_kind: "issue".into(),
+        old_key: old.into(),
+        destination_key: new.into(),
+        original: None,
+    };
+    let url = "https://example.org/old:old-x#00002";
+    store
+        .write("human:alice@example.com", false, |c| {
+            for (id, title, repository, description) in [
+                (
+                    "00001",
+                    "Starting point",
+                    Some(left.clone()),
+                    "Inspect #00002 before deciding.",
+                ),
+                ("00002", "Independent notes", None, "Personal reference"),
+                (
+                    "00003",
+                    "Other checkout",
+                    Some(right.clone()),
+                    "Historical target",
+                ),
+                ("00004", "Closed target", None, "Retained text"),
+            ] {
+                c.create(NewIssue {
+                    id: Some(id.into()),
+                    title: title.into(),
+                    repository,
+                    description: description.into(),
+                    ..Default::default()
+                })?;
+            }
+            c.close("00004", "done", None, false)?;
+            c.dep_add("00003", "00001")?;
+            c.note(
+                "00001",
+                "#00004 ../api:old-abc ../unknown:old-abc #99999",
+                None,
+            )?;
+            c.link_add("00001", url, None)?;
+            c.record_import(
+                "origin",
+                "one",
+                &[
+                    mapping("old-abc", "00001"),
+                    ImportMapping::source_path("../api", "destination"),
+                ],
+            )?;
+            c.record_import("destination", "two", &[mapping("old-abc", "00003")])
+        })
+        .unwrap();
+    let before = e.ok(&["show", "00001", "00002", "00003", "00004", "--with", "all"]);
+    let mut terminal = DashboardTerminal::with_size(&e, 200, 54);
+    terminal.expect_frame("All repositories");
+    terminal.expect_frame("left/api");
+    terminal.expect_frame("right/api");
+    terminal.send(b"Bj\r");
+    terminal.expect_frame("Issues · 1 of 3");
+    let screen = terminal.output.parser.screen().contents();
+    assert!(
+        screen.lines().next().unwrap().contains("No repository"),
+        "{screen}"
+    );
+    terminal.send(b"Bj\r");
+    terminal.expect_frame(&left.primary_root);
+    terminal.send(b"c");
+    terminal.expect_frame("› No repository");
+    terminal.expect_frame("Create in this checkout");
+    terminal.expect_frame(&format!("Create in {}", right.primary_root));
+    terminal.send(b"\x1b");
+    terminal.expect_frame("B repo");
+    terminal.send(b"G\r");
+    terminal.expect_frame("Inspect #00002");
+    terminal.expect_frame(&right.primary_root);
+    terminal.expect_frame(url);
+    for (keys, expected) in [
+        ("", "Personal reference"),
+        ("j", "Retained text"),
+        ("jj", "Historical target"),
+    ] {
+        terminal.send(b"#");
+        terminal.expect_frame("Follow mention");
+        terminal.send(format!("{keys}\r").as_bytes());
+        terminal.expect_frame(expected);
+        terminal.send(b"\x1b");
+        terminal.expect_frame("Inspect #00002");
+    }
+    terminal.send(b"#jjj\r");
+    terminal.expect_frame("ambiguous 'old-abc'");
+    terminal.send(b"#jjjj\r");
+    terminal.expect_frame("No issue matches #99999");
+    terminal.expect_frame("../unknown:old-abc #99999");
+    assert_eq!(
+        before,
+        e.ok(&["show", "00001", "00002", "00003", "00004", "--with", "all"])
+    );
+    e.ok(&["edit", "00003", "--title", "Updated remote blocker"]);
+    terminal.expect_frame("Updated remote blocker");
+}
+
+#[test]
 fn dashboard_header_renders_plain_counts_in_a_pty() {
     let e = Env::new();
     let mut terminal = DashboardTerminal::new(&e);

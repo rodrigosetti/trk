@@ -30,7 +30,7 @@ fn configured_default_type_drives_create_editor_and_whoami() {
 
     let output = run_editor(
         &e,
-        &["create"],
+        &["create", "--repo", "."],
         "cp \"$1\" \"$CAPTURE\"\nsed 's/title    = \"\"/title    = \"From editor\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
     );
     let capture = e.dir.path().join("type-editor-capture.md");
@@ -54,15 +54,6 @@ fn configured_default_type_drives_create_editor_and_whoami() {
 }
 
 fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
-    if args[0] == "create" {
-        let mut selected = args.to_vec();
-        selected.extend(["--repo", "."]);
-        return edit_in_context(e, &selected, script);
-    }
-    edit_in_context(e, args, script)
-}
-
-fn edit_in_context(e: &Env, args: &[&str], script: &str) -> std::process::Output {
     let (mut master, slave) = pty::pair();
     // Structured content includes catalog provenance and can fill the PTY.
     // Drain it while the CLI runs, just as a real terminal would.
@@ -108,21 +99,151 @@ fn editor_omission_uses_the_user_default_even_inside_git() {
         &[("question", "Why?"), ("scope", "Local")],
         "",
     );
-    let output = edit_in_context(
+    let output = run_editor(
         &e,
         &["create"],
         &format!("cp \"$1\" \"$CAPTURE\"\n{}", write_editor_doc(&doc)),
     );
     assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+    assert!(text.contains("No repository") && text.contains("--repo PATH"));
     let template = captured_front(&e, "");
     assert_eq!(template["type"].as_str(), Some("research"));
     assert_eq!(template["fields"][0]["name"].as_str(), Some("question"));
     let saved = e.ok(&["list", "repo=none"]);
     assert_eq!(saved[0]["title"], "Standalone");
-    let refused = edit_in_context(&e, &["create", "--type", "change"], "exit 1");
+    let id = saved[0]["id"].as_str().unwrap();
+    let output = run_editor(
+        &e,
+        &["edit", id],
+        r#"if [ -e "$EDITED" ]; then cp "$1" "$CAPTURE"; exit 1; fi
+touch "$EDITED"
+sed 's/^type .*/type = "change"/' "$1" > "$1.next"
+mv "$1.next" "$1"
+"#,
+    );
+    assert!(!output.status.success());
+    let retry = std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+    assert!(retry.contains("No repository") && retry.contains("--repo . or --repo PATH"));
+    let fields = captured_front(&e, "");
+    assert_eq!(fields["fields"][0]["text"].as_str(), Some("Why?"));
+    assert_eq!(fields["fields"][1]["text"].as_str(), Some("Local"));
+    let unchanged = e.ok(&["show", id]);
+    assert!(unchanged["repository"].is_null());
+    assert_eq!(unchanged["type"], "research");
+    let refused = run_editor(&e, &["create", "--type", "change"], "exit 1");
     assert_eq!(refused.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&refused.stdout).contains("--repo . or --repo PATH"));
     assert_eq!(e.ok(&["list"]).as_array().unwrap().len(), 1);
+    assert_eq!(e.ok(&["repo", "list"]), json!([]));
+}
+
+#[test]
+fn editor_uses_the_selected_checkout_and_preserves_it_when_editing_elsewhere() {
+    let e = Env::with_install(false);
+    // Same basename as the caller's checkout, different defaults and fields.
+    let repo = e.dir.path().join("other/repo");
+    std::fs::create_dir_all(repo.join(".trk")).unwrap();
+    std::fs::create_dir(repo.join("src")).unwrap();
+    assert!(
+        StdCommand::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(
+        repo.join(".trk/config.toml"),
+        "schema = 2\n[issues]\ndefault_type = 'bug'\n",
+    )
+    .unwrap();
+    let root = repo.canonicalize().unwrap();
+    let selector = "../other/repo/src";
+    let fields = e.ok(&["fields", "--repo", selector]);
+    let output = run_editor(
+        &e,
+        &[
+            "create",
+            "--repo",
+            selector,
+            "--field",
+            "testing_criteria=Check\nagain",
+            "--field",
+            "how_to_reproduce=Use a=b",
+        ],
+        r#"if [ -e "$EDITED" ]; then exit 1; fi
+touch "$EDITED"
+cp "$1" "$CAPTURE"
+sed 's/^title .*/title = "Outside"/' "$1" > "$1.next"
+mv "$1.next" "$1"
+"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let header = format!(r#""repo" ({root:?})"#);
+    let capture = e.dir.path().join("type-editor-capture.md");
+    assert!(std::fs::read_to_string(&capture).unwrap().contains(&header));
+    let draft = captured_front(&e, "");
+    assert_eq!(draft["type"].as_str(), Some("bug"));
+    assert_eq!(
+        draft["fields"][0]["name"].as_str(),
+        Some("how_to_reproduce")
+    );
+    assert_eq!(draft["fields"][0]["text"].as_str(), Some("Use a=b"));
+    assert_eq!(draft["fields"][1]["text"].as_str(), Some("Check\nagain"));
+    let rows = e.ok(&["list", "--repo", selector]);
+    let id = rows[0]["id"].as_str().unwrap();
+    let before = e.ok(&["show", id]);
+    assert_eq!(before["repository"]["primary_root"], json!(root));
+    assert_eq!(before["type"], fields["type"]);
+    assert_eq!(before["content"]["fields"], fields["fields"]);
+
+    let output = run_editor(
+        &e,
+        &["edit", id],
+        r#"set -e
+if [ -e "$CAPTURE.retry" ]; then exit 1; fi
+if [ -e "$CAPTURE.edit" ]; then
+    cp "$1" "$CAPTURE.retry"
+    sed '/^repository = /d' "$1" > "$1.next"
+else
+    cp "$1" "$CAPTURE.edit"
+    sed -e 's/^# Repository: .*/repository = "."/' -e 's/Outside/Retitled/' "$1" > "$1.next"
+fi
+mv "$1.next" "$1"
+"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let edit = std::fs::read_to_string(capture.with_extension("md.edit")).unwrap();
+    let retry = std::fs::read_to_string(capture.with_extension("md.retry")).unwrap();
+    assert!(edit.contains(&header) && edit.contains("--clear-repo"));
+    assert!(retry.contains(&header) && retry.contains("read-only in the editor"));
+    let after = e.ok(&["show", id]);
+    assert_eq!(after["title"], "Retitled");
+    assert_eq!(after["repository"], before["repository"]);
+    assert_eq!(after["content"], before["content"]);
+}
+
+#[test]
+fn editor_refuses_a_replacement_checkout_before_first_save() {
+    let e = Env::new();
+    let output = run_editor(
+        &e,
+        &["create", "--repo", "."],
+        r#"set -e
+if [ -e "$EDITED" ]; then cp "$1" "$CAPTURE"; exit 1; fi
+touch "$EDITED"
+mv .git .original-git
+git init -q -b main
+sed 's/^title .*/title = "Wrong checkout"/' "$1" > "$1.next"
+mv "$1.next" "$1"
+"#,
+    );
+    assert!(!output.status.success());
+    let retry = std::fs::read_to_string(e.dir.path().join("type-editor-capture.md")).unwrap();
+    assert!(retry.contains("checkout is missing or has changed"));
+    assert_eq!(e.ok(&["list"]), json!([]));
+    assert_eq!(e.ok(&["repo", "list"]), json!([]));
 }
 
 fn assert_unknown_type(error: &Value, allowed: &[String]) {
@@ -239,7 +360,7 @@ fn editor_create_and_edit_reject_changed_unknown_type() {
         let before = id.as_ref().map(|id| e.ok(&["show", id]));
         let args = match id.as_deref() {
             Some(id) => vec!["edit", id],
-            None => vec!["create"],
+            None => vec!["create", "--repo", "."],
         };
         let output = run_editor(
             &e,
@@ -265,7 +386,7 @@ fn epic_editor_assigns_preserves_archived_membership_and_clears() {
     e.ok(&["epic", "create", "session-safety"]);
     let output = run_editor(
         &e,
-        &["create"],
+        &["create", "--repo", "."],
         "if [ -e \"$EDITED.create\" ]; then exit 1; fi\ntouch \"$EDITED.create\"\ncat > \"$1\" <<'EOF'\n+++\ntitle = \"Editor epic\"\npriority = \"P2\"\ntype = \"change\"\nepic = \"session-safety\"\n[[fields]]\nname = \"scope\"\ntext = \"Created through editor\"\n[[fields]]\nname = \"acceptance_criteria\"\ntext = \"Epic assignment is preserved\"\n+++\nEOF\n",
     );
     assert!(
@@ -302,7 +423,7 @@ fn difficulty_editor_creates_changes_preserves_and_clears() {
     let e = Env::new();
     let output = run_editor(
         &e,
-        &["create", "--difficulty", "small"],
+        &["create", "--repo", ".", "--difficulty", "small"],
         "sed 's/^title    = .*/title = \"Editor difficulty\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
     );
     assert!(output.status.success(), "{output:?}");
@@ -366,7 +487,7 @@ fn difficulty_editor_rejects_invalid_create_and_edit_atomically() {
         let before = id.as_ref().map(|id| e.ok(&["show", id, "--with", "all"]));
         let args = match id.as_deref() {
             Some(id) => vec!["edit", id],
-            None => vec!["create"],
+            None => vec!["create", "--repo", "."],
         };
         let output = run_editor(
             &e,
@@ -446,7 +567,7 @@ fn sections_editor_files_corrects_missing_and_blank_then_reopens_saved_answers()
         write_editor_doc(&missing),
         write_editor_doc(&valid),
     );
-    let output = run_editor(&e, &["create"], &script);
+    let output = run_editor(&e, &["create", "--repo", "."], &script);
     assert!(
         output.status.success(),
         "{}",
@@ -507,7 +628,7 @@ fn sections_editor_cancels_and_rejects_partial_edits() {
         "acceptance_criteria=retained",
     ]);
     let before = e.ok(&["show", &id]);
-    for args in [vec!["create"], vec!["edit", &id]] {
+    for args in [vec!["create", "--repo", "."], vec!["edit", &id]] {
         for script in ["exit 1\n", ": > \"$1\"\n"] {
             let output = run_editor(&e, &args, script);
             assert!(!output.status.success());
@@ -620,7 +741,7 @@ fn sections_editor_type_changes_show_target_fields_and_retain_historical_text() 
     std::fs::remove_file(e.dir.path().join("type-editor-ran")).unwrap();
     let output = run_editor(
         &e,
-        &["create", "--type", "bug"],
+        &["create", "--repo", ".", "--type", "bug"],
         &format!("cp \"$1\" \"$CAPTURE\"\n{}", write_editor_doc(&valid)),
     );
     assert!(
@@ -729,7 +850,7 @@ fn sections_editor_complete_target_answers_save_on_first_editor_exit() {
         };
         let args = match id.as_deref() {
             Some(id) => vec!["edit", id],
-            None => vec!["create"],
+            None => vec!["create", "--repo", "."],
         };
         let valid = section_doc(
             "Complete target draft",
@@ -778,7 +899,7 @@ fn sections_editor_create_type_change_and_default_use_target_list() {
     );
     let output = run_editor(
         &e,
-        &["create"],
+        &["create", "--repo", "."],
         &format!(
             "if [ -e \"$EDITED\" ]; then cp \"$1\" \"$CAPTURE\"; {}exit 0; fi\n\
          touch \"$EDITED\"\nsed 's/type     = \"change\"/type     = \"bug\"/' \"$1\" > \"$1.next\"\nmv \"$1.next\" \"$1\"\n",
@@ -804,7 +925,7 @@ fn sections_editor_create_type_change_and_default_use_target_list() {
     std::fs::write(e.trk_dir().join("config.toml"), "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n[issues]\ndefault_type = 'bug'\n").unwrap();
     let output = run_editor(
         &e,
-        &["create"],
+        &["create", "--repo", "."],
         &format!("cp \"$1\" \"$CAPTURE\"\n{}", write_editor_doc(&valid)),
     );
     assert!(
@@ -877,11 +998,11 @@ fn tags_editor_creates_edits_preserves_orphans_and_rejects_unknown_atomically() 
             "if [ -e \"$EDITED\" ]; then exit 1; fi\ntouch \"$EDITED\"\n{}",
             write_editor_doc(&invalid_create)
         );
-        let output = run_editor(&e, &["create"], &script);
+        let output = run_editor(&e, &["create", "--repo", "."], &script);
         assert!(!output.status.success());
         assert_eq!(e.ok(&["list"]), json!([]));
         std::fs::remove_file(e.dir.path().join("type-editor-ran")).unwrap();
-        let output = run_editor(&e, &["create"], &write_editor_doc(&doc));
+        let output = run_editor(&e, &["create", "--repo", "."], &write_editor_doc(&doc));
         assert!(
             output.status.success(),
             "{}",

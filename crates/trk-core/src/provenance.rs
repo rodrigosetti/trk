@@ -17,6 +17,22 @@ pub struct ImportMapping {
     pub original: Option<Vec<u8>>,
 }
 
+impl ImportMapping {
+    /// Record how an exact `path:ID` qualifier in this source's prose was
+    /// resolved at import. The `source_path` row belongs to the **origin**
+    /// ledger: old_key is the authored path (relative or absolute), and
+    /// destination_key is the target's opaque source token. `.` and `./`
+    /// always mean the origin itself and need no row.
+    pub fn source_path(path: &str, target_source: &str) -> Self {
+        Self {
+            entity_kind: "source_path".into(),
+            old_key: path.into(),
+            destination_key: target_source.into(),
+            original: None,
+        }
+    }
+}
+
 /// An issue translation from a single immutable import source.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ImportedIssue {
@@ -64,6 +80,55 @@ impl Ctx<'_> {
             .with_detail("old_id", old_id)
             .with_detail("candidates", json!(matches))
             .with_hint("repeat the lookup with --source TOKEN from the candidates")),
+        }
+    }
+
+    /// Resolve a path from the issue's original ledger, not its current
+    /// repository. Even a globally unique old key cannot supply a missing path.
+    pub(crate) fn lookup_imported_reference(
+        &self,
+        origin: &str,
+        path: &str,
+        old_id: &str,
+    ) -> Result<ImportedIssue> {
+        let source = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN ?2 IN ('.', './') THEN origin.source_token
+                             ELSE path.destination_key END
+                 FROM import_mapping origin
+                 LEFT JOIN import_mapping path ON path.source_token = origin.source_token
+                      AND path.entity_kind = 'source_path' AND path.old_key = ?2
+                 WHERE origin.issue_id = ?1",
+                params![origin, path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(source) = source {
+            return self.lookup_imported_issue(old_id, Some(&source));
+        }
+
+        // Diagnose ambiguity without choosing a candidate or loading the
+        // entire list of matching issues for every occurrence in the text.
+        let ambiguous: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM import_mapping
+             WHERE entity_kind = 'issue' AND old_key = ?1 LIMIT 1 OFFSET 1)",
+            [old_id],
+            |row| row.get(0),
+        )?;
+        if ambiguous {
+            Err(Error::new(
+                Code::AmbiguousReference,
+                format!(
+                    "ambiguous '{old_id}': multiple imports and no recorded source for '{path}'"
+                ),
+            ))
+        } else {
+            Err(Error::new(
+                Code::NotFound,
+                format!("no recorded import source for '{path}'"),
+            ))
         }
     }
 

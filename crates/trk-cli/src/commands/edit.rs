@@ -157,8 +157,8 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
             trk_core::content::IssueContent::LegacyDescription { .. } => None,
         },
     };
-    let type_fields = env.schema2.type_fields();
-    let v = editor::edit_loop(&doc, Some(&type_fields), &env.user.tags, |d| {
+    let target = editor::Target::Edit(repository.as_ref());
+    let v = editor::edit_loop(env, &doc, target, |d| {
         if d.answers.is_some() && !d.description.is_empty() {
             return Err(bad_args("named answers replace the generic description")
                 .with_hint("preserve needed legacy text in the named fields, then explicitly remove the body below +++"));

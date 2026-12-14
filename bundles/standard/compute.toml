@@ -102,12 +102,23 @@ files = { "{{ session_dir }}/trk/.mcp.json" = '''{"mcpServers":{{ '{' }}{% for s
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 type Link = { url: string; label?: string | null };
-type Issue = { title: string; state: string; links?: Link[]; waiting?: { pending_work?: string | null } | null };
+type Mention = { id: string; text?: string; resolved: boolean; error?: string };
+type Issue = {
+	id: string; title: string; state: string; links?: Link[]; waiting?: { pending_work?: string | null } | null;
+	repository?: { primary_root: string; label?: string | null } | null;
+	description?: string; content?: { fields?: string[]; answers?: Record<string, string> };
+	notes?: { body: string }[];
+	mentions?: { description: Mention[]; answers: Record<string, Mention[]>; notes: { mentions: Mention[] }[] };
+};
 
-function isIssue(value: unknown): value is Issue & { id: string } {
+function isIssue(value: unknown): value is Issue {
 	if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "string" ||
 		!("title" in value) || typeof value.title !== "string" ||
 		!("state" in value) || typeof value.state !== "string") return false;
+	if ("repository" in value && value.repository != null &&
+		(typeof value.repository !== "object" || !("primary_root" in value.repository) ||
+			typeof value.repository.primary_root !== "string" ||
+			("label" in value.repository && value.repository.label != null && typeof value.repository.label !== "string"))) return false;
 	if ("links" in value && value.links !== undefined &&
 		(!Array.isArray(value.links) || !value.links.every((link: unknown) =>
 			link !== null && typeof link === "object" && "url" in link && typeof link.url === "string" &&
@@ -149,7 +160,7 @@ export default function (pi: ExtensionAPI) {
 	const authority = {{ trk_authority | tojson }};
 	const args = ["-u", "TRK_AUTHORITY_GENERATION",
 		...Object.entries(authority).map(([key, value]) => `${key}=${value}`),
-		{{ trk_command | tojson }}, "show", id, "--json"];
+		{{ trk_command | tojson }}, "show"];
 	let issue: Issue | undefined;
 	let generation = 0;
 	const interactive = (ctx: ExtensionContext) => ctx.hasUI && ctx.mode === "tui";
@@ -157,7 +168,9 @@ export default function (pi: ExtensionAPI) {
 	function status(ctx: ExtensionContext) {
 		const links = issue?.links ?? [];
 		const first = links[0];
-		const prefix = [id, issue?.state].filter(Boolean).map(text => plain(text!)).join(" · ");
+		const repo = issue?.repository;
+		const name = repo === null ? "No repository" : repo?.label || repo?.primary_root.split("/").pop();
+		const prefix = [id, issue?.state, name].filter(Boolean).map(text => plain(text!)).join(" · ");
 		const remaining = links.length > 1 ? ` +${links.length - 1}` : "";
 		const title = issue?.title;
 		ctx.ui.setWidget("trk-issue", () => ({
@@ -179,24 +192,29 @@ export default function (pi: ExtensionAPI) {
 		}));
 	}
 
-	async function refresh(ctx: ExtensionContext) {
+	async function lookup(ctx: ExtensionContext, target: string, details: boolean): Promise<Issue | undefined> {
+		try {
+			const command = [...args, target, ...(details ? ["--mentions"] : []), "--json"];
+			const result = await pi.exec("/usr/bin/env", command, { cwd: ctx.cwd, timeout: 5000 });
+			if (result.code !== 0) return;
+			const response: unknown = JSON.parse(result.stdout);
+			if (response && typeof response === "object" && "ok" in response && response.ok === true &&
+				"data" in response && isIssue(response.data) && response.data.id === target) return response.data;
+		} catch {
+			// Timeouts and invalid responses cannot replace a known issue.
+		}
+	}
+
+	async function refresh(ctx: ExtensionContext, details = false) {
 		if (!interactive(ctx)) return;
 		const current = ++generation;
 		issue = undefined;
 		status(ctx);
-		try {
-			const result = await pi.exec("/usr/bin/env", args, { cwd: ctx.cwd, timeout: 5000 });
-			if (current !== generation) return;
-			if (result.code !== 0) return;
-			const response: unknown = JSON.parse(result.stdout);
-			if (!response || typeof response !== "object" || !("ok" in response) || response.ok !== true ||
-				!("data" in response) || !isIssue(response.data) || response.data.id !== id) return;
-			issue = response.data;
-		} catch {
-			// Failed lookups leave only the inherited ID, never stale state or links.
-		} finally {
-			if (current === generation) status(ctx);
-		}
+		const result = await lookup(ctx, id!, details);
+		if (current !== generation) return;
+		issue = result;
+		status(ctx);
+		return result;
 	}
 
 	pi.on("session_start", async (_event, ctx) => { await refresh(ctx); });
@@ -206,34 +224,73 @@ export default function (pi: ExtensionAPI) {
 		description: "Refresh and show the assigned trk issue and all its links",
 		handler: async (_args, ctx) => {
 			if (!interactive(ctx)) return;
-			await refresh(ctx);
-			const details = issue;
-			const lines: { text: string; url?: string }[] = details ? [
-				...[id!, details.state, details.title,
+			let details = await refresh(ctx, true);
+			function lines(details: Issue | undefined): { text: string; url?: string }[] {
+				return details ? [
+				...[details.id, details.state, details.title, details.repository?.primary_root ?? "No repository",
 					...(details.waiting?.pending_work ? [`Wait: ${details.waiting.pending_work}`] : []),
 				].map(text => ({ text })),
 				...(details.links?.length ? details.links.flatMap(link =>
 					(link.label ? [link.label, link.url] : [link.url]).map(text => ({ text, url: link.url }))) :
 					[{ text: "No links" }]),
+				...[details.description, ...(details.content?.fields ?? []).map(key => `${key}: ${details.content?.answers?.[key]}`),
+					...(details.notes ?? []).map(note => note.body)].filter((text): text is string => !!text).map(text => ({ text })),
 			] : [{ text: id! }, { text: "Tracker lookup failed" }];
+			}
 			await ctx.ui.custom<void>((ui, _theme, _keys, done) => {
 				let offset = 0;
+				let selected = -1, message = "", loading = false;
+				const back: { issue: Issue; offset: number; selected: number }[] = [];
+				function references() {
+					const m = details?.mentions;
+					return m ? [...m.description, ...Object.values(m.answers).flat(), ...m.notes.flatMap(note => note.mentions)] : [];
+				}
 				return {
 					render(width: number) {
-						const rows = lines.flatMap(line => wrap(line.text, Math.max(1, width - 2))
+						const rows = lines(details).flatMap(line => wrap(line.text, Math.max(1, width - 2))
 							.map(row => line.url ? hyperlink(row, line.url) : row));
 						const height = Math.max(1, ui.size().rows - 6);
 						offset = Math.min(offset, Math.max(0, rows.length - height));
-						return [...rows.slice(offset, offset + height), "↑/↓ scroll · Esc close"];
+						const refs = references(), ref = refs[selected];
+						const hint = ref ? `${ref.text ?? "#" + ref.id} · # next · Enter follow` :
+							`↑/↓ scroll${refs.length ? " · # mentions" : ""} · Esc ${back.length ? "back" : "close"}`;
+						return [...rows.slice(offset, offset + height), plain(message || hint)];
 					},
-					handleInput(data: string) {
+					async handleInput(data: string) {
 						// Rows receive raw bytes, including unmodified Kitty-protocol keys.
 						const kitty = /^\x1b\[(\d+)(?:;1(?::([123]))?)?u$/.exec(data);
 						if (kitty?.[2] === "3") return;
 						if (kitty) data = String.fromCodePoint(Number(kitty[1]));
-						if (data === "\x1b" || data === "q" || data === "\r" || data === "\x03") done();
-						else if (["\x1b[B", "\x1bOB", "\x1b[1;1B", "j"].includes(data)) { offset++; ui.requestRender(); }
-						else if (["\x1b[A", "\x1bOA", "\x1b[1;1A", "k"].includes(data)) { offset = Math.max(0, offset - 1); ui.requestRender(); }
+						if (data === "q" || data === "\x03") return done();
+						if (loading) return;
+						message = "";
+						const refs = references();
+						if (data === "\x1b" && back.length) {
+							const previous = back.pop()!;
+							details = previous.issue;
+							offset = previous.offset;
+							selected = previous.selected;
+						} else if (data === "#" && refs.length) {
+							selected = (selected + 1) % refs.length;
+						} else if (data === "\r" && details && refs[selected]) {
+							const ref = refs[selected];
+							if (!ref.resolved) message = ref.error || `Unknown issue: ${ref.text ?? "#" + ref.id}`;
+							else {
+								loading = true;
+								const next = await lookup(ctx, ref.id, true);
+								loading = false;
+								if (!next) message = `Cannot open ${ref.id}`;
+								else {
+									back.push({ issue: details, offset, selected });
+									details = next;
+									offset = 0;
+									selected = -1;
+								}
+							}
+						} else if (data === "\x1b" || data === "\r") return done();
+						else if (["\x1b[B", "\x1bOB", "\x1b[1;1B", "j"].includes(data)) offset++;
+						else if (["\x1b[A", "\x1bOA", "\x1b[1;1A", "k"].includes(data)) offset = Math.max(0, offset - 1);
+						ui.requestRender();
 					},
 				};
 			}, { overlay: true });

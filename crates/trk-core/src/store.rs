@@ -560,14 +560,18 @@ impl<'a> Ctx<'a> {
 
     /// The issues this one blocks (`outgoing`) or is blocked by.
     pub fn edges(&self, issue_id: &str, outgoing: bool) -> Result<Vec<Edge>> {
-        let sql = if outgoing {
-            "SELECT d.dst, o.title, o.state, o.priority, o.epic, o.close_reason
-             FROM dep d LEFT JOIN issue o ON o.id = d.dst WHERE d.src = ?1 ORDER BY d.dst"
+        let (from, to) = if outgoing {
+            ("src", "dst")
         } else {
-            "SELECT d.src, o.title, o.state, o.priority, o.epic, o.close_reason
-             FROM dep d LEFT JOIN issue o ON o.id = d.src WHERE d.dst = ?1 ORDER BY d.src"
+            ("dst", "src")
         };
-        let mut st = self.conn.prepare(sql)?;
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT d.{to}, o.title, o.state, o.priority, o.epic, o.close_reason,
+                    r.primary_root, r.git_common_dir, r.git_identity, r.id, r.label, r.unavailable_since
+             FROM dep d LEFT JOIN issue o ON o.id = d.{to}
+             LEFT JOIN repository r ON r.id = o.repository_id
+             WHERE d.{from} = ?1 ORDER BY d.{to}"
+        ))?;
         let mut rows = st.query([issue_id])?;
         let mut edges = Vec::new();
         while let Some(row) = rows.next()? {
@@ -581,6 +585,15 @@ impl<'a> Ctx<'a> {
             };
             edges.push(Edge {
                 id,
+                repository: match crate::repository::Checkout::from_row(row, 6)? {
+                    Some(checkout) => Some(crate::repository::Repository {
+                        checkout,
+                        id: row.get(9)?,
+                        label: row.get(10)?,
+                        unavailable_since: row.get(11)?,
+                    }),
+                    None => None,
+                },
                 title,
                 state: state_col(row, 2)?,
                 priority: row.get(3)?,

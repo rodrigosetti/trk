@@ -4,11 +4,12 @@ In the [Herdr](https://herdr.dev) app, the dashboard is also a native panel: a H
 [`herdr/mods/trk/`](https://github.com/rodrigosetti/trk/blob/main/herdr/mods/trk/main.js), embedded in the binary). It reads
 `trk dashboard --json`, the snapshot the terminal dashboard draws, and every button runs `trk`
 itself, so both behave the same. Herdr labels the mod and new dashboard tabs `trk dashboard`.
-The panel header shows the project name without a `trk` prefix.
-The panel consumes [JSON schema 6](json.md#schema-6-migration).
+**Global issues** shows your tracker on the space's machine. It includes work in every
+checkout and work with no repository, even outside Git. The panel consumes the
+[CLI's JSON contract](json.md).
 
 ```sh
-trk herdr open                   # the panel for this project, as a tab in this Herdr space
+trk herdr open                   # your dashboard as a tab in this Herdr space
 trk herdr open --split right     # beside this terminal's pane instead (or: down)
 ```
 
@@ -42,7 +43,7 @@ ETAs are estimates based on retained per-issue run durations,
 with a 30-second default for conditions without history; earlier conditions can change their timing.
 Runs survive panel/watcher restarts. Historical entries are unchanged; only executions
 by an updated binary are recorded, and earlier lifecycle events are not backfilled.
-The store retains 100 runs globally per project,
+The tracker retains 100 runs globally,
 each with at most a 4096-byte UTF-8 output tail. View/filter/expansion choices are per-panel
 memory; set `"view": "queue"` in mod props to start on Automation.
 
@@ -66,7 +67,7 @@ narrow panels; the overview scrolls independently from issue details.
 ### Queue controls
 
 The panel never starts the queue on load. The **Waiting checks** section has **Start checks**, **Stop checks**
-and **Log** controls, for local and remote projects alike. Start checks runs `trk queue start`:
+and **Log** controls, for local and remote spaces alike. Start checks runs `trk queue start`:
 **this enables queue intent for executable waiting gates, including session-requested merges**.
 It starts or adopts supervision; success can mean supervisor-only startup or retry, not a live
 runner. Manual human-decision waits have no handler and are not executed.
@@ -75,7 +76,7 @@ verified local runners; remote runners stop at a disabled boundary. Queue contro
 enable or disable worker admissions, and worker controls do not enable waiting checks.
 Non-ID queue passes may also clean up eligible closed-as-done resources under the configured
 cleanup policy; an issue's **Run now** action does not perform cleanup.
-These settings belong to the project, not the panel; closing a panel, space or Herdr
+These settings belong to the user tracker, not the panel; closing a panel, space or Herdr
 does not stop an enabled queue.
 
 The noninteractive header chip reads the dashboard's observed `queue` status on both tabs,
@@ -85,22 +86,23 @@ separately from persisted enabled/disabled intent:
 **restarting** means supervision is live without a runner; **down** means neither is live.
 Its tooltip includes runner identity and the last failure, consecutive failure count and
 restart backoff when present.
-**Log** opens `trk queue log -f` in a pane below, pinned to the project's database.
+**Log** opens `trk queue log -f` in a pane below, pinned to the same tracker home.
 The detached runner and its restart policy are owned by trk, not Herdr.
 
 On upgrade, the panel stops live local hc terminals labelled `trk.queue.dir` for
-the loaded project that the former supervisor left behind. It never starts a
+the loaded tracker that the former supervisor left behind. It never starts a
 replacement automatically. Legacy opted-in panels show a one-time migration hint
-if the project's queue setting has never been set; use Start to enable it explicitly.
-For a project not opened in the panel, run `trk queue stop` there to clean up
-leftover local watchers before choosing whether to Start.
+if queue intent has never been set; use Start to enable it explicitly.
 
 ### Dashboard controls
 
 Each issue row and detail header shows a colored type badge, including `code-change`.
 Built-in types use consistent theme colors; custom types get a stable color from their name.
 The type text stays readable in the theme's foreground color, with a full-name tooltip.
-Issue IDs and type labels use shared, left-aligned columns across all dashboard sections.
+Issue IDs, types and repositories use shared, left-aligned columns across all issue groups.
+The repository column shows a label or checkout name, with paths to distinguish
+duplicates. Hover or inspect an issue to see its full checkout path. Unassociated
+issues say **No repository**.
 Titles wrap in the remaining width. Working-session spinners prefix the title, aligned with
 its first line; links and other statuses stay below, with no empty row for spinner-only issues.
 Column widths adapt to the list pane when resized; long IDs and custom type names wrap instead of being clipped.
@@ -136,16 +138,37 @@ toggling grouping otherwise keeps selection and details, unless grouping hides t
 inside a folded epic. State-group folding is unchanged.
 Sort, grouping and epic folds are in memory per panel, not saved across panel restarts.
 
-The **Epic**, **Tag**, and **Issue** filters intersect. Issue matches an ID or title
+The **Repository**, **Epic**, **Tag**, and **Issue** filters intersect. Choose
+**All repositories** (the default), **No repository**, or an individual checkout,
+including checkouts with no active issues. Issue matches an ID or title
 (case-insensitive); each × clears only its own filter. Tag choices include retained
 assignments whose definitions have been removed. Filter choices survive refreshes,
-but reset when changing projects. Automation remains unfiltered.
+checkout moves and directory changes. Automation remains unfiltered.
+
+Filters never change readiness or the workspace used by **Run**. A launch uses the
+issue's stored checkout or its isolated session workspace. In details, inspect a
+blocker's path or click a dependency to follow it, even outside the current filter.
+
+Descriptions, saved answers and notes with [issue mentions](json.md#prose-mention-metadata)
+have clickable references directly below the original Markdown. Click **#ID** to open
+the issue, including a closed issue. Imported `path:ID` references keep their original
+spelling and use the recorded import mapping, not the current folder. If a reference
+is unknown or ambiguous, click it to see why it cannot open. **Back to ID** or `Esc`
+returns to the preceding issue without changing filters. These reads do not add
+dependencies or backlinks, and links to artifacts still open in the browser.
 
 Rows show compact tag names below the title; hover for the complete name or click
-to filter by it. Details show each assigned tag's full project instruction text,
+to filter by it. Details show each assigned tag's full instruction text,
 or an explicit notice if its definition was removed.
 
-**New** and **Edit** offer multi-tag selection from the project's catalog; the panel
+**New** (`c`) always starts with **No repository**, even with a repository filter.
+To associate an issue, choose **Create in checkout** and check the displayed path.
+The path comes from the space's first live terminal in tab order or, failing that,
+its creation folder. It can be a checkout subdirectory or linked worktree; trk
+validates the path and records the primary checkout. **No repository** switches
+back. Both **Create** and **Open full editor…** use that choice.
+
+**New** and **Edit** offer multi-tag selection from the tracker catalog; the panel
 does not maintain tag definitions. **Save tags** applies additions/removals and
 refreshes the result. Cancel (or Escape) discards unsaved choices. Removed definitions
 can be retained or unassigned. **Open full editor…** opens the existing CLI editor
@@ -153,12 +176,13 @@ with saved assignments (New passes selected tags); use it for required issue fie
 and other metadata.
 
 
-That is the whole setup. Herdr mods are machine-wide and a space shows one once a pane or tab
+Herdr mods are machine-wide and a space shows one once a pane or tab
 there holds it, so `open` does both steps: it installs or refreshes the mod when needed, then
-opens the panel in the space this terminal is in (outside Herdr: the space whose folder is the
-project, or `--space <id>`). The panel is pinned to this project and stays in that space, across
-restarts, until you close it in Herdr. Opening again goes to the panel that is there. Spaces
-where you never open it are untouched.
+opens the panel in the space this terminal is in. Outside Herdr it uses the unique
+local space matching your checkout or folder; `--space <id>` chooses explicitly.
+The panel keeps the tracker home selected by `trk herdr open`, including `TRK_HOME`
+overrides. It stays in that space across restarts until you close it. Opening again
+goes to the panel that is there.
 
 ```sh
 trk herdr install                # install trk mods and the single trk layout; does not activate it
@@ -167,24 +191,16 @@ herdr-app do layout.switch --name main  # revert to stock Herdr
 trk herdr uninstall              # remove mods and unedited layout; preserve personal overrides
 ```
 
-- The **trk** layout adds a fixed first dashboard tab to each space whose project has its own
-  `.trk` database and is not a linked Git worktree. This virtual entry has no close control
-  or drag behavior; the layout's close shortcuts ignore it. Other spaces retain ordinary tabs.
-  The project follows the space's first live terminal folder in tab order, falling back to its
-  creation folder, never keyboard focus. Git metadata and physical paths distinguish linked
-  worktrees from primary checkouts. Within a primary checkout, the nearest ancestor with
-  `.trk/trk.db`, up to the Git root, identifies the project; nested trackers remain distinct.
-  Only a real tracker directory and database qualify.
-  Non-Git folders must have their own database, not an ancestor's.
-  Selection is remembered per space while the layout is active; discovering a database never
-  selects its dashboard. Existing dashboard tabs, terminals, names, ordering and splits stay put.
+- The **trk** layout adds a fixed first dashboard tab to every space, including
+  linked worktrees and non-Git folders. This virtual entry has no close control
+  or drag behavior; the layout's close shortcuts ignore it. No local tracker or
+  Git probe is required. Selection is remembered per space while the layout is
+  active. Existing dashboard tabs, terminals, names, ordering and splits stay put.
   Peek, overlays, prompts and temporary keyboard focus transfers keep the fixed tab selected.
   Clicking a native tab (even the already-active underlying one), **Go to session**, and
   native tab/keyboard navigation return to ordinary work.
-  The dashboard pins `--dir <root>/.trk` and the space's machine; remote probes never fall back
-  to local paths. Unsupported shells or unreachable machines fail closed with ordinary tabs.
-  Probes are asynchronous, cached, invalidated by project changes/local filesystem events,
-  and rechecked at most once a minute when idle (also the remote fallback).
+  Remote spaces use the remote machine's user tracker; an unreachable machine
+  never falls back to local paths.
 - Plain `trk herdr install` installs this layout and its `trk-tabs` and `trk-spaces` companions. Activation is
   separate: `herdr-app do layout.switch --name trk`; revert with
   `herdr-app do layout.switch --name main`. Stock `main` and unrelated layouts are untouched.
@@ -213,14 +229,14 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   under `backups/trk-layouts/installed.json` distinguishes installed files from personal edits.
 - Issues are grouped as in the dashboard. A session whose agent Herdr reports as blocked moves to
   **Needs you**; a working one shows a spinner. New needs-you issues post a toast, and the Dock
-  badge counts them across the projects shown.
+  badge counts them once per machine rather than once per panel or checkout.
 - In the **trk** layout only, space rows show compact **! Needs you**, **↻ In flight** and
   **○ Ready** counts; hover for all three labels and totals. Needs you is emphasized.
   Counts come from loaded dashboards, including claimed sessions Herdr reports as blocked,
   and update with those dashboards and live session status—there is no separate issue poller.
-  Each machine/project keeps its last loaded counts while the dashboard visits another project.
-  No data means no counts; a loaded empty project shows zeros. Closing its last dashboard or a
-  failed dashboard read removes its counts. Linked worktree rows never inherit their parent’s counts.
+  All spaces on a machine share its last unfiltered counts, including unassociated
+  issues. No data means no counts; a loaded empty tracker shows zeros. Closing the
+  last dashboard or losing its connection removes those counts.
   Space names, Git ↑/↓ indicators and row interactions stay unchanged; switching to **main**
   restores Herdr’s original sidebar.
 - Select an issue for its saved sections, notes and timeline, and to go to or peek at its session,
@@ -232,14 +248,15 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   survives dashboard refreshes and has no timed expiry; changing selection, hiding details,
   or opening a prompt cancels it. Pending commands show in the status footer and cannot
   arm another confirmation. Completion clears the pending-command lock even after switching
-  projects or hiding/reopening the fixed dashboard tab. CLI failures and hints appear in
+  machines or hiding/reopening the fixed dashboard tab. CLI failures and hints appear in
   the status footer, or in an error toast if the dashboard has since changed context.
   Edit offers tag assignment and **Open full editor…** opens `trk edit` in a pane below.
   At widths of 720px or more, the list and details start at an equal 50/50 split;
   drag the divider to resize them. Each scrolls independently. Herdr keeps the split
   across repaints, issue selection, and hiding/reopening details in that window.
-  Below 720px, details appear inline below the selected row.
-  **Hide details** (or `Esc`) closes the details pane so the issue list fills the panel.
+  Below 720px, details appear inline below the selected row, or above the list
+  for an issue with no visible row.
+  **Hide details** (or `Esc` after returning from followed references) closes the details pane.
   Click an issue or press `Enter` to reopen details; `j`/`k` keep them hidden while browsing.
 - Click an issue ID in the list or detail header to copy it to the clipboard. The status line
   confirms the copy; selection and detail visibility stay unchanged.
@@ -249,8 +266,8 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   and `O` reverses the active key; `e` toggles epic grouping. Link chips on a row and in the details open in the browser on click.
 - `trk.new` and `trk.refresh` are mod commands for `keys.json`, for example
   `"global": { "ctrl-shift-i": "trk.new" }`. They reach a shown copy of the panel.
-- By hand: `herdr-app do tab.new --mod trk --props '{"folder": "/path/to/project"}'`. Without
-  `folder` a copy follows the shown space; `"select": "<id>"` opens it on an issue.
+- By hand: `herdr-app do tab.new --mod trk`. `"select": "<id>"` opens it on an issue;
+  `"folder": "/path/to/checkout"` offers a specific local folder for checkout filing.
   Set the initial sort with `"sort": "updated"` (newest first) or `"sort": "type"` (A–Z).
   Valid keys are `priority`, `updated`, `created`, and `type`; prefix `-` to reverse
   that key's natural direction (for example, `"sort": "-updated"` is oldest first).

@@ -1,15 +1,16 @@
-// trk dashboard for Herdr: the issues of the shown space's project, what needs
+// trk dashboard for Herdr: the user's issues across all repositories, what needs
 // you, live sessions and waiting gates. The data is `trk dashboard --json`
 // (the snapshot the terminal dashboard draws); every action runs `trk` itself.
 //
-// Props: { folder?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue" }
-//   folder  show this project instead of the shown space's.
+// Props: { folder?: string, home?: string, select?: string, focus?: "agent", fixedTab?: boolean, sort?: string, group?: "epic", view?: "issues" | "queue" }
+//   folder  local directory offered for explicit checkout filing.
+//   home  local tracker installation selected by `trk herdr open`.
 //   select  the issue to start on, with its detail open.
 //   focus   "agent": selecting an issue shows its session in an agent block.
 //   sort  priority (default), updated, created or type; "-" reverses the natural direction.
 //   group  "epic": bucket issues by epic inside each state group; flat by default.
 //   view  "queue": start on Automation (workers and waiting checks); issues by default.
-//   fixedTab  layout-owned dashboard; project/machine come from trk-tabs, never discovery.
+//   fixedTab  layout-owned dashboard; machine and checkout choice come from trk-tabs.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel, InputState, Input, TextView, Tabs, Tab } from "gpui-base";
@@ -100,7 +101,12 @@ const MAX_RETRY_MS = 60000;
 const WIDE = 720;
 const EPIC_ROW_INDENT = 12;
 
-// Attention already announced, per project, shared by every copy of the mod.
+const emptyFilters = () => ({ repository: null, epic: null, tag: null, text: "" });
+const samePanel = (a, b) => a && b && a.on === b.on && a.space === b.space && a.epoch === b.epoch;
+const repositoryName = (repo) => repo.label || repo.primary_root.split("/").filter(Boolean).pop() || repo.primary_root;
+const repositoryPath = (repo) => repo ? `${repositoryName(repo)} · ${repo.primary_root}` : "No repository";
+
+// Attention already announced per installation, shared by every copy of the mod.
 const announced = new Map();
 
 function ago(iso, now) {
@@ -191,6 +197,8 @@ export default class Trk extends View {
     this.error = null;
     this.detail = null;
     this.selected = null;
+    this.trail = null;
+    this.detailRequest = 0;
     this.open = false;
     this.folded = new Set(["blocked"]);
     this.foldedEpics = new Set();
@@ -206,17 +214,16 @@ export default class Trk extends View {
     this.status = null;
     this.confirm = null;
     this.prompt = null;
-    this.filters = { epic: null, tag: null, text: "" };
+    this.filters = emptyFilters();
     this.filterMenu = null;
     this.size = null;
     this.listWidth = null;
     this.context = null;
-    this.root = null;
     this.want = null;
     this.loading = false;
     this.polling = false;
     this.countSource = `${Date.now()}-${Math.random()}`;
-    this.countProjects = new Set();
+    this.countMachines = new Set();
     this.handle = cx.focus_handle();
     this.legacyTerminals = new Set();
     this.input = InputState.new({ placeholder: "" });
@@ -243,10 +250,8 @@ export default class Trk extends View {
 
   async close() {
     this.closed = true;
-    this.clearCounts(this.countProjects);
-    const root = this.context?.root;
+    this.clearCounts(this.countMachines);
     this.context = null;
-    this.publish(root, 0);
   }
 
   // ---------------------------------------------------------------- data
@@ -256,15 +261,15 @@ export default class Trk extends View {
     if (props()?.fixedTab) {
       const pin = shared("trk-tabs.project");
       const space = spaces().find((s) => s.active);
-      return pin?.space === space?.id && pin?.cwd
+      return pin && pin.space === space?.id
         ? { ...pin, fixed: true }
         : { cwd: null, on: null, space: space?.id ?? null, fixed: true };
     }
     const space = spaces().find((s) => s.active);
     const folder = props()?.folder;
-    if (folder) return { cwd: folder, on: null, space: space?.id ?? null };
+    if (folder) return { cwd: folder, on: space?.machine ?? null, space: space?.id ?? null };
     // Mod tabs have no cwd; space.folder is only where the space was created.
-    // Resolve in space tab order so focusing the dashboard cannot change its project.
+    // Tab order keeps the checkout offered by New independent of keyboard focus.
     const all = panes();
     const on = space?.machine ?? null;
     for (const tab of space?.tabs ?? []) {
@@ -275,18 +280,20 @@ export default class Trk extends View {
   }
 
   async trk(args, timeout = 30000) {
-    const { cwd, on, space } = this.context ?? this.location();
+    const { on, space } = this.context ?? this.location();
     const pin = props()?.fixedTab ? this.location() : null;
-    if (pin && (!pin.cwd || JSON.stringify(pin) !== this.context?.key)) throw new Error("This dashboard's project is no longer selected.");
+    if (pin && (!pin.epoch || !samePanel(pin, this.context))) throw new Error("This dashboard is no longer selected.");
     let r;
     try {
       const argv = ["--json", ...args];
-      // exec has no environment option. Pass the origin only to launches;
-      // the CLI validates its folder and machine before using this space.
+      // The space is an origin hint only. trk selects the workspace from the
+      // issue; even a deleted terminal cwd must not prevent opening or running it.
       const launch = args[0] === "run" || (args[0] === "create" && args.includes("--run"));
-      r = launch && space
-        ? await exec("env", [`TRK_HERDR_SPACE=${space}`, "trk", ...argv], { cwd: cwd || undefined, on, timeout })
-        : await exec("trk", argv, { cwd: cwd || undefined, on, timeout });
+      const env = [];
+      if (!on && props()?.home) env.push(`TRK_HOME=${props().home}`);
+      if (launch && space) env.push(`TRK_HERDR_SPACE=${space}`);
+      r = env.length ? await exec("env", [...env, "trk", ...argv], { on, timeout })
+        : await exec("trk", argv, { on, timeout });
     } catch (e) {
       throw new Error(`cannot run trk: ${e?.message ?? e}`);
     }
@@ -300,22 +307,36 @@ export default class Trk extends View {
 
   takeFocus() {
     const loc = this.location();
-    if (loc.fixed && !loc.cwd) return;
+    if (loc.fixed && !loc.epoch) return;
     this.handle.focus();
     if (loc.fixed) this.focusEpoch = loc.epoch;
   }
 
-  /** Follows the shown space. What is on screen stays until the new place answers. */
+  /** Only an active fixed tab may read its machine's tracker. */
   follow(cx) {
     const loc = props()?.fixedTab ? this.location() : this.want;
-    const key = JSON.stringify(loc);
     // Keyboard focus can belong to a prompt, overlay or another layout block.
     // Only a new dashboard selection takes it; blur never changes tab selection.
-    if (loc?.fixed && loc.cwd && this.focusEpoch !== loc.epoch) this.takeFocus();
+    if (loc?.fixed && loc.epoch && this.focusEpoch !== loc.epoch) this.takeFocus();
     if (this.closed) return;
-    if (loc && this.context?.key !== key) {
+    if (loc?.fixed && !loc.epoch) {
+      this.context = null;
+      return;
+    }
+    if (samePanel(loc, this.context)) {
+      // Changing directory only changes the next checkout choice. Keep the
+      // outstanding poll, active issue and any explicitly chosen path.
+      if (this.context.cwd !== loc.cwd) {
+        this.context.cwd = loc.cwd;
+        cx.notify();
+      }
+    } else if (loc) {
+      if (this.context?.on !== loc.on) {
+        this.data = null;
+        this.detail = null;
+      }
       this.context = {
-        key, ...loc, root: null,
+        ...loc, dir: null,
         etag: "", revision: 0, nextPoll: 0, backoff: RETRY_MS, fallback: false,
       };
       this.load(cx, true);
@@ -323,18 +344,17 @@ export default class Trk extends View {
     this.poll(cx);
   }
 
-  /** A different project starts over; another folder of the same one keeps the selection. */
-  enter(root) {
-    const project = JSON.stringify([this.context?.on ?? null, root]);
-    if (this.project === project) return;
-    this.project = project;
-    this.publish(this.root, 0);
-    this.root = root;
+  /** A folder change never selects another tracker or clears the user's filters. */
+  enter(dir) {
+    const tracker = JSON.stringify([this.context?.on ?? null, dir]);
+    if (this.tracker === tracker) return;
+    this.tracker = tracker;
     this.detail = null;
-    this.selected = root ? props()?.select ?? null : null;
+    this.selected = dir ? props()?.select ?? null : null;
+    this.trail = this.selected ? [] : null;
     this.open = Boolean(this.selected);
     this.prompt = null; this.confirm = null; this.status = null;
-    this.filters = { epic: null, tag: null, text: "" };
+    this.filters = emptyFilters();
     this.filterMenu = null;
     this.expandedChecks.clear();
     this.workerSelected = null;
@@ -363,18 +383,14 @@ export default class Trk extends View {
 
   /** Plain loads and polls maintain exactly the same dashboard/detail state. */
   async readDashboard(cx, context, revision, args, timeout) {
-    if (!context.cwd) throw new Error("This space has no folder yet.");
-    const [out, who] = await Promise.all([this.trk(args, timeout), context.root ? null : this.trk(["whoami"])]);
+    const [out, who] = await Promise.all([this.trk(args, timeout), context.dir ? null : this.trk(["whoami"])]);
     if (this.context !== context || context.revision !== revision) return;
     const incompatible = out.schema_version !== SCHEMA ? out : who && who.schema_version !== SCHEMA ? who : null;
     if (incompatible) {
       throw new Error(`This mod reads trk's JSON version ${SCHEMA}; the installed trk writes ${incompatible.schema_version}. Run \`trk herdr install\` to refresh the mod.`);
     }
-    if (who) {
-      context.root = context.cwd;
-      context.dir = who.data.home;
-    }
-    this.enter(context.root);
+    if (who) context.dir = who.data.home;
+    this.enter(context.dir);
     context.etag = out.data.etag ?? "";
     this.data = out.data;
     const runs = new Set((this.data.condition_runs ?? []).map((r) => r.seq));
@@ -382,9 +398,13 @@ export default class Trk extends View {
     this.error = null;
     this.readSessions();
     this.publishCounts();
-    this.announce(context);
+    this.announce();
     this.migrateQueue(context);
-    if (this.view === "issues" && this.selected && !this.data.issues.some((i) => i.id === this.selected)) { this.selected = null; this.detail = null; }
+    if (this.view === "issues" && !this.trail && this.selected && !this.data.issues.some((i) => i.id === this.selected)) {
+      this.selected = null;
+      this.detail = null;
+      this.open = false;
+    }
     if (this.selected && this.open) {
       cx.notify();
       await this.loadDetail(context);
@@ -392,7 +412,7 @@ export default class Trk extends View {
   }
 
   loadError(e) {
-    if (this.context?.root) this.clearCounts([JSON.stringify([this.context.on ?? null, this.context.root])]);
+    this.clearCounts([JSON.stringify(this.context?.on ?? null)]);
     this.enter(null);
     this.error = e.message;
     this.data = null;
@@ -401,7 +421,7 @@ export default class Trk extends View {
   /** One outstanding poll per copy, even while an abandoned context finishes. */
   poll(cx) {
     const context = this.context;
-    if (checking() || this.closed || !context?.cwd || this.polling || this.loading || !window()?.visible) return;
+    if (checking() || this.closed || !context || this.polling || this.loading || !window()?.visible) return;
     if (Date.now() < context.nextPoll) return;
     if (context.fallback) {
       context.nextPoll = Date.now() + REFRESH_MS;
@@ -437,7 +457,7 @@ export default class Trk extends View {
     });
   }
 
-  /** Retire old panel-owned terminals without enabling the project's queue. */
+  /** Retire old panel-owned terminals without enabling the user's queue. */
   migrateQueue(context) {
     if (checking() || !context.dir) return;
     if (!context.on) {
@@ -459,11 +479,13 @@ export default class Trk extends View {
 
   async loadDetail(context) {
     const id = this.selected;
+    const request = ++this.detailRequest;
+    const current = () => this.context === context && this.selected === id && request === this.detailRequest;
     try {
-      const out = await this.trk(["show", id, "--with", "notes,events,deps"]);
-      if (this.context === context && this.selected === id) this.detail = out.data;
+      const out = await this.trk(["show", id, "--with", "notes,events,deps", "--mentions"]);
+      if (current()) this.detail = out.data;
     } catch (e) {
-      if (this.context === context && this.selected === id) this.detail = { id, failed: e.message };
+      if (current()) this.detail = { id, failed: e.message };
     }
   }
 
@@ -495,11 +517,10 @@ export default class Trk extends View {
     this.liveTerminals = new Set(terminals().filter((x) => x.state === "live").map((x) => x.address));
   }
 
-  /** Last loaded counts stay available when this dashboard visits another project. */
+  /** Every space on a machine sees the same unfiltered user totals. */
   publishCounts() {
-    if (checking() || this.closed || !this.data || !this.context?.root) return;
-    const key = JSON.stringify([this.context.on ?? null, this.context.root]);
-    if (key !== this.project) return;
+    if (checking() || this.closed || !this.data || !this.context?.dir) return;
+    const key = JSON.stringify(this.context.on ?? null);
     const counts = { attention: 0, running: 0, ready: 0 };
     for (const issue of this.data.issues) {
       const group = this.groupOf(issue);
@@ -509,11 +530,11 @@ export default class Trk extends View {
     const before = all[key]?.[this.countSource];
     if (before && Object.keys(counts).every((group) => counts[group] === before[group])) return;
     const sources = { ...all[key] };
-    // Last changed producer wins when several dashboards show the same project.
+    // Last changed producer wins when several dashboards show the same machine.
     delete sources[this.countSource];
     sources[this.countSource] = counts;
-    this.countProjects.add(key);
-    setShared("trk.issueCounts", { ...all, [key]: sources });
+    this.countMachines.add(key);
+    this.updateCounts({ ...all, [key]: sources });
   }
 
   clearCounts(keys) {
@@ -521,7 +542,7 @@ export default class Trk extends View {
     const all = { ...(shared("trk.issueCounts") ?? {}) };
     let changed = false;
     for (const key of keys) {
-      this.countProjects.delete(key);
+      this.countMachines.delete(key);
       if (!all[key]?.[this.countSource]) continue;
       const sources = { ...all[key] };
       delete sources[this.countSource];
@@ -529,30 +550,24 @@ export default class Trk extends View {
       else delete all[key];
       changed = true;
     }
-    if (changed) setShared("trk.issueCounts", all);
+    if (changed) this.updateCounts(all);
   }
 
-  /** The Dock badge counts what needs you across every project some copy shows. */
-  publish(root, count) {
-    if (!root || checking()) return;
-    const all = { ...(shared("trk.attention") ?? {}) };
-    if ((all[root] ?? 0) === (count ?? 0)) return;
-    if (count) all[root] = count; else delete all[root];
-    setShared("trk.attention", all);
-    const total = Object.values(all).reduce((a, b) => a + b, 0);
+  updateCounts(all) {
+    setShared("trk.issueCounts", all);
+    const total = Object.values(all).reduce((sum, sources) => sum + Object.values(sources).at(-1).attention, 0);
     setBadge(total ? String(total) : null);
   }
 
   /** A toast for each issue that starts needing the person; none on the first read. */
-  announce(context) {
+  announce() {
     const now = new Map();
     for (const i of this.data.issues) {
       const why = this.reasons(i);
       if (why.length) now.set(i.id, { why: why[0], issue: i });
     }
-    const before = announced.get(context.root);
-    announced.set(context.root, new Set(now.keys()));
-    this.publish(context.root, now.size);
+    const before = announced.get(this.tracker);
+    announced.set(this.tracker, new Set(now.keys()));
     if (!before) return;
     for (const [id, { why, issue }] of now) {
       if (before.has(id)) continue;
@@ -594,11 +609,16 @@ export default class Trk extends View {
         if (this.context === context) this.say(`${label}: ${e.message}`, "error");
         else notify({ title: `${label}: failed`, body: e.message, level: "error" });
       }
-      // The layout reuses this view across projects and fixed-tab selection epochs.
+      // The layout reuses this view across machines and fixed-tab selection epochs.
       // Completion must clear the busy command even when its result is stale.
       this.busy = null;
       if (this.context !== context) { cx.notify(); return; }
-      if (args[0] === "create" && done?.data?.id) { this.selected = done.data.id; this.open = true; this.detail = null; }
+      if (args[0] === "create" && done?.data?.id) {
+        this.selected = done.data.id;
+        this.open = true;
+        this.trail = [];
+        this.detail = null;
+      }
       cx.notify();
       this.load(cx, true);
     });
@@ -621,6 +641,13 @@ export default class Trk extends View {
     this.input.focus();
   }
 
+  createArgs(prompt) {
+    const args = ["create"];
+    if (prompt.checkout) args.push("--repo", prompt.checkout);
+    for (const tag of prompt.tags) args.push(`--tag=${tag}`);
+    return args;
+  }
+
   submit(cx, variant) {
     const p = this.prompt;
     if (!p) return;
@@ -638,7 +665,7 @@ export default class Trk extends View {
       if (args.length > 2) this.act(cx, `edit tags ${id}`, args);
       else cx.notify();
     }
-    else if (p.kind === "create") this.act(cx, "create", ["create", `--title=${text}`, ...[...p.tags].map((tag) => `--tag=${tag}`)]);
+    else if (p.kind === "create") this.act(cx, "create", [...this.createArgs(p), `--title=${text}`]);
     else if (p.kind === "note") this.act(cx, `note ${id}`, ["note", id, "--", text]);
     else if (p.kind === "send") this.act(cx, `send ${id}`, ["send", id, "--", text]);
     else if (p.kind === "resume") this.act(cx, `resume ${id}`, ["resume", id, "--", text]);
@@ -651,9 +678,9 @@ export default class Trk extends View {
   openEditor(prompt) {
     this.prompt = null;
     this.reveal();
-    const args = prompt.kind === "edit" ? ["edit", prompt.id]
-      : ["create", ...[...prompt.tags].map((tag) => `--tag=${tag}`)];
-    run("terminal.open", { argv: [...(this.context.dir ? ["env", `TRK_HOME=${this.context.dir}`] : []), "trk", ...args], folder: this.context.root, place: "down" });
+    const args = prompt.kind === "edit" ? ["edit", prompt.id] : this.createArgs(prompt);
+    const dir = this.context.dir;
+    run("terminal.open", { argv: [...(dir ? ["env", `TRK_HOME=${dir}`] : []), "trk", ...args], folder: dir, place: "down" });
   }
 
   setFilter(key, value, cx) {
@@ -665,8 +692,9 @@ export default class Trk extends View {
   }
 
   matches(issue) {
-    const { epic, tag, text } = this.filters;
-    return (epic === null || (issue.epic ?? "") === epic)
+    const { repository, epic, tag, text } = this.filters;
+    return (repository === null || (issue.repository?.id ?? "") === repository)
+      && (epic === null || (issue.epic ?? "") === epic)
       && (tag === null || (issue.tags ?? []).includes(tag))
       && (!text || `${issue.id} ${issue.title}`.toLowerCase().includes(text.toLowerCase()));
   }
@@ -674,7 +702,7 @@ export default class Trk extends View {
   /** Explicit native navigation relinquishes the fixed selection, never blur. */
   reveal(space) {
     const loc = this.location();
-    if (loc.fixed && loc.cwd) setShared("trk-tabs.reveal", { space: loc.space, epoch: loc.epoch, target: space ?? loc.space });
+    if (loc.fixed && loc.epoch) setShared("trk-tabs.reveal", { space: loc.space, epoch: loc.epoch, target: space ?? loc.space });
   }
 
   /** Shows the session: its pane where it has one, a peek over the tab otherwise. */
@@ -691,7 +719,20 @@ export default class Trk extends View {
     run("pane.focus", { terminal: s.address });
   }
 
-  select(id, cx, open = true) {
+  visit(id, cx) {
+    if (id === this.selected) return;
+    this.status = null;
+    this.select(id, cx, true, [...(this.trail ?? []), this.selected]);
+  }
+
+  back(cx) {
+    if (!this.trail?.length) return;
+    this.status = null;
+    this.select(this.trail.pop(), cx, true, this.trail);
+  }
+
+  select(id, cx, open = true, trail = null) {
+    this.trail = trail;
     const same = this.selected === id;
     this.selected = id;
     this.confirm = null;
@@ -700,7 +741,7 @@ export default class Trk extends View {
     if (!same) this.detail = null;
     this.handle.focus();
     const issue = this.data?.issues.find((i) => i.id === id);
-    if (issue && props()?.focus === "agent" && this.session(issue)?.agent) run("agent.focus", { terminal: issue.session.terminal });
+    if (!trail && issue && props()?.focus === "agent" && this.session(issue)?.agent) run("agent.focus", { terminal: issue.session.terminal });
     cx.notify();
     if (this.open && !this.detail) {
       const context = this.context;
@@ -710,6 +751,11 @@ export default class Trk extends View {
 
   hideDetail(cx) {
     this.open = false;
+    if (this.trail && !this.order?.includes(this.selected)) {
+      this.selected = null;
+      this.detail = null;
+    }
+    this.trail = null;
     this.prompt = null;
     this.confirm = null;
     this.handle.focus();
@@ -755,8 +801,7 @@ export default class Trk extends View {
     if (!issue) { this.say(`${id} is no longer in the active issue snapshot; refresh to inspect ownership.`, "error"); cx.notify(); return; }
     this.folded.delete(this.groupOf(issue));
     this.foldedEpics.delete(JSON.stringify([this.groupOf(issue), issue.epic ?? null]));
-    this.filters = { epic: null, tag: null, text: "" };
-    this.select(id, cx);
+    this.select(id, cx, true, []);
   }
 
   workerState(worker) {
@@ -810,6 +855,9 @@ export default class Trk extends View {
     }
     if (e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt) return;
     const k = e.key_char ?? e.key;
+    if (this.trail?.length && (e.key === "backspace" || e.key === "escape")) {
+      this.back(cx); cx.stop_propagation(); return;
+    }
     if (k === "w" || k === "i") {
       this.view = k === "w" ? "queue" : "issues";
       this.confirm = null;
@@ -900,7 +948,7 @@ export default class Trk extends View {
   typeBadge(t, type) {
     let tone = TYPE_TONES.get(type);
     if (!tone) {
-      // Stable across sessions and projects, independent of the types currently shown.
+      // Stable across sessions and repositories, independent of the types currently shown.
       let hash = 0;
       for (let i = 0; i < type.length; i++) hash = (Math.imul(hash, 31) + type.charCodeAt(i)) >>> 0;
       tone = CUSTOM_TYPE_TONES[hash % CUSTOM_TYPE_TONES.length];
@@ -1021,6 +1069,9 @@ export default class Trk extends View {
       .child(div().w(18).flex_none().text_size(10.5).line_height("18px").font_semibold().text_color(urgent).child(issue.priority))
       .child(this.issueId(t, issue.id, "row").w(columns.id).line_height("18px").whitespace_normal())
       .child(this.typeBadge(t, issue.type).w(columns.type).max_w(columns.type))
+      .child(div().id(`repository-row-${issue.id}`).w(columns.repository).flex_none().whitespace_normal()
+        .text_size(10.5).line_height("16px").text_color(t.muted).tooltip(repositoryPath(issue.repository))
+        .child(this.repositoryLabel(issue.repository)))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().min_w(0).gap(4).items_start()
           .when(!status, (el) => el.child(svg("mods/trk/spinner.svg").size(12).mt(3).flex_none().text_color(t.working).spin(900)))
@@ -1050,6 +1101,7 @@ export default class Trk extends View {
     return v_flex().id("prompt").gap(6).p(8).rounded(8).bg(t.surface).border_1().border_color(t.border)
       .child(div().text_size(11).text_color(t.dim).child(p.id ? `${spec.label} · ${p.id}` : spec.label))
       .when(p.kind !== "edit", (el) => el.child(Input.new(this.input).h(30).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(p.kind === "create", (el) => el.child(this.checkoutChoices(t, p)))
       .when(["create", "edit"].includes(p.kind), (el) => el.child(this.tagChoices(t, p)))
       .child(h_flex().gap(6).flex_wrap().justify_end()
         .when(["create", "edit"].includes(p.kind), (el) => el.child(this.button(t, "prompt-editor", "Open full editor…", (cx) => { this.openEditor(p); cx.notify(); })))
@@ -1058,11 +1110,23 @@ export default class Trk extends View {
         .child(this.button(t, "prompt-ok", spec.submit, (cx) => this.submit(cx), { primary: true })));
   }
 
+  checkoutChoices(t, prompt) {
+    const cwd = prompt.checkout || this.context?.cwd;
+    const choose = (path, cx) => { prompt.checkout = path; this.input.focus(); cx.notify(); };
+    return v_flex().min_w(0).gap(4)
+      .child(h_flex().flex_wrap().gap(6)
+        .child(this.button(t, "create-none", "No repository", (cx) => choose(null, cx), { primary: !prompt.checkout }))
+        .when(Boolean(cwd), (el) => el.child(this.button(t, "create-checkout", "Create in checkout", (cx) => choose(cwd, cx),
+          { primary: Boolean(prompt.checkout), tip: cwd }))))
+      .child(div().text_size(11.5).whitespace_normal().text_color(t.muted)
+        .child(cwd ? `${prompt.checkout ? "Selected checkout" : "Available folder"}: ${cwd}` : "No checkout folder in this space."));
+  }
+
   tagChoices(t, prompt) {
     const catalog = this.data?.tags ?? {};
     const names = [...new Set([...Object.keys(catalog), ...prompt.original])].sort();
     return v_flex().id("tag-choices").min_w(0).gap(4)
-      .child(div().text_size(11).text_color(t.dim).child(names.length ? "Tags · select any" : "No project tags defined."))
+      .child(div().text_size(11).text_color(t.dim).child(names.length ? "Tags · select any" : "No tags defined."))
       .child(v_flex().id("tag-options").max_h(160).min_w(0).gap(3).overflow_y_scrollbar()
         .children(names.map((tag) => div().id(`tag-option-${tag}`).min_w(0).px(6).py(4).rounded(4)
           .bg(prompt.tags.has(tag) ? t.selected : t.raised).text_size(11.5).text_color(t.foreground)
@@ -1090,8 +1154,45 @@ export default class Trk extends View {
     list.push(this.button(t, `edit-${id}`, "Edit", (cx) => { this.ask({ kind: "edit", id, tags: issue.tags }); cx.notify(); }, { tip: "Assign or remove tags, or open the full issue editor" }));
     if (issue.state === "claimed") list.push(this.button(t, `release-${id}`, "Release", (cx) => { if (this.confirmed(`release-${id}`, cx)) this.act(cx, `release ${id}`, ["release", id]); }, { danger: true }));
     if (issue.state === "waiting") list.push(this.button(t, `reopen-${id}`, "Reopen", (cx) => { if (this.confirmed(`reopen-${id}`, cx)) this.act(cx, `reopen ${id}`, ["reopen", id]); }, { danger: true }));
-    list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
+    if (issue.state !== "closed") list.push(this.button(t, `close-${id}`, "Close…", ask("close"), { tip: "Close as done or abandoned (x)" }));
     return h_flex().flex_wrap().gap(6).children(list);
+  }
+
+  // Keep selectable Markdown intact, including fenced examples, link labels
+  // and URL fragments. Use the CLI's original spelling and canonical target
+  // for a separate action immediately below each mention-bearing passage.
+  prose(t, key, text, mentions) {
+    const body = TextView.markdown(key, text).selectable(true);
+    if (!mentions?.length) return body;
+    return v_flex().min_w(0).gap(4).child(body)
+      .child(h_flex().min_w(0).flex_wrap().gap(6).children(mentions.map((mention) => {
+        const label = mention.text ?? `#${mention.id}`;
+        const error = mention.error ?? `Unknown issue ${label}`;
+        return div().id(`mention-${key}-${mention.start}`).min_w(0).whitespace_normal()
+          .text_color(mention.resolved ? t.accent : t.muted).cursor_pointer()
+          .tooltip(mention.resolved ? `Open issue ${mention.id}` : error)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (mention.resolved) this.visit(mention.id, cx);
+            else { this.say(`${label}: ${error}`, "error"); cx.notify(); }
+          }).child(label);
+      })));
+  }
+
+  details(t, now) {
+    if (!this.open || !this.selected) return null;
+    const d = this.detail?.id === this.selected ? this.detail : null;
+    // Closed targets have a show response, but no active dashboard row.
+    const issue = this.data.issues.find((i) => i.id === this.selected) ?? (d && !d.failed ? {
+      ...d, attention: [], session: d.claim ?? null, blocked_by: d.deps?.blocked_by ?? [], blocks: d.deps?.blocks ?? [],
+    } : null);
+    const body = issue ? this.detailView(t, issue, now)
+      : v_flex().gap(6).p(10).text_color(d?.failed ? t.blocked : t.dim).child(d?.failed ?? "Reading issue…")
+        .child(this.button(t, "hide-detail", "Hide details", (cx) => this.hideDetail(cx)));
+    if (!this.trail?.length) return body;
+    return v_flex().min_w(0).gap(6)
+      .child(this.button(t, "back-detail", `Back to ${this.trail.at(-1)}`, (cx) => this.back(cx), { tip: "Back (Esc)" }))
+      .child(body);
   }
 
   detailView(t, issue, now) {
@@ -1105,20 +1206,25 @@ export default class Trk extends View {
       .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child(label))
       .child(v_flex().flex_1().min_w(0).gap(2).children(list.map((b) => h_flex().id(`edge-${label}-${b.id}`).gap(6).text_size(12).cursor_pointer()
         .hover((st) => st.text_color(t.foreground)).text_color(b.state === "closed" && b.close_reason === "done" ? t.dim : t.muted)
-        .on_click((_e, cx) => { cx.stop_propagation(); if (this.data.issues.some((i) => i.id === b.id)) this.select(b.id, cx); })
-        .child(div().flex_none().child(b.id)).child(div().flex_1().min_w(0).truncate().child(b.title)).child(div().flex_none().text_color(t.dim).child(b.close_reason ?? b.state)))));
+        .on_click((_e, cx) => { cx.stop_propagation(); this.visit(b.id, cx); })
+        .child(div().flex_none().child(b.id))
+        .child(v_flex().flex_1().min_w(0).whitespace_normal().child(b.title)
+          .child(div().text_size(11).text_color(t.dim).child(repositoryPath(b.repository))))
+        .child(div().flex_none().text_color(t.dim).child(b.close_reason ?? b.state)))));
     const session = issue.session ?? issue.claim ?? d?.claim;
     const diagnostics = session?.diagnostics;
     const authority = diagnostics?.claim_authority ?? (issue.state !== "claimed" || session?.active === false
       ? "none" : session?.lease_until && Date.parse(session.lease_until) <= now ? "expired" : "claimed");
-    const notes = (d?.notes ?? []).slice(-6);
+    const notes = d?.notes ?? [];
+    const mentions = d?.mentions;
+    const noteMentions = mentions?.notes.length ? new Map(mentions.notes.map((n) => [n.seq, n.mentions])) : null;
     const events = (d?.events ?? []).slice(-8).reverse();
     const content = d?.content;
     const legacy = content?.kind === "legacy_description" ? content.text : !content ? d?.description : null;
-    const section = (name, text) => v_flex().id(`content-${issue.id}-${name}`).min_w(0).flex_none().gap(4).pt(2)
+    const section = (name, text, refs) => v_flex().id(`content-${issue.id}-${name}`).min_w(0).flex_none().gap(4).pt(2)
       .child(div().text_size(11).text_color(t.dim).whitespace_normal().child(name))
       .child(div().min_w(0).text_size(12.5).text_color(t.foreground)
-        .child(TextView.markdown(`section-${issue.id}-${name}`, text).selectable(true)));
+        .child(this.prose(t, `section-${issue.id}-${name}`, text, refs)));
     return v_flex().id(`detail-${issue.id}`).gap(9).p(10).rounded(8).bg(t.background).border_1().border_color(t.border)
       .child(h_flex().gap(8).items_start()
         .child(div().flex_1().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(issue.title))
@@ -1133,6 +1239,7 @@ export default class Trk extends View {
           .cursor_pointer().hover((st) => st.bg(p === issue.priority ? t.accent : t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); if (p !== issue.priority) this.act(cx, `${issue.id} → ${p}`, ["edit", issue.id, "-p", p]); })
           .child(p))))
+      .child(line("repository", repositoryPath(issue.repository)))
       .children(this.reasons(issue).map((why) => line("needs you", why, t.blocked)))
       .when(Boolean(session), (el) => el.child(line("session", [
         session?.agent ?? short(session?.actor),
@@ -1175,13 +1282,13 @@ export default class Trk extends View {
       .children((d?.tags ?? issue.tags ?? []).map((tag) => section(`Tag · ${tag}`,
         this.data?.tags?.[tag] ?? "Definition removed. This assignment is retained until explicitly removed.")))
       .children(content?.kind === "fields"
-        ? content.fields.map((name) => section(name, content.answers[name]))
-        : legacy ? [section("Description", legacy)] : [])
+        ? content.fields.map((name) => section(name, content.answers[name], mentions?.answers[name]))
+        : legacy ? [section("Description", legacy, mentions?.description)] : [])
       .when(notes.length > 0, (el) => el.child(v_flex().gap(6)
         .child(div().text_size(11).text_color(t.dim).child("Notes"))
         .children(notes.map((n) => v_flex().gap(1).pl(8).border_l(2).border_color(t.border)
           .child(div().text_size(10.5).text_color(t.dim).child(`${short(n.actor)} · ${ago(n.at, now)} ago`))
-          .child(div().text_size(12).text_color(t.muted).child(TextView.markdown(`note-${issue.id}-${n.seq}`, n.body).selectable(true)))))))
+          .child(div().text_size(12).text_color(t.muted).child(this.prose(t, `note-${issue.id}-${n.seq}`, n.body, noteMentions?.get(n.seq))))))))
       .when(events.length > 0, (el) => el.child(v_flex().gap(2)
         .child(div().text_size(11).text_color(t.dim).child("Timeline"))
         .children(events.map((e) => h_flex().gap(6).text_size(11)
@@ -1221,7 +1328,7 @@ export default class Trk extends View {
         this.reveal();
         run("terminal.open", {
           argv: ["env", `TRK_HOME=${this.context.dir}`, "trk", "queue", "log", "-f"],
-          folder: this.context.cwd, place: "down", name: "Queue log",
+          folder: this.context.dir, place: "down", name: "Queue log",
         });
       }, { tip: "Follow trk queue log in a pane below" }));
   }
@@ -1267,12 +1374,21 @@ export default class Trk extends View {
         .child(`Group: ${this.group === "epic" ? "Epic" : "Off"}`));
   }
 
+  repositoryLabel(repo) {
+    if (!repo) return "No repository";
+    const name = repositoryName(repo);
+    return this.collisions?.has(name) ? repositoryPath(repo) : name;
+  }
+
   filterRow(t) {
-    const { epic, tag, text } = this.filters;
+    const { repository, epic, tag, text } = this.filters;
+    const repos = this.data?.repositories ?? [];
+    const selected = repository ? this.repoById?.get(repository) : null;
     const menu = this.filterMenu;
     const catalog = this.data?.tags ?? {};
     const names = menu === "epic"
       ? [...new Set((this.data?.issues ?? []).map((i) => i.epic ?? ""))].sort()
+      : menu === "repository" ? [null, "", ...repos.map((repo) => repo.id)]
       : menu === "tag" ? [...new Set([...Object.keys(catalog), ...(this.data?.issues ?? []).flatMap((i) => i.tags ?? []), ...(tag ? [tag] : [])])].sort() : [];
     const control = (key, label, value) => h_flex().min_w(0).gap(3).items_center()
       .child(this.button(t, `filter-${key}`, `${label}: ${value === null ? "All" : value.length > 24 ? value.slice(0, 23) + "…" : value || "No epic"}`, (cx) => {
@@ -1281,16 +1397,18 @@ export default class Trk extends View {
       .when(value !== null, (el) => el.child(this.button(t, `clear-${key}`, "×", (cx) => this.setFilter(key, null, cx), { tip: `Clear only ${label.toLowerCase()} filter` })));
     return v_flex().id("filters").min_w(0).flex_none().px(8).py(4).gap(4)
       .child(h_flex().min_w(0).flex_wrap().gap(6).items_center()
+        .child(control("repository", "Repository", repository === null ? null : selected ? repositoryPath(selected) : repository || "No repository"))
         .child(control("epic", "Epic", epic))
         .child(control("tag", "Tag", tag))
         .child(this.button(t, "filter-text", text ? `Issue: ${text.length > 24 ? text.slice(0, 23) + "…" : text}` : "Issue: All", (cx) => { this.ask({ kind: "filter" }); cx.notify(); }, { tip: text || "Filter by issue ID or title" }))
         .when(Boolean(text), (el) => el.child(this.button(t, "clear-text", "×", (cx) => this.setFilter("text", "", cx), { tip: "Clear only issue filter" }))))
       .when(Boolean(menu), (el) => el.child(v_flex().id("filter-options").min_w(0).max_h(160).gap(3).overflow_y_scrollbar()
-        .when(!names.length, (el) => el.child(div().text_color(t.dim).child(menu === "tag" ? "No project tags defined." : "No epics.")))
+        .when(!names.length, (el) => el.child(div().text_color(t.dim).child(menu === "tag" ? "No tags defined." : "No epics.")))
         .children(names.map((name) => div().id(`filter-option-${menu}-${name}`).min_w(0).px(6).py(4).rounded(4).bg(t.raised)
           .text_size(11.5).text_color(t.foreground).whitespace_normal().cursor_pointer()
           .on_click((_e, cx) => { cx.stop_propagation(); this.setFilter(menu, name, cx); })
-          .child(name || "No epic")))));
+          .child(menu === "repository" ? name === null ? "All repositories" : name === "" ? "No repository"
+            : repositoryPath(this.repoById.get(name)) : name || "No epic")))));
   }
 
   viewRow(t) {
@@ -1321,7 +1439,7 @@ export default class Trk extends View {
     return v_flex().id("automation-workers").min_w(0).px(8).py(8).gap(6).flex_none()
       .child(div().font_semibold().child("Workers"))
       .child(line("j/k select worker · [/] select occupied slot · Enter open issue · s start · x pause new starts · p preview · i issues"))
-      .when(!workers.length, (el) => el.child(line("No project workers configured.")))
+      .when(!workers.length, (el) => el.child(line("No workers configured.")))
       .children(workers.slice(start, start + 6).map((w) => h_flex().id(`worker-row-${w.worker}`).min_w(0).flex_wrap().gap(6).px(6).py(5).rounded(6)
         .when(w === worker, (el) => el.bg(t.selected)).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.selectWorker(w.worker, cx))
@@ -1392,6 +1510,7 @@ export default class Trk extends View {
       .on_click((_e, cx) => this.select(issue.id, cx))
       .child(h_flex().min_h(30).px(8).py(5).gap(7).items_center().flex_wrap()
         .child(this.issueId(t, issue.id, "upcoming"))
+        .child(div().text_size(11).text_color(t.muted).tooltip(repositoryPath(issue.repository)).child(this.repositoryLabel(issue.repository)))
       .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(issue.title))
       .child(div().text_size(10.5).text_color(phase === "stalled" ? t.blocked : phase === "running" ? t.working : t.dim)
         .child(gateSchedule(issue.waiting, this.data.queue_runner, now))))
@@ -1413,13 +1532,7 @@ export default class Trk extends View {
     const detailUpcoming = upcoming.some((i) => i.id === this.selected);
     const shown = this.failedOnly ? runs.filter(checkNeedsAttention) : runs;
     const detailSeq = !detailUpcoming ? shown.find((r) => r.issue_id === this.selected)?.seq : null;
-    // Passed issues are closed and deliberately absent from dashboard.issues.
-    const d = this.detail?.id === this.selected ? this.detail : null;
-    const issue = this.data.issues.find((i) => i.id === this.selected) ?? (d && !d.failed ? {
-      ...d, attention: [], session: d.claim ?? null, blocked_by: d.deps?.blocked_by ?? [], blocks: d.deps?.blocks ?? [],
-    } : null);
-    const details = this.open && issue ? this.detailView(t, issue, now)
-      : this.open && this.selected ? div().p(10).text_color(d?.failed ? t.blocked : t.dim).child(d?.failed ?? "Reading issue…") : null;
+    const details = this.details(t, now);
     const list = v_flex().id("trk-checks").w_full().flex_1().min_w(0).min_h(0).px(6).pb(8).overflow_y_scrollbar()
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_color(t.blocked).child(this.error)))
@@ -1456,9 +1569,10 @@ export default class Trk extends View {
   render() {
     const t = theme();
     this.want = this.location();
-    if (props()?.fixedTab) {
-      // Never paint the previous project's data while a space switch is loading.
-      if (JSON.stringify(this.want) !== this.context?.key) {
+    if (this.context || props()?.fixedTab) {
+      // Never paint another machine's data while a space switch is loading.
+      if ((this.want.on ?? null) !== (this.context?.on ?? null) ||
+          (this.want.fixed && !samePanel(this.want, this.context))) {
         this.data = null;
         this.detail = null;
         this.error = null;
@@ -1471,13 +1585,26 @@ export default class Trk extends View {
     const root = v_flex().id("trk").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .size_full().min_h(0).bg(t.chrome).text_color(t.foreground).text_size(12.8);
-    const name = (props()?.fixedTab ? this.want.cwd ?? "" : this.context?.root ?? this.context?.cwd ?? "").split("/").filter(Boolean).pop() ?? "";
+    const name = this.want.on ? `Global issues · ${this.want.on}` : "Global issues";
+    const repos = this.data?.repositories;
+    if (this.inventory !== repos) {
+      this.inventory = repos;
+      const seen = new Set(["No repository"]);
+      this.collisions = new Set();
+      this.repoById = new Map();
+      for (const repo of repos ?? []) {
+        this.repoById.set(repo.id, repo);
+        const name = repositoryName(repo);
+        if (seen.has(name)) this.collisions.add(name);
+        seen.add(name);
+      }
+    }
     root.child(this.header(t, name, now)).child(this.viewRow(t));
     if (this.view === "issues") root.child(this.sortRow(t)).child(this.filterRow(t));
 
     if (!this.data) {
       const text = this.error ?? "Reading…";
-      const missing = /no \.trk|not found|trk install/i.test(text);
+      const missing = /not installed|trk install/i.test(text);
       return root.child(v_flex().p(14).gap(8)
         .child(div().text_size(12).text_color(this.error ? t.muted : t.dim).child(text))
         .when(Boolean(this.error) && missing, (el) => el.child(div().text_size(12).text_color(t.dim).child("Run `trk install` once to initialize your user tracker."))));
@@ -1502,7 +1629,8 @@ export default class Trk extends View {
     }).filter((g) => g.members.length);
     this.order = groups.flatMap((g) => this.folded.has(g.id) ? [] : g.buckets.flatMap((b) => b.folded ? [] : b.members.map((i) => i.id)));
     // Also covers refreshes and turning grouping back on around a flat-mode selection.
-    if (this.data.issues.some((i) => i.id === this.selected && !this.matches(i)) || groups.some((g) => g.buckets.some((b) => b.folded && b.members.some((i) => i.id === this.selected)))) {
+    if (!this.trail && (this.data.issues.some((i) => i.id === this.selected && !this.matches(i)) ||
+        groups.some((g) => g.buckets.some((b) => b.folded && b.members.some((i) => i.id === this.selected))))) {
       this.selected = null;
       this.detail = null;
       this.open = false;
@@ -1510,14 +1638,14 @@ export default class Trk extends View {
       this.confirm = null;
     }
     if (props()?.focus === "agent") setAgentOrder(groups.flatMap((g) => g.buckets.flatMap((b) => b.members)).map((i) => i.session?.terminal).filter(Boolean));
-    const selected = issues.find((i) => i.id === this.selected);
-    const inline = !this.wide && this.open;
+    const details = this.details(t, now);
+    const inline = !this.wide && Boolean(details);
     // Share boundaries across every section. Measure the list, not the dashboard:
     // the native divider can make this pane narrow even in a wide window.
     // Reserve row/list padding, priority, gaps and the deepest rendered hierarchy.
     const indent = groups.some((g) => !this.folded.has(g.id) && g.buckets.some((b) => b.epic !== undefined)) ? EPIC_ROW_INDENT : 0;
-    const available = Math.max(0, (this.listWidth ?? this.size?.width ?? 280) - 67 - indent);
-    const columns = { id: Math.min(88, available * 0.30), type: Math.min(112, available * 0.32) };
+    const available = Math.max(0, (this.listWidth ?? this.size?.width ?? 280) - 74 - indent);
+    const columns = { id: Math.min(88, available * 0.20), type: Math.min(112, available * 0.22), repository: Math.min(124, available * 0.23) };
 
     const rows = groups.flatMap((g) => {
       const open = !this.folded.has(g.id);
@@ -1542,7 +1670,7 @@ export default class Trk extends View {
             .child(div().flex_none().text_size(11).font_medium().text_color(t.muted).child(String(bucket.members.length)))]
           : [];
         const indent = subhead.length ? EPIC_ROW_INDENT : 0;
-        return [...subhead, ...(bucket.folded ? [] : bucket.members.flatMap((i) => (inline && i.id === this.selected ? [this.row(t, i, now, columns, indent), this.detailView(t, i, now)] : [this.row(t, i, now, columns, indent)])))];
+        return [...subhead, ...(bucket.folded ? [] : bucket.members.flatMap((i) => (inline && i.id === this.selected ? [this.row(t, i, now, columns, indent), details] : [this.row(t, i, now, columns, indent)])))];
       })];
     });
 
@@ -1554,6 +1682,7 @@ export default class Trk extends View {
       .when(this.prompt?.kind === "create", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(this.prompt?.kind === "filter", (el) => el.child(div().pt(8).child(this.promptBox(t))))
       .when(Boolean(this.error), (el) => el.child(div().p(10).text_size(11.5).text_color(t.blocked).child(this.error)))
+      .when(inline && !this.order.includes(this.selected), (el) => el.child(details))
       .when(issues.length === 0, (el) => el.child(div().p(10).text_size(12).text_color(t.dim).child(this.data.issues.length
         ? "No issues match these filters." : "Nothing open. New files an issue; `trk run` starts an agent on it.")))
       .children(rows);
@@ -1561,13 +1690,13 @@ export default class Trk extends View {
     const footer = this.statusFooter(t);
 
     // Unsized panes share the initial width equally; this stable group keeps user resizing.
-    const body = this.wide && this.open && selected
+    const body = this.wide && details
       ? h_resizable("trk-list-details").w_full().flex_1().min_h(0)
         .child(resizable_panel().size_range(280)
           .child(v_flex().w_full().h_full().min_w(0).min_h(0).child(list)))
         .child(resizable_panel().size_range(300)
           .child(v_flex().id("trk-detail").w_full().h_full().min_w(0).min_h(0).p(10).overflow_y_scrollbar()
-            .child(this.detailView(t, selected, now))))
+            .child(details)))
       : list;
 
     return root.child(body).when(Boolean(footer), (el) => el.child(footer));

@@ -135,7 +135,7 @@ async function pollingDashboard(overrides = {}) {
   state.cx = cx;
   state.exec = async (_command, args, options) => {
     if (args.includes("--wait-change")) return new Promise((resolve, reject) => polls.push({ args, options, resolve, reject }));
-    if (args.includes("whoami")) return reply({ home: `${options.cwd}/.trk` });
+    if (args.includes("whoami")) return reply({ home: "/user/.trk" });
     if (args.includes("dashboard")) {
       plain.push({ args, options });
       return reply({ issues: [], etag: "initial" });
@@ -177,7 +177,7 @@ test("long polls return their etag, stay single-flight, and maintain snapshots/d
       assert.equal(h.polls.length, 1);
       assert.deepEqual(h.polls[0].args, ["--json", "dashboard", "--wait-change", "initial", "--timeout", "240s"]);
       assert.equal(h.polls[0].options.timeout, 300000);
-      assert.equal(h.polls[0].options.cwd, "/current-project");
+      assert.equal(h.polls[0].options.cwd, undefined);
       assert.equal(h.polls[0].options.on, remote ? "vps" : null);
       await h.tick();
       await h.tick(1000);
@@ -201,7 +201,7 @@ test("long polls return their etag, stay single-flight, and maintain snapshots/d
       assert.equal(h.view.data.issues[0].id, id);
       assert.ok(h.notifications.some((n) => n.title === `${id} needs you`));
       assert.deepEqual(h.executions.find((e) => e.args.includes("show")).args,
-        ["--json", "show", id, "--with", "notes,events,deps"]);
+        ["--json", "show", id, "--with", "notes,events,deps", "--mentions"]);
       h.polls[1].resolve(reply({ etag: "removed", issues: [] }));
       await flush();
       assert.equal(h.view.selected, null);
@@ -223,10 +223,10 @@ test("context switches discard old poll results and errors without overlapping p
       else h.polls[0].resolve(reply({ etag: "stale", issues: [{ id: "stale" }] }));
       await flush();
       assert.equal(h.view.error, null);
-      assert.equal(h.view.context.root, "/other-project");
+      assert.equal(h.view.context.dir, "/user/.trk");
       assert.deepEqual(h.view.data.issues, []);
       assert.equal(h.polls.length, 2);
-      assert.equal(h.polls[1].options.cwd, "/other-project");
+      assert.equal(h.polls[1].options.cwd, undefined);
       assert.equal(h.polls[1].options.on, "vps");
       assert.equal(h.polls[1].args.at(-3), "initial");
     } finally { await h.close(); }
@@ -335,25 +335,27 @@ test("explicit refresh and writes load immediately while a poll is pending and s
   } finally { await h.close(); }
 });
 
-test("unpinned dashboard follows space switches and remote live directories", async () => {
+test("global dashboard follows the shown machine, not its terminal directory", async () => {
   const state = spaceState();
   const { view, executions } = await dashboard(state);
   state.spaces[1].active = false;
   state.spaces[0].active = true;
   state.spaces[0].machine = "vps";
   await view.trk(["dashboard"]);
-  assert.equal(executions[0].options.cwd, "/other/live");
+  assert.equal(view.location().cwd, "/other/live");
+  assert.equal(executions[0].options.cwd, undefined);
   assert.equal(executions[0].options.on, "vps");
 });
 
-test("explicit project stays local and overrides the selected space", async () => {
+test("a local installation selected by herdr open survives the panel and launch process boundaries", async () => {
   const state = spaceState();
-  state.spaces[1].machine = "vps";
-  state.props = { folder: "/pinned" };
+  state.props = { home: "/alternate tracker" };
   const { view, executions } = await dashboard(state);
   await view.trk(["dashboard"]);
-  assert.equal(executions[0].options.cwd, "/pinned");
-  assert.equal(executions[0].options.on, null);
+  await view.trk(["run", "001ab"]);
+  assert.deepEqual(executions[0].args, ["TRK_HOME=/alternate tracker", "trk", "--json", "dashboard"]);
+  assert.deepEqual(executions[1].args, ["TRK_HOME=/alternate tracker", "TRK_HERDR_SPACE=current", "trk", "--json", "run", "001ab"]);
+  assert.ok(executions.every((e) => e.options.cwd === undefined && e.options.on === null));
 });
 
 test("a space without a terminal cwd uses its own folder, never another space's", async () => {
@@ -362,7 +364,8 @@ test("a space without a terminal cwd uses its own folder, never another space's"
   state.focused = { pane: "other-pane" };
   const { view, executions } = await dashboard(state);
   await view.trk(["dashboard"]);
-  assert.equal(executions[0].options.cwd, "/original");
+  assert.equal(view.location().cwd, "/original");
+  assert.equal(executions[0].options.cwd, undefined);
   state.spaces[1].folder = "";
   assert.equal(view.location().cwd, null);
 });
@@ -376,26 +379,26 @@ test("working rows prefix the title once and omit empty metadata without losing 
     id: "08md2", title: "A long title that can wrap", priority: "P2", type: "code-change",
     state: "claimed", group: "running", attention: [], links: [], session: { terminal: "t3" },
   };
-  const columns = { id: 88, type: 112 };
+  const columns = { id: 88, type: 112, repository: 124 };
   const row = view.row({}, issue, Date.now(), columns);
-  assert.deepEqual(content(row), ["P2", issue.id, issue.type, "spinner", issue.title]);
+  assert.deepEqual(content(row), ["P2", issue.id, issue.type, "No repository", "spinner", issue.title]);
   assert.equal(emptyContainers(row), 0, "a spinner-only issue must not reserve an empty metadata row");
 
   issue.links = [{ url: "https://example.com/pr/1", label: "Review" }, { url: "https://example.com" }];
   assert.deepEqual(content(view.row({}, issue, Date.now(), columns)),
-    ["P2", issue.id, issue.type, "spinner", issue.title, "↗", "Review", "+1"]);
+    ["P2", issue.id, issue.type, "No repository", "spinner", issue.title, "↗", "Review", "+1"]);
 
   // Attention still takes precedence; other session statuses stay below the title.
   issue.links = [];
   issue.attention = ["review required"];
   assert.deepEqual(content(view.row({}, issue, Date.now(), columns)),
-    ["P2", issue.id, issue.type, issue.title, "review required"]);
+    ["P2", issue.id, issue.type, "No repository", issue.title, "review required"]);
   issue.attention = [];
   for (const [status, label] of [["idle", "omp idle"], ["done", "agent done"]]) {
     view.agentsBy.set("t3", { status });
     issue.session.agent = "omp";
     assert.deepEqual(content(view.row({}, issue, Date.now(), columns)),
-      ["P2", issue.id, issue.type, issue.title, label]);
+      ["P2", issue.id, issue.type, "No repository", issue.title, label]);
   }
 });
 
@@ -766,7 +769,7 @@ briefing = "arg"
     assert.equal(releases.length, 1, "confirmed Release dispatches once");
     assert.equal(releases[0].command, "trk");
     assert.deepEqual(releases[0].args, ["--json", "release", issue.id]);
-    assert.equal(releases[0].options.cwd, folder);
+    assert.equal(releases[0].options.cwd, undefined);
     assert.equal(view.status.text, `release ${issue.id}: done`);
     const released = JSON.parse(cli(["--json", "show", issue.id])).data;
     assert.equal(released.state, "open");
@@ -875,6 +878,44 @@ send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "
         assert.deepEqual(closed.notes.map((note) => note.body), text ? [text] : []);
       }
     }
+    // Exercise actual filing and the CLI's saved mention projection, not a
+    // second client-side parser. Both issues live in the same user tracker.
+    click("new");
+    click("create-checkout");
+    view.input.set_value("Deliberate checkout");
+    click("prompt-ok");
+    await settle();
+    const associated = view.data.issues.find((i) => i.title === "Deliberate checkout");
+    assert.equal(associated.repository.id, view.data.issues.find((i) => i.id === fields.id).repository.id);
+    assert.ok(content(findElement(view.render(), `detail-${associated.id}`)).some((s) => s.includes(associated.repository.primary_root)));
+    click("filter-repository");
+    click(`filter-option-repository-${associated.repository.id}`);
+    click("new");
+    view.input.set_value("Independent filing");
+    click("prompt-ok");
+    await settle();
+    const independent = view.data.issues.find((i) => i.title === "Independent filing");
+    assert.equal(independent.repository, null);
+    assert.equal(view.filters.repository, associated.repository.id);
+    const prefix = "Voir déjà ";
+    cli(["--json", "note", associated.id, `${prefix}#${independent.id}`]);
+    cli(["--json", "close", independent.id]);
+    view.load(cx);
+    await settle();
+    click(`row-${associated.id}`);
+    await settle();
+    const note = view.detail.notes.at(-1);
+    click(`mention-note-${associated.id}-${note.seq}-${Buffer.byteLength(prefix)}`);
+    await settle();
+    assert.ok(content(findElement(view.render(), `detail-${independent.id}`)).includes(independent.title));
+    click("back-detail");
+    await settle();
+    assert.equal(view.selected, associated.id);
+    assert.equal(view.filters.repository, associated.repository.id);
+    const origin = JSON.parse(cli(["--json", "show", associated.id, "--with", "deps"])).data;
+    assert.deepEqual(origin.deps.blocked_by, []);
+    assert.deepEqual(origin.deps.blocks, []);
+    assert.equal(origin.derived.ready, true);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -894,7 +935,7 @@ test("incompatible dashboard or identity responses show the version warning with
     view.load(cx);
     await pending;
     assert.equal(view.data, null);
-    assert.equal(view.context.root, undefined);
+    assert.equal(view.context.dir, undefined);
     assert.match(view.error, /version 12; the installed trk writes 11/);
     assert.ok(content(view.render()).includes(view.error));
   }
@@ -940,8 +981,8 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   const enter = (location) => {
     state.shared.set("trk-tabs.project", location);
     const loc = view.location();
-    view.context = { ...loc, key: JSON.stringify(loc), root: location.cwd };
-    view.enter(location.cwd);
+    view.context = { ...loc, key: JSON.stringify(loc), dir: "/user/.trk" };
+    view.enter(view.context.dir);
   };
   enter(pin);
   let finish;
@@ -1064,7 +1105,7 @@ test("tag filters compose with issue search; empty catalogs and long orphan name
   issues[0].tags = longTags;
   issues[0].links = [{ url: "https://example.com/review", label: "Review" }];
   view.data = { issues, tags: {} };
-  view.context = { root: "/current-project", cwd: "/current-project" };
+  view.context = { dir: "/user/.trk", cwd: "/current-project" };
   const click = (id) => findElement(view.render(), id).click({}, sortContext);
   for (const width of [280, 640, 1000]) {
     view.size = { width };
@@ -1090,13 +1131,127 @@ test("tag filters compose with issue search; empty catalogs and long orphan name
   assert.deepEqual(view.order, ["a"]);
   click("clear-text");
   view.ask({ kind: "create" });
-  assert.ok(content(view.render()).includes("No project tags defined."));
+  assert.ok(content(view.render()).includes("No tags defined."));
   click("prompt-cancel");
   assert.equal(executions.length, 0);
   click("edit-a");
   click("prompt-editor");
   assert.equal(commands.at(-1).name, "terminal.open");
-  assert.deepEqual(commands.at(-1).args.argv, ["trk", "edit", "a"]);
+  assert.deepEqual(commands.at(-1).args.argv, ["env", "TRK_HOME=/user/.trk", "trk", "edit", "a"]);
+});
+
+test("global issue controls retain blockers, original mentions and URLs across filters, navigation and refresh", async () => {
+  for (const width of [410, 1000]) {
+    const state = spaceState();
+    const { view, executions, commands } = await dashboard(state);
+    const a = { id: "repo-a", label: "api", primary_root: "/one/api" };
+    const b = { id: "repo-b", label: null, primary_root: "/two/api" };
+    const unused = { id: "repo-c", label: "other", primary_root: "/work/archive" };
+    const url = "https://example.org/results#00004";
+    const blocked = { ...sortIssues()[0], id: "00001", title: "Origin", repository: a, group: "blocked",
+      links: [{ url, label: "Artifact" }], blocked_by: [{ id: "00002", repository: b, title: "Prerequisite", state: "open" }] };
+    const other = { ...sortIssues()[1], id: "00002", title: "Prerequisite", repository: b };
+    const standalone = { ...sortIssues()[2], id: "00003", title: "Standalone", repository: null };
+    const closed = { ...sortIssues()[3], id: "00004", title: "Old plan", state: "closed", repository: unused };
+    const snapshot = { issues: [blocked, other, standalone], repositories: [a, b, unused] };
+    const legacy = "See #00002; https://example.org/results#00004";
+    const historical = "../old:old-id-404";
+    const unknown = "copy:old-id-404";
+    const note = `尾 ${historical} ${unknown}`;
+    const byId = {
+      [blocked.id]: { ...blocked, description: legacy, notes: [{ seq: 7, body: note }],
+        mentions: {
+          description: [{ start: 4, end: 10, id: other.id, resolved: true }], answers: {},
+          notes: [{ seq: 7, mentions: [
+            { start: 4, end: 4 + historical.length, id: closed.id, text: historical, resolved: true },
+            { start: 5 + historical.length, end: Buffer.byteLength(note), id: "old-id-404", text: unknown, resolved: false, error: "Ambiguous source" },
+          ] }],
+        } },
+      [other.id]: { ...other, content: { kind: "fields", fields: ["scope"], answers: { scope: "Revisit #00004" } },
+        mentions: { description: [], answers: { scope: [{ start: 8, end: 14, id: closed.id, resolved: true }] }, notes: [] } },
+      [closed.id]: closed,
+    };
+    const pending = [], opened = [];
+    const cx = { ...sortContext, open_url: (value) => opened.push(value), spawn: (run) => pending.push(run(cx)) };
+    const settle = async () => { while (pending.length) await pending.shift(); };
+    const click = async (id) => {
+      const control = findElement(view.render(), id);
+      assert.ok(control, id);
+      control.click({}, cx);
+      await settle();
+    };
+    state.exec = (_command, args) => {
+      if (args.includes("dashboard")) return reply(snapshot);
+      if (args.includes("show")) return reply(byId[args[2]]);
+      if (args.includes("run")) return reply({});
+      throw new Error(`Unexpected command: ${args}`);
+    };
+    view.context = { ...view.location(), dir: "/personal/tracker", revision: 0 };
+    view.size = { width };
+    view.load(cx);
+    await settle();
+    await click("group-blocked");
+    assert.deepEqual(content(findElement(view.render(), "repository-row-00001")), ["api · /one/api"]);
+    assert.deepEqual(content(findElement(view.render(), "repository-row-00002")), ["api · /two/api"]);
+    assert.deepEqual(content(findElement(view.render(), "repository-row-00003")), ["No repository"]);
+    await click("filter-repository");
+    assert.ok(content(findElement(view.render(), "filter-options")).includes("other · /work/archive"));
+    await click("filter-option-repository-");
+    view.render();
+    assert.deepEqual(view.order, [standalone.id]);
+    await click("filter-repository");
+    await click("filter-option-repository-repo-a");
+    await click("row-00001");
+    let tree = view.render();
+    assert.deepEqual(view.order, [blocked.id]);
+    assert.equal(findElement(tree, "run-00001"), undefined);
+    assert.ok(content(findElement(tree, "edge-blockers-00002")).includes("api · /two/api"));
+    assert.deepEqual(content(findElement(tree, "section-00001-Description")), [legacy]);
+    assert.deepEqual(content(findElement(tree, "note-00001-7")), [note]);
+    await click("link-detail-00001-0");
+    assert.deepEqual(opened, [url]);
+    const reads = executions.length;
+    await click(`mention-note-00001-7-${5 + historical.length}`);
+    assert.ok(content(view.render()).includes(`${unknown}: Ambiguous source`));
+    assert.equal(executions.length, reads, "unknown old keys must not be retried as issue IDs");
+    await click("mention-note-00001-7-4");
+    assert.ok(content(view.render()).includes("Old plan"));
+    await click("back-detail");
+    await click("mention-section-00001-Description-4");
+    assert.ok(findElement(view.render(), "detail-00002"));
+    await click("mention-section-00002-scope-8");
+    byId[closed.id].title = "Refreshed plan";
+    b.primary_root = "/moved/api";
+    await view.readDashboard(cx, view.context, view.context.revision, ["dashboard", "--wait-change", "before"]);
+    assert.ok(content(view.render()).includes("Refreshed plan"));
+    await click("back-detail");
+    assert.ok(content(findElement(view.render(), "detail-00002")).includes("api · /moved/api"));
+    view.key({ key: "escape" }, cx);
+    await settle();
+    tree = view.render();
+    assert.deepEqual(view.order, [blocked.id]);
+    assert.ok(content(findElement(tree, "edge-blockers-00002")).includes("api · /moved/api"));
+    assert.ok(executions.every((e) => e.args.includes("dashboard") || e.args.includes("show")), "navigation is read-only");
+    await click("edge-blockers-00002");
+    await click("run-00002");
+    await click("run-00002");
+    const launch = executions.find((e) => e.args.includes("run"));
+    assert.deepEqual(launch.args, ["TRK_HERDR_SPACE=current", "trk", "--json", "run", other.id]);
+    assert.equal(launch.options.cwd, undefined);
+    await click("new");
+    await click("create-checkout");
+    await click("prompt-editor");
+    assert.deepEqual(commands.at(-1).args.argv, ["env", "TRK_HOME=/personal/tracker", "trk", "create", "--repo", "/current-project"]);
+    await click("new");
+    await click("create-checkout");
+    await click("create-none");
+    await click("prompt-editor");
+    assert.deepEqual(commands.at(-1).args.argv, ["env", "TRK_HOME=/personal/tracker", "trk", "create"]);
+    await click("filter-repository");
+    await click("filter-option-repository-null");
+    view.render();
+    assert.deepEqual(new Set(view.order), new Set([blocked.id, other.id, standalone.id]));
+  }
 });
 
 test("default priority order matches the dashboard's priority then oldest-first order", async () => {
@@ -1197,8 +1352,8 @@ test("sort row buttons and keyboard cycle, reverse and respect prompts and modif
 test("sort stays within groups and drives navigation and agent order without losing selection on refresh", async () => {
   const state = { ...spaceState(), props: { focus: "agent", sort: "updated" } };
   const { view } = await dashboard(state);
-  view.context = { root: "/current-project", cwd: "/current-project" };
-  view.enter(view.context.root);
+  view.context = { dir: "/user/.trk", cwd: "/current-project" };
+  view.enter(view.context.dir);
   const issues = sortIssues();
   issues[0].group = "running";
   issues[3].group = "blocked";
@@ -1420,7 +1575,7 @@ test("group toggle and sort preserve selection and details, and navigation skips
   assert.deepEqual(another.order, ["unassigned", "b", "c", "a", "d"]);
 });
 
-test("fixed dashboard pins its working directory and remote machine without selecting a project database", async () => {
+test("fixed dashboard targets its remote machine without depending on a working directory", async () => {
   const state = spaceState();
   state.props = { fixedTab: true };
   state.shared = new Map([["trk-tabs.project", { space: "current", cwd: "/srv/pinned project", on: "vps", epoch: 1 }]]);
@@ -1429,7 +1584,7 @@ test("fixed dashboard pins its working directory and remote machine without sele
   view.context = { ...loc, key: JSON.stringify(loc) };
   await view.trk(["dashboard"]);
   assert.deepEqual(executions[0].args, ["--json", "dashboard"]);
-  assert.equal(executions[0].options.cwd, "/srv/pinned project");
+  assert.equal(executions[0].options.cwd, undefined);
   assert.equal(executions[0].options.on, "vps");
   state.spaces[1].active = false;
   state.spaces[0].active = true;
@@ -1498,7 +1653,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   tree = view.render();
   assert.deepEqual(view.order, ["unassigned", "b", "d", "c", "a"]);
   findElement(tree, "group-epic").click({}, sortContext);
-  view.context = { root: "/current-project", cwd: "/current-project" };
+  view.context = { dir: "/user/.trk", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
   state.output = reply({ issues: refreshed });
   let pending;
@@ -1563,7 +1718,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   assert.equal(view.selected, null);
   assert.deepEqual(view.order, ["b", "c", "a", "d"]);
   view.selected = "b";
-  view.context = { root: "/current-project", cwd: "/current-project" };
+  view.context = { dir: "/user/.trk", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
   state.output = reply({ issues });
   let pending;
@@ -1673,7 +1828,7 @@ test("check IDs copy without selecting and row clicks open closed issues exactly
     assert.equal(view.open, true);
     assert.ok(content(tree).includes("Completed issue"));
     assert.equal(content(tree).filter((s) => s === "Completed issue").length, 1, "repeated runs must not duplicate native detail IDs");
-    assert.deepEqual(executions[0].args, ["--json", "show", "closed", "--with", "notes,events,deps"]);
+    assert.deepEqual(executions[0].args, ["--json", "show", "closed", "--with", "notes,events,deps", "--mentions"]);
     findElement(tree, "hide-detail").click({}, cx);
     assert.equal(findElement(view.render(), "detail-closed"), undefined);
   }
@@ -1685,8 +1840,8 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     state.shared.set("trk-tabs.project", { space: "current", cwd: "/current-project", on: null, epoch: 1 });
     const { view, executions } = await dashboard(state);
     const loc = view.location();
-    view.context = { ...loc, key: JSON.stringify(loc), root: loc.cwd };
-    view.enter(loc.cwd);
+    view.context = { ...loc, key: JSON.stringify(loc), dir: "/user/.trk" };
+    view.enter(view.context.dir);
     view.view = "queue";
     view.render();
     let pending;
@@ -1707,7 +1862,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     assert.ok(content(tree).includes("No recorded gate checks yet."));
     assert.equal(view.expandedChecks.has(8), false, "evicted runs release expansion state");
     assert.ok(executions.every((e) => e.args.at(-1) === "dashboard"), "no buffered --watch command");
-    assert.equal(executions[0].options.cwd, loc.cwd);
+    assert.equal(executions[0].options.cwd, undefined);
     assert.deepEqual(executions[0].args, ["--json", "dashboard"]);
   }
 });
@@ -1761,13 +1916,13 @@ test("Waiting Queue has empty states and cannot dispatch hidden issue keyboard a
 
 async function queueDashboard(overrides = {}) {
   const state = { ...spaceState(), shared: new Map(), window: null, ...overrides };
-  state.exec = async (_command, args, options) => args.includes("whoami")
-    ? reply({ home: `${options.cwd}/.trk` })
+  state.exec = async (_command, args) => args.includes("whoami")
+    ? reply({ home: "/user/.trk" })
     : state.output;
   const panel = await dashboard(state);
   state.checking = false;
   const loc = panel.view.location();
-  panel.view.context = { ...loc, key: JSON.stringify(loc), root: null, revision: 0 };
+  panel.view.context = { ...loc, key: JSON.stringify(loc), dir: null, revision: 0 };
   return {
     ...panel, state,
     async snapshot(data, args = ["dashboard"]) {
@@ -1778,8 +1933,8 @@ async function queueDashboard(overrides = {}) {
   };
 }
 
-const sidebarCounts = (state, on = null, root = "/current-project") =>
-  Object.values(state.shared.get("trk.issueCounts")?.[JSON.stringify([on, root])] ?? {}).at(-1);
+const sidebarCounts = (state, on = null) =>
+  Object.values(state.shared.get("trk.issueCounts")?.[JSON.stringify(on)] ?? {}).at(-1);
 
 test("sidebar counts follow loaded groups and live blocked sessions without extra reads", async () => {
   const h = await queueDashboard();
@@ -1814,7 +1969,7 @@ test("sidebar counts follow loaded groups and live blocked sessions without extr
   } finally { await h.view.close(); }
 });
 
-test("sidebar snapshots isolate machine/project keys and remove only their producer on close", async () => {
+test("sidebar snapshots follow the machine across directories and remove only their producer on close", async () => {
   const shared = new Map();
   const local = await queueDashboard({ shared });
   const remoteState = spaceState();
@@ -1829,13 +1984,11 @@ test("sidebar snapshots isolate machine/project keys and remove only their produ
     assert.deepEqual(sidebarCounts(remote.state, "vps"), { attention: 0, running: 0, ready: 0 });
     await copy.view.close();
     assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 1 });
-    local.view.context = { cwd: "/second", on: null, root: null, revision: 0 };
+    local.view.context = { cwd: "/second", on: null, dir: null, revision: 0 };
     await local.snapshot({ issues: [] });
-    assert.deepEqual(sidebarCounts(local.state, null, "/second"), { attention: 0, running: 0, ready: 0 });
-    assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 1 }, "visiting another project retains its last snapshot");
+    assert.deepEqual(sidebarCounts(local.state), { attention: 0, running: 0, ready: 0 }, "changing folders updates one shared snapshot");
     local.view.loadError(new Error("second unavailable"));
-    assert.equal(sidebarCounts(local.state, null, "/second"), undefined);
-    assert.ok(sidebarCounts(local.state));
+    assert.equal(sidebarCounts(local.state), undefined);
     await local.view.close();
     assert.equal(sidebarCounts(local.state), undefined);
     assert.ok(sidebarCounts(remote.state, "vps"), "local cleanup cannot remove remote counts");
@@ -1851,7 +2004,7 @@ test("superseded dashboard responses cannot publish sidebar counts", async () =>
     h.polls[0].resolve(reply({ issues: [sortIssues()[0]], etag: "stale" }));
     await flush();
     assert.deepEqual(sidebarCounts(h.state), { attention: 0, running: 0, ready: 0 });
-    assert.deepEqual(sidebarCounts(h.state, "vps", "/another"), { attention: 0, running: 0, ready: 0 });
+    assert.deepEqual(sidebarCounts(h.state, "vps"), { attention: 0, running: 0, ready: 0 });
   } finally { await h.close(); }
 });
 
@@ -2019,7 +2172,7 @@ test("queue Start and confirmed Stop dispatch once while busy and refresh the sn
   } finally { await h.view.close(); }
 });
 
-test("queue controls and Log use the selected local, remote or fixed project", async () => {
+test("queue controls and Log use the selected local, remote or fixed tracker", async () => {
   for (const mode of ["local", "remote", "fixed"]) {
     const state = spaceState();
     state.props = { view: "queue", ...(mode === "fixed" ? { fixedTab: true } : {}) };
@@ -2032,20 +2185,19 @@ test("queue controls and Log use the selected local, remote or fixed project", a
     const cx = { ...sortContext, spawn: (run) => { pending.push(run(cx)); } };
     try {
       await h.snapshot({ issues: [], queue: queueState() });
-      const cwd = mode === "fixed" ? "/srv/pinned project" : "/current-project";
       const exec = h.state.exec;
       h.state.exec = (command, args, options) => args.includes("queue") ? reply({}) : exec(command, args, options);
       findElement(h.view.render(), "queue-start").click({}, cx);
       while (pending.length) await pending.shift();
       const start = h.executions.find((e) => e.args.includes("start"));
       assert.deepEqual(start.args, ["--json", "queue", "start"]);
-      assert.equal(start.options.cwd, cwd);
+      assert.equal(start.options.cwd, undefined);
       assert.equal(start.options.on, mode === "local" ? null : "vps");
       findElement(h.view.render(), "queue-log").click({}, cx);
       assert.deepEqual(h.commands, [{
         name: "terminal.open", args: {
-          argv: ["env", `TRK_HOME=${cwd}/.trk`, "trk", "queue", "log", "-f"],
-          folder: cwd, place: "down", name: "Queue log",
+          argv: ["env", "TRK_HOME=/user/.trk", "trk", "queue", "log", "-f"],
+          folder: "/user/.trk", place: "down", name: "Queue log",
         },
       }], "terminal.open inherits the focused space's machine without an on argument");
     } finally { await h.view.close(); }
@@ -2065,7 +2217,7 @@ test("legacy opt-in hints only for unset queue intent and never starts the queue
           body: "queue supervision moved to trk; Start to enable",
           level: "info",
         }] : []);
-        assert.equal(h.state.shared.get("trk.queue.migrationHints")?.[JSON.stringify([null, "/current-project/.trk"])],
+        assert.equal(h.state.shared.get("trk.queue.migrationHints")?.[JSON.stringify([null, "/user/.trk"])],
           hinted ? true : undefined);
         assert.ok(h.executions.every((e) => e.args.includes("dashboard") || e.args.includes("whoami")),
           "legacy opt-in must never run queue start, hostname or a watcher");
@@ -2100,15 +2252,15 @@ test("migration hints survive refresh, panel copies and reloads while separating
     try {
       await h.snapshot(data);
       await h.snapshot(data);
-      assert.equal(h.notifications.length, 1, `${on}:${folder}`);
-      assert.equal(shared.get("trk.queue.migrationHints")[JSON.stringify([on, `${folder}/.trk`])], true);
+      assert.equal(h.notifications.length, on ? 1 : 0, `${on}:${folder}`);
+      assert.equal(shared.get("trk.queue.migrationHints")[JSON.stringify([on, "/user/.trk"])], true);
     } finally { await h.view.close(); }
   }
-  assert.equal(Object.keys(shared.get("trk.queue.migrationHints")).length, 4);
+  assert.equal(Object.keys(shared.get("trk.queue.migrationHints")).length, 3);
 });
 
 test("accepted local snapshots kill only exact-label live legacy terminals once per view address", async () => {
-  const dir = "/current-project/.trk";
+  const dir = "/user/.trk";
   const legacy = { address: "legacy", state: "live", labels: { "trk.queue.dir": dir } };
   const h = await queueDashboard({ terminals: [
     legacy, { ...legacy },
@@ -2140,7 +2292,7 @@ test("remote snapshots neither clean local-looking legacy terminals nor start wa
   state.spaces[1].machine = "vps";
   const h = await queueDashboard({
     ...state, props: { watchQueue: true },
-    terminals: [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/current-project/.trk" } }],
+    terminals: [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/user/.trk" } }],
   });
   await h.snapshot({ issues: [], queue: queueState("stopped", { set_at: null }) });
   await h.view.close();
@@ -2153,7 +2305,7 @@ test("superseded snapshots cannot clean legacy terminals or publish migration hi
   const h = await queueDashboard({ props: { watchQueue: true } });
   try {
     await h.snapshot({ issues: [], queue: queueState() });
-    h.state.terminals = [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/current-project/.trk" } }];
+    h.state.terminals = [{ address: "legacy", state: "live", labels: { "trk.queue.dir": "/user/.trk" } }];
     let finish;
     h.state.exec = () => new Promise((resolve) => { finish = resolve; });
     const context = h.view.context;
@@ -2273,7 +2425,7 @@ test("Upcoming copies IDs without selecting and opens details once across queue 
     assert.equal(view.selected, "a");
     assert.equal(view.open, true);
     assert.equal(content(tree).filter((s) => s === issue.title).length, 2, "one queue title and one detail title, even with multiple recorded runs");
-    assert.deepEqual(executions[0].args, ["--json", "show", "a", "--with", "notes,events,deps"]);
+    assert.deepEqual(executions[0].args, ["--json", "show", "a", "--with", "notes,events,deps", "--mentions"]);
     findElement(tree, "hide-detail").click({}, cx);
     assert.equal(findElement(view.render(), "detail-a"), undefined);
   }

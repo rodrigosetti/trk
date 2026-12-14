@@ -338,6 +338,7 @@ pub(super) fn dispatch(
         Cmd::Sessions => run::sessions(&env),
         Cmd::Runs { id } => run::history(&env, &id),
         Cmd::Dashboard {
+            repo,
             wait_change,
             timeout,
             revive_queue,
@@ -350,6 +351,10 @@ pub(super) fn dispatch(
             }
             dashboard::dashboard(
                 &env,
+                repo.as_deref()
+                    .map(Checkout::discover)
+                    .transpose()?
+                    .as_ref(),
                 g.json || g.format.as_deref().is_some_and(|f| f != "pretty"),
                 wait_change.as_deref(),
                 timeout.as_deref(),

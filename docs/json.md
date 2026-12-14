@@ -162,6 +162,14 @@ is `{start, end, id, resolved}`: `start` and `end` are half-open UTF-8 byte
 offsets into the original text, including the `#`, and `resolved` is a boolean.
 Unknown IDs remain unchanged and are marked `resolved: false`.
 
+Historical `path:ID` candidates additionally include `text` (the original
+token). A resolved `id` is the destination issue ID; on failure `id` is the
+old key and `error` explains the missing or ambiguous mapping. Only navigate
+when `resolved` is true. The originating import source maps each exact
+qualifier to its target source token (`source_path` in the ledger); `.` and
+`./` refer to that origin. Neither cwd nor a checkout basename selects a
+source. A mention never creates an edge, backlink or artifact link.
+
 ### Other result conventions
 
 Native OMP, Claude, Codex and pi on Rex and legacy launchers use terminal
@@ -317,6 +325,14 @@ trk show 04kq7 --json | jq '.data.derived'
 
 ## Dashboard long polling
 
+`trk dashboard --json` is global. `--repo PATH` restricts issue rows, counts,
+issue activity and check history to that checkout. `repository_filter` is the
+selected primary root or null. `repositories` is the full recorded inventory,
+even for checkouts with no open work. Queue state, workers and epic totals stay
+global. Repeat the selector when polling. The selector, inventory and complete
+dependency edges all affect the token, including changes outside the visible
+rows. An unregistered checkout matches nothing and is not registered by a read.
+
 Every `trk dashboard --json` snapshot includes `data.etag`, an opaque, stable
 hash of the snapshot. Compare it as a string; do not parse it. Only these paths
 are excluded from the hash:
@@ -431,7 +447,7 @@ The `blocker_mode` and dependency-edge `close_reason` fields are additive within
 JSON schema **6**.
 
 `dashboard --json` includes `blocker_mode` and `epic` (name or null) on each issue,
-and `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring to the other issue.
+and `repository`, `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring to the other issue.
 The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
 `epic_totals` maps epic names with members to their total issue counts across every
 state, including closed issues and archived epics. Unassigned issues are excluded.

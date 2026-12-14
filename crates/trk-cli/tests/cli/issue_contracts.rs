@@ -49,6 +49,8 @@ fn historical_lookup_uses_exact_source_tokens_and_ignores_cwd() {
     for id in ["004kq", "004kr", "00001"] {
         e.create(&["Destination issue", "--id", id]);
     }
+    let note = "先 (../api:app-4kq), ../missing:app-4kq.";
+    e.ok(&["note", "00001", note]);
     // Populate the isolated candidate with the same core ledger API used by import.
     let mapping = |old: &str, new: &str| ImportMapping {
         entity_kind: "issue".into(),
@@ -63,7 +65,11 @@ fn historical_lookup_uses_exact_source_tokens_and_ignores_cwd() {
             c.record_import(
                 "source-a",
                 "snapshot-a",
-                &[mapping("app-4kq", "004kq"), mapping("001", "00001")],
+                &[
+                    mapping("app-4kq", "004kq"),
+                    mapping("001", "00001"),
+                    ImportMapping::source_path("../api", "source-b"),
+                ],
             )?;
             c.record_import("source-b", "snapshot-b", &[mapping("app-4kq", "004kr")])
         })
@@ -114,6 +120,33 @@ fn historical_lookup_uses_exact_source_tokens_and_ignores_cwd() {
     }
     assert_eq!(std::fs::read(&db).unwrap(), before);
     e.err(&["show", "app-4kq"], 3, "not_found");
+
+    for cwd in [&a, &b] {
+        let out = e
+            .cmd()
+            .current_dir(cwd)
+            .args(["--json", "show", "00001", "--mentions"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let shown = &value["data"];
+        assert_eq!(shown["notes"][0]["body"], note);
+        let mentions = &shown["mentions"]["notes"][0]["mentions"];
+        let spelling = "../api:app-4kq";
+        let start = note.find(spelling).unwrap();
+        assert_eq!(
+            mentions[0],
+            json!({
+                "start": start, "end": start + spelling.len(),
+                "text": spelling, "id": "004kr", "resolved": true
+            })
+        );
+        assert_eq!(mentions[1]["text"], "../missing:app-4kq");
+        assert_eq!(mentions[1]["id"], "app-4kq");
+        assert_eq!(mentions[1]["resolved"], false);
+        assert!(mentions[1]["error"].as_str().unwrap().contains("ambiguous"));
+    }
 }
 
 #[test]
@@ -153,13 +186,29 @@ fn prose_mentions_are_explicit_and_do_not_change_links_or_graph() {
     assert_eq!(shown["links"][0]["url"], url);
     assert_eq!(spans["description"], json!([]));
     assert_eq!(spans["notes"][0]["seq"], shown["notes"][0]["seq"]);
+    let historical = &spans["notes"][0]["mentions"][0];
+    let path = "../api:app-4kq";
+    let start = note.find(path).unwrap();
+    assert_eq!(historical["start"], start);
+    assert_eq!(historical["end"], start + path.len());
+    assert_eq!(historical["text"], path);
+    assert_eq!(historical["id"], "app-4kq");
+    assert_eq!(historical["resolved"], false);
+    assert!(historical["error"].as_str().unwrap().contains("source"));
     for (body, entries) in [
-        (&answer[6..], &spans["answers"]["scope"]),
-        (note, &spans["notes"][0]["mentions"]),
+        (
+            &answer[6..],
+            spans["answers"]["scope"].as_array().unwrap().as_slice(),
+        ),
+        (
+            note,
+            &spans["notes"][0]["mentions"].as_array().unwrap()[1..],
+        ),
     ] {
-        let entries = entries.as_array().unwrap();
-        assert_eq!(entries.len(), 2);
-        for (entry, id, resolved) in [(&entries[0], "004kq", true), (&entries[1], "000zz", false)] {
+        let [known, unknown] = entries else {
+            panic!("unexpected canonical mentions: {entries:?}");
+        };
+        for (entry, id, resolved) in [(known, "004kq", true), (unknown, "000zz", false)] {
             let spelling = format!("#{id}");
             let start = body.find(&spelling).unwrap();
             assert_eq!(

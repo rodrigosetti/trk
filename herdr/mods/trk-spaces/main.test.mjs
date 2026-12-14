@@ -47,57 +47,53 @@ async function setup() {
   }));
   await mod.evaluate();
   const view = new mod.namespace.default(); view.init({}, cx);
-  const publish = (machine, root, value) => {
+  const publish = (machine, value) => {
     const registry = state.shared.get("trk.issueCounts") ?? {};
-    registry[key(machine, root)] = { dashboard: value };
+    registry[JSON.stringify(machine)] = { dashboard: value };
     state.shared.set("trk.issueCounts", registry);
   };
   return { state, view, cx, publish, row: (w = state.spaces[0], g = null) => view.row({ w, g, i: state.spaces.indexOf(w), tree: null }, { blocked: "blocked-color" }) };
 }
 
-test("counts follow tab-order terminal project and isolate spaces, roots, and machines", async () => {
-  const { view, state, publish } = await setup();
-  publish(null, "/wrong", counts(99)); publish(null, "/repo/sub", counts(1));
-  publish("remote", "/repo/sub", counts(7)); publish(null, "/other", counts(4));
-  assert.equal(view.issueCounts(state.spaces[0], null).attention, 1);
-  assert.equal(view.issueCounts({ ...state.spaces[0], machine: "remote" }, null).attention, 7);
-  assert.equal(view.issueCounts(state.spaces[1], null).attention, 4);
-  assert.equal(view.issueCounts({ ...state.spaces[0], machine: "another" }, null), null);
-  assert.equal(view.issueCounts({ folder: "/repo", tabs: [] }, null), null, "ordinary folders never inherit descendant counts");
+test("unassociated work and every checkout share a global count on each machine", async () => {
+  const { state, row, publish } = await setup();
+  publish(null, counts(1)); publish("remote", counts(7));
+  assert.match(text(row()), /!1/);
+  assert.match(text(row(state.spaces[1])), /!1/);
+  assert.match(text(row({ ...state.spaces[0], machine: "remote" })), /!7/);
+  assert.doesNotMatch(text(row({ ...state.spaces[0], machine: "another" })), /![17]/);
 });
 
-test("resolved Git roots isolate worktrees and support primary checkouts with separate metadata", async () => {
+test("Git display metadata does not change global dashboard counts", async () => {
   const { view, state, publish, cx } = await setup();
-  publish("remote", "/repo", counts(6));
+  publish("remote", counts(6));
   const w = { ...state.spaces[0], machine: "remote" };
   const location = key("remote", "/repo/sub");
   await view.check(location, cx);
   const g = view.git[location];
   assert.equal(g.top, "/repo"); assert.equal(g.linked, false);
-  assert.equal(view.issueCounts(w, g).attention, 6);
-  assert.equal(view.issueCounts(w, { ...g, linked: true }).attention, 6,
-    "stock's linked heuristic also marks primary checkouts with separate Git metadata");
-  assert.equal(view.issueCounts(w, { ...g, top: "/linked", linked: true }), null);
+  assert.equal(view.issueCounts(w).attention, 6);
+  assert.match(text(view.row({ w, i: 0, g: { ...g, top: "/linked", linked: true }, tree: null }, {})), /!6/);
   assert.deepEqual([...view.due(Date.now(), state.spaces, state.panes)], [key(null, "/repo/sub"), key(null, "/other")]);
 });
 
 test("unavailable counts hide, known zero renders, latest producer and live updates win", async () => {
   const { state, row, publish } = await setup();
   assert.ok(!text(row()).includes("!0"));
-  publish(null, "/repo/sub", counts(0));
+  publish(null, counts(0));
   assert.match(text(row()), /!0.*↻0.*○0/);
-  const entry = state.shared.get("trk.issueCounts")[key(null, "/repo/sub")];
+  const entry = state.shared.get("trk.issueCounts")[JSON.stringify(null)];
   entry.newer = counts(2, 3, 4);
   assert.match(text(row()), /!2.*↻3.*○4/);
   delete entry.dashboard; entry.dashboard = counts(5, 6, 7);
   assert.match(text(row()), /!5.*↻6.*○7/);
-  delete state.shared.get("trk.issueCounts")[key(null, "/repo/sub")];
+  delete state.shared.get("trk.issueCounts")[JSON.stringify(null)];
   assert.ok(!text(row()).includes("!5"));
 });
 
 test("Git arrows and issue counts coexist without modifying names and attention is highlighted", async () => {
   const { row, publish } = await setup();
-  publish(null, "/repo", counts(2, 3, 4));
+  publish(null, counts(2, 3, 4));
   const tree = row(undefined, { top: "/repo", name: "repo", branch: "feature", ahead: 12, behind: 34 });
   assert.match(text(tree), /My unchanged name/);
   assert.match(text(tree), /↑12.*↓34.*!2.*↻3.*○4/);
@@ -108,12 +104,12 @@ test("Git arrows and issue counts coexist without modifying names and attention 
   const attention = walk(tree).find(n => n.nodes.includes("!2"));
   assert.deepEqual(attention.styles.text_color, ["blocked-color"]);
   assert.ok("font_semibold" in attention.styles);
-  assert.ok(walk(tree).some(n => n.tip === "Needs you: 2 · In flight: 3 · Ready: 4"));
+  assert.ok(walk(tree).some(n => n.tip === "All repositories · Needs you: 2 · In flight: 3 · Ready: 4"));
 });
 
 test("row click, context menu and same-machine drag reorder retain stock behavior", async () => {
   const { row, state, cx, publish } = await setup();
-  publish(null, "/repo/sub", counts(2, 3, 4));
+  publish(null, counts(2, 3, 4));
   const a = row(), b = row(state.spaces[1]);
   a.handlers["down-left"](); a.handlers["up-left"]({}, cx);
   assert.deepEqual(state.commands.pop(), { command: "space.select", args: { id: "a" } });
@@ -127,10 +123,10 @@ test("row click, context menu and same-machine drag reorder retain stock behavio
 
 test("narrow rail retains selection and exposes every count in its tooltip", async () => {
   const { view, state, publish } = await setup();
-  publish(null, "/repo/sub", counts(8, 9, 10));
+  publish(null, counts(8, 9, 10));
   const rail = view.compact({ w: state.spaces[0], i: 0, g: null }, {});
   const cell = walk(rail).find(n => n.elementId === "space-a");
-  assert.equal(cell.tip, "My unchanged name\nNeeds you: 8 · In flight: 9 · Ready: 10");
+  assert.equal(cell.tip, "My unchanged name\nAll repositories · Needs you: 8 · In flight: 9 · Ready: 10");
   cell.handlers.click();
   assert.deepEqual(state.commands.at(-1), { command: "space.select", args: { id: "a" } });
 });

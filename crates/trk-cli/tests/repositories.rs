@@ -1231,6 +1231,91 @@ fn ids(rows: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn dashboard_filters_retain_external_edges_and_refresh_from_other_directories() {
+    let e = Fixture::new();
+    let left = e.init("left/api", "main");
+    let right = e.init("right/api", "main");
+    let path = left.to_str().unwrap();
+    let personal = research(&e, &left, &[]);
+    let blocker = e.create(&right, ".", "External blocker", &[]);
+    let blocker_id = blocker["id"].as_str().unwrap();
+    let filtered = || e.trk(&right, &["dashboard", "--repo", path]);
+    let empty = filtered();
+    assert_eq!(empty["issues"], json!([]));
+    assert_eq!(empty["repository_filter"], path);
+    assert_eq!(e.inventory().as_array().unwrap().len(), 1);
+    let dependent = e.create(
+        &right,
+        path,
+        "Dependent",
+        &["--blocked-by", blocker_id, "--blocked-by", &personal],
+    );
+    let all = e.trk(&left, &["dashboard"]);
+    assert_eq!(all["repository_filter"], Value::Null);
+    assert_eq!(all["repositories"], e.inventory());
+    assert_eq!(all["issues"].as_array().unwrap().len(), 3);
+    let before = filtered();
+    assert_eq!(ids(&before["issues"]), [dependent["id"].as_str().unwrap()]);
+    assert_eq!(before["counts"]["blocked"], 1);
+    assert_eq!(before["counts"]["ready"], 0);
+    assert!(
+        before["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["issue_id"] == dependent["id"])
+    );
+    let edges = before["issues"][0]["blocked_by"].as_array().unwrap();
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge["id"] == personal && edge["repository"].is_null())
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge["id"] == blocker_id && edge["repository"] == blocker["repository"])
+    );
+    let poll = e
+        .cli(&right)
+        .args([
+            "dashboard",
+            "--repo",
+            path,
+            "--wait-change",
+            before["etag"].as_str().unwrap(),
+            "--timeout",
+            "4s",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    e.trk(
+        &left,
+        &["edit", blocker_id, "--title", "Renamed outside filter"],
+    );
+    let changed = data(poll.wait_with_output().unwrap());
+    assert_ne!(changed["etag"], before["etag"]);
+    assert_eq!(changed["activity"], before["activity"]);
+    assert!(
+        changed["issues"][0]["blocked_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["title"] == "Renamed outside filter")
+    );
+    assert_eq!(changed["etag"], filtered()["etag"]);
+    e.trk(&left, &["close", blocker_id, "-m", "done"]);
+    assert_eq!(filtered()["counts"]["blocked"], 1);
+    e.trk(&right, &["close", &personal, "-m", "done"]);
+    let ready = filtered();
+    assert_eq!(ready["counts"]["ready"], 1);
+    assert_eq!(ready["counts"]["closed"], 0);
+    assert_eq!(ready["repositories"], all["repositories"]);
+}
+
+#[test]
 fn installation_views_search_priority_and_archived_epics_share_member_filters() {
     let e = Fixture::new();
     let api = e.init("first/api", "main");

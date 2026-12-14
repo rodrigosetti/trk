@@ -318,7 +318,6 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    this.rowPanes = ps; // Reuse this render's snapshot for every row's folder lookup.
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
@@ -468,14 +467,13 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  issueCounts(w, g) {
-    const root = g ? g.top : place(w, this.rowPanes ?? panes());
-    const entry = shared("trk.issueCounts")?.[JSON.stringify([w.machine ?? null, root])];
+  issueCounts(w) {
+    const entry = shared("trk.issueCounts")?.[JSON.stringify(w.machine ?? null)];
     return entry ? Object.values(entry).at(-1) ?? null : null;
   }
 
   countsTooltip(counts) {
-    return `Needs you: ${counts.attention} · In flight: ${counts.running} · Ready: ${counts.ready}`;
+    return `All repositories · Needs you: ${counts.attention} · In flight: ${counts.running} · Ready: ${counts.ready}`;
   }
 
   countsBadge(counts, t) {
@@ -493,7 +491,7 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    const counts = this.issueCounts(w, g);
+    const counts = this.issueCounts(w);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -546,8 +544,8 @@ export default class Spaces extends View {
       );
   }
 
-  compact({ w, i, g }, t) {
-    const counts = this.issueCounts(w, g);
+  compact({ w, i }, t) {
+    const counts = this.issueCounts(w);
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
