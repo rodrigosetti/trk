@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use trk_core::gate::{DisplaySchema, GateObservation, RunnerError, RunnerErrorKind};
 use trk_core::model::OnPass;
 use trk_core::ops::{CheckResult, ClaimOpts, Edit, NewIssue, WaitOpts};
+use trk_core::repository::Checkout;
 use trk_core::view::With;
 use trk_core::waits::{GateEvidence, GatePurpose, GateSchedule, GatedWait, WaitPayload};
 use trk_core::{Code, State, Store, StoreOpts};
@@ -11,6 +12,10 @@ const AGENT: &str = "agent:omp:wait-records";
 const NOW: &str = "2026-12-07T10:00:00Z";
 
 fn setup() -> (tempfile::TempDir, Store, String, i64) {
+    setup_with_repo(None)
+}
+
+fn setup_with_repo(repository: Option<Checkout>) -> (tempfile::TempDir, Store, String, i64) {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::install(
         &dir.path().join("trk.db"),
@@ -24,6 +29,7 @@ fn setup() -> (tempfile::TempDir, Store, String, i64) {
         .write(HUMAN, false, |c| {
             c.create(NewIssue {
                 title: "Wait evidence".into(),
+                repository,
                 ..Default::default()
             })
         })
@@ -82,6 +88,52 @@ fn gate(on_pass: OnPass) -> GatedWait {
         },
         obligations: json!({"workflow":"research", "required_delivery":"findings"}),
     }
+}
+
+#[test]
+fn relocation_refuses_current_executable_wait_and_preserves_its_snapshot() {
+    let original = Checkout {
+        primary_root: "/original".into(),
+        git_common_dir: "/original/.git".into(),
+        git_identity: "physical-checkout".into(),
+    };
+    let moved = Checkout {
+        primary_root: "/moved".into(),
+        git_common_dir: "/moved/.git".into(),
+        ..original.clone()
+    };
+    let (_dir, mut store, id, _) = setup_with_repo(Some(original.clone()));
+    let mut selected = gate(OnPass::Close);
+    selected.context["repository"] = json!(original.primary_root);
+    store
+        .write(AGENT, false, |c| {
+            c.wait_gated(&id, "Report pending", selected)
+        })
+        .unwrap();
+    let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    let error = store
+        .write(HUMAN, false, |c| {
+            c.move_repository(&original.primary_root, &moved)
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidState);
+    assert!(error.message().contains("executable wait"));
+    let repository = store
+        .write(HUMAN, false, |c| {
+            c.reopen(&id, None)?;
+            c.move_repository(&original.primary_root, &moved)
+        })
+        .unwrap();
+    store
+        .read(None, |c| {
+            assert_eq!(c.issue(&id)?.repository_id.as_ref(), Some(&repository.id));
+            assert_eq!(
+                serde_json::to_value(c.wait_record(&accepted.wait_id)?)?,
+                serde_json::to_value(&accepted)?
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

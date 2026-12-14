@@ -112,8 +112,16 @@ enum Cmd {
         #[arg(long, requires = "apply")]
         accept: Option<String>,
     },
+    /// List or relocate recorded checkouts
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
     /// Query issues; `@view` runs a saved view
     List {
+        /// Restrict to this checkout
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// Query expression or @saved-view (omit to list all issues)
         query: Vec<String>,
         /// Columns (pretty) or keys (JSON)
@@ -128,6 +136,9 @@ enum Cmd {
     },
     /// Open issues whose blocker mode is satisfied by completed work: `trk list 'ready …'`
     Ready {
+        /// Restrict to this checkout
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// Additional query expression to filter ready issues
         query: Vec<String>,
         /// Columns (pretty) or keys (JSON)
@@ -167,6 +178,9 @@ enum Cmd {
     },
     /// Discover the selected type's required named text fields without filing an issue
     Fields {
+        /// Discover fields for a selected checkout
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// Active issue type (default: [issues] default_type)
         #[arg(long = "type")]
         issue_type: Option<String>,
@@ -182,6 +196,9 @@ enum Cmd {
     },
     /// Create an issue; discover required answers with `trk fields --type TYPE`
     Create {
+        /// Associate this issue with a checkout; no repository is registered in advance
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// The title (same as -t)
         #[arg(value_name = "TITLE", conflicts_with = "title")]
         title_arg: Option<String>,
@@ -588,6 +605,19 @@ enum Cmd {
     Backup {
         /// Destination database file (must not exist)
         path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// List recorded checkouts, including missing ones
+    List,
+    /// Update the recorded path after physically moving a checkout
+    Move {
+        /// Previously recorded primary checkout path
+        old_path: PathBuf,
+        /// New location of the same checkout
+        new_path: PathBuf,
     },
 }
 

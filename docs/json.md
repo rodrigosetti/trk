@@ -65,6 +65,13 @@ require the type to be fileable in this context. `whoami` reports the selected
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
+An associated issue has a `repository` object with `id`, `primary_root`,
+`git_common_dir`, `git_identity`, and nullable `label` and `unavailable_since`.
+These are also the checkout objects returned by `repo list` and `repo move`.
+Treat `id` and `git_identity` as opaque strings. Inventory reads report stored
+metadata, not a live filesystem probe. Relocation preserves `id`; it does not
+change old issue events, runs or accepted waits.
+
 Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
 schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
@@ -87,6 +94,8 @@ The type of `data` depends on the command:
 | Command/result | JSON `data` |
 | --- | --- |
 | `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
+| `repo list` | Array of recorded checkout objects ordered by `primary_root`, including checkouts that are no longer present on disk. |
+| `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
 | `show <ID>` | One issue object. |
 | `show <ID> <ID>...` | Array of issue objects. |
 | `fields [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds full catalog `origin`. Read-only, schema-2 projects only. |

@@ -1,8 +1,9 @@
 # trk
 
-A local issue tracker and agent launcher in one Rust binary. Each project has its own SQLite
-database in `.trk/`; humans and agents use the same CLI and agents share the trk skill, and `trk run [ID]` starts
-an agent session on one issue through a named launcher profile (Rex, Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
+A local issue tracker and agent launcher in one Rust binary. The SQLite database lives in the
+user's tracker home; humans and agents use the same CLI and share the trk skill. `trk run [ID]`
+starts an agent session through a named launcher profile (Rex, Herdr, `hc`, or tmux).
+See [Design and state machine](design.md) for the model.
 
 An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (selected by the effective configuration default unless explicitly supplied), an optional epic, a blocker mode (`all` by default), and one of four states:
 
@@ -30,12 +31,12 @@ does not establish a global catalog default.
 Replace `04kq7` below with the ID returned by the first `trk create`.
 
 ```sh
-cd ~/src/orch && trk install                # .trk/ with the database and config
+trk install                                # once, from any directory
 
-trk create "Add claim leases" -p P1 \
+trk create "Add claim leases" -p P1 --repo ~/src/orch \
   --field scope="Expire crashed agents' claims." \
   --field acceptance_criteria="Expired claims become available; live claims stay owned."
-trk create "Enable leases in prod" --blocked-by 04kq7 \
+trk create "Enable leases in prod" --repo ~/src/orch --blocked-by 04kq7 \
   --field scope="Enable claim leases in production." \
   --field acceptance_criteria="Production uses the verified lease policy."
 trk ready                                   # open, with the issue's blocker mode satisfied
@@ -91,6 +92,34 @@ are dimmed; description and note bodies retain their existing rendering. Labels 
 remain present without color. ANSI styling is enabled only for pretty output on a terminal;
 `NO_COLOR` or `--no-color` disables it, and piped output is unstyled. JSON and JSONL output never
 contain ANSI styling.
+
+## Selecting and moving checkouts
+
+Use `trk create --repo PATH` to associate an issue with a checkout. No `repo add`
+or checkout setup is required. Relative paths start at the directory where you
+invoke trk. You can select a subdirectory, a symlink or a linked worktree; trk
+records the primary checkout. Nested Git repositories, submodules and separate
+clones have distinct IDs, even if their names or origin URLs match. Missing paths,
+files, non-Git directories and bare repositories cannot be associated.
+
+`trk fields --repo PATH` discovers filing fields without adding to the inventory.
+`trk list --repo PATH` and `trk ready --repo PATH` show only that checkout's
+issues, without changing how cross-repository blockers are evaluated. An unused
+checkout returns an empty list. Previews and failed filing attempts do not add
+inventory records.
+
+`trk repo list` shows recorded checkouts by their full paths, including checkouts
+that are missing. Global issue reads, history and dependency operations still
+work when a checkout is missing. A bound launch refuses to substitute the caller's
+checkout.
+
+After physically moving a checkout, use `trk repo move OLD_PATH NEW_PATH`. Use the
+recorded primary path for `OLD_PATH`, which must no longer exist. The original
+Git common directory must retain its physical identity: copying, recloning or
+moving across filesystems is not a relocation. A conflicting recorded path,
+live claim or run, or executable wait blocks the move. A successful move keeps
+the repository and issue IDs and leaves historical runs and accepted waits
+unchanged. This command updates tracker bookkeeping, not the Git worktrees.
 
 ## Required text fields
 

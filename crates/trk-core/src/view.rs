@@ -234,13 +234,29 @@ impl Ctx<'_> {
         sort: Option<&str>,
         limit: Option<usize>,
     ) -> Result<Vec<IssueView>> {
+        self.list_in_repository(q, sort, limit, None)
+    }
+
+    /// Apply an already resolved repository ID before ordering and limits.
+    /// The issue graph remains global when computing readiness and dependencies.
+    pub fn list_in_repository(
+        &self,
+        q: &str,
+        sort: Option<&str>,
+        limit: Option<usize>,
+        repository: Option<&str>,
+    ) -> Result<Vec<IssueView>> {
         let terms = query::parse(q)?;
         let compiled = query::compile(&terms, self)?;
         let mut sql = format!(
             "SELECT {ISSUE_COLS} FROM issue_view i WHERE {}",
             compiled.where_sql
         );
-        let params = compiled.params;
+        let mut params = compiled.params;
+        if let Some(id) = repository {
+            sql.push_str(" AND i.repository_id = ?");
+            params.push(rusqlite::types::Value::Text(id.into()));
+        }
         sql.push_str(&format!(" ORDER BY {}", query::order_by(sort)?));
         if let Some(n) = limit {
             sql.push_str(&format!(" LIMIT {n}"));

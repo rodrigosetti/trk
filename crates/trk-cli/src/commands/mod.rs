@@ -11,6 +11,7 @@ mod list;
 mod observe;
 mod project;
 mod relations;
+mod repo;
 mod show;
 pub(crate) mod show_snapshot;
 mod state;
@@ -19,6 +20,7 @@ mod upgrade;
 use std::io::Read;
 
 use trk_core::error::{Result, bad_args};
+use trk_core::repository::Checkout;
 use trk_core::view::With;
 
 use crate::env::Env;
@@ -108,12 +110,23 @@ pub(super) fn dispatch(
         Cmd::Gates { .. }
             | Cmd::Tag { .. }
             | Cmd::Observe { .. }
+            | Cmd::Repo {
+                cmd: crate::RepoCmd::List
+            }
             | Cmd::Worker {
                 cmd: crate::WorkerCmd::Destination { rebind: false, .. }
             }
     );
+    let checkout = match &cmd {
+        Cmd::Create { repo, .. } | Cmd::Fields { repo, .. } => {
+            repo.as_deref().map(Checkout::discover).transpose()?
+        }
+        _ => None,
+    };
     let env = if readonly {
         Env::new_readonly(g)?
+    } else if let Some(checkout) = &checkout {
+        Env::new_with_repository(g, checkout)?
     } else {
         Env::new(g)?
     };
@@ -124,6 +137,7 @@ pub(super) fn dispatch(
     }
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) => unreachable!(),
+        Cmd::Repo { cmd } => repo::run(&env, cmd),
         Cmd::Herdr {
             cmd: HerdrCmd::Open { split, space },
         } => herdr::open(&env, split, space),
@@ -135,12 +149,18 @@ pub(super) fn dispatch(
             timeout,
             observer,
         } => observe::run(&env, &target, &timeout, observer.as_deref()),
-        Cmd::Create { .. } => create::run(&env, cmd),
+        Cmd::Create { .. } => create::run(&env, cmd, checkout),
         Cmd::Edit { .. } => edit::run(&env, cmd),
         Cmd::Fields {
+            repo: _,
             issue_type,
             verbose,
-        } => fields::run(&env, issue_type.as_deref(), verbose),
+        } => {
+            if let Some(checkout) = &checkout {
+                env.store()?.read(None, |c| c.repository_id(checkout))?;
+            }
+            fields::run(&env, issue_type.as_deref(), verbose)
+        }
         Cmd::Gates { issue } => crate::gates::run(&env, &issue),
         Cmd::Epic { cmd } => epic::run(&env, cmd, r),
         Cmd::Tag {

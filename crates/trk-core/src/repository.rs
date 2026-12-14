@@ -1,5 +1,5 @@
-//! Git discovery belongs to the caller. No filesystem access is needed to read
-//! an association, even if the checkout has disappeared.
+//! Repository associations and explicit checkout discovery. Reading stored
+//! associations never needs the checkout to exist.
 
 use std::path::Path;
 
@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::{Issue, State};
 use crate::store::Ctx;
+
+mod git;
 
 /// Canonical paths and the physical identity of the common directory, not a
 /// remote URL. A linked worktree supplies the same values as its primary.
@@ -29,6 +31,18 @@ impl Checkout {
             git_common_dir: row.get(start + 1)?,
             git_identity: row.get(start + 2)?,
         }))
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !Path::new(&self.primary_root).is_absolute()
+            || !Path::new(&self.git_common_dir).is_absolute()
+            || self.git_identity.trim().is_empty()
+        {
+            return Err(bad_args(
+                "expected absolute checkout paths and a Git directory identity",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -72,14 +86,7 @@ impl Ctx<'_> {
     /// A read-only lookup. Partial identity matches need explicit repair, not
     /// automatic relocation or a second registration at an occupied path.
     pub fn repository_id(&self, checkout: &Checkout) -> Result<Option<String>> {
-        if !Path::new(&checkout.primary_root).is_absolute()
-            || !Path::new(&checkout.git_common_dir).is_absolute()
-            || checkout.git_identity.trim().is_empty()
-        {
-            return Err(bad_args(
-                "expected absolute checkout paths and a Git directory identity",
-            ));
-        }
+        checkout.validate()?;
         let found: Option<(String, bool)> = self
             .conn
             .query_row(
@@ -99,7 +106,7 @@ impl Ctx<'_> {
                 "checkout conflicts with a recorded repository",
             )
             .with_hint(
-                "verify the primary root and Git identity; repair a moved checkout explicitly",
+                "restore the recorded checkout or use `trk repo move OLD_PATH NEW_PATH` after moving it",
             )),
             Some((id, true)) => Ok(Some(id)),
             None => Ok(None),
@@ -118,6 +125,94 @@ impl Ctx<'_> {
             params![id, checkout.primary_root, checkout.git_common_dir, checkout.git_identity],
         )?;
         Ok(id)
+    }
+
+    /// Rebind the same physical Git directory to its new primary path. This
+    /// modifies only the inventory; runs and accepted waits remain immutable.
+    pub fn move_repository(&self, old_root: &str, checkout: &Checkout) -> Result<Repository> {
+        checkout.validate()?;
+        let mut repository = self
+            .conn
+            .query_row(
+                &format!("{SELECT} WHERE primary_root = ?1"),
+                [old_root],
+                row_to_repository,
+            )
+            .optional()?
+            .ok_or_else(|| not_found("recorded repository path", old_root))?;
+        let conflict: bool = self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM repository WHERE id <> ?1
+                AND (primary_root = ?2 OR git_common_dir = ?3 OR git_identity = ?4)
+            )",
+            params![
+                repository.id,
+                checkout.primary_root,
+                checkout.git_common_dir,
+                checkout.git_identity,
+            ],
+            |row| row.get(0),
+        )?;
+        if conflict {
+            return Err(Error::new(
+                Code::InvalidState,
+                "destination conflicts with another recorded repository",
+            ));
+        }
+        if repository.checkout.git_identity != checkout.git_identity {
+            return Err(Error::new(
+                Code::InvalidState,
+                "destination has a different Git common directory identity",
+            )
+            .with_hint("move the original checkout; a copy or a clone is not a relocation"));
+        }
+        let in_use: bool = self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM issue i WHERE i.repository_id = ?1
+                AND (EXISTS (SELECT 1 FROM claim c WHERE c.issue_id = i.id AND c.released_at IS NULL)
+                     OR EXISTS (SELECT 1 FROM check_lock l WHERE l.current_issue_id = i.id)
+                     OR (i.state = 'waiting' AND 'gated' = (
+                         SELECT json_extract(w.snapshot, '$.kind') FROM accepted_wait w
+                         WHERE w.issue_id = i.id ORDER BY w.revision DESC LIMIT 1
+                     )))
+                UNION ALL
+                SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
+                WHERE r.repository_id = ?1
+                  AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL))
+            )",
+            [&repository.id],
+            |row| row.get(0),
+        )?;
+        if in_use {
+            return Err(Error::new(
+                Code::InvalidState,
+                "repository has live ownership or an executable wait",
+            )
+            .with_hint("resolve the active claims, runs and executable waits before relocating"));
+        }
+        self.conn.execute(
+            "UPDATE repository SET primary_root = ?2, git_common_dir = ?3, unavailable_since = NULL
+             WHERE id = ?1",
+            params![
+                repository.id,
+                checkout.primary_root,
+                checkout.git_common_dir
+            ],
+        )?;
+        self.event(
+            None,
+            "set",
+            serde_json::json!({
+                "repository_move": {
+                    "id": repository.id,
+                    "from": repository.checkout,
+                    "to": checkout,
+                },
+            }),
+        )?;
+        repository.checkout = checkout.clone();
+        repository.unavailable_since = None;
+        Ok(repository)
     }
 
     pub(crate) fn check_reassignment(&self, issue: &Issue) -> Result<()> {

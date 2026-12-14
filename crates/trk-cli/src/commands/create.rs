@@ -10,10 +10,12 @@ use serde_json::Value;
 use trk_core::error::Error;
 use trk_core::model::{BlockerMode, DEFAULT_PRIORITY};
 use trk_core::ops::NewIssue;
+use trk_core::repository::Checkout;
 
-pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
+pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out> {
     match cmd {
         Cmd::Create {
+            repo: _,
             title_arg,
             title,
             description,
@@ -33,6 +35,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             env,
             NewIssue {
                 id,
+                repository: checkout,
                 title: title.or(title_arg).unwrap_or_default(),
                 description: description
                     .as_deref()

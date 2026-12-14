@@ -7,6 +7,7 @@ use std::process::Command;
 use trk_core::config::{ConfigDir, UserConfig, parse_duration};
 use trk_core::context::{RepositoryWorkspace, RunPaths, TrackerHome};
 use trk_core::error::{Code, Error, Result};
+use trk_core::repository::Checkout;
 use trk_core::{Store, StoreOpts};
 
 use crate::Global;
@@ -265,6 +266,14 @@ impl Location {
         })
     }
 
+    fn select_repository(&mut self, checkout: &Checkout) {
+        self.root = PathBuf::from(&checkout.primary_root);
+        self.project_git = Some(GitInfo {
+            toplevel: self.root.clone(),
+            primary: self.root.clone(),
+        });
+    }
+
     fn worktrees_dir(&self, schema: &Schema2) -> PathBuf {
         let setting = schema
             .catalog
@@ -313,6 +322,21 @@ impl Location {
 }
 
 impl Env {
+    pub fn new_with_repository(g: &Global, checkout: &Checkout) -> Result<Self> {
+        let mut loc = Location::find(g)?;
+        if !loc.installed() {
+            return Err(loc.not_installed());
+        }
+        loc.select_repository(checkout);
+        Self::at(loc, g)
+    }
+
+    pub fn for_repository(&self, checkout: &Checkout) -> Result<Self> {
+        let mut loc = self.loc.clone();
+        loc.select_repository(checkout);
+        Self::resolve(loc, self.config.clone(), self.actor.clone())
+    }
+
     /// Require an initialized installation before resolving the catalog or opening SQLite.
     pub fn new(g: &Global) -> Result<Env> {
         let loc = Location::find(g)?;
@@ -338,12 +362,13 @@ impl Env {
     /// Resolve explicitly selected configuration layers, without changing the
     /// process-wide user directory (also useful to isolated consumers).
     pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
+        Self::resolve(loc, config, g.actor.clone())
+    }
+
+    fn resolve(loc: Location, config: ConfigDir, actor: Option<String>) -> Result<Self> {
         let schema2 = Schema2::load(&config)?;
         let user = schema2.user_config(loc.project_git.is_some())?;
-        let actor = match &g.actor {
-            Some(a) => Some(a.clone()),
-            None => user.user.email.as_ref().map(|e| format!("human:{e}")),
-        };
+        let actor = actor.or_else(|| user.user.email.as_ref().map(|e| format!("human:{e}")));
         Ok(Env {
             loc,
             config,

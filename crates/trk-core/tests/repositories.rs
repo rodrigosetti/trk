@@ -348,13 +348,16 @@ fn runs_pin_their_original_association_across_release_reassignment_and_relocatio
     store
         .write(HUMAN, false, |c| c.edit(&id, switch(Some(checkout("two")))))
         .unwrap();
-    store
-        .conn()
-        .execute(
-            "UPDATE repository SET primary_root = '/moved', label = 'new' WHERE id = ?1",
-            [&run.repository_id],
-        )
+    let mut moved = checkout("one");
+    moved.primary_root = "/moved".into();
+    moved.git_common_dir = "/moved/.git".into();
+    let repository = store
+        .write(HUMAN, false, |c| {
+            c.move_repository(&checkout("one").primary_root, &moved)
+        })
         .unwrap();
+    assert_eq!(Some(repository.id), run.repository_id);
+    assert_eq!(repository.checkout, moved);
     assert!(
         store
             .conn()

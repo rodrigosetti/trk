@@ -1,10 +1,12 @@
-//! Execute a schema-2 compiler result; configuration is never re-resolved after dispatch.
+//! Compile and execute a schema-2 plan in the issue's selected context.
 
 use super::*;
+use serde::Deserialize;
 use trk_agent::plan::{
     Availability, AvailabilityKind, CompileInput, Overrides, RunPlan, SessionContext,
 };
 use trk_core::config_v2::Workspace;
+use trk_core::repository::Repository;
 
 fn choose_launcher(plan: &mut RunPlan, env: &Env) -> Result<Launcher> {
     let mut evaluated = 0;
@@ -166,7 +168,6 @@ pub(super) fn run(
     selection_query: Option<&str>,
     replacement: Option<Replacement<'_>>,
 ) -> Result<Out> {
-    let config = &env.schema2;
     let queue_replacement = matches!(&replacement, Some(Replacement::Queue(_)));
     let sponsor = if queue_replacement {
         trk_core::wake::QUEUE_WAKE_ACTOR
@@ -190,6 +191,31 @@ pub(super) fn run(
             c.epics(false)?,
         ))
     })?;
+    let repository = issue
+        .get("repository")
+        .filter(|v| !v.is_null())
+        .map(Repository::deserialize)
+        .transpose()?;
+    let selected_env;
+    let env = if let Some(repo) = &repository {
+        repo.checkout
+            .require_available()
+            .map_err(|error| error.with_issue(id))?;
+        if env
+            .loc
+            .project_git
+            .as_ref()
+            .is_some_and(|git| git.primary == Path::new(&repo.checkout.primary_root))
+        {
+            env
+        } else {
+            selected_env = env.for_repository(&repo.checkout)?;
+            &selected_env
+        }
+    } else {
+        env
+    };
+    let config = &env.schema2;
     let uuid = uuid::Uuid::new_v4().to_string();
     let paths = env.loc.run_paths(config, id, &uuid);
     let session_dir = &paths.session_dir;
@@ -374,6 +400,20 @@ pub(super) fn run(
     let mut attempt = None;
     let run = store.write(&actor, false, |c| {
         crate::query::revalidate(c, id, selection_query)?;
+        let current = c.issue(id)?.repository_id;
+        if current.as_deref() != repository.as_ref().map(|repo| repo.id.as_str())
+            || match &repository {
+                Some(repo) => c.repository(&repo.id)?.checkout != repo.checkout,
+                None => false,
+            }
+        {
+            return Err(Error::new(
+                Code::InvalidState,
+                "repository changed while preparing the launch",
+            )
+            .with_issue(id)
+            .with_hint("inspect the current association and retry the launch"));
+        }
         if let Some((name, slots, supervised)) = worker {
             attempt = Some(
                 if supervised {
