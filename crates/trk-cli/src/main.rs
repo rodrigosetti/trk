@@ -181,7 +181,7 @@ enum Cmd {
         /// Discover fields for a selected checkout
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
-        /// Active issue type (default: [issues] default_type)
+        /// Active issue type (default: the selected context's filing type)
         #[arg(long = "type")]
         issue_type: Option<String>,
         /// Include full catalog provenance and inheritance lineage
@@ -196,7 +196,7 @@ enum Cmd {
     },
     /// Create an issue; discover required answers with `trk fields --type TYPE`
     Create {
-        /// Associate this issue with a checkout; no repository is registered in advance
+        /// Associate a Git checkout (. or PATH); omission means no repository, even inside Git
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
         /// The title (same as -t)
@@ -217,7 +217,7 @@ enum Cmd {
         /// Optional authored difficulty: small, standard or hard (not priority)
         #[arg(long)]
         difficulty: Option<String>,
-        /// Issue type (default: [issues] default_type in config.toml)
+        /// Issue type (default: the selected context's filing type)
         #[arg(long = "type")]
         issue_type: Option<String>,
         /// Existing active epic; omit when none fits
@@ -249,6 +249,12 @@ enum Cmd {
     Edit {
         /// Exact issue ID
         id: String,
+        /// Assign an open, unclaimed issue to a Git checkout; omission preserves the association
+        #[arg(long, value_name = "PATH", conflicts_with = "clear_repo")]
+        repo: Option<PathBuf>,
+        /// Detach an eligible issue from its repository
+        #[arg(long)]
+        clear_repo: bool,
         /// Replacement title
         #[arg(short = 't', long)]
         title: Option<String>,

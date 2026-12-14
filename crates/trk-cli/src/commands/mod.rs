@@ -123,6 +123,7 @@ pub(super) fn dispatch(
             cmd: crate::AgentCmd::Preview { issue: Some(_), .. },
         } => return Err(bad_args("--issue uses its stored repository; omit --repo")),
         Cmd::Create { repo, .. }
+        | Cmd::Edit { repo, .. }
         | Cmd::Fields { repo, .. }
         | Cmd::Whoami { repo }
         | Cmd::Agent { repo, .. } => repo.as_deref().map(Checkout::discover).transpose()?,
@@ -155,7 +156,7 @@ pub(super) fn dispatch(
             observer,
         } => observe::run(&env, &target, &timeout, observer.as_deref()),
         Cmd::Create { .. } => create::run(&env, cmd, checkout),
-        Cmd::Edit { .. } => edit::run(&env, cmd),
+        Cmd::Edit { .. } => edit::run(&env, cmd, checkout),
         Cmd::Fields {
             repo: _,
             issue_type,

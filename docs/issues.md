@@ -95,6 +95,14 @@ contain ANSI styling.
 
 ## Selecting and moving checkouts
 
+New issues start without a repository, even in a Git checkout or an agent
+session. The editor, `create --run` and follow-ups use the same rule. Neither
+an epic nor a dependency selects a checkout. `trk fields --type TYPE --json`
+shows the type's `repository` policy even when you cannot file it here:
+`required` needs `--repo .` or `--repo PATH`, `optional` accepts either context,
+and `forbidden` needs the selector omitted. Use the same selector for discovery
+and creation to get the right defaults and answer names.
+
 Use `trk create --repo PATH` to associate an issue with a checkout. No `repo add`
 or checkout setup is required. Relative paths start at the directory where you
 invoke trk. You can select a subdirectory, a symlink or a linked worktree; trk
@@ -112,6 +120,24 @@ inventory records.
 that are missing. Global issue reads, history and dependency operations still
 work when a checkout is missing. A bound launch refuses to substitute the caller's
 checkout.
+
+`trk edit ID` preserves the association unless you pass `--repo PATH` to
+attach or switch checkouts, or `--clear-repo` to detach. Only open, unclaimed
+issues without active checks, live sessions or retained checkout resources can
+move. The destination catalog must accept the type and answers. If the type
+or required fields change, supply the complete target answers in the same edit:
+
+```sh
+trk fields --type research
+trk edit 04kq7 --clear-repo --type research \
+  --field question="Which lease duration fits?" --field scope="Compare observed claim lifetimes."
+trk edit 04kq7 --repo ../api               # keep compatible research answers
+```
+
+Use `--dry-run` to preview without saving. A failed edit changes nothing.
+The issue keeps its ID, notes and run history. `trk log ID` records the move;
+unchanged answers keep their original labels, order and provenance. You can
+still read or retitle the issue if its type is later removed.
 
 A manual claim records the current worktree only if it belongs to the issue's
 stored checkout. Use `--worktree PATH` to provide an explicit location. Read

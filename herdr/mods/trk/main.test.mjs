@@ -557,6 +557,7 @@ types = { task = "types.task", bug = "types.bug", research = "types.research" }
 routes = { task = { agent = "agents.contract", workflow = "workflows.notes" }, bug = { agent = "agents.contract", workflow = "workflows.notes" }, research = { agent = "agents.contract", workflow = "workflows.notes" } }
 compute = { default = "compute.contract" }
 [types.task]
+repository = "optional"
 fields = []
 [types.bug]
 fields = ["reproduction", "acceptance"]
@@ -570,7 +571,7 @@ integrations = {}
 source = "inline"
 text = "Offline dashboard contract: {{ issue.title }}"
 [workflows.notes]
-workspace = "project_root"
+workspace = "repository_or_session"
 deliverable = "notes"
 [compute.profiles.contract]
 harness = "harnesses.contract"
@@ -593,7 +594,7 @@ briefing = "arg"
     cli(["--json", "epic", "create", "panel-tags", "-d", "Panel acceptance fixture"]);
     const issue = JSON.parse(cli(["--json", "create", "Current CLI dashboard issue"])).data;
     const longAnswer = "## Evidence\n\n" + "Multiline **Markdown** answer with Unicode 尾.\n\n".repeat(120) + "Last line.\n";
-    const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--type", "bug",
+    const fields = JSON.parse(cli(["--json", "create", "Saved sections", "--repo", ".", "--type", "bug",
       "--field", `reproduction=${longAnswer}`, "--field", "acceptance=Must preserve the original field names."])).data;
     const empty = JSON.parse(cli(["--json", "create", "Empty fields"])).data;
     cli(["--json", "edit", fields.id, "--type", "research"]);
@@ -696,6 +697,8 @@ briefing = "arg"
     await settle();
     const createdWithTags = view.data.issues.find((i) => i.title === "Created with multiple tags");
     assert.deepEqual(createdWithTags.tags, ["measure-first", "review-carefully"]);
+    assert.equal(JSON.parse(cli(["--json", "show", createdWithTags.id])).data.repository ?? null, null,
+      "quick filing must not inherit the panel's checkout or active epic");
     assert.equal(view.filters.epic, "panel-tags", "creating must not discard independent filters");
     click("clear-epic");
     let tree = view.render();
@@ -798,7 +801,7 @@ start = ["sh", "-c", "printf '%s\\\\n' resume-terminal"]
 exists = ["sh", "-c", "exit 0"]
 send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "{name}", "{text}"]
 `);
-    const waiting = JSON.parse(cli(["--json", "create", "Waiting dashboard session", "--type", "research"])).data;
+    const waiting = JSON.parse(cli(["--json", "create", "Waiting dashboard session", "--repo", ".", "--type", "research"])).data;
     cli(["--json", "run", waiting.id]);
     const original = JSON.parse(cli(["--json", "show", waiting.id])).data.claim;
     await writeFile(join(folder, "deliveries"), "");

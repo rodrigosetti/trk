@@ -48,14 +48,15 @@ means raw SVG on stdout, not JSON. See [graph semantics](references/reference.md
 Select each issue independently, including follow-ups. With per-user tracking,
 omit `--repo` for no repository, or pass the same explicit `--repo PATH` to
 `trk fields` and `trk create`. Do not infer it from the cwd, parent or epic.
-Standard defaults: `research` without Git, `change` with Git. Never invent
+Standard defaults: `research` without a selection, `change` with one. Never invent
 missing answers or substitute a different type to get past validation.
 
 Creation requires the selected catalog type's named nonblank text answers
 via repeated `--field name=text`. To discover required fields without creating an
 issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
-default). The result includes the selected `type` and ordered `fields`; an empty
-list requires no answers. Use `trk fields --type TYPE --verbose --json` for full
+default). The result includes the selected `type`, its `repository` policy
+(`required`, `optional`, `forbidden`) and ordered `fields`; an empty list
+requires no answers. Use `trk fields --type TYPE --verbose --json` for full
 catalog origins and inheritance lineage. Write enough context to start cold.
 
 Use the session's agent actor for all agent-issued commands, including when a
@@ -83,6 +84,9 @@ trk create "Fix login timeout" --repo . --json --type bug \
 
 `trk edit ID --field name=text ...` replaces the complete answer set. Supply
 `--type TYPE` and every target field together for an atomic type change.
+Omitting `--repo` on edit keeps the association. Only eligible open, unclaimed
+issues can move: `--repo PATH` attaches or switches, `--clear-repo` detaches.
+Check the destination's fields first; never release ownership to bypass a refusal.
 Titles stay separate; `-d` cannot replace named answers. Field values are literal
 text, including newlines, `@` and further `=` signs. `trk show` uses saved labels
 and order. Unrelated legacy edits preserve descriptions; a complete named-answer

@@ -224,10 +224,14 @@ impl Ctx<'_> {
             .with_issue(&issue.id));
         }
         let retained: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
-             WHERE r.issue_id = ?1 AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL)
-               OR (r.resources_collected_at IS NULL AND r.repository_id IS NOT NULL
-                   AND (r.branch IS NOT NULL OR r.worktree <> r.primary_root))))",
+            "SELECT EXISTS (
+                SELECT 1 FROM check_lock WHERE current_issue_id = ?1
+                UNION ALL
+                SELECT 1 FROM run r LEFT JOIN run_session s ON s.run_id = r.id
+                WHERE r.issue_id = ?1 AND (r.ended_at IS NULL OR (s.revoked = 0 AND s.pid IS NOT NULL)
+                  OR (r.resources_collected_at IS NULL AND r.repository_id IS NOT NULL
+                      AND (r.branch IS NOT NULL OR r.worktree <> r.primary_root)))
+             )",
             [&issue.id],
             |row| row.get(0),
         )?;

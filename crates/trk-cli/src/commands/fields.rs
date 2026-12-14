@@ -10,7 +10,7 @@ pub(super) fn run(env: &Env, issue_type: Option<&str>, verbose: bool) -> Result<
     if issue_type.is_empty() {
         return Err(
             Error::new(Code::InvalidField, "no default type for this context")
-                .with_hint("specify an active type with --type TYPE"),
+                .with_hint("specify --type TYPE; for repository work use --repo . or --repo PATH"),
         );
     }
     let active = schema.catalog.types.get(issue_type).ok_or_else(|| {

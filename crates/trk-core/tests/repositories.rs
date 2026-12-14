@@ -42,11 +42,92 @@ fn switch(repository: Option<Checkout>) -> Edit {
 }
 
 #[test]
+fn followups_check_their_own_policy_and_never_inherit_the_source_checkout() {
+    use trk_core::config_v2::RepositoryPolicy::{Forbidden, Optional, Required};
+
+    let (_dir, mut store) = setup();
+    let contract = |repository| FieldList {
+        repository,
+        fields: vec![],
+        origin: json!({"catalog": "fixture"}),
+    };
+    store.opts.type_fields = Some(
+        [
+            ("code".into(), contract(Required)),
+            ("study".into(), contract(Optional)),
+            ("personal".into(), contract(Forbidden)),
+        ]
+        .into(),
+    );
+    store.opts.default_type = "study".into();
+    let parent = store
+        .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
+        .unwrap();
+    let child = |name: &str, repository| NewIssue {
+        issue_type: Some(name.into()),
+        followup_of: Some(parent.clone()),
+        blocked_by: vec![parent.clone()],
+        ..filing(repository)
+    };
+    for new in [
+        child("code", None),
+        child("personal", Some(checkout("two"))),
+    ] {
+        let error = store.write(AGENT, false, |c| c.create(new)).unwrap_err();
+        assert_eq!(error.code(), Code::InvalidField);
+        assert!(error.message().contains("--repo"));
+    }
+    store
+        .write(AGENT, false, |c| {
+            assert_eq!(c.repositories()?.len(), 1);
+            assert_eq!(c.list("", None, None)?.len(), 1);
+            let id = c.create(child("study", None))?;
+            assert_eq!(c.issue(&id)?.repository_id, None);
+            assert_eq!(c.events(&id)?[0].payload["followup_of"], parent);
+            assert_eq!(c.blocked_by(&id)?, std::slice::from_ref(&parent));
+            let code = c.create(child("code", Some(checkout("two"))))?;
+            assert_eq!(
+                c.issue(&code)?.repository_id,
+                c.repository_id(&checkout("two"))?
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_check_still_using_a_reopened_issue_blocks_reassignment() {
+    let (_dir, mut store) = setup();
+    let id = store
+        .write(HUMAN, false, |c| {
+            let id = c.create(filing(Some(checkout("one"))))?;
+            c.check_lock_take(41, None)?;
+            c.check_lock_current(41, None, Some(&id), 60)?;
+            Ok(id)
+        })
+        .unwrap();
+    let error = store
+        .write(HUMAN, false, |c| c.edit(&id, switch(None)))
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidState);
+    store
+        .write(HUMAN, false, |c| {
+            assert!(c.issue(&id)?.repository_id.is_some());
+            c.check_lock_release(41)?;
+            c.edit(&id, switch(None))?;
+            assert!(c.issue(&id)?.repository_id.is_none());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn explicit_associations_have_immutable_attributed_history_without_a_checkout() {
     const ID: &str = "00a7z";
 
     let (dir, mut store) = setup();
     let mut fields = FieldList {
+        repository: trk_core::config_v2::RepositoryPolicy::Optional,
         fields: vec!["question".into()],
         origin: json!({"catalog":"filing"}),
     };

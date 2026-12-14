@@ -76,6 +76,13 @@ Treat `id` and `git_identity` as opaque strings. Inventory reads report stored
 metadata, not a live filesystem probe. Relocation preserves `id`; it does not
 change old issue events, runs or accepted waits.
 
+`create` without `--repo PATH` files unassociated work. `edit` preserves the
+association unless given `--repo PATH` or `--clear-repo`. A change produces
+one attributed `set` event: `payload.changes.repository_id` contains `from`
+and `to` (opaque IDs or null) and `origin` for the destination type. Type and
+answer changes appear in the same event. Use `fields --verbose` in the target
+context to inspect that contract before editing.
+
 Per-project queue enablement adds `queue` to `whoami`, `queue list` and
 `dashboard` within schema **6**. It removes or renames no fields, so no JSON
 schema bump is needed; `queue_running` and `queue_runner` remain unchanged.

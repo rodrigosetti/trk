@@ -54,6 +54,15 @@ fn configured_default_type_drives_create_editor_and_whoami() {
 }
 
 fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
+    if args[0] == "create" {
+        let mut selected = args.to_vec();
+        selected.extend(["--repo", "."]);
+        return edit_in_context(e, &selected, script);
+    }
+    edit_in_context(e, args, script)
+}
+
+fn edit_in_context(e: &Env, args: &[&str], script: &str) -> std::process::Output {
     let (mut master, slave) = pty::pair();
     // Structured content includes catalog provenance and can fill the PTY.
     // Drain it while the CLI runs, just as a real terminal would.
@@ -82,17 +91,38 @@ fn run_editor(e: &Env, args: &[&str], script: &str) -> std::process::Output {
         .env("EDITED", e.dir.path().join("type-editor-ran"))
         .arg("--json")
         .args(args)
-        .args(if args[0] == "create" {
-            &["--repo", "."][..]
-        } else {
-            &[]
-        })
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave))
         .output()
         .unwrap();
     output.stdout = reader.join().unwrap();
     output
+}
+
+#[test]
+fn editor_omission_uses_the_user_default_even_inside_git() {
+    let e = Env::with_install(false);
+    let doc = section_doc(
+        "Standalone",
+        "research",
+        &[("question", "Why?"), ("scope", "Local")],
+        "",
+    );
+    let output = edit_in_context(
+        &e,
+        &["create"],
+        &format!("cp \"$1\" \"$CAPTURE\"\n{}", write_editor_doc(&doc)),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let template = captured_front(&e, "");
+    assert_eq!(template["type"].as_str(), Some("research"));
+    assert_eq!(template["fields"][0]["name"].as_str(), Some("question"));
+    let saved = e.ok(&["list", "repo=none"]);
+    assert_eq!(saved[0]["title"], "Standalone");
+    let refused = edit_in_context(&e, &["create", "--type", "change"], "exit 1");
+    assert_eq!(refused.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("--repo . or --repo PATH"));
+    assert_eq!(e.ok(&["list"]).as_array().unwrap().len(), 1);
 }
 
 fn assert_unknown_type(error: &Value, allowed: &[String]) {

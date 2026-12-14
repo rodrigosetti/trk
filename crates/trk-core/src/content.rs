@@ -7,10 +7,11 @@ use serde_json::Value;
 
 use crate::error::{Code, Error, Result};
 
-/// A resolved type's ordered fields. The catalog supplies this snapshot; the
-/// store neither resolves types nor interprets the catalog's provenance value.
+/// A resolved type's filing contract. Policy is typed for admission; the
+/// catalog's opaque provenance is saved with the answers for historical reads.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FieldList {
+    pub repository: crate::config_v2::RepositoryPolicy,
     pub fields: Vec<String>,
     pub origin: Value,
 }

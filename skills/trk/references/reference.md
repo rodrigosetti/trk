@@ -101,8 +101,8 @@ inventory and `trk <command> --help` for its options and subcommands.
 | --- | --- |
 | `trk list [QUERY]`, `trk ready [QUERY]` | Query issues |
 | `trk show <ID>... [--with notes,events,deps,claims]` | Full issues with derived state |
-| `trk create [TITLE] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | Create with the catalog type's required named answers; discover them with `trk fields`. |
-| `trk edit <ID> [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Change authored fields; type changes require an active catalog type and its complete answer set; historical descriptions remain readable. |
+| `trk create [TITLE] [--repo PATH] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | File without a repository unless selected; discover answers with `trk fields` in the same context. |
+| `trk edit <ID> [--repo PATH or --clear-repo] [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Preserve the association unless explicitly changed. Type or field changes require complete destination answers. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
 | `trk epic edit <name> -d TEXT` | Replace an existing epic description without changing its name or members; also accepts `--description`, `@file` and `@-` |
 | `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
@@ -188,10 +188,10 @@ Queue JSON distinguishes `passed` (closed), `pass_woken` (original continued),
 Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
 
 ```sh
-trk create "Add claim leases" --type change --json \
+trk create "Add claim leases" --repo . --type change --json \
   --field scope="Expire crashed agents' claims before writes." \
   --field acceptance_criteria="Expired claims become available; live leases remain claimed."
-trk create "Fix login timeout" --type bug --json \
+trk create "Fix login timeout" --repo . --type bug --json \
   --field how_to_reproduce="Log in after the session expires; the request times out." \
   --field testing_criteria="Expired sessions return to login without timing out."
 ```

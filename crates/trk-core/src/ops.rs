@@ -258,6 +258,48 @@ pub(crate) fn tail(s: &str, max: usize) -> &str {
     &s[start..]
 }
 
+impl crate::StoreOpts {
+    /// The default is projected from the effective catalog for this context.
+    /// Check the actual association, never the caller's working directory.
+    pub fn filing_type<'a>(
+        &'a self,
+        name: Option<&'a str>,
+        has_repository: bool,
+    ) -> Result<&'a str> {
+        let name = name.unwrap_or(&self.default_type).trim();
+        let Some(types) = &self.type_fields else {
+            return check_type(name, &self.known_types);
+        };
+        if name.is_empty() {
+            return Err(
+                Error::new(Code::InvalidField, "no default type for this context").with_hint(
+                    "specify --type TYPE; for repository work use --repo . or --repo PATH",
+                ),
+            );
+        }
+        let fields = types.get(name).ok_or_else(|| {
+            Error::new(
+                Code::InvalidField,
+                format!("unknown active issue type '{name}'"),
+            )
+            .with_detail("allowed", json!(types.keys().collect::<Vec<_>>()))
+            .with_hint("select an active type from the resolved catalog")
+        })?;
+        if let Some(reason) = fields.repository.rejection(has_repository) {
+            return Err(
+                Error::new(Code::InvalidField, format!("type '{name}' {reason}")).with_hint(
+                    if has_repository {
+                        "omit --repo on create or use --clear-repo on edit"
+                    } else {
+                        "select the intended checkout with --repo . or --repo PATH"
+                    },
+                ),
+            );
+        }
+        Ok(name)
+    }
+}
+
 impl Ctx<'_> {
     /// Retain the final runner outcome, including retries and stale executions.
     /// Keep this separate from lifecycle events so polling does not flood history.
@@ -483,19 +525,6 @@ impl Ctx<'_> {
         }
     }
 
-    fn selected_type<'a>(&self, issue_type: &'a str) -> Result<&'a str> {
-        match &self.opts.type_fields {
-            None => check_type(issue_type, &self.opts.known_types),
-            Some(types) if types.contains_key(issue_type.trim()) => Ok(issue_type.trim()),
-            Some(types) => Err(Error::new(
-                Code::InvalidField,
-                format!("unknown active issue type '{issue_type}'"),
-            )
-            .with_detail("allowed", json!(types.keys().collect::<Vec<_>>()))
-            .with_hint("select an active type from the resolved catalog")),
-        }
-    }
-
     fn check_tags<'a>(&self, tags: impl IntoIterator<Item = &'a String>) -> Result<()> {
         for tag in tags {
             if !self.opts.tags.contains_key(tag) {
@@ -546,6 +575,9 @@ impl Ctx<'_> {
         new: NewIssue,
         candidate: impl FnMut(usize) -> String,
     ) -> Result<String> {
+        let issue_type = self
+            .opts
+            .filing_type(new.issue_type.as_deref(), new.repository.is_some())?;
         let title = new.title.trim().to_string();
         if title.is_empty() {
             return Err(Error::new(Code::InvalidField, "an issue needs a title")
@@ -556,8 +588,6 @@ impl Ctx<'_> {
             check_difficulty(difficulty)?;
         }
         self.check_tags(&new.tags)?;
-        let issue_type =
-            self.selected_type(new.issue_type.as_deref().unwrap_or(&self.opts.default_type))?;
         let content = if self.opts.type_fields.is_some() {
             if !new.description.is_empty() {
                 return Err(Error::new(
@@ -694,11 +724,17 @@ impl Ctx<'_> {
         }
         let target_type = e.issue_type.as_deref().unwrap_or(&issue.issue_type).trim();
         let type_changed = target_type != issue.issue_type;
-        if e.issue_type.is_some() || e.repository.is_some() {
-            self.selected_type(target_type)?;
+        if e.repository.is_some() {
+            self.check_reassignment(&issue)?;
+        }
+        if e.issue_type.is_some() || e.repository.is_some() || e.answers.is_some() {
+            let has_repository = e
+                .repository
+                .as_ref()
+                .map_or(issue.repository_id.is_some(), Option::is_some);
+            self.opts.filing_type(Some(target_type), has_repository)?;
         }
         if let Some(repository) = &e.repository {
-            self.check_reassignment(&issue)?;
             // An unchanged answer set keeps its filing-time labels, order and
             // provenance. A different contract requires explicit replacement.
             if !type_changed
@@ -717,7 +753,9 @@ impl Ctx<'_> {
                     return Err(Error::new(
                         Code::InvalidField,
                         "supply complete answers for the destination catalog",
-                    ));
+                    )
+                    .with_detail("allowed", json!(fields))
+                    .with_hint("inspect trk fields --type TYPE in the target context and supply every --field NAME=TEXT"));
                 }
             }
             let to = repository.as_ref().map(|r| self.associate(r)).transpose()?;

@@ -167,12 +167,7 @@ impl Catalog {
             .or_else(|| self.default_for(has_repository).map(|f| f.value.as_str()))
             .ok_or_else(|| error(None, "no default type for this context; specify --type"))?;
         let (active, definition) = self.select_type(Some(name))?;
-        if !definition.repository_policy().allows(has_repository) {
-            let reason = if has_repository {
-                "forbids a repository; omit --repo"
-            } else {
-                "requires a repository; use --repo . or --repo PATH"
-            };
+        if let Some(reason) = definition.repository_policy().rejection(has_repository) {
             return Err(error(
                 definition
                     .repository

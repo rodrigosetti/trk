@@ -93,14 +93,14 @@ def exercise(previous, current):
         require(old_schema > 0, "previous binary did not initialize a versioned tracker")
         require("schema = 2" in original, "previous binary must create config grammar 2")
 
-        def create(title):
-            contract, _ = cli("fields", "--type", "change")
-            args = ["create", title, "--type", "change", "--priority", "P1"]
+        def create(title, issue_type):
+            contract, _ = cli("fields", "--type", issue_type)
+            args = ["create", title, "--type", issue_type, "--priority", "P1"]
             for field in contract["fields"]:
                 args.extend(["--field", f"{field}=Preserve this supported upgrade fixture."])
             return cli(*args)
 
-        created, _ = create("Preserve this issue")
+        created, _ = create("Preserve this issue", "change")
         issue_id = created["id"]
         require(issue_id.startswith("trial-"), "previous binary did not create a legacy ID")
         expected, _ = cli("show", issue_id)
@@ -142,7 +142,8 @@ def exercise(previous, current):
                 "installation modified project state")
         print(f"Current: {current_version}; PASS separate home, no automatic import")
 
-        created, _ = create("Independent user issue")
+        created, _ = create("Independent user issue", "research")
+        require(created.get("repository") is None, "the previous checkout leaked into user filing")
         new_id = created["id"]
         require(len(new_id) == 5 and all(c in "0123456789abcdefghjkmnpqrstvwxyz" for c in new_id),
                 f"current binary did not create a five-character ID: {new_id!r}")

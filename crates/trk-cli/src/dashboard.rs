@@ -1346,6 +1346,7 @@ mod tests {
             type_fields: Some(std::collections::BTreeMap::from([(
                 "filed".into(),
                 trk_core::content::FieldList {
+                    repository: trk_core::config_v2::RepositoryPolicy::Optional,
                     fields: fields.iter().map(|s| (*s).into()).collect(),
                     origin: serde_json::json!({"resource": "test.types.filed"}),
                 },

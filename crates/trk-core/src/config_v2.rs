@@ -296,10 +296,14 @@ pub enum RepositoryPolicy {
 
 impl RepositoryPolicy {
     pub fn allows(self, has_repository: bool) -> bool {
-        match self {
-            Self::Required => has_repository,
-            Self::Optional => true,
-            Self::Forbidden => !has_repository,
+        self.rejection(has_repository).is_none()
+    }
+
+    pub(crate) fn rejection(self, has_repository: bool) -> Option<&'static str> {
+        match (self, has_repository) {
+            (Self::Required, false) => Some("requires a repository; use --repo . or --repo PATH"),
+            (Self::Forbidden, true) => Some("forbids a repository; omit --repo"),
+            _ => None,
         }
     }
 

@@ -635,7 +635,7 @@ workflow = "workflows.scratch"
         e.ok(&["fields", "--type", "personal"])["repository"],
         "forbidden"
     );
-    e.err(
+    let forbidden = e.err(
         &[
             "create",
             "--repo",
@@ -647,16 +647,23 @@ workflow = "workflows.scratch"
         4,
         "invalid_field",
     );
+    assert!(forbidden["hint"].as_str().unwrap().contains("omit --repo"));
     let required = e.ok(&["fields", "--type", "investigation", "--verbose"]);
     assert_eq!(required["repository"], "required");
     assert_eq!(
         required["origin"]["repository"]["compatibility_default"],
         true
     );
-    e.err(
+    let required_error = e.err(
         &["create", "Missing checkout", "--type", "investigation"],
         4,
         "invalid_field",
+    );
+    assert!(
+        required_error["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--repo . or --repo PATH")
     );
     assert_eq!(e.ok(&["list"]), json!([]));
     let personal = e.ok(&["fields", "--verbose"]);
@@ -670,4 +677,15 @@ workflow = "workflows.scratch"
     let issue = e.ok(&["create", "Without a checkout"]);
     assert!(issue["repository"].is_null());
     assert_eq!(issue["type"], "personal");
+    let id = issue["id"].as_str().unwrap();
+    e.err(&["edit", id, "--repo", "."], 4, "invalid_field");
+    e.err(&["edit", id, "--type", "investigation"], 4, "invalid_field");
+    assert_eq!(e.ok(&["repo", "list"]), json!([]));
+    let attached = e.ok(&["edit", id, "--repo", ".", "--type", "investigation"]);
+    assert!(attached["repository"]["id"].is_string());
+    let refused = e.err(&["edit", id, "--type", "personal"], 4, "invalid_field");
+    assert!(refused["hint"].as_str().unwrap().contains("--clear-repo"));
+    let detached = e.ok(&["edit", id, "--clear-repo", "--type", "personal"]);
+    assert!(detached["repository"].is_null());
+    assert_eq!(detached["type"], "personal");
 }

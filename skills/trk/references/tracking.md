@@ -58,7 +58,7 @@ rare: use `trk epic create` only when the user explicitly requests a new epic.
 
 ```bash
 trk epic list --json                         # active epics, descriptions and issue counts
-trk create "Add claim leases" --epic reliability --json --type change --field scope="Expire crashed agents' claims." --field acceptance_criteria="Live leases remain claimed."
+trk create "Add claim leases" --repo . --epic reliability --json --type change --field scope="Expire crashed agents' claims." --field acceptance_criteria="Live leases remain claimed."
 trk edit <ID> --epic reliability --json     # assign an existing active epic
 trk edit <ID> --clear-epic --json           # remove membership
 trk epic list --all --json                   # also show archived epics

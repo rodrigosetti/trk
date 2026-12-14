@@ -64,21 +64,24 @@ pub(super) fn run(env: &Env, cmd: Cmd, checkout: Option<Checkout>) -> Result<Out
 fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
+    let interactive = new.title.trim().is_empty() && editor::is_tty() && !dry_run;
+    let editor_type = if interactive {
+        Some(
+            store
+                .opts
+                .filing_type(new.issue_type.as_deref(), new.repository.is_some())?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     let mut attempt = |new: NewIssue| -> Result<Value> {
-        env.schema2.catalog.select_for_filing(
-            new.issue_type.as_deref().map(str::trim),
-            env.loc.project_git.is_some(),
-        ).map_err(|error| {
-            Error::new(trk_core::error::Code::InvalidField, error.message)
-                .with_detail("allowed", serde_json::json!(env.schema2.catalog.types.keys().collect::<Vec<_>>()))
-                .with_hint("use trk fields --type TYPE to inspect the repository policy and required answers")
-        })?;
         store.write(&actor, dry_run, |c| {
             let id = c.create(new)?;
             c.show(&id, SHOWN)
         })
     };
-    let v = if new.title.trim().is_empty() && editor::is_tty() && !dry_run {
+    let v = if let Some(issue_type) = editor_type {
         let type_fields = env.schema2.type_fields();
         let mut doc = editor::Doc {
             title: String::new(),
@@ -86,10 +89,7 @@ fn create(env: &Env, new: NewIssue, dry_run: bool, run: bool) -> Result<Out> {
                 .priority
                 .clone()
                 .unwrap_or_else(|| DEFAULT_PRIORITY.to_string()),
-            issue_type: new
-                .issue_type
-                .clone()
-                .unwrap_or_else(|| env.user.issues.default_type.clone()),
+            issue_type,
             epic: new.epic.clone().unwrap_or_default(),
             difficulty: new.difficulty.clone().unwrap_or_default(),
             tags: new.tags.clone(),

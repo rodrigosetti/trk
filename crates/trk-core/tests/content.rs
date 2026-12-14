@@ -12,6 +12,7 @@ const TEXT: &str = "  First line\n\n```sh\necho '{{ not a template }}'\n```\n尾
 
 fn field_list(fields: &[&str]) -> FieldList {
     FieldList {
+        repository: trk_core::config_v2::RepositoryPolicy::Optional,
         fields: fields.iter().map(|s| (*s).into()).collect(),
         origin: json!({
             "resource": "team.types.bug",

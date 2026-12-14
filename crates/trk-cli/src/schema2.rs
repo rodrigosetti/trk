@@ -261,6 +261,7 @@ impl Schema2 {
             .as_ref()
             .expect("resolved active types declare or inherit fields");
         Some(FieldList {
+            repository: definition.repository_policy(),
             fields: fields
                 .value
                 .iter()

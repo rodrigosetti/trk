@@ -518,6 +518,203 @@ fn discovery_and_failed_filing_do_not_register_checkouts() {
 }
 
 #[test]
+fn filing_in_an_agent_checkout_needs_an_independent_selector() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    e.trk(&api, &["epic", "create", "delivery"]);
+    let parent = e.create(&api, ".", "Parent", &["--epic", "delivery"]);
+    let parent = parent["id"].as_str().unwrap();
+    let followup = || {
+        let mut cmd = e.cli(&api);
+        cmd.env("TRK_ACTOR", "agent:omp:fixture")
+            .env("TRK_RUN_ID", "fixture-run")
+            .env("TRK_AUTHORITY_GENERATION", "1")
+            .env("TRK_ISSUE", parent)
+            .env("TRK_REPO", &api)
+            .args([
+                "create",
+                "Follow-up",
+                "--blocked-by",
+                parent,
+                "--epic",
+                "delivery",
+            ]);
+        cmd
+    };
+    let out = followup()
+        .args(["--type", "change", "--run"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        envelope(&out)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--repo . or --repo PATH")
+    );
+    assert_eq!(ids(&e.trk(&api, &["list"])), [parent]);
+    let answers = ["--field", "question=Why?", "--field", "scope=Review"];
+    let standalone = data(followup().args(answers).output().unwrap());
+    assert_eq!(standalone["type"], "research");
+    assert!(standalone["repository"].is_null());
+    assert_eq!(standalone["deps"]["blocked_by"][0]["id"], parent);
+    assert_eq!(standalone["created_by"], "agent:omp:fixture");
+    let other = data(
+        followup()
+            .args(["--repo", "../web", "--type", "research"])
+            .args(answers)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(other["repository"]["primary_root"], json!(web));
+    for args in [
+        vec!["create", "Invalid", "--no-repo"],
+        vec!["create", "Invalid", "--clear-repo"],
+        vec!["edit", parent, "--no-repo"],
+        vec!["edit", parent, "--repo", ".", "--clear-repo"],
+    ] {
+        let out = e.cli(&api).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+}
+
+#[test]
+fn moves_validate_the_target_contract_and_commit_one_attributed_edit() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    fs::create_dir(web.join(".trk")).unwrap();
+    let manifest = web.join(".trk/config.toml");
+    fs::write(
+        &manifest,
+        r#"
+schema = 2
+[imports]
+std = "builtin:standard@1"
+[types.web]
+extends = "std.types.change"
+fields = ["url"]
+[routes.change]
+type = "types.web"
+agent = "std.agents.implementer"
+workflow = "std.workflows.repository_change"
+"#,
+    )
+    .unwrap();
+    let first = e.create(&web, "../api", "Original", &[]);
+    let id = first["id"].as_str().unwrap();
+    e.trk(&api, &["note", id, "Keep this evidence"]);
+    let before = e.trk(&api, &["log", id]);
+    let fields = e.trk(&api, &["fields", "--repo", "../web", "--verbose"]);
+    assert_eq!(fields["fields"], json!(["url"]));
+    for args in [
+        vec!["--clear-repo"],
+        vec!["--repo", "web"],
+        vec!["--repo", "web", "--field", "scope=wrong contract"],
+        vec!["--repo", "web", "--field", "url=valid", "--epic", "absent"],
+        vec![
+            "--clear-repo",
+            "--type",
+            "research",
+            "--field",
+            "scope=incomplete",
+        ],
+    ] {
+        let mut edit = vec!["edit", id, "--title", "Must roll back"];
+        edit.extend(args);
+        e.fail(&edit, "invalid_field");
+    }
+    let mut edit = vec![
+        "edit",
+        id,
+        "--repo",
+        "../web",
+        "--field",
+        "url=first",
+        "-t",
+        "Moved",
+    ];
+    edit.push("--dry-run");
+    assert_eq!(e.trk(&api, &edit)["repository"]["primary_root"], json!(web));
+    assert_eq!(e.trk(&api, &["log", id]), before);
+    assert_eq!(e.trk(&api, &["show", id])["title"], "Original");
+    assert_eq!(e.inventory(), json!([first["repository"]]));
+    edit.pop();
+    let moved = e.trk(&api, &edit);
+    assert_eq!(moved["id"], id);
+    assert_eq!(moved["title"], "Moved");
+    assert_eq!(moved["repository"]["primary_root"], json!(web));
+    assert_eq!(moved["content"]["answers"], json!({"url": "first"}));
+    let history = e.trk(&api, &["log", id]);
+    let events = history.as_array().unwrap();
+    assert_eq!(&events[..events.len() - 1], before.as_array().unwrap());
+    let event = events.last().unwrap();
+    assert_eq!(event["actor"], "human:fixture@example.com");
+    assert_eq!(
+        event["payload"]["changes"]["repository_id"],
+        json!({
+            "from": first["repository"]["id"], "to": moved["repository"]["id"], "origin": fields["origin"],
+        })
+    );
+    let updated = e.trk(&api, &["edit", id, "--field", "url=second"]);
+    assert_eq!(updated["repository"], moved["repository"]);
+    fs::write(
+        &manifest,
+        "schema = 2\nuse = 'compositions.empty'\n[compositions.empty]\n",
+    )
+    .unwrap();
+    let historical = e.trk(&api, &["edit", id, "--title", "Retained"]);
+    assert_eq!(historical["content"], updated["content"]);
+    assert_eq!(
+        e.trk(&api, &["show", id, "--verbose"])["content"],
+        updated["content"]
+    );
+    let detached = e.trk(
+        &web,
+        &[
+            "edit",
+            id,
+            "--clear-repo",
+            "--type",
+            "research",
+            "--field",
+            "question=Why?",
+            "--field",
+            "scope=Design",
+        ],
+    );
+    assert_eq!(detached["id"], id);
+    assert_eq!(detached["type"], "research");
+    assert!(detached["repository"].is_null());
+    assert_eq!(detached["content"]["answers"]["question"], "Why?");
+    let reattached = e.trk(&api, &["edit", id, "--repo", "."]);
+    assert_eq!(reattached["repository"], first["repository"]);
+    assert_eq!(reattached["content"], detached["content"]);
+}
+
+#[test]
+fn ownership_waiting_and_closed_state_prevent_moves_without_registering_the_target() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let id = research(&e, &api, &[]);
+    for transition in [
+        vec!["claim", &id],
+        vec!["wait", &id, "--reason", "Review pending"],
+        vec!["close", &id, "-m", "Review complete"],
+    ] {
+        e.trk(&api, &transition);
+        let before = e.trk(&api, &["log", &id]);
+        e.fail(
+            &["edit", &id, "--repo", "api", "-t", "Invalid"],
+            "invalid_state",
+        );
+        assert_eq!(e.trk(&api, &["log", &id]), before);
+        assert_eq!(e.inventory(), json!([]));
+    }
+}
+
+#[test]
 fn same_physical_checkout_converges_without_collapsing_other_git_repositories() {
     let e = Fixture::new();
     let upstream = e.init("upstream", "main");
