@@ -149,7 +149,7 @@ fn verify_failure_wakes_a_live_waiting_session_even_for_exit_75() {
             "add",
             "-q",
             "-b",
-            &id,
+            &format!("trk/{id}"),
             worktree.to_str().unwrap(),
         ],
     );
