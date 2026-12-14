@@ -3,8 +3,9 @@
 ## Configuration
 
 The selected tracker home (`TRK_HOME`, default `~/.trk`) contains `config.toml`.
-Check `trk whoami --json` for its location. Installation settings do not inherit
-from checkout files or legacy user configuration.
+Check `trk whoami --json` for its location. No checkout is inferred. A selected
+repository can overlay user settings from its primary `.trk/config.toml`;
+see [configuration scope](configuration.md).
 Only explicit schema-2 configuration is supported. Resources resolve through the
 compiled catalog; imports alone activate nothing. Unsupported versions refuse without writes.
 See the [configuration reference](https://rodrigosetti.github.io/trk/configuration.html).
@@ -141,7 +142,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
-| `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
+| `trk agent list [--repo PATH]`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check [--repo PATH]` | Inspect the selected catalog; an issue preview uses the stored association and includes rendered instructions and briefing |
 | `trk install`, `trk install --list-bundles` | Initialize a user tracker and shared skill. Choose one of `--guided`, `--bundle local` (default), `--bundle github`, `--from FILE.toml` or `--minimal`. Directory imports are unsupported. |
 | `trk whoami [--repo PATH]`, `trk backup <PATH>` | Identity (`home`, `db`, nullable selected `repository`) and backup |
 
@@ -165,8 +166,8 @@ revocation or replacement. Worker-owned runs require original worker capacity.
 The original supervisor must match its immutable launch-time host, PID and kernel
 birth identity; caller-supplied actor/run/path/terminal labels are not proof.
 Unsupported inspection and old sessions without process evidence fail closed.
-Keep inherited `TRK_RUN_ID` and actor intact. Normal managed authority follows the
-current generation, while explicitly pinned stale authority refuses.
+Preserve inherited `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID`. Normal managed
+authority follows the current generation; do not pin one.
 Transient database errors are reported and retried, not treated as proven loss;
 proven replacement or revocation is surfaced. Waiting/resume/wake are ordinary
 session transitions and keep their existing rules. Ordinary `claim` and `renew`
@@ -188,7 +189,7 @@ Queue JSON distinguishes `passed` (closed), `pass_woken` (original continued),
 `replacement_failed` (admitted start not confirmed), `failed` (repair reopened),
 `retry` and `skipped`. Only gated waits include `on_pass`.
 
-Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
+Creation and type edits select active catalog types and require their named nonblank answers via `--field NAME=TEXT`. Discover required names with `trk fields --type TYPE --json`. For repository work, pass the same `--repo PATH` to fields and create, even for a managed follow-up. Historical content remains readable after a type disappears; no directory discovery or silent type fallback is used.
 
 ```sh
 trk create "Add claim leases" --repo . --type change --json \
@@ -251,7 +252,7 @@ completion.
 
 `trk attach <ID>` interactively takes over the same terminal as `send`; suggest it to the user rather than running it. Active claims take precedence even without a terminal. With no active claim, `send` and `attach` use the latest claim only if it ended with reason `waiting` and the issue is in the waiting state. That session may add notes and report follow-ups; lifecycle changes require a restored claim. For an enabled conditionless wait, it can report an actual unmarked human chat reply through `trk resume <ID> --chat-reply --message "verbatim human reply"` to restore its claim. Closing, reopening or replacement ends eligibility to restore that historical waiting claim; it does not create an issue-scoped CLI permission boundary.
 
-Installation leaves `[run] base` unset. Runtime detection uses `origin/HEAD`,
+Without a repository there is no base. For repository work, when `[run] base` is unset, detection uses `origin/HEAD`,
 then the current branch of the primary checkout, then `main`. An explicit
 value wins. New issue branches use `trk/<ID>`
 and start at that base; existing issue branches are reused. Landing gates bind the trusted base and issue
@@ -268,13 +269,13 @@ If no launcher works, install one, edit `[launcher] use`, or run foreground.
 
 `trk run` selects the first available launcher in configured `[launcher] use`
 order; `--foreground` uses the current terminal. The compiled workflow selects
-workspace policy. An actual issue Git worktree is distinct from a session
-directory or primary-checkout cwd. Preview the compiled plan with
-`trk run ID --dry-run --full --json`; missing resources refuse rather than falling back
-to a directory-discovered type, agent or harness.
+workspace policy using the issue's stored repository or none. An actual issue
+Git worktree is distinct from a session directory or primary-checkout cwd.
+Preview with `trk run ID --dry-run --full --json`; see [sessions](sessions.md)
+for workspace paths and [recovery](recovery.md) for retained runs.
 
-Default run receipts retain identity, routing, workspace, warnings and briefing
-delivery, without prompt text, provenance, execution details or `plan`.
+Default run receipts retain identity, repository, manifests, routing, workspace,
+warnings and briefing delivery, without prompt text, full provenance, execution details or `plan`.
 `--full` returns the plan at the top level for previews/preparation and under
 `plan` for started runs. Delivery does not imply harness acknowledgement or
 completion. Retained snapshots are unchanged: inspect `payload.launch_plan` with

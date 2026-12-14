@@ -128,6 +128,97 @@ pub fn for_claim(env: &Env, name: Option<&str>) -> Result<Option<Launcher>> {
         .transpose()
 }
 
+/// An overlay can replace a whole installation profile with the same name.
+/// Pin its control operations without logging commands or credentials.
+pub(crate) fn repository_pin(env: &Env, launcher: &Launcher) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use trk_core::config_v2::effective_settings::SettingOrigin;
+
+    let name = launcher.name.as_ref()?;
+    let schema = &env.schema2;
+    schema.user.as_ref()?;
+    let key = vec!["launcher".into(), "profiles".into(), name.clone()];
+    let SettingOrigin::Source(source) = schema.catalog.settings.provenance.get(&key)?.last()?
+    else {
+        return None;
+    };
+    if source.bundle != schema.project.root {
+        return None;
+    }
+    let p = &launcher.profile;
+    let route = (
+        &p.driver, &p.server, &p.attach, &p.send, &p.exists, &p.focus, &p.close, &p.rename,
+    );
+    let bytes = serde_json::to_vec(&route).expect("serializable launcher operations");
+    let mut pin = String::from("sha256:");
+    data_encoding::HEXLOWER.encode_append(&Sha256::digest(bytes), &mut pin);
+    Some(pin)
+}
+
+pub(crate) fn for_run(
+    env: &Env,
+    c: &trk_core::Ctx<'_>,
+    run: &trk_core::run::RunRecord,
+) -> Result<Option<Launcher>> {
+    use rusqlite::OptionalExtension;
+
+    if run.rex.is_some() {
+        return Ok(Some(Launcher {
+            name: run.launcher.clone(),
+            profile: settings::LauncherProfile {
+                driver: Some(settings::LauncherDriver::Rex),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+    }
+    let name = run.launcher.as_deref();
+    let Some(checkout) = run.checkout.as_ref().filter(|_| name.is_some()) else {
+        return for_claim(env, name);
+    };
+    let pin: Option<String> = c
+        .conn
+        .query_row(
+            "SELECT json_extract(payload, '$.launch_plan.identity.repository_launcher')
+         FROM event WHERE issue_id = ?1 AND op = 'set'
+         AND json_extract(payload, '$.launch_plan.run_id') = ?2 LIMIT 1",
+            [&run.issue_id, &run.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(pin) = pin else {
+        return for_claim(env, name);
+    };
+    checkout.check_metadata().map_err(invalid)?;
+    let selected = env.for_repository(checkout)?;
+    let launcher = for_claim(&selected, name)?;
+    if launcher
+        .as_ref()
+        .and_then(|l| repository_pin(&selected, l))
+        .as_ref()
+        != Some(&pin)
+    {
+        return Err(invalid(
+            "recorded repository launcher changed or was removed; restore the original profile",
+        ));
+    }
+    Ok(launcher)
+}
+
+pub(crate) fn recorded(
+    env: &Env,
+    run: Option<&str>,
+    name: Option<&str>,
+) -> Result<Option<Launcher>> {
+    match run {
+        Some(id) => env
+            .store()?
+            .read(None, |c| for_run(env, c, &c.run_record(id)?)),
+        None => for_claim(env, name),
+    }
+}
+
 impl Launcher {
     pub fn is_available(&self) -> bool {
         if let Some(probe) = &self.profile.available {

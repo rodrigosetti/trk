@@ -27,22 +27,25 @@ pub struct LoweredHarness {
     pub send_briefing: bool,
 }
 
-// Templates iterate a list of named servers; the launch artifact uses the usual
-// name-keyed mcpServers object. Borrow the configured values in the template view.
+// Only stdio helpers that explicitly configure tracker variables need an
+// override. Unrelated integrations keep their literal settings.
+const TRACKER_KEYS: [&str; 5] = [
+    "TRK_HOME",
+    "TRK_ACTOR",
+    "TRK_RUN_ID",
+    "TRK_ISSUE",
+    "TRK_AGENT",
+];
+
+fn reserved(key: &str) -> bool {
+    key == "TRK_AUTHORITY_GENERATION" || TRACKER_KEYS.contains(&key)
+}
+
 #[derive(Serialize)]
-#[serde(untagged)]
-enum TemplateServer<'a> {
-    Stdio {
-        name: &'a str,
-        command: &'a str,
-        args: &'a [String],
-        env: &'a BTreeMap<String, String>,
-    },
-    Http {
-        name: &'a str,
-        url: &'a str,
-        headers: &'a BTreeMap<String, String>,
-    },
+struct TemplateServer<'a> {
+    name: &'a str,
+    #[serde(flatten)]
+    config: &'a serde_json::Value,
 }
 
 /// Validate the final selection before interpreting any adapter templates. This
@@ -66,36 +69,42 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
         .command
         .as_deref()
         .ok_or_else(|| Error::new(Code::ConfigInvalid, "effective adapter has no command"))?;
-    let mut template_servers = Vec::with_capacity(input.integrations.len());
-    let mut servers = serde_json::Map::new();
+    let trk_env = &input.context["trk_env"];
+    let authority: BTreeMap<_, _> = TRACKER_KEYS
+        .into_iter()
+        .filter_map(|key| trk_env[key].as_str().map(|value| (key, value)))
+        .collect();
+    let mut mcp_servers = serde_json::json!({"mcpServers": {}});
+    let servers = mcp_servers["mcpServers"].as_object_mut().unwrap();
     for (name, integration) in input.integrations {
-        let (template, value) = match integration {
-            Integration::Stdio { command, args, env } => (
-                TemplateServer::Stdio {
-                    name: name.as_str(),
-                    command,
-                    args,
-                    env,
-                },
-                serde_json::json!({"command": command, "args": args, "env": env}),
-            ),
-            Integration::Http { url, headers } => (
-                TemplateServer::Http {
-                    name: name.as_str(),
-                    url,
-                    headers,
-                },
-                serde_json::json!({"url": url, "headers": headers}),
-            ),
+        let config = match integration {
+            Integration::Stdio { command, args, env } => {
+                let mut config = serde_json::json!({"command": command, "args": args, "env": env});
+                if env.keys().any(|key| reserved(key)) {
+                    let env = config["env"].as_object_mut().unwrap();
+                    env.retain(|key, _| !reserved(key));
+                    for (&key, &value) in &authority {
+                        env.insert(key.into(), value.into());
+                    }
+                }
+                config
+            }
+            Integration::Http { url, headers } => {
+                serde_json::json!({"url": url, "headers": headers})
+            }
         };
-        template_servers.push(template);
-        servers.insert(name.as_str().to_owned(), value);
+        servers.insert(name.as_str().to_owned(), config);
     }
+    let template_servers: Vec<_> = servers
+        .iter()
+        .map(|(name, config)| TemplateServer { name, config })
+        .collect();
     let context = minijinja::context! {
         model => input.model.unwrap_or_default(),
         reasoning => minijinja::value::Serde(&input.reasoning),
         tools => minijinja::value::Serde(input.tools),
         tool_policy => minijinja::value::Serde(input.tools),
+        trk_authority => minijinja::value::Serde(&authority),
         mcp_servers => minijinja::value::Serde(&template_servers),
         ..minijinja::Value::from(minijinja::value::Serde(input.context))
     };
@@ -169,7 +178,16 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
     }
     let mut env = BTreeMap::new();
     for (key, source) in input.adapter.env.iter().flatten() {
-        env.insert(key.clone(), render(source)?);
+        if !reserved(key) {
+            env.insert(key.clone(), render(source)?);
+        }
+    }
+    for (key, value) in trk_env.as_object().into_iter().flatten() {
+        if key != "TRK_AUTHORITY_GENERATION"
+            && let Some(value) = value.as_str()
+        {
+            env.insert(key.clone(), value.into());
+        }
     }
     let mut files = BTreeMap::new();
     let context_string = |key: &str| {
@@ -185,7 +203,6 @@ pub fn lower(input: LowerInput<'_>) -> Result<LoweredHarness> {
             })
     };
     let session_dir = context_string("session_dir")?;
-    let mcp_servers = serde_json::json!({"mcpServers": servers});
     files.insert(
         format!("{session_dir}/briefing.md"),
         context_string("briefing")?.to_owned(),

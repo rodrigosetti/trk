@@ -2,6 +2,15 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
+First run `trk whoami --json` and `trk show <ID> --with runs,claims --json`
+in the original managed environment. Match the exact run, actor, current
+claim and generation. Compare the recorded checkout (or none), workspace,
+branch if any and launcher with `trk show <ID> --verbose --json` and the actual
+session. A fresh preview describes a new attempt, not the one being recovered.
+A changed cwd, edited manifest or renamed checkout cannot redirect that attempt.
+If the context no longer matches, stop assigned work and report the discrepancy;
+do not relocate a worktree, substitute another clone or recreate scratch.
+
 Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
 For unknown liveness or a missing profile, inspect the retained attempt and repair
 only its independently verified original profile/endpoint. Do not borrow another
@@ -37,9 +46,9 @@ if worker-owned.
 Recovery uses the immutable supervisor process binding recorded at launch:
 host, PID and kernel birth identity. Actor labels, paths, run IDs and another live
 terminal cannot replace that evidence. Unsupported inspection and old sessions
-without evidence refuse. Keep inherited `TRK_RUN_ID` and your actor intact; the
-normal managed environment follows the current generation, while an explicitly
-pinned stale generation refuses.
+without evidence refuse. Keep `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID` intact.
+Managed authority follows the current generation; do not pin one. Verify the
+restored claim before continuing. A stale explicit generation refuses.
 
 The supervisor reports transient database failures and retries; an inconclusive
 probe is not proof of ownership loss. Proven replacement or revocation is surfaced.

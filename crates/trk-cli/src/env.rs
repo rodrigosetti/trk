@@ -51,13 +51,34 @@ fn canonical(p: impl AsRef<Path>) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// A Git hook or parent tool may export a different checkout and index.
+pub(crate) fn clear_git_context(command: &mut Command) -> &mut Command {
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+pub(crate) fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    clear_git_context(&mut command).arg("-C").arg(dir);
+    command
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = git_command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -69,9 +90,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// quoting paths that contain spaces or newlines.
 pub fn git_info(dir: &Path) -> Option<GitInfo> {
     let toplevel = canonical(git(dir, &["rev-parse", "--show-toplevel"])?);
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let out = git_command(dir)
         .args(["worktree", "list", "--porcelain", "-z"])
         .output()
         .ok()?;
@@ -308,10 +327,28 @@ impl Location {
         self.home.dir.join(expand_tilde(setting))
     }
 
+    pub fn issue_worktree(&self, schema: &Schema2, id: &str, repository: Option<&str>) -> PathBuf {
+        let mut root = self.worktrees_dir(schema);
+        // Explicit custom roots retain their configured layout. Synthetic
+        // catalog samples have no registered repository identity.
+        if schema.catalog.settings.run.worktrees.as_deref() == Some("worktrees")
+            && let Some(repository) = repository
+        {
+            root.push(repository);
+        }
+        root.join(id)
+    }
+
     /// The home can live anywhere; its path never selects a checkout subdirectory.
-    pub fn run_paths(&self, schema: &Schema2, issue: &str, session: &str) -> RunPaths<'_> {
+    pub fn run_paths(
+        &self,
+        schema: &Schema2,
+        id: &str,
+        repository_id: Option<&str>,
+        session: &str,
+    ) -> RunPaths<'_> {
         let repository = self.project_git.as_ref().map(|git| {
-            let worktree = self.worktrees_dir(schema).join(issue);
+            let worktree = self.issue_worktree(schema, id, repository_id);
             RepositoryWorkspace {
                 primary: &git.primary,
                 cwd: worktree.clone(),
@@ -577,11 +614,14 @@ impl Env {
         self.loc.worktrees_dir(&self.schema2)
     }
 
-    pub fn launch_env(&self) -> std::collections::BTreeMap<String, String> {
-        std::collections::BTreeMap::from([(
-            "TRK_HOME".into(),
-            self.loc.home.dir.to_string_lossy().into_owned(),
-        )])
+    pub fn launch_env(&self, run_id: &str) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([
+            (
+                "TRK_HOME".into(),
+                self.loc.home.dir.to_string_lossy().into_owned(),
+            ),
+            ("TRK_RUN_ID".into(), run_id.into()),
+        ])
     }
 }
 

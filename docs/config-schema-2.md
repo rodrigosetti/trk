@@ -526,9 +526,9 @@ type, workflow and landing fragments in preview, check and launch:
 | `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
 | `landing` | `local_merge`, `github_pr`, or null for no landing |
 | `config.queue`, `config.wait`, `config.claims` | Effective queue, chat-resume and lease settings |
-| `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; this last value is not a schema-2 configuration key |
+| `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; all null without a repository. The last value is not a schema-2 configuration key. |
 | `worktree`, `cwd`, `session_dir` | Planned issue-worktree path (or null), launch directory and session directory |
-| `base`, `verify`, `actor`, `harness` | Resolved base (like `config.run.base`, null without a repository), verification command (empty when unset), actor and selected harness name |
+| `base`, `verify`, `actor`, `harness` | Resolved base and verification command (both null without a repository; empty command skips verification), actor and selected harness name |
 | `fold_instructions`, `instructions` | `true` and null during fragment rendering; fragments are combined afterward |
 
 For named content, `issue.description` is absent. For legacy content it remains

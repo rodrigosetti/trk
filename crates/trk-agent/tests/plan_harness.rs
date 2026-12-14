@@ -20,7 +20,11 @@ fn context() -> Value {
         "mcp_json_file": "/state/session/mcp.json",
         "briefing": TEXT,
         "instructions": TEXT,
-        "trk_env": {"TRK_HOME": "/project/.trk"},
+        "trk_command": "/bin/trk",
+        "trk_env": {
+            "TRK_HOME": "/project/.trk", "TRK_ACTOR": "agent:managed:session",
+            "TRK_RUN_ID": "selected-run",
+        },
         "issue": {"content": {"kind": "fields", "answers": {"literal": TEXT}}}
     })
 }
@@ -93,8 +97,18 @@ fn standard_adapters_lower_real_templates_without_expanding_integration_values()
         ("opencode", "openai/gpt-6.1-sol", None),
         ("pi", "openai-codex/gpt-6.1-sol", Some(Reasoning::Medium)),
     ] {
+        let mut adapter = standard.harnesses[name].clone();
+        let env = adapter.env.get_or_insert_default();
+        for key in [
+            "TRK_HOME",
+            "TRK_ACTOR",
+            "TRK_RUN_ID",
+            "TRK_AUTHORITY_GENERATION",
+        ] {
+            env.insert(key.into(), "stale".into());
+        }
         let lowered = lower_with(
-            &standard.harnesses[name],
+            &adapter,
             &ToolPolicy::Unrestricted {},
             &integrations,
             Some(model),
@@ -102,6 +116,10 @@ fn standard_adapters_lower_real_templates_without_expanding_integration_values()
             &context(),
         )
         .unwrap();
+        assert_eq!(lowered.env["TRK_HOME"], "/project/.trk");
+        assert_eq!(lowered.env["TRK_ACTOR"], "agent:managed:session");
+        assert_eq!(lowered.env["TRK_RUN_ID"], "selected-run");
+        assert!(!lowered.env.contains_key("TRK_AUTHORITY_GENERATION"));
         assert!(lowered.argv.iter().any(|arg| arg == model), "{name}");
         assert!(
             !lowered.argv.iter().any(|arg| matches!(

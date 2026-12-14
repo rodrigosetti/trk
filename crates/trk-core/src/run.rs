@@ -132,7 +132,10 @@ impl Ctx<'_> {
             )?;
             return self.run_record(id);
         }
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = self
+            .launch_id
+            .unwrap_or_else(uuid::Uuid::new_v4)
+            .to_string();
         self.conn.execute(
             "INSERT INTO run (id, issue_id, actor, harness, worktree, branch, launch_intent,
                 authority_generation, current_claim, phase, created_at, host, launcher, terminal,

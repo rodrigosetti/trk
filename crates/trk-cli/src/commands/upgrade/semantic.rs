@@ -107,7 +107,7 @@ fn sample(name: &str) -> Value {
 }
 
 fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Value> {
-    let paths = loc.run_paths(schema, "migration-preview", "migration-preview");
+    let paths = loc.run_paths(schema, "migration-preview", None, "migration-preview");
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let env = BTreeMap::from([(
         "TRK_HOME".into(),

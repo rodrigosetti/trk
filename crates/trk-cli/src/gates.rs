@@ -50,13 +50,23 @@ pub(crate) fn current(
         .bindings
         .get(&workflow.identity)
         .map(|binding| &binding.value.landing);
-    let default_worktree = env.worktrees_dir().join(id);
+    let default_worktree = issue["repository"]["id"]
+        .as_str()
+        .filter(|_| worktree.is_none())
+        .map(|repo| env.loc.issue_worktree(schema, id, Some(repo)));
     let workspace = workspace(
-        worktree.or(Some(&default_worktree)),
+        worktree.or(default_worktree.as_deref()),
         env.user.run.base.clone(),
         branch.unwrap_or_default(),
     );
     gate_discovery::discover(&schema.catalog, id, workflow, landing, &workspace).map_err(invalid)
+}
+
+pub(crate) fn verification_pin(env: &Env) -> String {
+    let mut pin = String::from("sha256:");
+    data_encoding::HEXLOWER
+        .encode_append(&Sha256::digest(env.user.run.verify.as_bytes()), &mut pin);
+    pin
 }
 
 pub(crate) fn for_issue(env: &Env, id: &str) -> Result<GateDiscovery> {
@@ -304,7 +314,7 @@ pub(crate) fn accept(
     script_file: Option<&Path>,
     on_pass: Option<&str>,
     every: Option<&str>,
-) -> Result<Admission> {
+) -> Result<(Admission, Option<Env>)> {
     // Wait admission is a lifecycle operation, not a sidecar-preserving probe.
     // Cooperate with supervisor writes through SQLite instead of raw file locks.
     let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
@@ -380,12 +390,15 @@ pub(crate) fn accept(
     let plan = &origin.plan;
     let current_workflow =
         workflow.ok_or_else(|| admission_error("selected workflow is no longer active"))?;
-    let default_worktree = env.worktrees_dir().join(&discovery.issue);
+    let default_worktree = issue["repository"]["id"]
+        .as_str()
+        .filter(|_| claim.is_none())
+        .map(|repo| env.loc.issue_worktree(schema, &discovery.issue, Some(repo)));
     let worktree = claim
         .as_ref()
         .and_then(|claim| claim.worktree.as_deref())
         .map(Path::new)
-        .or(Some(default_worktree.as_path()));
+        .or(default_worktree.as_deref());
     let base = plan
         .as_ref()
         .and_then(|plan| plan["base"].as_str())
@@ -396,6 +409,15 @@ pub(crate) fn accept(
     let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
     let mut branch_context = json!({});
     if completion {
+        if let Some(pin) = plan
+            .as_ref()
+            .and_then(|p| p["identity"]["verification"].as_str())
+            && pin != verification_pin(env)
+        {
+            return Err(admission_error(
+                "verification changed since launch; restore the recorded policy or start a new run",
+            ));
+        }
         let recorded = claim
             .as_ref()
             .and_then(|claim| claim.worktree.as_deref())
@@ -576,12 +598,15 @@ pub(crate) fn accept(
         }),
     };
     gate.validate()?;
-    Ok(Admission {
-        issue: discovery.issue,
-        revision: origin.revision,
-        claim: claim.as_ref().map(|claim| claim.id),
-        gate,
-    })
+    Ok((
+        Admission {
+            issue: discovery.issue,
+            revision: origin.revision,
+            claim: claim.as_ref().map(|claim| claim.id),
+            gate,
+        },
+        selected_env,
+    ))
 }
 
 fn submission_inputs(

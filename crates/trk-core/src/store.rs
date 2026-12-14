@@ -78,6 +78,9 @@ pub struct Ctx<'a> {
     pub now: jiff::Timestamp,
     pub actor: Option<ActorId>,
     pub opts: &'a StoreOpts,
+    /// Prospective identity compiled by a managed launcher before admission.
+    /// Scoped to this transaction, including nested worker reservations.
+    pub launch_id: Option<uuid::Uuid>,
 }
 
 // Persisted schedules can mix whole-second and fractional RFC3339 instants.
@@ -210,6 +213,7 @@ impl Store {
             now: self.now(),
             actor,
             opts: &self.opts,
+            launch_id: None,
         };
         let out = f(&ctx)?;
         drop(ctx);
@@ -236,6 +240,7 @@ impl Store {
             now,
             actor: Some(actor_id),
             opts: &self.opts,
+            launch_id: None,
         };
         ctx.ensure_actor(actor, None)?;
         ctx.sweep_leases()?;
@@ -270,6 +275,7 @@ impl Store {
             now: self.opts.now.unwrap_or_else(jiff::Timestamp::now),
             actor: Some(actor_id),
             opts: &self.opts,
+            launch_id: None,
         };
         ctx.ensure_actor(actor, None)?;
         validate_configuration()?;

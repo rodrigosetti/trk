@@ -931,6 +931,297 @@ fn research(e: &Fixture, cwd: &Path, extra: &[&str]) -> String {
         .to_owned()
 }
 
+fn managed_fixture(e: &Fixture, script: &str) {
+    fs::write(
+        e.root.join("tracker/config.toml"),
+        format!(
+            r#"
+schema = 2
+use = "std.compositions.local"
+[imports]
+std = "builtin:standard@1"
+[compute]
+default = "compute.local"
+[compute.profiles.local]
+harness = "harnesses.local"
+[harnesses.local]
+command = "/bin/sh"
+args = ["-ec", '''{script}''']
+tool_policy = {{ unrestricted = [] }}
+briefing = "arg"
+[launcher]
+use = ["shell"]
+send_delay = 0
+[launcher.profiles.shell]
+start = ["sh", "-c", "exec sh -c \"$1\"", "fixture", "{{shell_command}}"]
+send = ["false"]
+exists = ["true"]
+"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn managed_api_launch_from_web_uses_linked_primary_and_pins_landing() {
+    let e = Fixture::new();
+    let api = e.init("api", "stable");
+    let web = e.init("web", "main");
+    e.git(&api, &["worktree", "add", "-q", "--detach", "../linked"]);
+    let linked = e.root.join("linked");
+    for root in [&api, &web, &linked] {
+        fs::create_dir(root.join(".trk")).unwrap();
+    }
+    let config = api.join(".trk/config.toml");
+    fs::write(
+        &config,
+        "schema = 2\n[run]\nbase = 'stable'\nverify = 'make api-test'\n",
+    )
+    .unwrap();
+    fs::write(web.join(".trk/config.toml"), "schema = 2\nuse = 'std.compositions.github'\n[imports]\nstd = 'builtin:standard@1'\n[run]\nbase = 'main'\nverify = 'make web-test'\n").unwrap();
+    fs::write(linked.join(".trk/config.toml"), "broken = [").unwrap();
+    managed_fixture(
+        &e,
+        r#"
+git branch --show-current > "$HOME/branch"
+pwd > "$HOME/workspace"
+cd "$HOME"
+trk --json whoami > who
+trk --json show "$TRK_ISSUE" --with runs,claims > active
+trk --json create Followup --field question=Why --field scope=Local > followup
+trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land > accepted
+"#,
+    );
+    let issue = e.create(&linked, ".", "API change", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let preview = e.trk(
+        &linked,
+        &["agent", "preview", "std.agents.implementer", "--issue", id],
+    );
+    let dry = e.trk(&web, &["run", id, "--dry-run", "--full"]);
+    let target = e
+        .root
+        .join("tracker/worktrees")
+        .join(issue["repository"]["id"].as_str().unwrap())
+        .join(id);
+    assert!(!target.exists());
+    let actual = data(
+        e.cli(&web)
+            .env("TRK_HOME", "../tracker")
+            .env("GIT_DIR", web.join(".git"))
+            .env("GIT_WORK_TREE", &web)
+            .args(["run", id, "--foreground", "--full"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(actual["exit_code"], 0);
+    for plan in [&preview, &dry, &actual["plan"]] {
+        assert_eq!(plan["workspace"]["cwd"], json!(target));
+        assert_eq!(plan["issue"]["repository"], issue["repository"]);
+        assert_eq!(plan["base"], "stable");
+        assert_eq!(plan["landing_kind"], "local_merge");
+    }
+    let home = e.root.join("home");
+    let read = |name: &str| {
+        let result: Value = serde_json::from_slice(&fs::read(home.join(name)).unwrap()).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"].clone()
+    };
+    assert_eq!(
+        fs::read_to_string(home.join("workspace")).unwrap().trim(),
+        target.to_str().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("branch")).unwrap().trim(),
+        format!("trk/{id}")
+    );
+    assert_eq!(read("who")["home"], json!(e.root.join("tracker")));
+    assert_eq!(read("who")["actor"], actual["actor"]);
+    assert_eq!(read("active")["claim"]["run_id"], actual["run_id"]);
+    assert_eq!(read("active")["claim"]["authority_generation"], 1);
+    assert!(read("followup")["repository"].is_null());
+    assert_eq!(read("followup")["created_by"], actual["actor"]);
+    let context = &read("accepted")["waiting"]["context"];
+    assert_eq!(context["primary_worktree"], json!(api));
+    assert_eq!(context["worktree"], json!(target));
+    assert_eq!(context["verify"], "make api-test");
+    assert_eq!(context["base"], "stable");
+    let history = e.trk(&web, &["runs", id]);
+    assert_eq!(history[0]["checkout"]["primary_root"], json!(api));
+    assert_eq!(history[0]["workspace"]["cwd"], json!(target));
+    assert_eq!(history[0]["branch"], format!("trk/{id}"));
+}
+
+#[test]
+fn managed_research_uses_private_run_scratch_for_notes_and_timer() {
+    let e = Fixture::new();
+    let web = e.init("web", "main");
+    fs::create_dir(web.join(".trk")).unwrap();
+    fs::write(web.join(".trk/config.toml"), "invalid = [").unwrap();
+    managed_fixture(
+        &e,
+        r#"
+test "$PWD" = "$TRK_HOME/sessions/$TRK_RUN_ID"
+test ! -e visited
+touch visited
+cd "$HOME"
+trk --json note "$TRK_ISSUE" "observed $TRK_RUN_ID" >&2
+trk --json wait "$TRK_ISSUE" --gate timer --param 'after="1m"' --reason Later >&2
+"#,
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        let id = research(&e, &web, &[]);
+        let dry = e.trk(&web, &["run", &id, "--dry-run", "--full"]);
+        assert!(!Path::new(dry["workspace"]["cwd"].as_str().unwrap()).exists());
+        let result = e.trk(&web, &["run", &id, "--full"]);
+        for plan in [&dry, &result["plan"]] {
+            assert!(plan["base"].is_null());
+            assert!(plan["issue"]["repository"].is_null());
+            assert!(plan["workspace"]["worktree"].is_null());
+            assert!(plan["identity"]["branch"].is_null());
+            assert_eq!(plan["workspace"]["cwd"], plan["identity"]["session_dir"]);
+            assert!(
+                plan["briefing"]
+                    .as_str()
+                    .unwrap()
+                    .contains("isolated session scratch")
+            );
+        }
+        let run = result["run_id"].as_str().unwrap();
+        let scratch = e.root.join("tracker/sessions").join(run);
+        assert!(scratch.join("visited").is_file());
+        assert_ne!(previous.as_ref(), Some(&scratch));
+        previous = Some(scratch);
+        let shown = e.trk(&web, &["show", &id, "--with", "notes,runs"]);
+        assert_eq!(shown["state"], "waiting", "{shown}");
+        assert!(
+            shown["notes"]
+                .to_string()
+                .contains(&format!("observed {run}"))
+        );
+        assert!(shown["runs"][0]["branch"].is_null());
+        let context = &shown["waiting"]["context"];
+        assert_eq!(context["run_id"], run);
+        for key in ["base", "branch", "worktree", "repository"] {
+            assert!(context[key].is_null(), "{context}");
+        }
+    }
+}
+
+#[test]
+fn managed_configuration_selects_only_the_requested_manifest() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    for associated in [false, true] {
+        let mut args = vec![
+            "create",
+            "Update settings",
+            "--type",
+            "trk_config",
+            "--field",
+            "requested_change=Change base",
+            "--field",
+            "validation_criteria=Preview",
+        ];
+        if associated {
+            args.extend(["--repo", "."]);
+        }
+        let issue = e.trk(&api, &args);
+        let id = issue["id"].as_str().unwrap();
+        let target = if associated {
+            api.join(".trk/config.toml")
+        } else {
+            e.root.join("tracker/config.toml")
+        };
+        for mode in ["--dry-run", "--print"] {
+            let plan = e.trk(&e.root, &["run", id, mode, "--full"]);
+            assert_eq!(plan["workspace"]["configuration"], json!(target));
+            assert_eq!(
+                plan["workspace"]["cwd"],
+                if associated {
+                    json!(api)
+                } else {
+                    plan["identity"]["session_dir"].clone()
+                }
+            );
+            assert!(
+                plan["briefing"]
+                    .as_str()
+                    .unwrap()
+                    .contains(target.to_str().unwrap())
+            );
+            assert!(plan["workspace"]["worktree"].is_null());
+        }
+    }
+    assert!(!api.join(".trk").exists());
+}
+
+#[test]
+fn invalid_launch_context_never_probes_or_reserves() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let issue = e.create(&api, ".", "API change", &[]);
+    let id = issue["id"].as_str().unwrap();
+    fs::create_dir(api.join(".trk")).unwrap();
+    fs::write(api.join(".trk/config.toml"), "bad = [").unwrap();
+    for code in ["config_invalid", "invalid_state"] {
+        for args in [
+            vec!["run", id, "--dry-run"],
+            vec!["run", id],
+            vec!["agent", "preview", "std.agents.implementer", "--issue", id],
+        ] {
+            let out = e.cli(&web).args(args).output().unwrap();
+            assert!(!out.status.success());
+            assert_eq!(envelope(&out)["error"]["code"], code);
+        }
+        let shown = e.trk(&web, &["show", id, "--with", "runs,claims"]);
+        assert_eq!(shown["claims"], json!([]));
+        assert_eq!(shown["runs"], json!([]));
+        assert!(!e.root.join("tracker/worktrees").exists());
+        assert!(!e.root.join("tracker/sessions").exists());
+        if code == "config_invalid" {
+            fs::rename(&api, e.root.join("moved")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn managed_repository_profile_cannot_be_replaced_by_the_user_route() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    managed_fixture(&e, "exit 0");
+    fs::create_dir(api.join(".trk")).unwrap();
+    let overlay = api.join(".trk/config.toml");
+    fs::write(
+        &overlay,
+        r#"schema = 2
+[launcher.profiles.shell]
+start = ["echo", "api-terminal"]
+send = ["sh", "-c", 'echo "$1" > "$HOME/sent"', "fixture", "{name}"]
+exists = ["true"]
+"#,
+    )
+    .unwrap();
+    let issue = e.create(&api, ".", "Pinned", &[]);
+    let id = issue["id"].as_str().unwrap();
+    let run = e.trk(&web, &["run", id]);
+    assert_eq!(run["terminal"], "api-terminal");
+    e.trk(&e.root, &["send", id, "Still on API"]);
+    assert_eq!(
+        fs::read_to_string(e.root.join("home/sent")).unwrap(),
+        "api-terminal\n"
+    );
+    fs::remove_file(overlay).unwrap();
+    e.fail(&["send", id, "No fallback"], "config_invalid");
+    let history = e.trk(&web, &["runs", id]);
+    assert!(history[0]["terminal_presence"].is_null());
+    assert_eq!(history[0]["claim_authority"], "claimed");
+    assert_eq!(history[0]["id"], run["run_id"]);
+}
+
 fn ids(rows: &Value) -> Vec<&str> {
     rows.as_array()
         .unwrap()

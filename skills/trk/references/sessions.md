@@ -38,13 +38,35 @@ trk inbox <ID> --json                    # inspect retained historical inbox rec
 trk reap --json                           # release active claims whose local terminal is confirmed gone
 ```
 
-The preview example assumes `[imports] std = "builtin:standard@1"`.
-`trk agent list` compiles one prospective plan per active issue type, not all
-exported agents; `trk agent check` also validates declared exports.
+`trk run ID` and `trk agent preview AGENT --issue ID` use the issue's stored
+repository or none, not the caller's checkout. The same applies separately to
+each issue in a batch. The example assumes `[imports] std = "builtin:standard@1"`.
+`trk agent list` shows prospective plans; `trk agent check` also validates exports.
+Use `--repo PATH` on list/check for a repository catalog, not on an issue preview.
 Compute profiles select model/reasoning defaults and harness adapters; agents
-select role instructions, tools and integrations. In plan previews,
-`workspace.kind` is policy, `workspace.cwd` the prospective launch directory and
-`workspace.worktree` a prospective Git worktree path or null, not a boolean.
+select role instructions, tools and integrations.
+
+Before launching, inspect `trk run ID --dry-run --full --json`. Check
+`issue.repository`, `provenance.manifests`, route, base, verification and landing.
+`workspace.kind` is policy; `workspace.cwd`, `workspace.worktree` and
+`workspace.configuration` identify the planned directory, optional Git worktree
+and optional target manifest. Preview does not run configured commands or
+reserve resources. A missing checkout, invalid catalog or incompatible workspace
+blocks launch before claiming. Follow the hint; never substitute another checkout.
+
+- Repository changes use a Git worktree, by default
+  `TRK_HOME/worktrees/<repo-id>/<ID>`, on the issue branch. Use the recorded
+  path, not a path constructed from the current directory.
+- Standard research, planning and operations start in the primary checkout or,
+  without a repository, fresh scratch at `TRK_HOME/sessions/<run-id>`. There is
+  no branch landing. Record research in notes and links; discover eligible
+  gates with `trk gates --issue ID --json` before using a [timer](waiting.md).
+- For `trk_config`, follow the [scoped configuration rules](configuration.md).
+  The launch directory is not a write grant.
+
+Keep the inherited absolute `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID` across
+harnesses, tools, shells and directory changes. Do not pin a claim generation.
+For [follow-ups](../SKILL.md#create), select the repository independently.
 
 Only ready issues can be run. A session ends its claim by closing, waiting or releasing; a failed condition wakes its original live session, otherwise reopens the issue with notes telling the next session why. Do not run `trk attach`: it takes over the terminal interactively, so suggest it to the user instead.
 
@@ -83,9 +105,10 @@ runs: issue/run identity, actor, agent/harness, routing, model/reasoning, worksp
 worktree, session directory, terminal, launcher, status, warnings and
 `briefing_delivery`. Preview `run_id` is null; statuses are `preview`, `prepared`,
 `started` or `exited`. Started receipts retain `briefing_sent`. Delivery is not
-harness acknowledgement or completion. Prompt text, provenance, execution details
-and `plan` are omitted.
-Use `--full` for the previous full redacted output: previews and `--print` return
+harness acknowledgement or completion. Receipts include the repository (or null)
+and manifests but omit prompt text, detailed provenance, execution details and
+`plan`.
+Use `--full` for the full redacted output: previews and `--print` return
 the plan at the top level; started results include `plan`. Persisted plans are
 unchanged: inspect `payload.launch_plan` in `trk log ID --json` or
 `launches[].plan` in `trk show ID --verbose --json`. `trk runs ID --json` and
@@ -164,6 +187,6 @@ legacy harness preference or missing-resource fallback is used.
 
 Inspect compiled instructions and provenance with
 `trk agent preview <agent> --issue ID --json` or `trk run ID --dry-run --full --json`.
-`trk agent check` validates routed contexts before launch. Repair the owning
-manifest or template when compilation fails; preserve historical content and
-recorded routing rather than silently substituting another resource.
+If compilation fails, report the owning manifest or template and follow the
+error hint within your role. Preserve historical content and recorded routing
+rather than silently substituting another resource.

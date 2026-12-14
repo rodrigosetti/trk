@@ -179,7 +179,9 @@ fn session(
     if let Some(record) = rex {
         return crate::rex::close(record, protected, dry_run);
     }
-    let Some(launcher) = crate::launcher::for_claim(env, claim.launcher.as_deref())? else {
+    let Some(launcher) =
+        crate::launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())?
+    else {
         return legacy_hc::recover(env, recovered, claim, protected, dry_run, recovery);
     };
     if launcher.is_rex() {

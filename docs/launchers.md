@@ -1,7 +1,13 @@
 ### Launcher profiles
 
-`[launcher] use` selects named profiles in order before a run claims an issue or
-reserves worker capacity. Fresh built-in installs without an explicit shared
+For each selected issue, `trk run` resolves `[launcher] use` from the user
+manifest and, when associated, the primary checkout's optional `.trk/config.toml`.
+The invoking directory does not select a profile. Inspect candidates and their
+sources with `trk run ID --dry-run --full --json`: availability is unresolved
+and no launcher commands run. A real launch selects a profile in configured
+order before claiming the issue.
+
+Fresh built-in installs without an explicit shared
 launcher choice prefer a qualified, already-running local Rex when the detected
 default harness is native OMP, Claude, Codex or Pi. Discovery does not install or
 start Rex: it ignores contextual Rex pane/server variables, discovers the local
@@ -12,7 +18,7 @@ endpoint. Authentication, trust and harness readiness are not installation probe
 Herdr's UI, `hc ls` and `tmux -V` are also probed, retaining usable profiles in that
 order after Rex. All three legacy definitions remain available for new runs;
 custom argv profiles remain supported too. Rex is a preference, not a requirement
-of either standard composition. Existing project configuration and profile order
+of either standard composition. Existing configuration and profile order
 are preserved on ordinary installation; authored shared launcher settings and
 profiles are inherited instead of shadowed by generated seeds. Guided agent setup
 offers a choice; guided tracking-only setup does not probe launchers.
@@ -55,6 +61,14 @@ replaces the generated session name; empty stdout retains it. With
 launching a duplicate session. Inspect the claim and launcher before retrying;
 see [failed-launch recovery](issues.md#quick-start). Stderr is diagnostics, never
 a session address.
+
+Pass the compiled `{cwd}` and `{shell_command}` through unchanged. The managed
+harness needs the resolved absolute `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID`,
+including after a shell or directory change. Do not pin a claim generation or
+derive a tracker from the terminal's cwd. The [workflow](sessions.md#workspaces-and-configuration-targets)
+may start in an issue worktree, a primary checkout or isolated per-run scratch.
+The launcher must not substitute the caller's directory or home.
+
 The hc seed uses `hc run --json --bg` and `start_output = "json"` to bind the
 terminal object's address. Existing configs are preserved on install: add
 `start_output = "json"` under `[launcher.profiles.hc]` and `--json` to its `hc run` argv
@@ -73,13 +87,11 @@ rename existing sessions: later operations use the address recorded on the claim
 
 `driver = "herdr"` supplies Herdr's start, exists, focus, close and rename defaults;
 the seed's attach and send still use `hc`. Worktree-backed runs open a new space
-named with the issue title and rooted in the launch directory. Runs without a
-worktree open named issue tabs in the local space whose effective project is the
-same tracker root in the primary checkout, regardless of focus or display name.
-Like the dashboard, this uses the first live terminal cwd in tab order, resolved
-to the nearest tracker within that checkout; separate nested trackers in one Git
-repository remain separate projects. Non-Git folders must have their own tracker.
-The creation folder is used only when no live terminal cwd is available.
+named with the issue title and rooted in the launch directory. Shared placement
+opens named issue tabs in a matching local space, not one selected by focus or
+display name. Herdr uses the first live terminal cwd in tab order and consults
+the creation folder only when no live terminal cwd is available. Space matching
+does not change the run's working directory or select a tracker.
 Dashboard launches prefer their exact space ID only when its effective project
 and machine match. With no matching space, the first launch creates the project
 space with the issue as its first named tab; later launches reuse it. Multiple
@@ -128,7 +140,7 @@ identity refuses these launches instead of choosing another session.
 Workers own separate durable destinations. The first human `trk worker start NAME`
 with a selected Rex profile captures the invoking live pane's full session ID,
 endpoint, host ID and server instance ID before enabling admissions. The binding
-lives in the tracker's SQLite database (`.trk/trk.db`), in
+lives in the installation database (`TRK_HOME/trk.db`), in
 `worker_rex_destination`, not in the pane or shared supervisor environment.
 Restarting a worker validates and reuses its binding without resolving a new
 `REX_BLOCK`. Closing or moving the original pane, renaming the destination, or
@@ -153,9 +165,9 @@ Missing sessions, changed server identities and configured-endpoint mismatches
 refuse new worker launches with explicit human rebind guidance, never a name-based
 lookup or silent fallback. Each run records its own session and block for later
 lifecycle operations.
-Both launch preflight and the run-bound bootstrap validate the working directory,
-including nested projects and workflows without a worktree. Rex's fallback to a
-home directory is never accepted.
+Both launch preflight and the run-bound bootstrap validate the resolved working
+directory, including for runs in scratch. Rex's fallback to a home directory
+is never accepted.
 
 The run ID is the creation idempotency key. Rex's replay cache is short-lived;
 trk does not retry an uncertain creation request. Before starting the harness,
@@ -242,9 +254,13 @@ qualification is not a new unattended guarantee for tmux, hc, custom adapters or
 future harness versions. Legacy send retries can repeat input after an ambiguous
 failure; native Rex never retries uncertain input.
 
-Missing operations cannot be borrowed from another profile. For unknown liveness,
-inspect the original terminal directly and restore the independently verified
-original endpoint/profile where possible; do not treat unknown as gone or live.
+For recovery, compare `trk show ID --with runs,claims --json` and the recorded
+plan in `trk show ID --verbose --json` with the actual workspace and launcher.
+Changing directories, moving a checkout or editing configuration cannot
+retarget a retained run. Missing operations cannot be borrowed from another profile.
+For unknown liveness, inspect the original terminal directly. Restore the
+independently verified original endpoint/profile where possible; do not treat
+unknown as gone or live.
 Resolve native authentication, trust or modal prompts yourself. A changed Rex
 server instance is not authority to restart a conversation in a surviving block.
 Reconcile uncertain resources before a human reopens/relaunches or releases an

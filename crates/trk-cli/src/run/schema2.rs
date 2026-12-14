@@ -82,6 +82,22 @@ fn launch_worktree(
     Ok(plan)
 }
 
+fn check_session_root(session_dir: &Path) -> Result<()> {
+    let root = session_dir
+        .parent()
+        .expect("installation sessions directory");
+    if worktree_identity(root)? != root || (root.exists() && !root.is_dir()) {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!(
+                "expected a private installation directory at {}",
+                root.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn write_files(
     plan: &RunPlan,
     paths: &trk_core::context::RunPaths<'_>,
@@ -97,11 +113,15 @@ fn write_files(
         let decision = launch_worktree(checkout, worktree, id, branch, reuse_worktree)?;
         ensure_worktree(checkout, worktree, branch, base, decision)?;
     }
+    let sessions = paths.session_dir.parent().expect("sessions directory");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
+        .create(sessions)?;
+    check_session_root(&paths.session_dir)?;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
         .create(&paths.session_dir)?;
-    std::fs::create_dir_all(&plan.workspace.cwd)?;
     for (path, content) in &plan.execution.files {
         let path = Path::new(path);
         if let Some(parent) = path.parent() {
@@ -120,6 +140,7 @@ fn write_files(
         file.set_len(0)?;
         file.write_all(content.as_bytes())?;
         if checkout.is_some()
+            && plan.workspace.cwd != paths.session_dir
             && let Ok(relative) = path.strip_prefix(&plan.workspace.cwd)
         {
             crate::env::git_exclude(
@@ -179,7 +200,7 @@ pub(super) fn run(
     // Opening a second source reader can create sidecars before validation;
     // raw snapshot file descriptors can release another Store's POSIX locks.
     // This read transaction ends before compilation, claims or external work.
-    let (mut issue, epics) = read_store.read(Some(sponsor), |c| {
+    let (mut issue, epics, revision) = read_store.read(Some(sponsor), |c| {
         Ok((
             c.show(
                 id,
@@ -190,6 +211,7 @@ pub(super) fn run(
                 },
             )?,
             c.epics(false)?,
+            c.issue_revision(id)?,
         ))
     })?;
     let repository = issue
@@ -207,9 +229,16 @@ pub(super) fn run(
     };
     let env = selected_env.as_ref().unwrap_or(env);
     let config = &env.schema2;
-    let uuid = uuid::Uuid::new_v4().to_string();
-    let paths = env.loc.run_paths(config, id, &uuid);
+    let launch_id = uuid::Uuid::new_v4();
+    let uuid = launch_id.to_string();
+    let paths = env.loc.run_paths(
+        config,
+        id,
+        repository.as_ref().map(|repo| repo.id.as_str()),
+        &uuid,
+    );
     let session_dir = &paths.session_dir;
+    check_session_root(session_dir)?;
     let checkout = paths.repository.as_ref().map(|repo| repo.primary);
     let worktree = paths
         .repository
@@ -226,7 +255,7 @@ pub(super) fn run(
         .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
-    let mut trk_env = env.launch_env();
+    let mut trk_env = env.launch_env(&uuid);
     if let Ok(path) = std::env::var("PATH") {
         trk_env.insert("PATH".into(), path);
     }
@@ -265,7 +294,8 @@ pub(super) fn run(
             }
             compiler.render(selection.as_ref().expect("selected resources"), input)
         };
-    // Resolve stable resources once; only session rendering changes after admission.
+    // Allocate identity in memory. Even a worker must render and qualify the
+    // exact command it will launch before claiming or reserving a slot.
     let preliminary = compile(
         &issue,
         "agent:preview:prospective",
@@ -278,14 +308,25 @@ pub(super) fn run(
     ActorId::parse(&actor)?;
     let mut selected = None;
     let mut decisions = preliminary;
+    if let Some(target) = &decisions.workspace.configuration
+        && (worktree_identity(target)? != *target
+            || (checkout.is_some() && Some(target) == config.user_manifest.as_ref()))
+    {
+        return Err(Error::new(
+            Code::InvalidState,
+            format!(
+                "configuration target {} is not isolated to its selected scope",
+                target.display()
+            ),
+        )
+        .with_issue(id));
+    }
     if !args.dry_run && !args.print && !args.foreground {
         selected = Some(choose_launcher(&mut decisions, env)?);
     }
     let naming = selected.clone().unwrap_or_default();
-    let project = env
-        .loc
-        .root
-        .file_name()
+    let project = checkout
+        .and_then(Path::file_name)
         .unwrap_or_default()
         .to_string_lossy();
     let issue_type = issue["type"].as_str().unwrap_or_default().to_owned();
@@ -296,7 +337,7 @@ pub(super) fn run(
         ("type", &issue_type),
     ]);
     issue["state"] = json!("claimed");
-    issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref())});
+    issue["claim"] = json!({"actor": actor, "agent": agent_name, "worktree": decisions.workspace.worktree, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "run_id": uuid, "authority_generation": 1});
     let mut plan = compile(&issue, &actor, &terminal, &trk_env)?;
     // Only launcher availability is reusable across identity-dependent renderings.
     for (target, source) in plan.availability.iter_mut().zip(&decisions.availability) {
@@ -358,7 +399,21 @@ pub(super) fn run(
             "replacement launcher cannot deliver the gate briefing",
         ));
     }
-    let mut identity = json!({"actor": actor, "on_behalf_of": sponsor, "terminal": selected.as_ref().map(|_| &terminal), "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()), "session_dir": session_dir});
+    let mut identity = json!({
+        "actor": actor, "on_behalf_of": sponsor, "branch": branch,
+        "terminal": selected.as_ref().map(|_| &terminal),
+        "launcher": selected.as_ref().and_then(|launcher| launcher.name.as_deref()),
+        "session_dir": session_dir, "home": env.loc.home.dir,
+    });
+    if let Some(pin) = selected
+        .as_ref()
+        .and_then(|launcher| launcher::repository_pin(env, launcher))
+    {
+        identity["repository_launcher"] = json!(pin);
+    }
+    if branch.is_some() {
+        identity["verification"] = json!(crate::gates::verification_pin(env));
+    }
     if args.dry_run {
         let data = if args.full {
             let mut snapshot = plan.inspection();
@@ -371,7 +426,37 @@ pub(super) fn run(
         };
         return Ok(Out::Text(crate::render::kv(&data, 0), data));
     }
-    let mut snapshot = Value::Null;
+    if !args.print {
+        let available = harness::executable(
+            &plan.execution.argv[0],
+            plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
+            &plan.workspace.cwd,
+        );
+        plan.availability[0].availability = if available {
+            Availability::Available
+        } else {
+            Availability::Unavailable
+        };
+        if !available {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                format!(
+                    "harness command {:?} is not executable on the launch PATH",
+                    plan.execution.argv[0]
+                ),
+            )
+            .with_detail("plan", plan.inspection()));
+        }
+    }
+    if let Some(repo) = &repository {
+        repo.checkout
+            .check_metadata()
+            .map_err(|error| error.with_issue(id))?;
+    }
+    identity["run_id"] = json!(uuid);
+    let mut snapshot = plan.inspection();
+    snapshot["identity"] = identity.clone();
+    snapshot["run_id"] = json!(uuid);
     let mut store = launch_store(env)?;
     let claim_opts = ClaimOpts {
         lease: None,
@@ -393,8 +478,17 @@ pub(super) fn run(
     let mut attempt = None;
     let run = store.write(&actor, false, |c| {
         crate::query::revalidate(c, id, selection_query)?;
-        let current = c.issue(id)?.repository_id;
-        if current.as_deref() != repository.as_ref().map(|repo| repo.id.as_str())
+        let current = c.issue(id)?;
+        if current.state == State::Open && c.issue_revision(id)? != revision {
+            return Err(Error::new(
+                Code::InvalidState,
+                "issue changed while preparing the launch",
+            )
+            .with_issue(id)
+            .with_hint("inspect the changed issue and retry the launch"));
+        }
+        c.launch_id = Some(launch_id);
+        if current.repository_id.as_deref() != repository.as_ref().map(|repo| repo.id.as_str())
             || match &repository {
                 Some(repo) => c.repository(&repo.id)?.checkout != repo.checkout,
                 None => false,
@@ -450,46 +544,6 @@ pub(super) fn run(
                 launch_intent: Some(uuid::Uuid::new_v4().to_string()),
             },
         )?;
-        issue["claim"]["run_id"] = json!(run.id);
-        issue["claim"]["authority_generation"] = json!(run.authority_generation);
-        trk_env.insert("TRK_RUN_ID".into(), run.id.clone());
-        let mut prepared = compile(&issue, &actor, &terminal, &trk_env)?;
-        // Launcher probes qualify stable profile selection, never the harness argv.
-        for (target, source) in prepared.availability.iter_mut().zip(&plan.availability) {
-            if matches!(target.kind, AvailabilityKind::Launcher) {
-                target.availability = source.availability.clone();
-            }
-        }
-        for (target, source) in prepared.launchers.iter_mut().zip(&plan.launchers) {
-            target.availability = source.availability.clone();
-        }
-        plan = prepared;
-        if !args.print {
-            let available = harness::executable(
-                &plan.execution.argv[0],
-                plan.execution.env.get("PATH").map(std::ffi::OsStr::new),
-                &plan.workspace.cwd,
-            );
-            plan.availability[0].availability = if available {
-                Availability::Available
-            } else {
-                Availability::Unavailable
-            };
-            if !available {
-                return Err(Error::new(
-                    Code::ConfigInvalid,
-                    format!(
-                        "harness command {:?} is not executable on the launch PATH",
-                        plan.execution.argv[0]
-                    ),
-                )
-                .with_detail("plan", plan.inspection()));
-            }
-        }
-        identity["run_id"] = json!(run.id);
-        snapshot = plan.inspection();
-        snapshot["identity"] = identity.clone();
-        snapshot["run_id"] = json!(run.id);
         // Append-only, claim-linked snapshot survives later config edits and session GC.
         c.event(
             Some(id),

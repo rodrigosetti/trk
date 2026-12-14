@@ -140,7 +140,12 @@ fn compile_with_epics(
     let worktree = dir.path().join("worktree-not-created");
     let home = dir.path().join("state");
     let checkout = dir.path().join("checkout");
-    let env = BTreeMap::from([("TRK_HOME".into(), home.to_string_lossy().into_owned())]);
+    let env = BTreeMap::from([
+        ("TRK_HOME".into(), home.to_string_lossy().into_owned()),
+        ("TRK_ACTOR".into(), "invoking-actor".into()),
+        ("TRK_RUN_ID".into(), "selected-run".into()),
+        ("TRK_AUTHORITY_GENERATION".into(), "42".into()),
+    ]);
     let mut issue = issue.clone();
     issue["difficulty"] = json!(difficulty);
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
@@ -241,6 +246,44 @@ fn compiles_ordered_content_guidance_and_default_without_difficulty() {
         plan.execution.mcp_servers["mcpServers"]["search"]["env"]["FROM_ENV"],
         "${env:SECRET}"
     );
+}
+
+#[test]
+fn managed_identity_wins_before_rendering_harness_and_stdio_helper_settings() {
+    let config = CONFIG
+        .replace(
+            "command = \"/never-run-harness\"",
+            r#"command = "/never-run-harness"
+env = { TRK_HOME = "wrong", TRK_ACTOR = "wrong", TRK_RUN_ID = "wrong", TRK_AUTHORITY_GENERATION = "99", SEEN = "{{ trk_env.TRK_ACTOR }}:{{ trk_env.TRK_RUN_ID }}" }"#,
+        )
+        .replace(
+            "env = { TOKEN",
+            "env = { TRK_HOME = 'wrong', TRK_ACTOR = 'wrong', TRK_RUN_ID = 'wrong', TRK_AUTHORITY_GENERATION = '99', TOKEN",
+        );
+    let plan = compile(
+        &config,
+        &issue("research"),
+        Overrides::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    let env = &plan.execution.env;
+    assert!(Path::new(&env["TRK_HOME"]).is_absolute());
+    assert_eq!(env["TRK_ACTOR"], "agent:test");
+    assert_eq!(env["TRK_RUN_ID"], "selected-run");
+    assert_eq!(env["SEEN"], "agent:test:selected-run");
+    assert!(!env.contains_key("TRK_AUTHORITY_GENERATION"));
+    let helper = &plan.execution.mcp_servers["mcpServers"]["search"]["env"];
+    for key in ["TRK_HOME", "TRK_ACTOR", "TRK_RUN_ID"] {
+        assert_eq!(helper[key], env[key]);
+        assert!(plan.execution.argv.contains(&env[key]));
+    }
+    assert!(helper.get("TRK_AUTHORITY_GENERATION").is_none());
+    assert_eq!(helper["FROM_ENV"], "${env:SECRET}");
+    let execution = plan.inspection()["execution"].to_string();
+    assert!(!execution.contains("selected-run"));
+    assert!(!execution.contains("agent:test"));
 }
 
 #[test]
@@ -410,7 +453,7 @@ fn branch_work_requires_git_and_notes_never_get_branch_landing() {
 fn templates_can_guard_checkout_facts_even_with_a_configured_base() {
     let config = CONFIG.replace(
         "ROLE {{ agent.name }}",
-        "{% if issue.repository %}{{ issue.repository.primary_root }}:{{ base }}{% elif project.root is none and project.name is none and base is none and config.run.base is none %}scratch:{{ cwd }}{% endif %}",
+        "{% if issue.repository %}{{ issue.repository.primary_root }}:{{ base }}{% elif issue.repository is none and project.root is none and project.name is none and base is none and config.run.base is none and worktree is none and verify is none and config.run.verify is none and config.run.worktrees is none %}scratch:{{ cwd }}{% endif %}",
     );
     for checkout in [false, true] {
         let plan = compile(
@@ -430,6 +473,21 @@ fn templates_can_guard_checkout_facts_even_with_a_configured_base() {
             );
             assert_eq!(plan.inspection()["base"], Value::Null);
         }
+    }
+}
+
+#[test]
+fn stored_association_cannot_be_replaced_by_a_preview_checkout() {
+    let mut research = issue("research");
+    research["repository"] = Value::Null;
+    let scratch = compile(CONFIG, &research, Overrides::default(), false, None).unwrap();
+    assert_eq!(scratch.issue.get("repository"), Some(&Value::Null));
+    assert!(compile(CONFIG, &research, Overrides::default(), true, None).is_err());
+
+    research["repository"] = json!({"id": "selected", "primary_root": "/stored/checkout"});
+    for checkout in [false, true] {
+        let error = compile(CONFIG, &research, Overrides::default(), checkout, None).unwrap_err();
+        assert!(error.to_string().contains("selected checkout"));
     }
 }
 

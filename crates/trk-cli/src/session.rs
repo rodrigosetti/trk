@@ -204,7 +204,9 @@ pub fn supervise(global: &Global, issue: &str, actor: &str, argv: &[String]) -> 
             sig as usize,
         )?);
     }
-    let mut child = match Command::new(&argv[0]).args(&argv[1..]).spawn() {
+    let mut child = Command::new(&argv[0]);
+    crate::env::clear_git_context(&mut child);
+    let mut child = match child.args(&argv[1..]).spawn() {
         Ok(child) => child,
         Err(error) => {
             store.write(actor, false, |c| {

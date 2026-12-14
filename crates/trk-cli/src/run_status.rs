@@ -13,6 +13,10 @@ use crate::env::Env;
 pub(crate) struct RunStatus {
     #[serde(flatten)]
     pub record: RunRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_dir: Option<Value>,
     pub claim_authority: String,
     pub waiting: Option<WaitingView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +75,7 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
     let (terminal_presence, launcher_recovery) = if let Some(rex) = &record.rex {
         (crate::rex::terminal_presence(rex), None)
     } else {
-        match crate::launcher::for_claim(env, record.launcher.as_deref()) {
+        match crate::launcher::for_run(env, c, &record) {
             Ok(Some(launcher)) if !launcher.is_rex() => (
                 crate::run::session_alive(
                     &launcher,
@@ -143,8 +147,15 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
         .collect();
     let mut owns_revision = false;
     let mut wake = None;
+    let mut workspace = None;
+    let mut session_dir = None;
     for event in c.events(&record.issue_id)? {
         match event.op.as_str() {
+            "set" if event.payload["launch_plan"]["run_id"] == record.id => {
+                let mut plan = event.payload;
+                workspace = Some(plan["launch_plan"]["workspace"].take());
+                session_dir = Some(plan["launch_plan"]["identity"]["session_dir"].take());
+            }
             "claim" => {
                 owns_revision = event.payload["claim"]
                     .as_i64()
@@ -160,6 +171,8 @@ pub(crate) fn inspect(env: &Env, c: &trk_core::Ctx<'_>, record: RunRecord) -> Re
     let delivery = json!({"inbox": c.inbox_messages(&record.id)?, "wake": wake});
     Ok(RunStatus {
         record,
+        workspace,
+        session_dir,
         claim_authority: claim_authority.into(),
         waiting,
         cause,

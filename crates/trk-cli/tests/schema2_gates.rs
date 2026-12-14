@@ -322,6 +322,7 @@ fn completion_requires_actual_issue_worktree_not_the_primary_checkout() {
         "-m",
         "initial",
     ]);
+    fixture.ok(&["edit", &fixture.id, "--repo", "."]);
     let config = CONFIG
         .replace("repository = \"optional\"", "repository = \"required\"")
         .replace(
@@ -360,7 +361,8 @@ receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], ev
             .unwrap()
             .contains("worktree")
     );
-    let worktree = fixture.root().join(".trk/worktrees").join(&fixture.id);
+    let plan = fixture.ok(&["run", &fixture.id, "--dry-run"]);
+    let worktree = Path::new(plan["workspace"]["worktree"].as_str().unwrap());
     git(&[
         "worktree",
         "add",

@@ -255,6 +255,9 @@ For retained plans, use `trk log ID --json` and inspect `payload.launch_plan`, o
 `trk show ID --verbose --json` and inspect `launches[].plan`. Run history through
 `trk runs ID --json` or `trk show ID --with runs,claims --json` retains attempt
 identity and lifecycle evidence; it is not a recompilation of historical plans.
+`runs` also reports `workspace` (including `cwd` and any `configuration` target)
+and `session_dir` when a launch plan was recorded. These paths describe the
+original attempt, not the checkout or directory used to inspect it.
 
 Started launches also persist a separate `launch_delivery` timeline event with
 `run_id`, redacted `launcher_output`, `warnings` and `briefing_sent`, so compact

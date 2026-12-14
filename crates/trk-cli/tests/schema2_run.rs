@@ -1213,10 +1213,7 @@ fn identity_dependent_missing_commands_are_probe_free_in_preview_and_print() {
     );
     let before = files(&f.root.join(".trk"));
     let preview = f.ok(&["run", &f.id, "--dry-run", "--full"]);
-    assert_eq!(
-        preview["execution"]["argv"][0],
-        "/missing-prospective-harness"
-    );
+    assert_eq!(preview["execution"]["argv"][0], "/missing-final-harness");
     assert_eq!(before, files(&f.root.join(".trk")));
     let prepared = f.ok(&["run", &f.id, "--print", "--full"]);
     assert_eq!(prepared["execution"]["argv"][0], "/missing-final-harness");

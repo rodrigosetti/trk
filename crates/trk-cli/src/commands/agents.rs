@@ -18,7 +18,12 @@ fn schema2_plan(
 
     let id = issue["id"].as_str().expect("issue or diagnostic sample ID");
     // Prospective paths and identities only: diagnostics never prepare a session.
-    let paths = env.loc.run_paths(&env.schema2, id, "preview");
+    let paths = env.loc.run_paths(
+        &env.schema2,
+        id,
+        issue["repository"]["id"].as_str(),
+        "preview",
+    );
     let worktree = paths
         .repository
         .as_ref()
@@ -26,7 +31,7 @@ fn schema2_plan(
     let base = env.base();
     let terminal = format!("trk-{id}-preview");
     let trk_bin = std::env::current_exe()?;
-    let trk_env = env.launch_env();
+    let trk_env = env.launch_env("preview");
     let plan = env.schema2.compiler().compile(CompileInput {
         issue,
         epics,

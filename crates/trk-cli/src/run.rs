@@ -241,11 +241,7 @@ enum WorktreePlan {
 }
 
 fn worktree_git(checkout: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(checkout)
-        .args(args)
-        .output()?;
+    let out = crate::env::git_command(checkout).args(args).output()?;
     if !out.status.success() {
         return Err(Error::new(
             Code::InvalidState,
@@ -465,12 +461,8 @@ fn ensure_worktree(
         ],
     )
     .is_some();
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(checkout)
-        .args(["worktree", "add"])
-        .arg(path);
+    let mut command = crate::env::git_command(checkout);
+    command.args(["worktree", "add"]).arg(path);
     if exists {
         command.arg(branch);
     } else {
@@ -741,7 +733,9 @@ fn claim_session_alive(env: &Env, claim: &ClaimView) -> Result<Option<bool>> {
     else {
         return Ok(None);
     };
-    let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())? else {
+    let Some(launcher) =
+        launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())?
+    else {
         return Ok(None);
     };
     if launcher.is_rex() {
@@ -1005,9 +999,12 @@ pub fn attach_run(env: &Env, id: &str, run_id: Option<&str>) -> Result<Out> {
             }
             Ok((id, record))
         })?;
-        let launcher = launcher::for_claim(env, record.launcher.as_deref())?.ok_or_else(|| {
-            Error::new(Code::InvalidState, "run has no recorded launcher profile")
-        })?;
+        let launcher = env
+            .store()?
+            .read(None, |c| launcher::for_run(env, c, &record))?
+            .ok_or_else(|| {
+                Error::new(Code::InvalidState, "run has no recorded launcher profile")
+            })?;
         let terminal = record
             .terminal
             .filter(|name| !name.trim().is_empty())
@@ -1460,23 +1457,7 @@ fn direct_rex(env: &Env, run: Option<&str>) -> Result<Option<trk_core::rex::RexR
 }
 
 fn session_launcher(env: &Env, claim: &Claim) -> Result<Option<Launcher>> {
-    let pinned_rex = claim
-        .run_id
-        .as_deref()
-        .map(|run| env.store()?.read(None, |c| c.rex_run(run)))
-        .transpose()?
-        .flatten();
-    if pinned_rex.is_some() {
-        return Ok(Some(Launcher {
-            name: claim.launcher.clone(),
-            profile: trk_core::config_v2::settings::LauncherProfile {
-                driver: Some(trk_core::config_v2::settings::LauncherDriver::Rex),
-                ..Default::default()
-            },
-            ..Default::default()
-        }));
-    }
-    launcher::for_claim(env, claim.launcher.as_deref())
+    launcher::recorded(env, claim.run_id.as_deref(), claim.launcher.as_deref())
 }
 
 fn routed_session(
@@ -1592,7 +1573,7 @@ pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
     let Some(name) = claim.terminal.as_deref() else {
         return Ok(());
     };
-    if let Some(launcher) = launcher::for_claim(env, claim.launcher.as_deref())?
+    if let Some(launcher) = session_launcher(env, &claim)?
         && launcher.is_herdr()
     {
         launcher.rename(env, &claim, name, &format!("[closed] {title}"))?;

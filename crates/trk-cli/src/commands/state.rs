@@ -59,7 +59,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                         "named gates do not accept --force",
                     ));
                 }
-                let gate = crate::gates::accept(
+                let (gate, selected) = crate::gates::accept(
                     env,
                     &id,
                     &gate,
@@ -68,7 +68,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                     on_pass.as_deref(),
                     every.as_deref(),
                 )?;
-                return with_open(env, |s| {
+                return with_open(selected.as_ref().unwrap_or(env), |s| {
                     s.write(&actor, dry_run, |c| {
                         gate.write(c, reason.as_deref().unwrap_or_default())?;
                         c.show(&id, SHOWN)

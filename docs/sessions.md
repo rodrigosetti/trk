@@ -25,10 +25,21 @@ trk run 04kq7 --model provider/model --dry-run --full --json # full plan with re
 trk agent preview std.agents.implementer --issue 04kq7 --json # rendered instructions and briefing
 ```
 
+**The issue selects the checkout.** `trk run ID` and `trk agent preview AGENT
+--issue ID` resolve the exact ID in `TRK_HOME` (default `~/.trk`) and use its
+stored repository or none. This applies separately to every issue in a batch.
+For example, previewing API work from a web checkout uses the API checkout's
+base, verification and landing policy. Even if you filed from a linked worktree,
+only the primary checkout's optional `.trk/config.toml` overlays user settings.
+An unassociated issue ignores both checkouts. A missing checkout, invalid catalog
+or incompatible workspace blocks that launch before it claims the issue or
+creates a workspace. There is no fallback to the caller's directory.
+
 Agent preview shows rendered instructions and briefing; it does not expose a tracker tool catalog.
 `std.agents.implementer` assumes `[imports] std = "builtin:standard@1"`.
-`trk agent list` shows a prospective plan per active issue type, not every exported
-agent; `trk agent check` also validates declared exports.
+`trk agent list` shows prospective plans, not every exported agent; `trk agent
+check` also validates declared exports. These commands inspect the user catalog
+unless you select one with `--repo PATH`. Do not combine `--repo` with `--issue`.
 
 Default schema-2 briefings show the assigned epic (up to 1 KiB of its active
 description), not the active epic menu, and the latest three notes in chronological
@@ -142,17 +153,19 @@ An unconfirmed launcher response can retain that issue's claim to prevent duplic
 inspect the per-issue error's hint before retrying.
 
 `--dry-run` previews the ordered selection without persisting claims, creating
-worktrees, writing session files, or launching sessions. `--print` instead prepares
+worktrees, writing session files, probing launchers or executing configured
+commands. Launcher availability remains unresolved. `--print` instead prepares
 and claims each issue without starting its session. Neither mode proves harness
 authentication, receipt of a briefing, or an unattended lifecycle; a prepared run
 is not a running session.
 
-By default, `trk run` returns a compact receipt: issue/run identity, actor, agent,
-harness, routing, model/reasoning, workspace, worktree, session directory, terminal,
-launcher, status, warnings and briefing delivery. Preview `run_id` is null; statuses
+By default, `trk run` returns a compact receipt: issue/run identity, repository,
+manifests, actor, agent, harness, routing, model/reasoning, workspace, worktree,
+session directory, terminal, launcher, status, warnings and briefing delivery.
+Preview `run_id` is null; statuses
 are `preview`, `prepared`, `started` or `exited`. Started receipts also retain
 `briefing_sent`. Delivery describes launcher delivery, not harness acknowledgement
-or completion. Receipts omit prompt text, provenance, execution details and `plan`.
+or completion. Receipts omit prompt text, detailed provenance, execution details and `plan`.
 
 Use `--full` to preserve the previous full redacted output: previews and `--print`
 return the plan at the top level; started results contain it under `plan`.
@@ -169,33 +182,51 @@ Any failed attempt makes the command exit nonzero using the first failure's exit
 code; all outcomes remain available in `error.results` (or in pretty output).
 A limit of one returns the single receipt or full result without a batch wrapper.
 
+### Workspaces and configuration targets
+
 The agent for a run is `--agent` (a one-off override), else the catalog route's agent.
 Both standard compositions activate eleven types; repository changes use
 `implementer`, research and plan their own roles, ops `operator`, and trk_config
 its dedicated [configuration role](config-schema-2.md#packaged-standard-compositions).
 The route's workflow selects worktree policy; resources come from explicit
 manifests, not `types/*.toml` discovery. `--agent` does not override that policy.
-Repository-change workflows use issue worktrees; notes, service-operation and
-configuration workflows do not. These use the primary checkout or isolated session
-scratch; configuration writes are restricted to the selected manifest, not the
-workspace. Inside Git, issue-worktree policy creates or reuses
-`.trk/worktrees/<ID>` on a new `trk/<ID>` branch at the resolved `[run] base`.
-Existing branches recorded for an issue, including legacy branch names, are reused.
-The worktree contains the whole repository;
-the session starts at the project's relative path inside it (for example,
-`<worktree>/services/api` for a project at `repo/services/api`). Claims record the
-worktree root, not that nested launch directory.
+In `trk run ID --dry-run --full --json`, inspect `issue.repository`,
+`provenance.manifests`, `base`, the selected route and `landing_kind`.
+`workspace.kind` is policy; `workspace.cwd` is the planned launch directory.
+`workspace.worktree` and `workspace.configuration` are paths when applicable,
+not booleans or proof that a worktree or file exists.
 
-Branch deliverables require Git: outside Git, preview and launch reject them.
-Select an explicit non-branch workflow using `session_directory` or `project_root`
-instead. Session-directory policy runs in `.trk/sessions/<uuid>` and creates
-neither a branch nor a Git worktree.
-Primary-project policy runs in the primary project root, creates neither branch
-nor worktree, and records no worktree path in its claim.
-In previews (`trk agent preview` and `trk run --dry-run --json`),
-`workspace.kind` expresses policy; `workspace.cwd` is the prospective launch
-directory and `workspace.worktree` is a prospective Git worktree path or null,
-not a policy boolean or proof that a worktree has been created.
+| Workflow workspace | With a repository | Without a repository |
+| --- | --- | --- |
+| `issue_worktree` | Isolated issue Git worktree | Invalid |
+| `project_root` | Primary checkout | Invalid |
+| `session_directory` | Per-run scratch | Per-run scratch |
+| `repository_or_session` | Primary checkout | Per-run scratch |
+| `tracker_configuration` | Primary checkout; target `<primary-root>/.trk/config.toml` | Per-run scratch; target `TRK_HOME/config.toml` |
+
+Repository changes create or reuse a worktree at
+`TRK_HOME/worktrees/<repo-id>/<ID>` by default. New `trk/<ID>` branches start
+at the selected checkout's resolved `[run] base`; existing recorded issue
+branches are reused. The session starts at the worktree root, even if you
+selected a subdirectory. The user manifest can override `[run] worktrees`.
+
+Each run has its own `TRK_HOME/sessions/<run-id>` directory. Workflows that
+use scratch start there, not in the user's home, the tracker root or the
+invoking directory. Standard research, plan and ops use `repository_or_session`
+and never acquire a branch landing. For example, an unassociated researcher
+can record notes and links, wait on an eligible `timer` discovered with
+`trk gates --issue ID --json`, or close with its findings.
+
+For `trk_config`, only the target manifest is writable, not its directory,
+imports or runtime state. Never commit user settings or substitute a user
+edit for a missing repository override. For repository settings, verify the
+primary checkout and configured base before editing and again before committing
+only changes to already tracked settings. After the final edit, require
+`trk agent check --repo PATH --json` for that repository. For user changes,
+check the user catalog without `--repo` and every accessible affected repository
+with it. Inspect representative issue previews and full dry runs in those
+contexts. Record unavailable contexts and reasons; failed checks or insufficient
+evidence block completion.
 
 Gate execution context is separate from launch cwd. Executable handlers use their
 pinned declaring directory and trusted accepted context, not a shell command in
@@ -220,9 +251,14 @@ credential rotation or incident investigation), not a repository change to land.
 It records the initial state, notes every state-changing command before execution,
 and verifies and records the result. Before destructive or irreversible work it
 asks the user in the session and proceeds only on their authorizing answer; this
-approval does not use trk `wait`. Repository code/config fixes are filed as
-follow-up `change` issues instead of edited. The operator closes with the outcome
-and evidence; its instructions include shared tracker rules but no landing recipe.
+approval does not use trk `wait`. Rather than editing repository code or config,
+the operator files follow-up `change` issues with an explicit `--repo PATH`.
+It closes with the outcome and evidence; its instructions include shared tracker
+rules but no landing recipe.
+
+For custom prompts, guard repository-only settings with `{% if issue.repository %}`.
+Without a repository, `verify`, `config.run.verify` and `config.run.worktrees`
+are null. With a repository, an unset verification command is an empty string.
 
 Compute selection comes from `[compute.by_difficulty]`, falling back to
 `[compute] default` for an unset or unmapped difficulty. The compute profile
@@ -247,24 +283,37 @@ attach, send, resume or automatic wake support after the harness exits.
 
 Managed and unmanaged sessions use the same [trk skill](#agent-skill) and CLI.
 The briefing carries the issue's named filing answers (or historical description),
-notes, epic membership and active epic menu. Prompt templates receive
+recent notes and epic membership. Prompt templates receive
 `issue.content.kind`, `issue.content.answers` and saved `issue.content.fields` for
 named content, or `issue.content.text` for legacy content; `issue.description` is
 available only for legacy content. Membership and the menu are `issue.epic` and `epics`.
-Read current state with `trk show ID --json` and record findings with
-`trk note ID "finding" --json`.
+`issue.repository` is an object or null. Guard checkout-only text with
+`{% if issue.repository %}` before reading `issue.repository.primary_root`;
+`project.root` and `base` are null without a repository. Use `cwd` for the
+workspace and `workflow.configuration` for the optional target. Preview both
+contexts for types that allow either. Read current state with `trk show ID
+--json` and record findings with `trk note ID "finding" --json`.
 
 Before filing follow-ups, inspect existing issues and `trk epic list --json` to
-reuse matches and select an epic only when relevant. Discover the selected type's
-required fields with `trk fields --type change --json` (omit `--type` to inspect
-the project default). Supply the title separately and repeat `--field NAME=TEXT`
-for every required answer, under the session actor. For the standard composition:
+reuse matches and select an epic only when relevant. **Follow-ups never inherit
+a repository**, even inside an issue worktree or when linked to the parent.
+For repository work, use the same explicit `--repo PATH` for field discovery
+and creation. Use `--repo .` only in the intended checkout. From scratch, name
+the checkout explicitly. For no repository, omit `--repo` on both commands.
+Supply the title separately and repeat `--field NAME=TEXT` for every required
+answer under the session actor. For example, with the standard composition:
 
 ```sh
-trk create "Add claim expiry coverage" --type change \
+trk fields --repo "$HOME/Code/api" --type change --json
+trk create "Add claim expiry coverage" --repo "$HOME/Code/api" --type change \
   --field scope="Cover expired claim handling in the CLI." \
   --field acceptance_criteria="Expired claims become available; live claims remain owned." \
   --json
+
+trk fields --type research --json
+trk create "Compare lease policies" --type research \
+  --field question="Which lease duration best balances recovery and continuity?" \
+  --field scope="Compare published defaults and renewal strategies." --json
 ```
 
 `-d` does not substitute for named answers. Historical descriptions remain
@@ -272,8 +321,19 @@ readable with `trk show` and editable with `trk edit ID -d "text" --json`.
 An assigned issue is a responsibility, not a permissions boundary: agents can inspect
 and maintain related work without switching identities or stealing claims.
 
-Managed sessions inherit `TRK_ACTOR` unchanged. Unmanaged agents must establish a
-stable `agent:<harness>:<session-id>` identity when it is absent, using
+Managed sessions receive the absolute `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID`.
+Preserve all three unchanged across tools and shells. Before assigned work, on
+switching tools and after any wake, use `trk whoami --json` and `trk show ID
+--with runs,claims --json` in that environment to verify the installation,
+actor, run and current claim. Stop if they do not match.
+
+The Codex adapter sets these values with `shell_environment_policy.set` without
+replacing your `include_only` policy. Claude Code receives them via `--settings`.
+The OMP issue helper pins the trk executable and session identity, but only runs
+`trk show ID --json`. Use the CLI for claim history and mutations.
+
+Unmanaged agents must establish a stable `agent:<harness>:<session-id>` identity
+when it is absent, using
 `export TRK_ACTOR='agent:<harness>:<session-id>'` or the same `--as` value on every
 command. Use the real harness and a unique session ID (generate a UUID once if
 needed), then verify with `trk whoami --json`. Do not silently use the configured
@@ -383,10 +443,10 @@ than silently continuing as owner. Waiting ends the claim, not the session, and
 ordinary waiting/resume/wake transitions are not ownership loss; they retain their
 existing rules rather than triggering expiry recovery.
 
-Keep the managed session's inherited actor and `TRK_RUN_ID` intact. Its normal
-environment follows the current authority generation; an explicitly pinned stale
-generation still refuses. `--dry-run` records no process evidence; `--print`
-prepares a run, with evidence established when its supervised session starts.
+Managed sessions follow the current authority generation. Do not pin a
+generation at launch; a stale explicit generation refuses. `--dry-run`
+records no process evidence; `--print` prepares a run, with evidence established
+when its supervised session starts.
 Ordinary `claim` and `renew` are unchanged. Never reclaim a launched identity with
 `claim`, `--force` or supplied session metadata. If automatic recovery cannot
 restore ownership, inspect the reported error and ask a human to inspect
@@ -406,10 +466,14 @@ including after tracker restart. A replacement launch gets a new run ID even
 when it reuses the issue's branch and worktree. Ended runs and stale authority
 cannot renew, rebind or change the current claim.
 
-Inspect retained attempts with `trk runs <ID> --json`. Its array contains each
-durable run's actor, harness, workspace, launch intent, optional worker, authority
-generation and final outcome, plus current diagnostics. Attempts remain distinct
-after tracker restart, claim release, replacement and launcher outages.
+Inspect retained attempts with `trk runs <ID> --json`. Compare the recorded
+repository and checkout identity (if any), workspace, branch and launcher with
+the actual session. A later `cd`, edited manifest or renamed checkout cannot
+retarget a run. Use the recorded launch plan for recovery, not a new dry run.
+Each attempt also records actor, harness, launch intent, optional worker,
+authority generation and final outcome, alongside current diagnostics.
+Attempts remain distinct after tracker restart, claim release, replacement
+and launcher outages.
 `trk show <ID> --with runs --json` (also included with `--with claims` or
 `--with all`) retains the stored history without contacting a launcher or Rex.
 Legacy upgrades retain recorded host and launcher evidence; unknown bindings stay
@@ -465,8 +529,7 @@ how to replace an old run.
 ## Named workers
 
 A named worker fills a durable capacity bound from ready issues matching a query.
-Define it in the **project's** `.trk/config.toml`; user-level worker definitions
-are not inherited:
+Define it in the installation's `TRK_HOME/config.toml`, not in a repository override:
 
 ```toml
 [workers.backend]
@@ -518,12 +581,12 @@ trk worker start waiting-gates --query "epic=waiting-gates" --slots 1
 
 Both flags are required together, with exactly one nonblank name and positive
 integer slots. The query is validated before any definition or enablement is
-written. The definition is saved atomically in the project's `.trk/config.toml`,
+written. The definition is saved atomically in `TRK_HOME/config.toml`,
 so supervision and normal list/status/stop/tick commands retain it after the CLI
 exits. Stop leaves the definition and existing sessions intact; name-only start
 can enable it again. Repeating the same query and slots is idempotent. A name
 already defined with different query text or slots is rejected without overwriting
-it, even when stopped; edit project config explicitly to change a definition.
+it, even when stopped; edit the installation's config explicitly to change a definition.
 Name-only starts of one or more configured workers remain supported.
 
 Configuration alone never starts sessions. A tick fills slots once without
@@ -535,7 +598,7 @@ separately from definitions, with the human's attribution and timestamp.
 With Rex selected, the first human start captures a durable destination before
 enabling the worker: the invoking live pane's full session ID, configured
 endpoint, host ID and server instance ID. Each worker owns its own row in the
-tracker's SQLite database (`.trk/trk.db`), table `worker_rex_destination`.
+tracker's SQLite database (`TRK_HOME/trk.db`), table `worker_rex_destination`.
 The binding is independent of the shared supervisor and its inherited
 `REX_BLOCK`. Later starts validate and reuse it, without following a different
 invoking pane. Closing or moving the original pane and renaming the destination
@@ -552,7 +615,7 @@ human action; dispatch never guesses by session name or captures the supervisor'
 pane as a replacement. Agent inspection and ticks remain available, while start,
 stop and destination rebind remain human-only.
 
-`worker stop --all` disables every enabled worker in this project, including
+`worker stop --all` disables every enabled worker in this installation, including
 workers whose config entries were removed. Existing active and waiting sessions
 and waiting-queue state are unchanged. It succeeds with no enabled workers or on
 repeated calls. Supply either one or more names or `--all`, never both.
@@ -565,7 +628,7 @@ trk worker forget retired-name --json
 
 Forget requires the selected name to be **disabled, unconfigured and free of
 retained ownership**. Ask a human to stop an enabled worker and explicitly remove
-its project definition first. Active/waiting sessions, preparing reservations and
+its definition first. Active/waiting sessions, preparing reservations and
 uncertain launches refuse cleanup; inspect `worker status` and the launcher rather
 than discarding ownership. Agents may forget eligible workers, but start/stop
 remain human-only.
@@ -586,7 +649,7 @@ diagnostics; its historical runs remain available. Configuration alone never
 enables it.
 
 ### Supervision and ownership
-One project supervisor serves enabled workers and the independently enabled
+One installation supervisor serves enabled workers and the independently enabled
 waiting queue. Workers are visited round-robin, admitting at most one issue each
 before any gets another admission. Overlapping selectors still claim each issue
 only once. Dispatch runs separately from serialized waiting conditions: slow
@@ -741,11 +804,11 @@ launches are retained. Inspect per-issue errors and attempt diagnostics before r
 ## Agent skill
 
 `trk install` sets up the [trk agent skill](install-upgrade.md#refreshing-stale-generated-guidance)
-at `.agents/skills/trk`. Release installations link to the matching package so
+at `~/.agents/skills/trk` by default. Release installations link to the matching package so
 it updates when the package is upgraded; standalone binaries supply an embedded
 copy. Existing custom paths and symlinks are preserved.
 
-Configure its locations in `.trk/config.toml`:
+Configure its locations in `TRK_HOME/config.toml`:
 
 ```toml
 [skill]
@@ -753,15 +816,15 @@ path = ".agents/skills/trk"       # "" disables skill installation
 links = [".claude/skills/trk"]    # [] disables symlink creation
 ```
 
-Paths are relative to the project root (absolute paths also work). Any number of links
-can point to the installed directory. Installation, git excludes, tracked-path warnings,
-and `whoami` follow this section; a disabled skill reports `"disabled"` and adds no excludes
-or warnings. Changing the section does not remove previously installed files, links, or excludes.
+Paths are relative to the user's home directory, not the checkout or `TRK_HOME`
+(absolute paths also work). Any number of links can point to the installed
+directory. `trk whoami` reports skill status. Disabling installation or changing
+these paths does not remove previously installed files or links.
 Install JSON reports symlinks in `skill.links` as `{path, linked}` entries.
 
-The same skill is available in managed launch working directories, including issue
-worktrees and nested projects, as in unmanaged sessions. Git excludes keep generated
-skill paths out of commits, not out of agent sessions. Keep shell execution available
-for the CLI; a harness policy that disables shell access cannot operate the tracker.
+Managed and unmanaged sessions use the same shared skill, including from issue
+worktrees and scratch. Launch does not copy it into checkouts or edit Git
+excludes. Review stale checkout-local copies separately. Keep shell execution
+available for the CLI; a harness policy that disables it cannot operate the tracker.
 There is no trk MCP server or MCP tool allowlist. User-configured unrelated MCP servers
 remain supported and are not removed by this cutover.

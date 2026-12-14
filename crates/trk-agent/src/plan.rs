@@ -479,10 +479,12 @@ impl<'g, 'p> Compiler<'g, 'p> {
             (Workspace::IssueWorktree, Some(repo)) => {
                 (repo.cwd.clone(), Some(repo.worktree.clone()))
             }
-            (Workspace::ProjectRoot, Some(_)) => (paths.project_root.clone(), None),
-            (Workspace::RepositoryOrSession | Workspace::TrackerConfiguration, Some(repo)) => {
-                (repo.primary.to_owned(), None)
-            }
+            (
+                Workspace::ProjectRoot
+                | Workspace::RepositoryOrSession
+                | Workspace::TrackerConfiguration,
+                Some(repo),
+            ) => (repo.primary.to_owned(), None),
             (Workspace::SessionDirectory, _)
             | (Workspace::RepositoryOrSession | Workspace::TrackerConfiguration, None) => {
                 (paths.session_dir.clone(), None)
@@ -679,7 +681,8 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let paths = session.paths;
         let repository = paths.repository.as_ref();
         let base = repository.map(|_| session.base);
-        let project = repository.map(|_| &paths.project_root);
+        let project = repository.map(|repo| repo.primary);
+        let verify = repository.and(settings.run.verify.as_deref());
         let mut context = prompt::rendering_context(
             input.issue,
             json!({
@@ -689,23 +692,32 @@ impl<'g, 'p> Compiler<'g, 'p> {
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
                 "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable, "configuration": workspace_plan.configuration },
                 "landing": landing_kind,
-                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": base, "worktrees": settings.run.worktrees, "verify": settings.run.verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
+                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": base, "worktrees": repository.and(settings.run.worktrees.as_deref()), "verify": verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
                 "worktree": workspace_plan.worktree, "cwd": workspace_plan.cwd,
                 "session_dir": paths.session_dir, "base": base,
-                "verify": settings.run.verify.as_deref().unwrap_or(""),
+                "verify": repository.map(|_| verify.unwrap_or_default()),
                 "actor": session.actor, "harness": harness_ref.identity.name,
                 "fold_instructions": true, "instructions": null,
             }),
         );
         // Retain a stored association verbatim. Synthetic previews have no
         // stored issue, so describe only the checkout selected for the sample.
-        let issue_repository = &mut context["issue"]["repository"];
-        match repository {
-            None => *issue_repository = Value::Null,
-            Some(repo) if issue_repository.is_null() => {
-                *issue_repository = json!({"id": null, "primary_root": repo.primary});
+        match (input.issue.get("repository"), repository) {
+            (None, _) => {
+                context["issue"]["repository"] = project.map_or(
+                    Value::Null,
+                    |root| json!({"id": null, "primary_root": root}),
+                );
             }
-            Some(_) => {}
+            (Some(Value::Null), None) => {}
+            (Some(stored), Some(repo))
+                if stored["primary_root"].as_str().map(Path::new) == Some(repo.primary) => {}
+            _ => {
+                return Err(Error::new(
+                    Code::ConfigInvalid,
+                    "issue repository does not match the selected checkout",
+                ));
+            }
         }
         let renderer = PlanRenderer::new(self.user, self.project);
         let mut fragments = Vec::new();
@@ -779,7 +791,27 @@ impl<'g, 'p> Compiler<'g, 'p> {
             json!(paths.session_dir.join("mcp.json")),
         );
         object.insert("trk_command".into(), json!(session.trk_bin));
-        object.insert("trk_env".into(), json!(session.trk_env));
+        // Bind the same identity before rendering any argv, environment or
+        // helper file. A resumed session follows its live run, not a fixed lease.
+        if !session
+            .trk_env
+            .get("TRK_HOME")
+            .is_some_and(|home| Path::new(home).is_absolute())
+        {
+            return Err(Error::new(
+                Code::ConfigInvalid,
+                "a managed session requires an absolute TRK_HOME",
+            ));
+        }
+        let mut trk_env = json!(session.trk_env);
+        trk_env
+            .as_object_mut()
+            .unwrap()
+            .remove("TRK_AUTHORITY_GENERATION");
+        trk_env["TRK_ACTOR"] = json!(session.actor);
+        trk_env["TRK_ISSUE"] = json!(issue["id"]);
+        trk_env["TRK_AGENT"] = json!(agent_ref.identity.name);
+        object.insert("trk_env".into(), trk_env);
         let mut execution = plan_harness::lower(LowerInput {
             adapter,
             tools,
@@ -799,17 +831,6 @@ impl<'g, 'p> Compiler<'g, 'p> {
             )
             .with_detail("overrides", json!(input.overrides))
         })?;
-        execution.env.extend(session.trk_env.clone());
-        execution
-            .env
-            .insert("TRK_ACTOR".into(), session.actor.into());
-        execution.env.insert(
-            "TRK_ISSUE".into(),
-            issue["id"].as_str().unwrap_or("").into(),
-        );
-        execution
-            .env
-            .insert("TRK_AGENT".into(), agent_ref.identity.name.clone());
         let cli_dir = session
             .trk_bin
             .parent()

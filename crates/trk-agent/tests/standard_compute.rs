@@ -52,7 +52,10 @@ fn render(
         "briefing_file": "/state/session/briefing.md",
         "instructions_file": "/state/session/instructions.md",
         "mcp_json_file": "/state/session/mcp.json",
-        "trk_env": {"TRK_HOME": "/state/tracker"},
+        "trk_env": {
+            "TRK_HOME": "/state/tracker", "TRK_ACTOR": "agent:omp:session",
+            "TRK_RUN_ID": "prepared-run", "PATH": "/not-for-settings",
+        },
         "briefing": BRIEFING,
         "instructions": "Selected role and task evidence remain intact.",
     });
@@ -114,6 +117,33 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
                 &compute,
                 BTreeMap::new(),
             );
+            // Compare structured settings semantically, independently of TOML
+            // and JSON key order, whitespace and quoting choices.
+            let mut argv = actual.argv;
+            let authority = json!({
+                "TRK_HOME": "/state/tracker", "TRK_ACTOR": "agent:omp:session",
+                "TRK_RUN_ID": "prepared-run",
+            });
+            match adapter_name {
+                "codex" => {
+                    assert_eq!(argv[3], "-c");
+                    let config: toml::Value = toml::from_str(&argv[4]).unwrap();
+                    assert_eq!(
+                        serde_json::to_value(config).unwrap(),
+                        json!({"shell_environment_policy": {"set": authority}})
+                    );
+                    argv.drain(3..5);
+                }
+                "claude-code" => {
+                    assert_eq!(argv[3], "--settings");
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&argv[4]).unwrap(),
+                        json!({"env": authority})
+                    );
+                    argv.drain(3..5);
+                }
+                _ => {}
+            }
             let mut expected: Vec<String> = match adapter_name {
                 "omp" => vec![
                     "omp",
@@ -150,7 +180,7 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
                 "--".into(),
                 BRIEFING.into(),
             ]);
-            assert_eq!(actual.argv, expected, "{tier}{suffix}");
+            assert_eq!(argv, expected, "{tier}{suffix}");
             assert!(!actual.send_briefing);
             assert_eq!(actual.files["/state/session/briefing.md"], BRIEFING);
             assert!(!actual.env.contains_key("PI_CODING_AGENT_DIR"));

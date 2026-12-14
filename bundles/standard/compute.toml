@@ -144,6 +144,12 @@ function wrap(text: string, width: number): string[] {
 export default function (pi: ExtensionAPI) {
 	const id = process.env.TRK_ISSUE;
 	if (!id) return;
+	// pi.exec takes cwd and timeout, not an environment. Pin the CLI and
+	// session at generation time; later directory switches cannot retarget it.
+	const authority = {{ trk_authority | tojson }};
+	const args = ["-u", "TRK_AUTHORITY_GENERATION",
+		...Object.entries(authority).map(([key, value]) => `${key}=${value}`),
+		{{ trk_command | tojson }}, "show", id, "--json"];
 	let issue: Issue | undefined;
 	let generation = 0;
 	const interactive = (ctx: ExtensionContext) => ctx.hasUI && ctx.mode === "tui";
@@ -179,7 +185,7 @@ export default function (pi: ExtensionAPI) {
 		issue = undefined;
 		status(ctx);
 		try {
-			const result = await pi.exec("trk", ["show", id!, "--json"], { cwd: ctx.cwd, timeout: 5000 });
+			const result = await pi.exec("/usr/bin/env", args, { cwd: ctx.cwd, timeout: 5000 });
 			if (current !== generation) return;
 			if (result.code !== 0) return;
 			const response: unknown = JSON.parse(result.stdout);
@@ -249,7 +255,7 @@ briefing = "arg"
 command = "claude"
 # Explicit approvals, independently of user permission mode; MCP not pre-approved.
 # dontAsk also skips workspace trust in the verified version: trusted repos only.
-args = ["--mcp-config", "{{ mcp_json_file }}", "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
+args = ["--mcp-config", "{{ mcp_json_file }}", "--settings", '''{"env":{{ trk_authority | tojson }}}''', "--permission-mode", "dontAsk", "--allowedTools", "Bash,Edit,Write,NotebookEdit", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["--effort", "low"], medium = ["--effort", "medium"], high = ["--effort", "high"] }
 models = { "claude-sonnet-4-6" = ["low", "medium", "high"], "claude-opus-4-6" = ["low", "medium", "high"] }
@@ -268,7 +274,9 @@ args_json = '''[
 {% endfor %}
 {% endfor %}
 ]'''
-args = ["--add-dir", "{{ trk_env.TRK_HOME }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
+# Set the managed values even under core-only inheritance; do not replace
+# the user's include_only list, sandbox mode or approval policy.
+args = ["--add-dir", "{{ trk_env.TRK_HOME }}", "-c", "shell_environment_policy.set={{ trk_authority | toml }}", "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}"]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { low = ["-c", 'model_reasoning_effort="low"'], medium = ["-c", 'model_reasoning_effort="medium"'], high = ["-c", 'model_reasoning_effort="high"'], xhigh = ["-c", 'model_reasoning_effort="xhigh"'] }
 models."gpt-6.2-sol" = ["low", "medium", "high", "xhigh"]

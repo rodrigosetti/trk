@@ -58,7 +58,11 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     ]);
     let id = launched["issue"].as_str().unwrap();
     assert_eq!(id, "000abc");
-    let worktree = e.trk_dir().join("worktrees").join(id);
+    let worktree = e
+        .trk_dir()
+        .join("worktrees")
+        .join(launched["repository"]["id"].as_str().unwrap())
+        .join(id);
     assert_eq!(
         worktree.canonicalize().unwrap(),
         Path::new(launched["worktree"].as_str().unwrap())
@@ -326,7 +330,7 @@ fn agent_preview_and_run_dry_run() {
     assert_eq!(tracker_bytes(&e.trk_dir()), bytes);
     assert!(spec.get("run_id").is_none());
     assert!(
-        !spec["execution"]["environment_keys"]
+        spec["execution"]["environment_keys"]
             .as_array()
             .unwrap()
             .contains(&json!("TRK_RUN_ID"))
@@ -341,7 +345,10 @@ fn agent_preview_and_run_dry_run() {
         spec["workspace"]["worktree"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("worktrees/{id}"))
+            .ends_with(&format!(
+                "worktrees/{}/{id}",
+                spec["issue"]["repository"]["id"].as_str().unwrap()
+            ))
     );
     let briefing = spec["briefing"].as_str().unwrap();
     assert!(briefing.contains("The thing is broken."), "{briefing}");

@@ -5,11 +5,15 @@ import { stripTypeScriptTypes } from "node:module";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 // Exercise the exact TypeScript file template shipped by the standard adapter.
+const authority = { TRK_HOME: "/state/a 'tracker'", TRK_ACTOR: "agent:omp:managed", TRK_RUN_ID: "run" };
+const command = "/tools with spaces/trk";
 const source = execFileSync("python3", ["-c", `
 import pathlib, tomllib
 config = tomllib.loads(pathlib.Path("bundles/standard/compute.toml").read_text())
 print(config["harnesses"]["omp"]["files"]["{{ session_dir }}/trk-issue.ts"], end="")
-`], { encoding: "utf8", cwd: new URL("../..", import.meta.url) });
+`], { encoding: "utf8", cwd: new URL("../..", import.meta.url) })
+	.replace("{{ trk_authority | tojson }}", JSON.stringify(authority))
+	.replace("{{ trk_command | tojson }}", JSON.stringify(command));
 const { default: extension } = await import("data:text/javascript;base64," +
 	Buffer.from(stripTypeScriptTypes(source)).toString("base64")) as { default: (pi: ExtensionAPI) => void };
 
@@ -54,11 +58,20 @@ function setup(id: string | undefined = "01234", mode = "tui") {
 	};
 }
 
+function lookup(id: string, cwd: string) {
+	return ["/usr/bin/env", ["-u", "TRK_AUTHORITY_GENERATION",
+		`TRK_HOME=${authority.TRK_HOME}`, `TRK_ACTOR=${authority.TRK_ACTOR}`, `TRK_RUN_ID=${authority.TRK_RUN_ID}`,
+		command, "show", id, "--json"], { cwd, timeout: 5000 }];
+}
+
 test("startup handles absent/empty links and calls only inherited-context trk show", async () => {
 	const app = setup();
 	await app.event("session_start");
 	assert.deepEqual(app.widget, ["01234 · claimed · The complete issue title"]);
-	assert.deepEqual(app.calls, [["trk", ["show", "01234", "--json"], { cwd: process.cwd(), timeout: 5000 }]]);
+	assert.deepEqual(app.calls, [lookup("01234", process.cwd())]);
+	app.ctx.cwd = "/another/checkout";
+	await app.event("session_switch");
+	assert.deepEqual(app.calls[1], lookup("01234", app.ctx.cwd));
 	assert.match(await app.details(), /No links/);
 	app.response = { ok: true, data: { id: "01234", state: "open", title: "Empty", links: [] } };
 	await app.event("agent_end");
@@ -106,7 +119,7 @@ test("lookup failure clears old state and links, including command details", asy
 	app.response = { ok: true, data: { id: "legacy-a7", state: "open", title: "Different issue" } };
 	await app.event("session_start");
 	assert.deepEqual(app.widget, ["Legacy-A7"]);
-	assert.deepEqual(app.calls[0], ["trk", ["show", "Legacy-A7", "--json"], { cwd: process.cwd(), timeout: 5000 }]);
+	assert.deepEqual(app.calls[0], lookup("Legacy-A7", process.cwd()));
 });
 
 test("missing context and noninteractive mode perform no lookup or UI writes", async () => {
