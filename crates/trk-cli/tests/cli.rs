@@ -544,7 +544,9 @@ impl Env {
         let code = out.status.code().unwrap_or(-1);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
             panic!(
-                "{args:?}: not JSON ({e}): {}",
+                "{args:?}: not JSON ({e}); status: {}; stderr: {:?}; stdout: {:?}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr),
                 String::from_utf8_lossy(&out.stdout)
             )
         });

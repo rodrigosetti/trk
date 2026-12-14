@@ -43,7 +43,12 @@ fn tag_catalog_lists_sorted_literal_multiline_descriptions() {
             .args(["--format", "pretty", "--no-color", "tag", "list"])
             .output()
             .unwrap();
-        assert!(output.status.success());
+        assert!(
+            output.status.success(),
+            "tag list: {}; stderr: {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         let pretty = String::from_utf8(output.stdout).unwrap();
         assert!(pretty.contains("NAME") && pretty.contains("DESCRIPTION"));
         assert!(pretty.find("measure-first").unwrap() < pretty.find("visual-proof").unwrap());
