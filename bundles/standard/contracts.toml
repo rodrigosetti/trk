@@ -29,61 +29,73 @@ trk_config_contract = "prompts.trk_config_contract"
 review_contract = "prompts.review_contract"
 
 [types.change]
+repository = "required"
 description = "Generic repository change; recommended default when no more specific acceptance contract fits."
 fields = ["scope", "acceptance_criteria"]
 guidance = ["prompts.change_contract"]
 
 [types.feature]
+repository = "required"
 description = "New or extended capability with explicit acceptance criteria."
 fields = ["scope", "acceptance_criteria"]
 guidance = ["prompts.feature_contract"]
 
 [types.bug]
+repository = "required"
 description = "Repair a reproducible failure with root-cause evidence and regression coverage."
 fields = ["how_to_reproduce", "testing_criteria"]
 guidance = ["prompts.bug_contract"]
 
 [types.refactor]
+repository = "required"
 description = "Restructure supported code while preserving named behavior invariants."
 fields = ["scope", "behavior_invariants"]
 guidance = ["prompts.refactor_contract"]
 
 [types.optimization]
+repository = "required"
 description = "Improve resource efficiency or cost at equivalent output within guardrails."
 fields = ["scope", "efficiency_target", "guardrails"]
 guidance = ["prompts.optimization_contract"]
 
 [types.performance]
+repository = "required"
 description = "Meet a runtime latency, throughput, or runtime-budget target."
 fields = ["scope", "performance_target", "guardrails"]
 guidance = ["prompts.performance_contract"]
 
 [types.cleanup]
+repository = "required"
 description = "Remove demonstrated-obsolete artifacts without redesigning supported behavior."
 fields = ["scope", "preservation_criteria"]
 guidance = ["prompts.cleanup_contract"]
 
 [types.research]
+repository = "optional"
 description = "Answer a scoped question with evidence and explicit uncertainty."
 fields = ["question", "scope"]
 guidance = ["prompts.research_contract"]
 
 [types.plan]
+repository = "optional"
 description = "Produce an actionable linked issue plan, not implementation or child completion."
 fields = ["goal", "constraints"]
 guidance = ["prompts.plan_contract"]
 
 [types.ops]
+repository = "optional"
 description = "Reach and verify an intended operational state with an action record."
 fields = ["intended_state", "scope"]
 guidance = ["prompts.ops_contract"]
 
 [types.trk_config]
-description = "Narrow current-project tracker configuration change and validation."
-fields = ["requested_local_change", "validation_criteria"]
+repository = "optional"
+description = "Change and validate only the selected user or repository tracker configuration."
+fields = ["requested_change", "validation_criteria"]
 guidance = ["prompts.trk_config_contract"]
 
 [types.review]
+repository = "required"
 description = "Opt-in independent findings for an identified revision and review scope; not approval."
 fields = ["revision", "scope"]
 guidance = ["prompts.review_contract"]

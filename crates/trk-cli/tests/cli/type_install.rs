@@ -45,11 +45,38 @@ fn install_compositions_share_embedded_routes_with_distinct_landings() {
                 "kind": "bundle", "name": "builtin:standard@1", "composition": composition
             })
         );
-        e.ok(&["agent", "check"]);
+        assert_eq!(e.ok(&["fields"])["type"], "change");
+        let checked = e.ok(&["agent", "check"]);
+        assert_eq!(checked["plans"].as_array().unwrap().len(), 11 * 4);
         let again = e.ok(&["install", "--bundle", composition]);
         assert_eq!(again["written"], json!([]));
         assert_eq!(sorted_paths(&again["kept"]), [".gitignore", "config.toml"]);
         assert_eq!(again["differ"], json!([]));
+
+        std::fs::remove_dir_all(e.repo().join(".git")).unwrap();
+        assert_eq!(e.ok(&["fields"])["type"], "research");
+        e.err(
+            &["create", "Missing question and scope"],
+            4,
+            "invalid_field",
+        );
+        assert_eq!(e.ok(&["list"]), json!([]));
+        let checked = e.ok(&["agent", "check"]);
+        let plans = checked["plans"].as_array().unwrap();
+        assert_eq!(plans.len(), 4 * 4);
+        for plan in plans {
+            assert_eq!(plan["repository"], "optional");
+            assert!(plan["base"].is_null());
+            assert!(plan["landing"].is_null());
+            assert!(plan["issue"]["repository"].is_null());
+            assert!(plan["workspace"]["worktree"].is_null());
+            if plan["issue_type"] == "trk_config" {
+                assert_eq!(
+                    plan["workspace"]["configuration"],
+                    json!(e.user_dir().join("config.toml"))
+                );
+            }
+        }
     }
 }
 

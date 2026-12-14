@@ -172,11 +172,13 @@ A limit of one returns the single receipt or full result without a batch wrapper
 The agent for a run is `--agent` (a one-off override), else the catalog route's agent.
 Both standard compositions activate eleven types; repository changes use
 `implementer`, research and plan their own roles, ops `operator`, and trk_config
-its dedicated [project configuration role](configuration.md#type-guidance).
+its dedicated [configuration role](config-schema-2.md#packaged-standard-compositions).
 The route's workflow selects worktree policy; resources come from explicit
 manifests, not `types/*.toml` discovery. `--agent` does not override that policy.
 Repository-change workflows use issue worktrees; notes, service-operation and
-project-configuration workflows do not. Inside Git, issue-worktree policy creates or reuses
+configuration workflows do not. These use the primary checkout or isolated session
+scratch; configuration writes are restricted to the selected manifest, not the
+workspace. Inside Git, issue-worktree policy creates or reuses
 `.trk/worktrees/<ID>` on a branch named after the issue. New issue branches start at
 the resolved `[run] base`; existing issue branches are reused, so a later session
 on the same issue finds the earlier work. The worktree contains the whole repository;

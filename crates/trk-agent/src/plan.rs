@@ -156,7 +156,7 @@ pub struct RunPlan {
     pub tools: ToolPolicy,
     pub integrations: BTreeMap<trk_core::config_v2::Name, Integration>,
     pub workspace: WorkspacePlan,
-    pub base: String,
+    pub base: Option<String>,
     pub gates: GateDiscovery,
     pub instructions: String,
     pub briefing: String,
@@ -669,23 +669,32 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let settings = &self.catalog.settings;
         let session = &input.session;
         let paths = session.paths;
+        let repository = paths.repository.as_ref();
+        let base = repository.map(|_| session.base);
+        let project = repository.map(|_| &paths.project_root);
         let mut context = prompt::rendering_context(
             input.issue,
             json!({
                 "epics": input.epics,
-                "project": { "name": paths.project_root.file_name().unwrap_or_default().to_string_lossy(), "root": paths.project_root, "prefix": settings.issues.prefix },
+                "project": { "name": project.and_then(|path| path.file_name()).map(|name| name.to_string_lossy()), "root": project, "prefix": settings.issues.prefix },
                 "type": { "name": issue_type, "description": issue_type_def.description.as_ref().map(|field| &field.value), "fields": issue_type_def.fields.as_ref().map(|field| &field.value), "repository": issue_type_def.repository_policy() },
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
                 "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable, "configuration": workspace_plan.configuration },
                 "landing": landing_kind,
-                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": session.base, "worktrees": settings.run.worktrees, "verify": settings.run.verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
+                "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": base, "worktrees": settings.run.worktrees, "verify": settings.run.verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
                 "worktree": workspace_plan.worktree, "cwd": workspace_plan.cwd,
-                "session_dir": paths.session_dir, "base": session.base,
+                "session_dir": paths.session_dir, "base": base,
                 "verify": settings.run.verify.as_deref().unwrap_or(""),
                 "actor": session.actor, "harness": harness_ref.identity.name,
                 "fold_instructions": true, "instructions": null,
             }),
         );
+        // Only the resolved workspace supplies checkout facts, never the
+        // invoking directory, a filing answer or the session scratch path.
+        context["issue"]["repository"] = match repository {
+            Some(repo) => json!({ "root": repo.primary }),
+            None => Value::Null,
+        };
         let renderer = PlanRenderer::new(self.user, self.project);
         let mut fragments = Vec::new();
         let landing_guidance = landing.and_then(|(_, resource)| resource.guidance.as_ref());
@@ -725,7 +734,8 @@ impl<'g, 'p> Compiler<'g, 'p> {
         }
         if let Some(target) = &workspace_plan.configuration {
             briefing.push_str(&format!(
-                "\n\nTracker configuration scope: only the manifest {}. The working directory is not a grant to edit other files.",
+                "\n\nTracker configuration scope: only the {} manifest {}. The working directory is not a grant to edit other files.",
+                if repository.is_some() { "repository" } else { "user" },
                 target.display()
             ));
         }
@@ -906,7 +916,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             tools: tools.clone(),
             integrations: integrations.clone(),
             workspace: workspace_plan.clone(),
-            base: session.base.into(),
+            base: base.map(str::to_owned),
             gates: gates.clone(),
             instructions,
             briefing,

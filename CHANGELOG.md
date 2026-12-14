@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Both standard compositions default to research without a repository and change with one. Research, planning, operations and tracker configuration can use session scratch. `trk_config` now asks for `requested_change` and `validation_criteria`; user settings are never committed.
+
 ## 0.1.0 — 2026-12-11
 
 First public beta. Only a human creates and pushes `v0.1.0`, after the exact verified candidate has landed on `main`.

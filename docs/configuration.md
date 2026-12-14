@@ -218,8 +218,10 @@ bundle. See [prompt inputs and trust boundaries](config-schema-2.md#prompt-input
 
 Both built-in compositions activate eleven types, with repository changes routed
 to implementer, research and plan to their respective roles, ops to operator, and
-trk_config to its project-configuration role. Workflows select worktree policy;
-only repository changes receive landing recipes. Historical issue descriptions
+`trk_config` to its [scoped configuration role](config-schema-2.md#packaged-standard-compositions).
+Only repository changes receive landing recipes. Without a repository the default
+is research, and configuration work targets the user manifest, never a checkout.
+Historical issue descriptions
 and saved answer order remain data, never templates or new authority.
 
 ### Models and launch arguments

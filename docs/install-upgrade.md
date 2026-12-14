@@ -183,12 +183,13 @@ other grammar versions are unsupported, including with `--minimal`. Convert
 configuration deliberately before using this binary; setup never imports or
 converts unsupported configuration.
 
-Both compositions activate eleven types: `change` (default), `feature`, `bug`,
+Both compositions activate eleven types: `change`, `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
 and `trk_config`. The first seven route to `implementer` with the repository-change
 workflow. Research and plan use researcher and planner with notes delivery;
-ops uses operator with service-operation delivery; trk_config uses its dedicated
-project-configuration workflow. Only repository changes receive local/PR landing.
+ops uses operator with service-operation delivery; `trk_config` targets the user
+or repository manifest. The default is `research` without a repository and
+`change` with one. Only repository changes receive local/PR landing.
 `review` and `reviewer` are public building blocks, not automatically activated.
 See [the standard catalog](config-schema-2.md#packaged-standard-compositions).
 

@@ -98,9 +98,11 @@ releases within `@1`; review the
 and explicitly migrate unusable references rather than relying on workflow fallback.
 Use `trk install --bundle github` for PR landing (authenticated `gh` required),
 or `--list-bundles` to list choices.
-Both compositions activate eleven types: `change` (default), `feature`, `bug`,
+Both compositions activate eleven types: `change`, `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
-and `trk_config`. Only repository-change workflows receive landing recipes.
+and `trk_config`. The first seven require Git and receive landing recipes.
+The default is `change` with a repository and `research` without one.
+Research still requires a question and scope.
 Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging.
 

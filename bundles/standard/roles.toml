@@ -26,7 +26,7 @@ tools = { mode = "unrestricted" }
 integrations = {}
 
 [agents.researcher]
-description = "Answers a scoped question from repository and external evidence, recording findings and uncertainty in the tracker without changing the investigated systems."
+description = "Answers a scoped question from available evidence, recording findings and uncertainty without changing the investigated systems."
 instructions = ["prompts.tracker_rules", "prompts.researcher_role"]
 tools = { mode = "unrestricted" }
 integrations = {}
@@ -44,7 +44,7 @@ tools = { mode = "unrestricted" }
 integrations = {}
 
 [agents.trk_config]
-description = "Changes and validates only the current project's tracker configuration within an explicitly authorized project-configuration workflow."
+description = "Changes and validates only the user or repository tracker configuration expressly authorized by the selected workflow."
 instructions = ["prompts.tracker_rules", "prompts.trk_config_role"]
 tools = { mode = "unrestricted" }
 integrations = {}

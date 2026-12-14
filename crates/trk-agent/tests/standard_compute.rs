@@ -52,7 +52,7 @@ fn render(
         "briefing_file": "/state/session/briefing.md",
         "instructions_file": "/state/session/instructions.md",
         "mcp_json_file": "/state/session/mcp.json",
-        "trk_env": {"TRK_DIR": "/project/.trk"},
+        "trk_env": {"TRK_HOME": "/state/tracker"},
         "briefing": BRIEFING,
         "instructions": "Selected role and task evidence remain intact.",
     });
@@ -122,7 +122,7 @@ fn standard_tiers_render_concrete_models_reasoning_and_literal_briefings() {
                     "--extension",
                     "/state/session/trk-issue.ts",
                 ],
-                "codex" => vec!["codex", "--add-dir", "/project/.trk"],
+                "codex" => vec!["codex", "--add-dir", "/state/tracker"],
                 "claude-code" => vec![
                     "claude",
                     "--mcp-config",

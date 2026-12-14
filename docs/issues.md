@@ -18,8 +18,10 @@ or leaving it **waiting**: the work is done once something outside the session h
 (a merge, a review, a decision). Choose a manual wait for a human decision or an
 eligible named gate. `trk queue run` executes due gates; manual waits never execute.
 
-The standard `local` and `github` compositions select `change` by default;
-`[issues] default_type` can override that selection. A custom configuration with
+The standard `local` and `github` compositions select `change` with a repository
+and `research` without one. Override these with `[issues] default_type` and
+`default_type_without_repository`. Research requires an actual question and scope;
+never invent answers or silently turn a requested change into research. A custom configuration with
 no effective default requires an explicit `--type`; importing standard alone
 does not establish a global catalog default.
 

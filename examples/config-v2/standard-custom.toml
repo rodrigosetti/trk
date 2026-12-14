@@ -21,7 +21,7 @@ agent = "std.agents.researcher"
 workflow = "workflows.notes"
 
 [workflows.notes]
-workspace = "project_root"
+workspace = "repository_or_session"
 deliverable = "notes"
 
 # Executable and model are explicit deployment choices, not hidden bundle defaults.

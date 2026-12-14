@@ -407,6 +407,33 @@ fn branch_work_requires_git_and_notes_never_get_branch_landing() {
 }
 
 #[test]
+fn templates_can_guard_checkout_facts_even_with_a_configured_base() {
+    let config = CONFIG.replace(
+        "ROLE {{ agent.name }}",
+        "{% if issue.repository %}{{ issue.repository.root }}:{{ base }}{% elif project.root is none and project.name is none and base is none and config.run.base is none %}scratch:{{ cwd }}{% endif %}",
+    );
+    for checkout in [false, true] {
+        let plan = compile(
+            &config,
+            &issue("research"),
+            Overrides::default(),
+            checkout,
+            None,
+        )
+        .unwrap();
+        if checkout {
+            assert!(plan.instructions.ends_with("checkout:main"));
+        } else {
+            assert_eq!(
+                plan.instructions,
+                format!("scratch:{}", plan.workspace.cwd.display())
+            );
+            assert_eq!(plan.inspection()["base"], Value::Null);
+        }
+    }
+}
+
+#[test]
 fn dual_context_workspaces_use_primary_or_scratch_without_implicit_landing() {
     for workspace in ["repository_or_session", "tracker_configuration"] {
         let config = CONFIG.replace("session_directory", workspace);

@@ -83,7 +83,11 @@ fn compile_with_overrides(
             paths: &RunPaths {
                 project_root: root.to_owned(),
                 session_dir: session_dir.clone(),
-                configuration: Some(root.join("config.toml")),
+                configuration: Some(root.join(if is_git {
+                    ".trk/config.toml"
+                } else {
+                    "user/config.toml"
+                })),
                 repository: is_git.then(|| RepositoryWorkspace {
                     primary: root,
                     worktree: worktree.clone(),
@@ -130,6 +134,13 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                 .name,
             "change"
         );
+        let (_, default) = catalog.select_for_filing(None, false).unwrap();
+        assert_eq!(catalog.default_for(false).unwrap().value, "research");
+        assert_eq!(
+            json!(default.fields.as_ref().unwrap().value),
+            json!(["question", "scope"])
+        );
+        assert!(catalog.select_type(Some("pr")).is_err());
         assert!(catalog.select_type(Some("review")).is_err());
         assert_eq!(
             catalog.compute.small.as_ref().unwrap().value.identity.name,
@@ -168,6 +179,8 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                     if identifier == "builtin:standard@1"
                 )));
                 let branch = workflow == "repository_change";
+                assert!(plan.type_resource.fields.contains_key("repository"));
+                assert_eq!(plan.issue["repository"]["root"], json!(dir.path()));
                 if branch {
                     assert!(matches!(plan.workspace.kind, Workspace::IssueWorktree));
                     assert!(matches!(plan.workspace.deliverable, Deliverable::Branch));
@@ -183,18 +196,82 @@ fn both_compositions_render_the_same_eleven_routes_with_only_branch_landing_chan
                     let error = compile(dir.path(), &graph, &catalog, &input, false).unwrap_err();
                     assert!(error.to_string().contains("requires a repository"));
                 } else {
-                    assert!(plan.landing.is_none() && plan.landing_kind.is_none());
-                    assert!(plan.workspace.worktree.is_none());
-                    assert!(matches!(plan.workspace.kind, Workspace::ProjectRoot));
+                    let scratch = compile(dir.path(), &graph, &catalog, &input, false).unwrap();
+                    assert_eq!(plan.workspace.cwd, dir.path());
+                    assert_eq!(
+                        scratch.workspace.cwd,
+                        dir.path().join("prospective-session")
+                    );
+                    assert_eq!(scratch.issue["content"], input["content"]);
+                    assert!(scratch.issue["repository"].is_null());
+                    assert!(scratch.base.is_none());
+                    assert!(scratch.instructions.contains("isolated session scratch"));
+                    assert!(!scratch.instructions.contains("integration`"));
+                    assert!(!scratch.instructions.contains("primary checkout"));
+                    for checked in [&plan, &scratch] {
+                        assert!(checked.landing.is_none() && checked.landing_kind.is_none());
+                        assert!(checked.workspace.worktree.is_none());
+                        assert!(!checked.briefing.contains("gh pr create"));
+                        assert!(!checked.briefing.contains("pr-merged"));
+                        assert!(!checked.briefing.contains("local-merged"));
+                        assert!(checked.instructions.contains("--repo PATH"));
+                        assert!(
+                            checked
+                                .instructions
+                                .contains("Never invent missing answers")
+                        );
+                        if name == "ops" {
+                            assert!(checked.instructions.contains("Before EACH state-changing"));
+                            assert!(
+                                checked
+                                    .instructions
+                                    .contains("explicit in-session human answer")
+                            );
+                            assert!(checked.instructions.contains("verification evidence"));
+                        }
+                        if name == "trk_config" {
+                            assert!(matches!(
+                                checked.workspace.kind,
+                                Workspace::TrackerConfiguration
+                            ));
+                            let path = checked.workspace.configuration.as_ref().unwrap();
+                            assert!(checked.instructions.contains(path.to_str().unwrap()));
+                            assert!(checked.instructions.contains("trk agent check --json"));
+                            assert!(checked.instructions.contains("unavailable context"));
+                            assert!(checked.instructions.contains("trk.db"));
+                        } else {
+                            assert!(matches!(
+                                checked.workspace.kind,
+                                Workspace::RepositoryOrSession
+                            ));
+                            assert!(checked.workspace.configuration.is_none());
+                        }
+                    }
                     assert!(matches!(
                         (workflow, plan.workspace.deliverable),
                         ("notes", Deliverable::Notes)
                             | ("service_operation", Deliverable::ServiceOperation)
                             | ("project_configuration", Deliverable::ProjectConfiguration)
                     ));
-                    assert!(!plan.instructions.contains("local_condition="));
-                    assert!(!plan.instructions.contains("pr_condition="));
-                    assert!(compile(dir.path(), &graph, &catalog, &input, false).is_err());
+                    if name == "trk_config" {
+                        assert!(plan.instructions.contains("Repository target:"));
+                        assert!(plan.instructions.contains("git worktree list --porcelain"));
+                        assert!(plan.instructions.contains("configured base `integration`"));
+                        assert!(plan.instructions.contains("ALREADY tracked"));
+                        assert!(plan.instructions.contains("Never add untracked or ignored"));
+                        assert!(scratch.instructions.contains("User target:"));
+                        assert!(
+                            scratch
+                                .instructions
+                                .contains("Never stage or commit user settings")
+                        );
+                        assert!(
+                            scratch
+                                .instructions
+                                .contains("every accessible affected repository")
+                        );
+                        assert!(!scratch.instructions.contains("git branch"));
+                    }
                 }
                 // References carry intentionally different import/activation chains.
                 // Defining identities and rendered non-landing content must match.
@@ -356,14 +433,46 @@ fn import_only_custom_route_and_explicit_review_opt_in_do_not_acquire_landing() 
             assert_eq!(plan.compute.reference.identity.name, compute);
             assert!(plan.landing.is_none());
             assert!(plan.workspace.worktree.is_none());
-            assert!(!plan.instructions.contains("pr_condition="));
-            assert!(!plan.instructions.contains("local_condition="));
+            assert!(!plan.briefing.contains("pr-merged"));
+            assert!(plan.instructions.contains("no merge approval"));
+            let error = compile(dir.path(), &graph, &catalog, &input, false).unwrap_err();
+            assert!(error.to_string().contains("requires a repository"));
         } else {
             assert!(catalog.composition.is_none());
             assert!(catalog.compute.default.is_none());
             assert!(catalog.bindings.is_empty());
             assert!(catalog.select_type(None).is_err());
         }
+    }
+}
+
+#[test]
+fn overrides_do_not_authorize_unrelated_writes_or_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, configuration("github")).unwrap();
+    let graph = ImportGraph::load(&path, &BuiltinResources).unwrap();
+    let catalog = Catalog::resolve(None, &graph).unwrap();
+    for (role, restriction) in [
+        ("trk_config", "no authorized tracker configuration target"),
+        ("operator", "does not authorize service operations"),
+        ("implementer", "does not authorize implementation"),
+    ] {
+        let plan = compile_with_overrides(
+            dir.path(),
+            &graph,
+            &catalog,
+            &issue(&catalog, "research", false),
+            false,
+            Overrides {
+                agent: Some(format!("std.agents.{role}")),
+                ..Overrides::default()
+            },
+        )
+        .unwrap();
+        assert!(plan.instructions.contains(restriction));
+        assert!(plan.workspace.configuration.is_none());
+        assert!(plan.landing.is_none());
     }
 }
 

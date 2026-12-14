@@ -34,8 +34,8 @@ Agent preview and run dry-run use the same compiler as real launches.
 See [configuration](config-schema-2.md) for resource and prompt contracts.
 
 Both built-in compositions (`local` and `github`) activate eleven types. Repository
-changes use implementer and issue worktrees inside Git; research and plan use
-their own roles, while ops uses operator without a branch landing recipe.
+changes require Git and use implementer and issue worktrees. Research, plan and
+ops use the primary checkout or isolated scratch without a branch landing recipe.
 Operations cover deploys, rollbacks, migrations, credential rotation and incident
 investigation. The operator has full shell access; no extra MCP servers are enabled.
 
@@ -47,11 +47,11 @@ Repository code/config fixes become follow-up `change` issues rather than edits.
 The deliverable is the operation plus its record; `close` records the outcome.
 
 Both compositions also route `trk_config` through its dedicated full-shell agent
-without an issue worktree. It verifies the primary checkout is on the configured base,
-edits only project-local trk configuration, and requires `trk agent check --json` to pass
-before committing or closing as done. Only changed tracked configuration is
-committed; ignored local-only settings need no commit. It records validation and
-any commit, then closes directly without a landing recipe, wait, merge or PR.
+without an issue worktree. It validates the selected manifest with `trk agent check`
+and representative previews, recording unavailable contexts. User changes require
+checking all accessible affected catalogs and are never committed. Repository
+changes require the primary checkout on the configured base; commit only changed,
+already tracked configuration. Close directly without a landing recipe.
 Source and built-in preset changes remain `change` issues.
 
 ## Issues, readiness and blockers

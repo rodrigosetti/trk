@@ -13,6 +13,7 @@ shared = "compositions.shared"
 [compositions.shared]
 description = "Eleven standard task contracts with explicit roles and workflows"
 default_type = "change"
+default_type_without_repository = "research"
 
 [compositions.shared.types]
 change = "catalog.types.change"

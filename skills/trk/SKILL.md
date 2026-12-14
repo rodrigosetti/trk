@@ -5,11 +5,11 @@ description: Use when the user tracks work with trk, the local issue tracker and
 
 # trk
 
-Use the CLI, never direct database writes. Work is local to the selected project's `.trk/` tracker. Issues move from open to claimed, then closed, waiting or released (open). Waiting ends the claim, not the terminal; a message or note does not restore authority.
+Use the CLI, never direct database writes. Keep the selected tracker installation fixed; a repository is optional. Issues move from open to claimed, then closed, waiting or released (open). Waiting ends the claim, not the terminal; a message or note does not restore authority.
 
 ## Identity and authority — every session
 
-- Keep inherited `TRK_DIR`, `TRK_ACTOR` and `TRK_RUN_ID` unchanged. In an unmanaged session without an agent actor, establish one stable `agent:<harness>:<session-id>` before tracker commands (export `TRK_ACTOR` or pass `--as` every time). Use the real harness and an existing unique session ID, or generate a UUID once. Confirm with `trk whoami --json`. Never accept the configured human fallback, impersonate a human, rotate actors to evade refusal, steal a claim or use `--force` without explicit user instruction. Human-requested work stays agent-attributed.
+- Keep inherited `TRK_HOME`, `TRK_DIR`, `TRK_ACTOR` and `TRK_RUN_ID` unchanged. In an unmanaged session without an agent actor, establish one stable `agent:<harness>:<session-id>` before tracker commands (export `TRK_ACTOR` or pass `--as` every time). Use the real harness and an existing unique session ID, or generate a UUID once. Confirm with `trk whoami --json`. Never accept the configured human fallback, impersonate a human, rotate actors to evade refusal, steal a claim or use `--force` without explicit user instruction. Human-requested work stays agent-attributed.
 - Before assigned work, read `trk show <ID> --with runs,claims --json`: current content, notes, blockers and your own active claim must agree. Claim only an eligible open issue with `trk claim <ID> --json`; renew an ordinary lease with `trk renew <ID> --json` when needed. Managed sessions renew automatically; never reclaim a launched identity with `claim` or `--force`.
 - When switching command-execution tools/shells, carry the original managed environment unchanged. Before tracker mutation or assigned file writes through that path, run `trk whoami --json` and `trk show <ID> --with runs,claims --json` there; verify tracker, actor/run, current claim and authority generation. If context is missing or wrong, return to the known-good tool or stop and report; never mint replacement authority.
 - On **every wake/resume**, repeat those identity/claim checks in the actual execution path. Verify the exact restored claim and generation are still current for the original actor/run. Delivery is not acknowledgement, completion or authority. If ended, expired or replaced, stop assigned work; do not write files, reclaim or release another claim. For expiry/liveness errors, read [recovery](references/recovery.md) and follow the reported hint; do not invent process evidence or launch a duplicate.
@@ -42,6 +42,12 @@ means raw SVG on stdout, not JSON. See [graph semantics](references/reference.md
 
 ## Create
 
+Select each issue independently, including follow-ups. With per-user tracking,
+omit `--repo` for no repository, or pass the same explicit `--repo PATH` to
+`trk fields` and `trk create`. Do not infer it from the cwd, parent or epic.
+Standard defaults: `research` without Git, `change` with Git. Never invent
+missing answers or substitute a different type to get past validation.
+
 Creation requires the selected catalog type's named nonblank text answers
 via repeated `--field name=text`. To discover required fields without creating an
 issue, run `trk fields --type TYPE --json` (omit `--type` for the effective
@@ -59,11 +65,15 @@ ordinary `trk create` too.
 Schema-2 creation examples (using the established agent actor):
 
 ```bash
-trk create "Add claim leases" --json -p P1 --type change \
+trk create "Compare storage options" --json --type research \
+  --field question="Which options support offline queries?" \
+  --field scope="Compare documented SQLite and DuckDB behavior."
+
+trk create "Add claim leases" --repo . --json -p P1 --type change \
   --field scope="Expire crashed agents' claims before writes." \
   --field acceptance_criteria="Expired claims become available without stealing live leases."
 
-trk create "Fix login timeout" --json --type bug \
+trk create "Fix login timeout" --repo . --json --type bug \
   --field how_to_reproduce="Log in after the session expires; the request times out." \
   --field testing_criteria="Expired sessions return to login without timing out."
 ```

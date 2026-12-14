@@ -100,7 +100,8 @@ Templates receive the existing structured `mcp_servers` list and render once:
   not pre-approved. In the verified version `dontAsk` also skips workspace trust:
   use only trusted repositories. The briefing follows `--`.
 - Codex: repeated `-c mcp_servers.<name>.<field>=<TOML>` overrides; adds only
-  `TRK_DIR` as a writable directory with `--add-dir`, without bypassing sandbox or
+  the tracker directory (`TRK_HOME`, or `TRK_DIR` for project launches)
+  as a writable directory with `--add-dir`, without bypassing sandbox or
   approval policy. Briefing follows `--`.
 - OpenCode: `OPENCODE_CONFIG_CONTENT` with local MCP entries; briefing is sent by
   the selected launcher's send operation, not passed as a positional project path.

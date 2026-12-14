@@ -107,25 +107,43 @@ for example `use = "compositions.review"`.
 
 ### Packaged standard compositions
 
-`std.compositions.local` and `std.compositions.github` select `change` by default.
-This is a composition default, not a global catalog fallback: importing standard
-without activation does not select a default type. Explicit `[issues] default_type`
-can override the selected composition.
+`std.compositions.local` and `std.compositions.github` default to `research`
+without a repository and `change` with one. Research still requires `question`
+and `scope`; a requested change without Git is rejected, not retyped.
+Importing alone selects neither default. Override them with `[issues]`
+`default_type_without_repository` and `default_type`, respectively.
 Both activate `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`,
-`cleanup`, `research`, `plan`, `ops`, and `trk_config`. The first seven route to
-`implementer` with the `repository_change` issue-worktree/branch workflow.
-`research` and `plan` use their respective roles with the `notes` workflow;
-`ops` uses `operator` / `service_operation`; `trk_config` uses
-`trk_config` / `project_configuration`.
+`cleanup`, `research`, `plan`, `ops`, and `trk_config`. The first seven require
+Git and route to `implementer` with the `repository_change` issue-worktree/branch
+workflow. The last four work with or without Git. Research and plan use their
+respective roles with `notes`; ops uses `operator` / `service_operation`.
+These workflows use the primary checkout or isolated session scratch.
 
 Only branch landing differs: local integrates the current base and verifies the
 combined result in the issue worktree before a serialized, guarded fast-forward;
 GitHub creates/links a PR and waits for merge, surfacing conflicts, failed head
 checks and closure without merge. PR tracking grants no authority to merge.
-Non-branch workflows receive neither recipe. Project configuration explicitly
-permits scoped, already-tracked configuration commits in the primary checkout on
-the configured base after validation; operations retain prior human authorization
-for destructive or irreversible actions.
+Non-branch workflows receive neither recipe. Operations require a note before each
+state change, verification afterwards and explicit in-session human authorization
+before destructive or irreversible actions.
+
+`trk_config` uses the dedicated role and `project_configuration` workflow.
+The `tracker_configuration` workspace supplies one absolute manifest path.
+The association determines the target, not a filing answer, role override or cwd:
+
+- **User:** work from session scratch. Never commit user settings. Check the user
+  catalog and every accessible affected repository catalog, including overrides.
+- **Repository:** edit only the repository manifest. Never substitute a user edit
+  for a missing override. Verify the primary checkout and configured base before
+  writing and again before committing. After validation, commit only your changes
+  to already tracked configuration, never untracked or ignored settings.
+
+Neither scope grants writes to the containing directory, imports, other checkouts,
+source, database or runtime state. After the final edit, run `trk agent check`
+for each applicable context and inspect representative agent previews and full
+dry-run plans. Record checks, limitations and unavailable contexts with reasons.
+Failed checks or insufficient evidence block completion. Close directly after
+validation; there is no branch landing.
 
 Both compositions share `small` → `std.compute.light`, `standard` →
 `std.compute.normal`, `hard` → `std.compute.deep`, with `std.compute.normal` as
@@ -133,7 +151,9 @@ the default when difficulty is unset. Selecting that default does not persist
 `standard`. The exact public exports shipped today are listed below. Private
 manifest/template paths are not API names.
 
-`review` is exported but inactive. To opt in without adding a branch/approval gate:
+`review` is exported but inactive. It requires Git even when routed to notes.
+`pr` is an example custom type, not a built-in. To opt into revision-scoped
+findings without adding a branch or approval gate:
 
 ```toml
 [routes.review]
@@ -182,7 +202,7 @@ grammar; it is not a schema for issue answers.
 | `research` | `question`, `scope` |
 | `plan` | `goal`, `constraints` |
 | `ops` | `intended_state`, `scope` |
-| `trk_config` | `requested_local_change`, `validation_criteria` |
+| `trk_config` | `requested_change`, `validation_criteria` |
 | `review` (opt-in) | `revision`, `scope` |
 
 Custom types may inherit or replace these lists. Discover the effective fields
@@ -497,9 +517,10 @@ type, workflow and landing fragments in preview, check and launch:
 | Input | Value |
 | --- | --- |
 | `issue` | Issue object with ID, title, type, state, blockers/derived data, notes and normalized `content`; `issue.epic` is membership when present |
+| `issue.repository` | Object with `root` (primary checkout), or null. Guard checkout-only inputs with `{% if issue.repository %}`. |
 | `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
 | `epics` | Active curated epic menu |
-| `project.name`, `project.root`, `project.prefix` | Project directory name, primary project root (not issue worktree), configured ID prefix |
+| `project.name`, `project.root`, `project.prefix` | Project directory name and root (both null without a repository), configured ID prefix |
 | `type.name`, `type.description`, `type.fields`, `type.repository` | Selected type's name, catalog description, effective field list and repository policy; description can be null |
 | `agent.name`, `agent.description` | Selected agent metadata; description can be null |
 | `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
@@ -507,7 +528,7 @@ type, workflow and landing fragments in preview, check and launch:
 | `config.queue`, `config.wait`, `config.claims` | Effective queue, chat-resume and lease settings |
 | `config.run.base`, `config.run.worktrees`, `config.run.verify`, `config.run.landing` | Resolved base, configured worktree directory, verification setting, and compatibility rendering value `merge`, `pr` or null; this last value is not a schema-2 configuration key |
 | `worktree`, `cwd`, `session_dir` | Planned issue-worktree path (or null), launch directory and session directory |
-| `base`, `verify`, `actor`, `harness` | Resolved base, verification command (empty when unset), actor and selected harness name |
+| `base`, `verify`, `actor`, `harness` | Resolved base (like `config.run.base`, null without a repository), verification command (empty when unset), actor and selected harness name |
 | `fold_instructions`, `instructions` | `true` and null during fragment rendering; fragments are combined afterward |
 
 For named content, `issue.description` is absent. For legacy content it remains
@@ -897,8 +918,8 @@ exports task contracts and roles without selecting a composition, routing work,
 choosing compute, or granting branch landing. The packaged root bundle explicitly
 re-exports those public building blocks as `builtin:standard@1`.
 
-Its eleven standard types are `change` (the generic default for standard
-compositions), `feature`, `bug`, `refactor`, `optimization`, `performance`,
+Its eleven standard types are `change` (repository default),
+`feature`, `bug`, `refactor`, `optimization`, `performance`,
 `cleanup`, `research`, `plan`, `ops`, and `trk_config`. `review` is separately
 exported for explicit opt-in routing. All types declare required plain-text field
 names in `contracts.toml`; every answer must be nonblank. The

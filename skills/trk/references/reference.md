@@ -222,11 +222,12 @@ New normal installs write full project and machine settings with `schema = 2`,
 `std = "builtin:standard@1"`. No standard agents, types, prompts or harness
 adapters are copied. Grammar version 2 and bundle API version 1 are independent.
 Imports expose names; `use` activates a composition.
-Both compositions activate eleven types: `change` (default), `feature`, `bug`,
+Both compositions activate eleven types: `change`, `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
 and `trk_config`. The first seven use implementer/repository-change; research and
 plan use researcher/planner with notes delivery; ops uses operator/service-operation;
-trk_config uses project-configuration delivery. Only repository changes receive
+`trk_config` targets the user or repository manifest. The default is `research`
+without a repository and `change` with one. Only repository changes receive
 landing recipes. Public review/reviewer exports are not automatically activated.
 Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging. GitHub requires authenticated `gh` and waits for

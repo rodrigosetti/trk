@@ -448,7 +448,7 @@ default = "compute.shell"
 [compute.profiles.shell]
 harness = "harnesses.shell"
 [workflows.fixture]
-workspace = "project_root"
+workspace = "repository_or_session"
 deliverable = "notes"
 [launcher]
 use = ["shell"]

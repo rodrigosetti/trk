@@ -69,10 +69,10 @@ intended_state = "The staging integration uses a newly issued credential and the
 scope = "Staging integration credentials only; exclude production and repository changes. Obtain explicit authorization before revocation or any other irreversible action."
 
 [examples.trk_config]
-title = "Adjust this project's queue interval"
+title = "Use lighter compute for small issues in my user catalog"
 [examples.trk_config.answers]
-requested_local_change = "Set the current project's tracker queue interval to two minutes without changing user-wide settings, source code, or standard bundle resources."
-validation_criteria = "The project configuration parses and validates, the effective project interval is two minutes, and unrelated configuration values remain unchanged."
+requested_change = "Set the user manifest's small difficulty binding to std.compute.light without changing repository overrides."
+validation_criteria = "Check the user catalog and affected accessible repositories. Preview small issues, verify overrides still win, and list any unavailable contexts."
 
 [examples.review]
 title = "Independently review query parser changes"

@@ -23,22 +23,22 @@ guidance = ["prompts.repository_change_workflow"]
 gates = ["gates.gates.timer"]
 
 [workflows.notes]
-description = "Read from the project root and deliver evidence-backed findings or a linked actionable plan in issue notes"
-workspace = "project_root"
+description = "Investigate read-only from the primary checkout or session scratch and deliver findings or a linked plan in notes"
+workspace = "repository_or_session"
 deliverable = "notes"
 guidance = ["prompts.notes_workflow"]
 gates = ["gates.gates.timer"]
 
 [workflows.service_operation]
-description = "Perform authorized service operations from the project root and deliver the verified operational result and record"
-workspace = "project_root"
+description = "Perform authorized service operations from the primary checkout or session scratch and record verified results"
+workspace = "repository_or_session"
 deliverable = "service_operation"
 guidance = ["prompts.service_operation_workflow"]
 gates = ["gates.gates.timer"]
 
 [workflows.project_configuration]
-description = "Edit only current-project tracker configuration directly in the primary checkout on its configured base, validate and complete without branch landing"
-workspace = "project_root"
+description = "Validate scoped user or repository tracker configuration changes without branch landing"
+workspace = "tracker_configuration"
 deliverable = "project_configuration"
 guidance = ["prompts.project_configuration_workflow"]
 

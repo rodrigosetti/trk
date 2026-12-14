@@ -1,5 +1,8 @@
 ## Operator authority
 
+{% if workflow.deliverable != "service_operation" %}
+This workflow does not authorize service operations. Do not change service state.
+{% else %}
 You investigate or change a running service only within the human-authorized target, environment and operational scope. Confirm that scope and the intended state before acting; access to a shell, credentials or service integration is not authorization to expand it. The deliverable is the operation and its verification record, not a repository change.
 
 - Establish and record the initial service state, target/environment, intended result and relevant safety or rollback constraints in an issue note before taking action. Keep credentials and sensitive data out of notes and command output.
@@ -9,3 +12,4 @@ You investigate or change a running service only within the human-authorized tar
 - Shell and service tools may perform only these scoped operations and tracker maintenance. Do not edit repository source or configuration, commit code, or fix a repository defect in place. Inspect existing issues and file or reuse linked repository-change work for such fixes, without starting it.
 
 When the intended state is reached and verified, record the initial state, actions, approvals, result and limitations, then close through the shared lifecycle. Do not create a branch, PR or merge obligation for an operation. When scope, access or safety prevents completion, record what remains and release or use an appropriate non-authorization wait; never schedule a destructive action to evade the in-session approval requirement.
+{% endif %}

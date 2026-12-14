@@ -62,7 +62,7 @@ fn filing_research_json_consumers_can_opt_into_full_detail() {
     assert_eq!(routine["schema_version"], trk_core::SCHEMA_VERSION);
     assert_eq!(
         routine["data"],
-        json!({"type": "research", "repository": "required", "fields": ["question", "scope"]})
+        json!({"type": "research", "repository": "optional", "fields": ["question", "scope"]})
     );
     let (code, mut detailed) = e.run(&["fields", "--type", "research", "--verbose"]);
     assert_eq!(code, 0);

@@ -41,12 +41,14 @@ standard compositions use small → light, standard → normal, hard → deep,
 unset → normal without storing an estimate. Legacy launch behavior is unchanged.
 Later issue/config edits affect later runs, never retune an existing session.
 
-Standard schema-2 compositions activate `change` (default), `feature`, `bug`,
+Standard schema-2 compositions activate `change`, `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
 and `trk_config`. The first seven use implementer/repository-change; research and
 plan use researcher/planner with notes delivery; ops uses operator/service-operation;
-trk_config uses its scoped project-configuration workflow. Only repository changes
-receive landing recipes. Review/reviewer are public exports, not active routes.
+`trk_config` targets only the selected manifest. The first seven and explicitly
+routed reviews require Git. The other four allow session scratch. Without a
+repository the default is `research`; with one it is `change`. Only repository
+changes receive landing recipes. Review/reviewer are not active by default.
 Local landing verifies the combined result before merging; empty `[run] verify`
 skips verification, not merging. GitHub landing waits on a PR without granting
 authority to merge. Non-branch workflows receive neither recipe.

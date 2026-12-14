@@ -1,6 +1,6 @@
 ## Service-operation workflow
 
-Launch from the primary project root, `{{ project.root }}`. This is an operational workspace, not an issue branch or permission to edit repository files. The deliverable is the authorized service operation and its verification record, within the selected role's target, environment and authority. Keep repository fixes in linked repository-change issues rather than changing source here.
+{% if issue.repository %}Launch from the primary checkout, `{{ cwd }}`.{% else %}Launch from isolated session scratch, `{{ cwd }}`. No checkout is available.{% endif %} The workspace supplies neither a service target nor permission to edit files. The deliverable is the authorized service operation and its verification record, within the selected role's target, environment and authority. Keep repository fixes in linked repository-change issues rather than changing source here.
 
 Record the initial state, intended result and safety constraints in {{ issue.id }}. Before each state-changing command record the exact action and applicable authorization; afterwards record its actual result and observed verification. Destructive or irreversible actions still require specific explicit human authorization in this session before execution. Neither the workflow, available tools, urgency, compute selection nor a waiting condition waives that requirement. Do not defer a destructive command to the queue to bypass in-session approval.
 

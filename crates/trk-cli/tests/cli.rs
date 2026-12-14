@@ -172,6 +172,9 @@ impl Env {
             .replace("{{PREFIX}}", "orch")
             .replace("{{BASE}}", "'main'");
         let mut table: toml::Table = toml::from_str(&config).unwrap();
+        // This fixture defines its own Git-only types and routes, including
+        // research. Import standard resources without inheriting filing defaults.
+        table.remove("use");
         table["issues"]
             .as_table_mut()
             .unwrap()
