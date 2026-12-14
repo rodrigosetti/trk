@@ -43,6 +43,14 @@ fn configure(e: &Env, workers_and_views: &str) {
     writeln!(file, "\n{workers_and_views}").unwrap();
 }
 
+fn configure_branch_worker(e: &Env) {
+    configure(e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
+    e.configure(|config| {
+        // Restore the fixture's repository-change workflow and its local landing.
+        config["routes"]["bug"]["workflow"] = "workflows.fixture".into();
+    });
+}
+
 fn launcher_argv(e: &Env, operation: &str, argv: &[&str]) {
     let path = e.trk_dir().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -699,13 +707,7 @@ fn worker_child_confirms_start_before_dispatcher_returns_and_expiry_frees_slot()
 #[test]
 fn worker_waiting_until_landing_requires_a_later_explicit_tick_to_start_next_issue() {
     let e = Env::new();
-    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
-    e.configure(|config| {
-        config["routes"]["bug"].as_table_mut().unwrap().insert(
-            "workflow".into(),
-            toml::Value::String("std.workflows.repository_change".into()),
-        );
-    });
+    configure_branch_worker(&e);
     git(&e.repo(), &["config", "user.name", "Worker landing test"]);
     git(&e.repo(), &["config", "user.email", "worker@example.test"]);
     // The fake launcher log is machine state, not an uncommitted deliverable.
@@ -927,13 +929,7 @@ fn worker_crash_before_launcher_recovers_only_the_dead_reservation() {
     use std::os::unix::fs::PermissionsExt;
 
     let e = Env::new();
-    configure(&e, "[workers.bugs]\nquery = 'type=bug'\nslots = 1\n");
-    e.configure(|config| {
-        config["routes"]["bug"].as_table_mut().unwrap().insert(
-            "workflow".into(),
-            toml::Value::String("std.workflows.repository_change".into()),
-        );
-    });
+    configure_branch_worker(&e);
     let id = e.create(&["Interrupted preparation", "--type", "bug"]);
     let real_git = StdCommand::new("sh")
         .args(["-c", "command -v git"])
