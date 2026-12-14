@@ -20,7 +20,9 @@ use crate::error::{Code, Error, Result, bad_args, not_found};
 use crate::model::*;
 use crate::store::{Ctx, ISSUE_COLS, row_to_issue};
 
-const ID_ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
+const ID_ALPHABET: &str = "0123456789abcdefghjkmnpqrstvwxyz";
+const MIN_ID_LEN: usize = 5;
+const ID_ATTEMPTS_PER_LENGTH: usize = 8;
 
 /// How much of a failed condition's output is kept in the note.
 pub const CHECK_OUTPUT_TAIL: usize = 4096;
@@ -78,7 +80,7 @@ impl CheckWatch {
 
 #[derive(Debug, Clone, Default)]
 pub struct NewIssue {
-    /// A fixed id (imports); otherwise one is allocated.
+    /// An explicit canonical ID; otherwise one is allocated.
     pub id: Option<String>,
     /// Explicit, already resolved checkout. Omission never infers a repository.
     pub repository: Option<crate::repository::Checkout>,
@@ -467,29 +469,18 @@ impl Ctx<'_> {
     // Create / edit
     // ------------------------------------------------------------------
 
-    fn new_id(&self) -> Result<String> {
-        let prefix = &self.opts.prefix;
-        let mut rng = rand::rng();
-        for len in 3..=8 {
-            for _ in 0..8 {
-                let suffix: String = (0..len)
-                    .map(|_| ID_ALPHABET[rng.random_range(0..ID_ALPHABET.len())] as char)
-                    .collect();
-                let id = format!("{prefix}-{suffix}");
+    fn new_id(&self, mut candidate: impl FnMut(usize) -> String) -> Result<String> {
+        // Creation holds the IMMEDIATE write transaction from lookup through insert.
+        let mut len = MIN_ID_LEN;
+        loop {
+            for _ in 0..ID_ATTEMPTS_PER_LENGTH {
+                let id = candidate(len);
                 if !self.issue_exists(&id)? {
                     return Ok(id);
                 }
             }
+            len += 1;
         }
-        Err(Error::new(Code::Internal, "could not allocate an issue id"))
-    }
-
-    fn issue_exists(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .conn
-            .query_row("SELECT 1 FROM issue WHERE id = ?1", [id], |_| Ok(true))
-            .optional()?
-            .unwrap_or(false))
     }
 
     fn selected_type<'a>(&self, issue_type: &'a str) -> Result<&'a str> {
@@ -541,6 +532,20 @@ impl Ctx<'_> {
     }
 
     pub fn create(&self, new: NewIssue) -> Result<String> {
+        self.create_with_candidates(new, |len| {
+            let mut rng = rand::rng();
+            let alphabet = ID_ALPHABET.as_bytes();
+            (0..len)
+                .map(|_| alphabet[rng.random_range(0..alphabet.len())] as char)
+                .collect()
+        })
+    }
+
+    fn create_with_candidates(
+        &self,
+        new: NewIssue,
+        candidate: impl FnMut(usize) -> String,
+    ) -> Result<String> {
         let title = new.title.trim().to_string();
         if title.is_empty() {
             return Err(Error::new(Code::InvalidField, "an issue needs a title")
@@ -591,17 +596,10 @@ impl Ctx<'_> {
             .collect::<Result<Vec<_>>>()?;
         let id = match &new.id {
             Some(id) => {
-                let ok = id
-                    .strip_prefix(&format!("{}-", self.opts.prefix))
-                    .is_some_and(|s| {
-                        !s.is_empty()
-                            && s.chars()
-                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                    });
-                if !ok {
+                if id.len() < MIN_ID_LEN || !id.bytes().all(|c| ID_ALPHABET.as_bytes().contains(&c))
+                {
                     return Err(bad_args(format!(
-                        "id '{id}' must be '{}-' followed by lowercase letters and digits",
-                        self.opts.prefix
+                        "id '{id}' must contain at least {MIN_ID_LEN} lowercase base32 characters ({ID_ALPHABET})"
                     )));
                 }
                 if self.issue_exists(id)? {
@@ -609,7 +607,7 @@ impl Ctx<'_> {
                 }
                 id.clone()
             }
-            None => self.new_id()?,
+            None => self.new_id(candidate)?,
         };
         let repository_id = new
             .repository
@@ -2877,5 +2875,45 @@ impl Ctx<'_> {
         };
         self.record_gate_disposition(id, result_id, result.as_str(), claim, "")?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+    use crate::{Store, StoreOpts};
+
+    #[test]
+    fn creation_retries_exact_collisions_and_increases_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+        store
+            .write("human:test@example.com", false, |c| {
+                let issue = |title: &str| NewIssue {
+                    title: title.into(),
+                    ..Default::default()
+                };
+                let first = c.create(NewIssue {
+                    id: Some("00000".into()),
+                    ..issue("Original")
+                })?;
+                let mut retry = ["00000", "00001"].into_iter();
+                let second = c.create_with_candidates(issue("Retried"), |len| {
+                    assert_eq!(len, 5);
+                    retry.next().unwrap().into()
+                })?;
+                assert_eq!(second, "00001");
+                let mut lengths = Vec::new();
+                let third = c.create_with_candidates(issue("Lengthened"), |len| {
+                    lengths.push(len);
+                    "0".repeat(len)
+                })?;
+                assert_eq!(lengths, [5, 5, 5, 5, 5, 5, 5, 5, 6]);
+                assert_eq!(third, "000000");
+                assert_eq!(c.issue(&first)?.title, "Original");
+                assert_eq!(c.issue(&third)?.title, "Lengthened");
+                Ok(())
+            })
+            .unwrap();
     }
 }

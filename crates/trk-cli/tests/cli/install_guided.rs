@@ -61,7 +61,7 @@ impl Project {
     }
 
     fn shared_seed(&self) {
-        self.data(&["install", "--prefix", "shared"]);
+        self.data(&["install"]);
         std::fs::create_dir_all(self.env.user_dir()).unwrap();
         let mut config = self.config();
         config["compute"]["default"] = "compute.shared".into();
@@ -188,9 +188,6 @@ impl Session {
         }
         let mut command = project.command();
         command.args(["install", "--guided"]);
-        if !project.env.trk_dir().join("config.toml").exists() {
-            command.args(["--prefix", "orch"]);
-        }
         let child = command
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
@@ -375,7 +372,6 @@ fn tracking_preview_is_read_only_and_confirmed_setup_can_create_an_issue() {
     );
     let created = project.data(&["create", "Track a real issue"]);
     let id = created["id"].as_str().unwrap();
-    assert!(id.starts_with("orch-"), "{created:#}");
     assert_eq!(project.data(&["show", id])["title"], "Track a real issue");
 }
 
@@ -412,11 +408,10 @@ fn agents_save_selected_harness_foreground_local_and_literal_verification() {
     assert_eq!(config["use"].as_str(), Some("std.compositions.local"));
     assert_eq!(config["run"]["verify"].as_str(), Some(verification));
     assert!(!project.env.repo().join("guided-verify-ran").exists());
-    assert!(
-        project.data(&["create", "Ready for an agent"])["id"]
-            .as_str()
-            .unwrap()
-            .starts_with("orch-")
+    let created = project.data(&["create", "Ready for an agent"]);
+    assert_eq!(
+        project.data(&["show", created["id"].as_str().unwrap()])["title"],
+        "Ready for an agent"
     );
 }
 
@@ -517,7 +512,7 @@ fn cancellation_at_confirmation_quit_and_terminal_eof_never_install() {
 fn rerun_cancellation_preserves_database_config_custom_prompts_and_stale_skill() {
     let project = Project::fresh();
     std::fs::create_dir_all(project.env.trk_dir().join("prompts")).unwrap();
-    project.data(&["install", "--prefix", "orch"]);
+    project.data(&["install"]);
     let issue = project.data(&["create", "Keep my database"]);
     std::fs::write(
         project.env.trk_dir().join("prompts/briefing.md.j2"),
@@ -566,7 +561,7 @@ fn rerun_cancellation_preserves_database_config_custom_prompts_and_stale_skill()
 #[test]
 fn confirmed_rerun_preserves_custom_config_and_prompt_resources() {
     let project = Project::fresh();
-    project.data(&["install", "--prefix", "orch"]);
+    project.data(&["install"]);
     let config_path = project.env.trk_dir().join("config.toml");
     let mut config = project.config();
     config["run"]["verify"] = "echo custom verification".into();
@@ -648,7 +643,6 @@ fn usable_shared_setup_offers_bundle_or_inheritance_without_changing_shared_file
         }
         let config = project.config();
         assert_eq!(config["schema"].as_integer(), Some(2));
-        assert_eq!(config["issues"]["prefix"].as_str(), Some("orch"));
         if source == "2\n" {
             assert!(config.get("use").is_none());
             assert!(config.get("compute").is_none());

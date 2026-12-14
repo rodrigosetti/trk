@@ -43,7 +43,7 @@ impl Fixture {
             root,
             id: String::new(),
         };
-        fixture.ok(&["install", "--minimal", "--prefix", "test"]);
+        fixture.ok(&["install", "--minimal"]);
         fixture.configure(false);
         fixture.id = fixture.ok(&["create", "Original report"])["id"]
             .as_str()
@@ -109,7 +109,6 @@ impl Fixture {
             r#"
 schema = 2
 [issues]
-prefix = "test"
 default_type = "change"
 [skill]
 path = ""

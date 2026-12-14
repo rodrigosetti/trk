@@ -172,7 +172,6 @@ pub fn dashboard(
         rex,
         reporter,
     };
-    app.ui.id_prefix = env.user.issues.prefix.clone();
     // Probe only for the interactive dashboard, before its event loop owns stdin.
     app.ui.light = terminal_light::luma().is_ok_and(|luma| luma > 0.6);
     app.data_version = app.read_version();
@@ -1189,6 +1188,55 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_styles_issue_columns_without_highlighting_words_in_titles() {
+        use ratatui::style::{Color, Modifier};
+
+        let (_dir, mut store) = sample();
+        store
+            .write(HUMAN, false, |c| {
+                c.create(NewIssue {
+                    id: Some("00abc".into()),
+                    title: "00abc is still prose here".into(),
+                    priority: Some("P0".into()),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        let mut ui = ui_of(&store);
+        for light in [false, true] {
+            ui.light = light;
+            let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+            terminal.draw(|f| ui::draw(f, &mut ui)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let (row, columns) = buffer
+                .content()
+                .chunks(100)
+                .find_map(|row| {
+                    let columns = row
+                        .windows(5)
+                        .enumerate()
+                        .filter(|(_, cells)| {
+                            cells
+                                .iter()
+                                .map(|cell| cell.symbol())
+                                .eq(["0", "0", "a", "b", "c"])
+                        })
+                        .map(|(col, _)| col)
+                        .collect::<Vec<_>>();
+                    (columns.len() == 2).then_some((row, columns))
+                })
+                .expect("both the issue ID and its title are rendered");
+            let (mint, teal) = (Color::Rgb(190, 245, 221), Color::Rgb(13, 67, 62));
+            let expected = if light { (teal, mint) } else { (mint, teal) };
+            for cell in &row[columns[0]..columns[0] + 5] {
+                assert_eq!((cell.fg, cell.bg), expected);
+                assert!(!cell.modifier.contains(Modifier::REVERSED));
+            }
+            assert_eq!(row[columns[1]].bg, Color::Reset);
+        }
+    }
+
+    #[test]
     fn brand_preserves_project_identity_at_narrow_and_typical_widths() {
         use trk_core::dashboard::QueueStatus;
 
@@ -1237,7 +1285,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let opts = StoreOpts {
             now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
-            prefix: "t".into(),
             ..Default::default()
         };
         let mut s = Store::install(&dir.path().join("trk.db"), opts).unwrap();

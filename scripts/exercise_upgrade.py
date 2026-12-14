@@ -75,6 +75,7 @@ def exercise(previous, current):
                 "--allow-empty", "-m", "Fixture")
         replace(previous)
         previous_version = checked(str(installed), "--version").stdout.strip()
+        # Only the previous binary accepts this flag; seed a real legacy issue ID.
         cli("install", "--prefix", "trial")
         state = project / ".trk"
         config = state / "config.toml"
@@ -84,10 +85,10 @@ def exercise(previous, current):
                           + "\n# Preserve this project's customized upgrade fixture.\n")
         custom = state / "upgrade-trial.txt"
         custom.write_text("Project-owned file, not an embedded default.\n")
-        expected_config = config.read_bytes()
+        legacy_config = config.read_bytes()
         expected_custom = custom.read_bytes()
         old_schema = schema(state / "trk.db")
-        require(old_schema == 26, "previous binary must create supported SQLite baseline 26")
+        require(old_schema == 30, "previous binary must create SQLite schema 30")
         require("schema = 2" in original, "previous binary must create config grammar 2")
 
         def create(title):
@@ -99,14 +100,15 @@ def exercise(previous, current):
 
         created, _ = create("Preserve this issue")
         issue_id = created["id"]
+        require(issue_id.startswith("trial-"), "previous binary did not create a legacy ID")
         expected, _ = cli("show", issue_id)
         fields = ("id", "title", "description", "content", "state", "priority", "type", "created_by")
 
-        def preserved():
+        def preserved(config_bytes):
             actual, _ = cli("show", issue_id)
             require({key: actual[key] for key in fields}
                     == {key: expected[key] for key in fields}, "issue changed")
-            require(config.read_bytes() == expected_config, "custom config changed")
+            require(config.read_bytes() == config_bytes, "custom config changed")
             require(custom.read_bytes() == expected_custom, "custom project file changed")
 
         cli("queue", "stop")
@@ -121,42 +123,40 @@ def exercise(previous, current):
 
         replace(current)
         current_version = checked(str(installed), "--version").stdout.strip()
-        listed, notice = cli("list")  # Opening for a read must migrate too.
-        new_schema = schema(state / "trk.db")
-        require(new_schema > old_schema, "use a previous build with an older SQLite schema")
-        require([(row["id"], row["title"]) for row in listed]
-                == [(issue_id, expected["title"])], "upgrade lost the issue")
-        require("migrated database" in notice, "migration did not report its snapshot")
-        snapshots = list((state / "backups").glob("trk.db.migration-*.db"))
-        require(len(snapshots) == 1 and schema(snapshots[0]) == old_schema,
-                "automatic snapshot does not preserve the previous schema")
-        print(f"Current: {current_version}; SQLite schema {new_schema}")
-        print("PASS migrate-on-open and pre-migration database snapshot")
-        cli("install")  # Ordinary reinstall must not reseed customizations.
-        preserved()
-        _, notice = cli("list")  # A fresh process reopens the migrated database.
-        require(not notice, f"current-schema restart reported a migration: {notice}")
-        require(list((state / "backups").glob("trk.db.migration-*.db")) == snapshots,
-                "restart created another migration snapshot")
-        preserved()
-        print("PASS upgrade, ordinary install and fresh-process restart preserve issue/config/custom file")
-
-        rejected = run(str(retained), "--json", "list")
+        rejected = run(str(installed), "--json", "list")
         payload = json.loads(rejected.stdout)
-        require(rejected.returncode != 0 and not payload["ok"]
-                and payload["error"]["code"] == "newer_database",
-                f"old binary did not reject newer database: {payload}")
-        require(payload["error"]["database_version"] == new_schema
-                and payload["error"]["supported_version"] == old_schema
-                and payload["error"]["database"] == str(state / "trk.db"),
-                "newer_database omitted its database path or version details")
-        require(schema(state / "trk.db") == new_schema, "old binary downgraded database")
-        preserved()
-        print("PASS previous binary rejects newer_database without losing the issue")
+        require(rejected.returncode != 0 and payload["error"]["code"] == "config_invalid",
+                f"current binary did not reject the obsolete setting: {payload}")
+        require(config.read_bytes() == legacy_config and schema(state / "trk.db") == old_schema,
+                "opening with legacy configuration modified project state")
+
+        # The current parser rejects the removed setting. Edit only the disposable
+        # config after backing it up; the legacy issue ID itself is not translated.
+        prefix_setting = b'\nprefix = "trial"\n'
+        require(prefix_setting in legacy_config, "previous config did not set the legacy prefix")
+        current_config = legacy_config.replace(prefix_setting, b"\n", 1)
+        config.write_bytes(current_config)
+        listed, _ = cli("list")
+        require([(row["id"], row["title"]) for row in listed]
+                == [(issue_id, expected["title"])], "opening rewrote the issue ID")
+        require(schema(state / "trk.db") == old_schema, "opening changed the database schema")
+        suffix = issue_id.removeprefix("trial-")
+        rejected = run(str(installed), "--json", "show", suffix)
+        require(rejected.returncode != 0 and json.loads(rejected.stdout)["error"]["code"] == "not_found",
+                "current binary resolved a legacy suffix")
+        cli("install")
+        preserved(current_config)
+        cli("list")  # A fresh process reopens the same database.
+        preserved(current_config)
+        print(f"Current: {current_version}; SQLite schema {old_schema}")
+        print("PASS unchanged legacy ID on exact reads, reinstall and restart; no suffix alias")
 
         # Distinguish rollback from simply reopening the upgraded state.
-        create("Post-upgrade issue, absent from the backup")
-        config.write_bytes(expected_config.replace(b'interval = "17m"', b'interval = "19m"'))
+        created, _ = create("Post-upgrade issue, absent from the backup")
+        new_id = created["id"]
+        require(len(new_id) == 5 and all(c in "0123456789abcdefghjkmnpqrstvwxyz" for c in new_id),
+                f"current binary did not create a five-character ID: {new_id!r}")
+        config.write_bytes(current_config.replace(b'interval = "17m"', b'interval = "19m"'))
         cli("queue", "stop")
         state.rename(project / ".trk.after-upgrade")
         checked("tar", "-C", str(project), "-xzf", str(backup))
@@ -164,7 +164,7 @@ def exercise(previous, current):
         require(checked(str(installed), "--version").stdout.strip() == previous_version,
                 "recovery did not restore the matching binary")
         require(schema(state / "trk.db") == old_schema, "recovery did not restore old schema")
-        preserved()
+        preserved(legacy_config)
         listed, _ = cli("list")
         require([row["id"] for row in listed] == [issue_id], "recovery kept post-backup data")
         print("PASS full-directory recovery with matching binary and pre-upgrade backup")
@@ -177,14 +177,14 @@ def exercise(previous, current):
                 "binary removal changed project data")
         require(skill.read_bytes() == skill_before, "binary removal changed project skill")
         replace(retained)
-        preserved()
+        preserved(legacy_config)
         print("PASS archive uninstall keeps all project files; reinstall opens the same issue")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, required=True,
-                        help="previous native trk binary creating config 2 and SQLite 26")
+                        help="previous native trk binary with prefixed IDs and SQLite schema 30")
     parser.add_argument("--current", type=Path, required=True, help="current native trk binary")
     args = parser.parse_args()
     exercise(args.previous.resolve(strict=True), args.current.resolve(strict=True))

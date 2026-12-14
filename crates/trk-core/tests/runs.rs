@@ -52,7 +52,7 @@ fn launch(store: &mut Store, issue: &str, actor: &str, worker: bool) -> (Claim, 
             let run = c.prepare_run(
                 claim.id,
                 RunOpts {
-                    branch: Some(issue.into()),
+                    branch: Some(format!("trk/{issue}")),
                     launch_intent: Some(format!("intent-{actor}")),
                 },
             )?;

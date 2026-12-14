@@ -105,7 +105,10 @@ fn project_workflow(relative: &str, external: bool) {
     assert_eq!(launched["exit_code"], 0);
     assert!(worktree.join(".git").is_file());
     assert!(cwd.join("src/example").is_file());
-    assert_eq!(git(&worktree, &["branch", "--show-current"]), id);
+    assert_eq!(
+        git(&worktree, &["branch", "--show-current"]),
+        format!("trk/{id}")
+    );
 
     // No TRK_DIR: discovery must map the session's path to the primary project,
     // including when a root project exists and when worktrees live outside it.
@@ -251,7 +254,10 @@ fn explicit_tracker_uses_selected_checkout_for_preview_review_and_launch() {
     let session = Path::new(prepared["identity"]["session_dir"].as_str().unwrap());
     assert!(session.starts_with(state.join("sessions")));
     assert!(session.join("briefing.md").is_file());
-    assert_eq!(git(&worktree, &["branch", "--show-current"]), id);
+    assert_eq!(
+        git(&worktree, &["branch", "--show-current"]),
+        format!("trk/{id}")
+    );
     assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains(worktree.to_str().unwrap()));
     assert!(!caller.join(".trk").exists());
     assert!(!project.join(".trk").exists());

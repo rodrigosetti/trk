@@ -70,14 +70,12 @@ def prepare():
     run("git", "config", "user.email", "demo@example.invalid")
     (ROOT / "harbor.txt").write_text("Harbor departures\n")
     (ROOT / ".gitignore").write_text(".trk/\n.user/\n.agents/\n")
-    trk("install", "--minimal", "--prefix", "harbor")
+    trk("install", "--minimal")
     (ROOT / ".trk/tmp").mkdir()
     (ROOT / ".trk/config.toml").write_text('''schema = 2
 use = "std.compositions.local"
 [imports]
 std = "builtin:standard@1"
-[issues]
-prefix = "harbor"
 [skill]
 path = ""
 [run]

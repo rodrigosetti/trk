@@ -39,8 +39,8 @@ impl Fixture {
                 "https://github.com/owner/repo.git",
             ],
         );
-        f.ok(&["install", "--minimal", "--prefix", "gate"]);
-        std::fs::write(f.dir.path().join(".trk/config.toml"), format!("schema = 2\nuse = 'std.compositions.{composition}'\n[imports]\nstd = 'builtin:standard@1'\n[issues]\nprefix = 'gate'\n[skill]\npath = ''\n[run]\nbase = 'main'\nverify = {}\n", toml::Value::String(verify.into()))).unwrap();
+        f.ok(&["install", "--minimal"]);
+        std::fs::write(f.dir.path().join(".trk/config.toml"), format!("schema = 2\nuse = 'std.compositions.{composition}'\n[imports]\nstd = 'builtin:standard@1'\n[skill]\npath = ''\n[run]\nbase = 'main'\nverify = {}\n", toml::Value::String(verify.into()))).unwrap();
         f.id = f.ok(&[
             "create",
             "Land branch",
@@ -57,7 +57,13 @@ impl Fixture {
         f.worktree = f.dir.path().join(".trk/worktrees").join(&f.id);
         f.git(
             f.dir.path(),
-            &["worktree", "add", "-b", &f.id, f.worktree.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &format!("trk/{}", f.id),
+                f.worktree.to_str().unwrap(),
+            ],
         );
         std::fs::write(f.worktree.join("issue"), "bound change").unwrap();
         f.git(&f.worktree, &["add", "issue"]);
@@ -163,7 +169,7 @@ impl Fixture {
                     "mergedAt": if state == "MERGED" { json!("2026-12-08T00:00:00Z") } else { Value::Null },
                     "mergeCommit": if state == "MERGED" { json!({"oid": "a".repeat(40)}) } else { Value::Null },
                     "mergeable": mergeability, "baseRefName": "main",
-                    "headRefName": self.id, "headRefOid": head,
+                    "headRefName": format!("trk/{}", self.id), "headRefOid": head,
                     "repository": repository, "headRepository": {"nameWithOwner": head_repository},
                     "reviewThreads": Value::Null,
                 },

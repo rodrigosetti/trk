@@ -19,7 +19,6 @@ mod guided;
 pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
     let crate::Cmd::Install {
         force,
-        prefix,
         minimal,
         preset,
         from,
@@ -36,36 +35,16 @@ pub(super) fn run(g: &Global, cmd: crate::Cmd) -> Result<Out> {
         ));
     }
     if guided {
-        return guided::run(g, prefix);
+        return guided::run(g);
     }
     install(
         g,
         force,
-        prefix,
         preset.as_deref().unwrap_or("local"),
         from.as_deref(),
         minimal,
         None,
     )
-}
-
-/// The default issue id prefix for a project directory: its name, reduced to
-/// lowercase letters and digits.
-fn default_prefix(root: &std::path::Path) -> String {
-    let name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let slug: String = name
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .collect();
-    let slug = slug.trim_start_matches(|c: char| c.is_ascii_digit());
-    if slug.is_empty() {
-        "trk".into()
-    } else {
-        slug.to_string()
-    }
 }
 
 pub(super) type InstallFiles = BTreeMap<PathBuf, Cow<'static, [u8]>>;
@@ -249,14 +228,9 @@ pub(super) fn config_bytes(bytes: &[u8], builtin: bool) -> Option<toml::Table> {
     let template = std::str::from_utf8(bytes)
         .ok()?
         .replace("{{EMAIL_LINE}}", "")
-        .replace("{{PREFIX}}", "trk")
         .replace("{{BASE}}", "\"main\"");
     let mut table: toml::Table = toml::from_str(&template).ok()?;
-    for (section, keys) in [
-        ("user", &["email"][..]),
-        ("issues", &["prefix"][..]),
-        ("run", &["base"][..]),
-    ] {
+    for (section, keys) in [("user", &["email"][..]), ("run", &["base"][..])] {
         if let Some(value) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
             for key in keys {
                 value.remove(*key);
@@ -299,13 +273,13 @@ pub(super) fn source_files(
             (PathBuf::from(".gitignore"), Cow::Borrowed(seed::GITIGNORE)),
             (
                 PathBuf::from("config.toml"),
-                Cow::Borrowed(b"schema = 2\n\n[user]\n{{EMAIL_LINE}}\n\n[issues]\nprefix = \"{{PREFIX}}\"\n\n[run]\nbase = {{BASE}}\n"),
+                Cow::Borrowed(b"schema = 2\n\n[user]\n{{EMAIL_LINE}}\n\n[run]\nbase = {{BASE}}\n"),
             ),
         ])
     } else if let Some(path) = from {
         let path = path.canonicalize()?;
         let config = format!(
-            "schema = 2\nuse = \"custom.compositions.local\"\n\n[imports]\ncustom = {}\n\n[user]\n{{{{EMAIL_LINE}}}}\n\n[issues]\nprefix = \"{{{{PREFIX}}}}\"\n\n[run]\nbase = {{{{BASE}}}}\n",
+            "schema = 2\nuse = \"custom.compositions.local\"\n\n[imports]\ncustom = {}\n\n[user]\n{{{{EMAIL_LINE}}}}\n\n[run]\nbase = {{{{BASE}}}}\n",
             toml::Value::String(path.to_string_lossy().into_owned()),
         );
         BTreeMap::from([
@@ -342,7 +316,6 @@ pub(super) fn source_files(
 fn install(
     g: &Global,
     force: bool,
-    prefix: Option<String>,
     preset: &str,
     from: Option<&Path>,
     minimal: bool,
@@ -372,16 +345,6 @@ fn install(
             composition: preset.to_owned(),
         }
     };
-    if let Some(p) = &prefix {
-        trk_core::store::check_prefix(p)?;
-        if config_path.exists() && !force {
-            return Err(bad_args(format!(
-                "{} already exists, so --prefix has no effect",
-                config_path.display()
-            ))
-            .with_hint("edit [issues] prefix in it, or pass --force to rewrite the config"));
-        }
-    }
     // Existing or partially installed projects have no provable original source.
     // Only explicit reseeding may replace their recorded provenance.
     let record_source = force
@@ -396,7 +359,6 @@ fn install(
         .and_then(|a| a.strip_prefix("human:"))
         .map(String::from)
         .or_else(|| env::git(&root, &["config", "user.email"]).filter(|e| !e.is_empty()));
-    let prefix = prefix.unwrap_or_else(|| default_prefix(&root));
     let mut detected = None;
     let mut preview_schema = None;
     if let Some(content) = files.get_mut(Path::new("config.toml")) {
@@ -410,7 +372,6 @@ fn install(
                     None => "# email = \"you@example.com\"".to_string(),
                 },
             )
-            .replace("{{PREFIX}}", &prefix)
             .replace(
                 "{{BASE}}",
                 &toml::Value::String(env::detect_base(&root)).to_string(),
@@ -460,7 +421,6 @@ fn install(
             preview_schema.expect("new configuration validated before confirmation")
         };
         let user = schema.user_config(loc.project_git.is_some())?;
-        trk_core::store::check_prefix(&user.issues.prefix)?;
         trk_core::config::parse_duration(&user.claims.agent_lease)?;
         trk_core::config::parse_duration(&user.check.interval)?;
         println!(
@@ -520,7 +480,7 @@ fn install(
     let install_source = install_source::status(&dir);
 
     let mut text = format!(
-        "project   {}\nconfig    {}\n          wrote {} files{}\ndatabase  {}{}\nprefix    {}\nsource    {}\nskill     {}",
+        "project   {}\nconfig    {}\n          wrote {} files{}\ndatabase  {}{}\nsource    {}\nskill     {}",
         root.display(),
         dir.display(),
         written.len(),
@@ -531,7 +491,6 @@ fn install(
         },
         env.loc.home.db.display(),
         if created { " (created)" } else { "" },
-        env.user.issues.prefix,
         install_source,
         skill.lines.join("\n          "),
     );
@@ -625,7 +584,7 @@ fn install(
     Ok(Out::Text(
         text,
         json!({"root": root, "dir": dir, "db": env.loc.home.db, "db_created": created,
-               "prefix": env.user.issues.prefix, "written": written, "kept": kept,
+               "written": written, "kept": kept,
                "differ": differ, "detected": detected, "install_source": install_source, "skill": skill.data,
                "herdr": herdr.map(|(_, data)| data), "warnings": warnings}),
     ))

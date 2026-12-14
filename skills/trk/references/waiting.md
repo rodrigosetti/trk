@@ -8,7 +8,7 @@ Use `trk observe TARGET --timeout 20m --json` to block the current CLI process
 until another local issue closes as `done`, without model polling or a shell
 watcher. The timeout is required: a positive integer with unit `ms`, `s`, `m`,
 `h`, `d` or `w`, not bare seconds. `TARGET` and optional `--observer ID`
-require exact full local IDs; no prefix expansion is performed,
+require exact, case-sensitive local IDs,
 and `:` qualifications are unsupported (`bad_args`, exit 2). The canonical
 tracker database path and file identity stay pinned; removal/replacement errors
 do not silently switch trackers.

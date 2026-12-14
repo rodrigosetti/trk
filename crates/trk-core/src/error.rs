@@ -37,7 +37,6 @@ pub enum Code {
     BadArgs,
     BadQuery,
     NotFound,
-    AmbiguousId,
     NotInstalled,
     InvalidField,
     InvalidState,
@@ -60,7 +59,6 @@ impl Code {
             Code::BadArgs => "bad_args",
             Code::BadQuery => "bad_query",
             Code::NotFound => "not_found",
-            Code::AmbiguousId => "ambiguous_id",
             Code::NotInstalled => "not_installed",
             Code::InvalidField => "invalid_field",
             Code::InvalidState => "invalid_state",
@@ -80,7 +78,7 @@ impl Code {
         match self {
             Code::Internal | Code::DbCorrupt | Code::NewerDatabase | Code::UnsupportedDatabase => 1,
             Code::BadArgs | Code::BadQuery => 2,
-            Code::NotFound | Code::AmbiguousId | Code::NotInstalled => 3,
+            Code::NotFound | Code::NotInstalled => 3,
             Code::InvalidField | Code::InvalidState | Code::Cycle | Code::ConfigInvalid => 4,
             Code::ClaimedByOther
             | Code::NotClaimant

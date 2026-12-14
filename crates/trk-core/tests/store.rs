@@ -20,7 +20,6 @@ fn ts(s: &str) -> jiff::Timestamp {
 fn store_at(dir: &tempfile::TempDir, now: &str) -> Store {
     let opts = StoreOpts {
         now: Some(ts(now)),
-        prefix: "orch".into(),
         known_types: vec!["change".into(), "research".into(), "review".into()],
         ..Default::default()
     };
@@ -287,7 +286,11 @@ fn invalid_difficulty_rolls_back_create_edit_and_transaction() {
 fn create_defaults_and_validation() {
     let (_d, mut s) = setup();
     let id = create(&mut s, "First");
-    assert!(id.starts_with("orch-"));
+    assert_eq!(id.len(), 5);
+    assert!(
+        id.bytes()
+            .all(|c| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&c))
+    );
     let i = s.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(i.state, State::Open);
     assert_eq!(i.priority, "P2");
@@ -309,15 +312,51 @@ fn create_defaults_and_validation() {
     assert_eq!(e.code(), Code::InvalidField);
     // A fixed id is kept, and cannot be reused.
     let fixed = NewIssue {
-        id: Some("orch-abc".into()),
-        ..new("Imported")
+        id: Some("00abc".into()),
+        ..new("Explicit identity")
     };
     assert_eq!(
         s.write(HUMAN, false, |c| c.create(fixed.clone())).unwrap(),
-        "orch-abc"
+        "00abc"
     );
     assert!(s.write(HUMAN, false, |c| c.create(fixed.clone())).is_err());
-    assert_eq!(s.read(None, |c| c.resolve_id("abc")).unwrap(), "orch-abc");
+    assert_eq!(s.read(None, |c| c.resolve_id("00abc")).unwrap(), "00abc");
+    assert_eq!(
+        s.read(None, |c| c.resolve_id("abc")).unwrap_err().code(),
+        Code::NotFound
+    );
+}
+
+#[test]
+fn opening_keeps_legacy_keys_and_relationships_exact() {
+    let (dir, mut store) = setup();
+    let blocker = create(&mut store, "Blocker");
+    // A persisted pre-cutover key, not a new issue admitted by the API.
+    store.conn().execute(
+        "INSERT INTO issue(id,title,state,created_by,created_at,updated_at)
+         SELECT 'orch-abc','Legacy','open',created_by,created_at,updated_at FROM issue WHERE id = ?1",
+        [&blocker],
+    ).unwrap();
+    store
+        .write(HUMAN, false, |c| c.dep_add(&blocker, "orch-abc"))
+        .unwrap();
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    store
+        .read(None, |c| {
+            let issue = c.show(
+                "orch-abc",
+                With {
+                    deps: true,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(issue["id"], "orch-abc");
+            assert_eq!(issue["deps"]["blocked_by"][0]["id"], blocker);
+            assert_eq!(c.resolve_id("abc").unwrap_err().code(), Code::NotFound);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

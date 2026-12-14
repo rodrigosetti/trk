@@ -27,22 +27,22 @@ does not establish a global catalog default.
 
 ## Quick start
 
-Replace `orch-4kq` below with the ID returned by the first `trk create`.
+Replace `04kq7` below with the ID returned by the first `trk create`.
 
 ```sh
-cd ~/src/orch && trk install               # .trk/ with the database and config; ids are orch-…
+cd ~/src/orch && trk install                # .trk/ with the database and config
 
 trk create "Add claim leases" -p P1 \
   --field scope="Expire crashed agents' claims." \
   --field acceptance_criteria="Expired claims become available; live claims stay owned."
-trk create "Enable leases in prod" --blocked-by orch-4kq \
+trk create "Enable leases in prod" --blocked-by 04kq7 \
   --field scope="Enable claim leases in production." \
   --field acceptance_criteria="Production uses the verified lease policy."
 trk ready                                   # open, with the issue's blocker mode satisfied
-trk claim orch-4kq                          # open → claimed; records the worktree
-trk note orch-4kq "Lease expiry is processed at the start of every write"
-trk close orch-4kq -m "Merged in 9f2c1e0"   # or leave it waiting, below
-trk log orch-4kq
+trk claim 04kq7                          # open → claimed; records the worktree
+trk note 04kq7 "Lease expiry is processed at the start of every write"
+trk close 04kq7 -m "Merged in 9f2c1e0"   # or leave it waiting, below
+trk log 04kq7
 ```
 
 Managed agents are optional. For prerequisites and the qualified path from a first
@@ -73,7 +73,7 @@ reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a c
 managed session reacquire its old authority.
 
 Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 10`), and errors use the same envelope with a
+JSON output is the versioned API (`schema_version: 11`), and errors use the same envelope with a
 stable `code`, a `hint`, and exit codes 1–5.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use
@@ -119,7 +119,7 @@ Edits replace the complete answer set. To change type, provide the new type and
 all its answers in the same command; invalid input leaves the whole issue unchanged:
 
 ```sh
-trk edit orch-4kq --type bug \
+trk edit 04kq7 --type bug \
   --field how_to_reproduce="An expired session hangs at login." \
   --field testing_criteria="An expired session returns to login immediately."
 ```
@@ -130,9 +130,9 @@ their descriptions on reads and unrelated edits; passing a complete `--field`
 set explicitly converts one to named answers. Unversioned project configuration
 is not supported.
 
-Issue selectors accept a full ID or a unique prefix of either the full ID or its
-suffix: `orch-4kq`, `orch-4k`, `4kq`, or `4k` when unique. Ambiguous matches fail;
-use more characters. The same rule applies inside `path:ID` references.
+Use the exact, case-sensitive issue ID, including leading zeroes. For example,
+`04kq7` matches neither `4kq7` nor `04KQ7`. The same rule applies inside
+`path:ID` references. Existing legacy IDs remain usable exactly as stored.
 
 ## Showing issues in another local project
 
@@ -140,10 +140,9 @@ use more characters. The same rule applies inside `path:ID` references.
 local project path, without switching directories:
 
 ```sh
-trk show ../api:api-4kq
-trk show ../api:4kq                     # unique suffix in that tracker
-trk show .:orch-4kq                     # explicitly the current project
-trk show orch-4kq ../api:api-4kq         # local and qualified references together
+trk show ../api:8d1np
+trk show .:04kq7                     # explicitly the current project
+trk show 04kq7 ../api:8d1np         # local and qualified references together
 ```
 
 Relative paths are based on the current project's **primary Git checkout root**,
@@ -153,7 +152,7 @@ are relative to the current project root. Absolute paths are also accepted.
 `.` explicitly selects the current project, including a subdirectory project.
 Paths into linked worktrees use the corresponding project in their primary checkout.
 
-Bare IDs and unique prefixes of full IDs or suffixes refer only to the current tracker.
+Bare IDs refer only to the current tracker.
 Qualified paths select exactly that project; trk does not search other repositories or fall
 back to an ancestor tracker, and there are no project aliases. Quote the whole
 reference when its path contains spaces.
@@ -181,8 +180,8 @@ trk never infers an estimate or fills in `standard`.
 trk create "Fix a typo" -p P0 --difficulty small \
   --field scope="Correct the help-text typo." \
   --field acceptance_criteria="Help displays the corrected spelling."
-trk edit orch-4kq --difficulty hard
-trk edit orch-4kq --clear-difficulty
+trk edit 04kq7 --difficulty hard
+trk edit 04kq7 --clear-difficulty
 ```
 
 `--difficulty` and `--clear-difficulty` cannot be combined on an edit.
@@ -210,11 +209,11 @@ unblocked. An issue is ready only when it is open and its blocker mode is satisf
 Reopening a completed blocker recomputes readiness.
 
 ```sh
-trk create "Ship after both reviews" --blocked-by orch-a1 --blocked-by orch-b2
-trk create "Use either implementation" --blocker-mode any --blocked-by orch-a1 --blocked-by orch-b2
-trk edit orch-c3 --blocker-mode all
-trk dep add orch-a1 --blocks orch-c3
-trk dep remove orch-c3 --blocked-by orch-b2
+trk create "Ship after both reviews" --blocked-by a16v4 --blocked-by b2x89
+trk create "Use either implementation" --blocker-mode any --blocked-by a16v4 --blocked-by b2x89
+trk edit c3p8z --blocker-mode all
+trk dep add a16v4 --blocks c3p8z
+trk dep remove c3p8z --blocked-by b2x89
 ```
 
 Changing a mode affects only that issue's incoming blockers. Completing one

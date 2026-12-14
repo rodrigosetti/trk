@@ -14,7 +14,6 @@ schema = 2
 [imports]
 std = "builtin:standard@1"
 [issues]
-prefix = "prod"
 default_type = "ops"
 [skill]
 path = ""
@@ -112,7 +111,7 @@ impl Fixture {
         // Keep installation and readonly Git discovery inside this fixture,
         // rather than inheriting the repository enclosing CARGO_MANIFEST_DIR.
         f.git(&["init", "-q", "-b", "main"]);
-        f.ok(&["install", "--minimal", "--prefix", "prod"]);
+        f.ok(&["install", "--minimal"]);
         f.write("config.toml", CONFIG);
         f.write("executor", EXECUTOR);
         std::fs::set_permissions(f.path("executor"), std::fs::Permissions::from_mode(0o700))

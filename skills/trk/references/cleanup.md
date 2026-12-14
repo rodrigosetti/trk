@@ -34,7 +34,7 @@ and directories containing the current working directory are skipped. Internal s
 removed without following targets. Herdr ownership files are retained while terminal cleanup
 is skipped. Profile-specific files outside the session directory are not collected.
 Existing worktrees must be below the configured directory, never the primary or current
-checkout. Git removals are not forced; only the issue-ID branch is deleted with `-d` after
+checkout. Git removals are not forced; only the managed issue branch is deleted with `-d` after
 its recorded issue worktrees are removed or absent. A primary-checkout cwd establishes
 neither worktree nor branch ownership.
 

@@ -67,9 +67,10 @@ fn launch_worktree(
     checkout: &Path,
     worktree: &Path,
     id: &str,
+    branch: &str,
     reuse_only: bool,
 ) -> Result<WorktreePlan> {
-    let plan = select_worktree(checkout, worktree, id)?;
+    let plan = select_worktree(checkout, worktree, id, branch)?;
     if reuse_only && matches!(plan, WorktreePlan::Create) {
         return Err(Error::new(
             Code::InvalidState,
@@ -84,13 +85,16 @@ fn write_files(
     env: &Env,
     paths: &trk_core::context::RunPaths<'_>,
     id: &str,
+    branch: Option<&str>,
     base: &str,
     reuse_worktree: bool,
 ) -> Result<Vec<String>> {
     let checkout = paths.repository.as_ref().map(|repo| repo.primary);
-    if let (Some(checkout), Some(worktree)) = (checkout, plan.workspace.worktree.as_deref()) {
-        let decision = launch_worktree(checkout, worktree, id, reuse_worktree)?;
-        ensure_worktree(checkout, worktree, id, base, decision)?;
+    if let (Some(checkout), Some(worktree), Some(branch)) =
+        (checkout, plan.workspace.worktree.as_deref(), branch)
+    {
+        let decision = launch_worktree(checkout, worktree, id, branch, reuse_worktree)?;
+        ensure_worktree(checkout, worktree, branch, base, decision)?;
     }
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -197,6 +201,15 @@ pub(super) fn run(
         .repository
         .as_ref()
         .map(|repo| repo.worktree.as_path());
+    let branch = worktree
+        .map(|_| {
+            let original = replacement
+                .as_ref()
+                .and_then(|r| r.previous().run_id.as_deref());
+            read_store.read(Some(sponsor), |c| issue_branch_binding(c, id, original))
+        })
+        .transpose()?
+        .map(|recorded| recorded.unwrap_or_else(|| issue_branch(id)));
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
     let mut trk_env = env.launch_env(env.config.user_path.as_deref());
@@ -225,7 +238,12 @@ pub(super) fn run(
                     terminal,
                     trk_bin: &binary,
                     trk_env,
-                    gate_discovery: Some(crate::gates::current(env, issue, worktree)?),
+                    gate_discovery: Some(crate::gates::current(
+                        env,
+                        issue,
+                        worktree,
+                        branch.as_deref(),
+                    )?),
                 },
             };
             if selection.is_none() {
@@ -259,7 +277,6 @@ pub(super) fn run(
     let issue_type = issue["type"].as_str().unwrap_or_default().to_owned();
     let mut terminal = naming.terminal_name(&[
         ("id", id),
-        ("prefix", &env.user.issues.prefix),
         ("project", &project),
         ("agent", &agent_name),
         ("type", &issue_type),
@@ -310,8 +327,11 @@ pub(super) fn run(
             "replacement launch would introduce a different workspace",
         ));
     }
-    if let (Some(checkout), Some(worktree)) = (checkout, &plan.workspace.worktree) {
-        launch_worktree(checkout, worktree, id, reuse_worktree)?;
+    let branch = plan.workspace.worktree.as_ref().and(branch.as_deref());
+    if let (Some(checkout), Some(worktree), Some(branch)) =
+        (checkout, &plan.workspace.worktree, branch)
+    {
+        launch_worktree(checkout, worktree, id, branch, reuse_worktree)?;
     }
     if queue_replacement
         && plan.execution.send_briefing
@@ -396,7 +416,7 @@ pub(super) fn run(
         let run = c.prepare_run(
             claim.id,
             RunOpts {
-                branch: plan.workspace.worktree.as_ref().map(|_| id.to_owned()),
+                branch: branch.map(str::to_owned),
                 launch_intent: Some(uuid::Uuid::new_v4().to_string()),
             },
         )?;
@@ -457,7 +477,7 @@ pub(super) fn run(
             Ok(())
         });
     };
-    let mut warnings = write_files(&plan, env, &paths, id, &base, reuse_worktree)
+    let mut warnings = write_files(&plan, env, &paths, id, branch, &base, reuse_worktree)
         .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
         let data = if args.full {

@@ -53,7 +53,6 @@ impl Rex {
             r#"
 schema = 2
 [issues]
-prefix = "orch"
 default_type = "research"
 [types.research]
 fields = []
@@ -1769,7 +1768,7 @@ fn native_launch_contract(harness: &str) {
         );
         assert_eq!(capture["cwd"], run["rex"]["cwd"]);
         if worktree {
-            assert_eq!(run["branch"], id);
+            assert_eq!(run["branch"], format!("trk/{id}"));
             assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
             if nested {
                 assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
@@ -2508,7 +2507,7 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     let actor = history["claim"]["actor"].as_str().unwrap();
     let run = history["runs"][0]["id"].as_str().unwrap();
     let terminal = history["claim"]["terminal"].clone();
-    assert_eq!(history["runs"][0]["branch"], launched);
+    assert_eq!(history["runs"][0]["branch"], format!("trk/{launched}"));
     assert_eq!(capture["cwd"], history["runs"][0]["rex"]["cwd"]);
     assert_ne!(capture["cwd"], json!(rex.project.canonicalize().unwrap()));
     assert!(capture["cwd"].as_str().unwrap().ends_with("/services/api"));
@@ -2585,7 +2584,10 @@ fn rex_native_omp_worker_retains_owned_worktree_and_slot_through_wait_and_resume
     let next = rex.native_capture();
     assert_eq!(rex.history(launched)["state"], "closed");
     assert_eq!(rex.history(other)["state"], "claimed");
-    assert_eq!(rex.history(other)["runs"][0]["branch"], other.as_str());
+    assert_eq!(
+        rex.history(other)["runs"][0]["branch"],
+        format!("trk/{other}")
+    );
     assert_eq!(
         rex.history(other)["runs"][0]["rex"]["session_id"],
         next_session

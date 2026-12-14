@@ -57,9 +57,9 @@ path = 'templates/main.j2'
     let user = ImportGraph::load(&user, &()).unwrap();
     let reference = selected(&graph, "lib.prompts.public");
     let fragments = PlanRenderer::new(Some(&user), &graph)
-        .render(&reference, &json!({"issue": {"id": "trk-123"}}))
+        .render(&reference, &json!({"issue": {"id": "00a7z"}}))
         .unwrap();
-    assert_eq!(fragments[0].text, "library trk-123");
+    assert_eq!(fragments[0].text, "library 00a7z");
     assert_eq!(
         fragments[0].sources[0].identity,
         Some(AssetIdentity::File(main.canonicalize().unwrap()))

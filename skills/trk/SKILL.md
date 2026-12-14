@@ -20,6 +20,9 @@ Use the CLI, never direct database writes. Keep the selected tracker installatio
 
 Pass `--json` for structured commands. Check exit status and keep stdout/stderr separate before parsing. Results are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":...,"message":...,"hint":...}}`; follow errors/hints, never bypass them. Syntax errors may be stderr usage with empty stdout. Help/version, raw queue logs and watch progress are not JSON envelopes.
 
+Use each issue's exact, case-sensitive ID, preserving leading zeroes. For
+example, use `04kq7` for the issue, not `04kq` or its Git branch `trk/04kq7`.
+
 ```bash
 trk whoami --json
 trk ready --json                         # ready open work, priority then oldest

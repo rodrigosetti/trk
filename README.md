@@ -77,6 +77,9 @@ starts its agent in a dedicated worktree. Leave `trk queue run --watch` running 
 terminal: it runs waiting conditions and returns failures to the session when possible.
 Use `trk dashboard` for a live overview.
 
+Use the exact ID returned by `trk create`, such as `04kq7`. The ID is a
+case-sensitive string; the corresponding new Git branch is `trk/04kq7`.
+
 `trk run` returns a compact launch receipt, including for `--dry-run` previews and
 `--print` preparation. Use `trk run ID --dry-run --full --json` to inspect the full
 redacted plan; delivery status is not agent acknowledgement or completion.

@@ -10,7 +10,6 @@ const ACTOR: &str = "human:gates@example.com";
 const CONFIG: &str = r#"
 schema = 2
 [issues]
-prefix = "gate"
 default_type = "change"
 [skill]
 path = ""
@@ -77,7 +76,7 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             id: String::new(),
         };
-        f.ok(&["install", "--minimal", "--prefix", "gate"]);
+        f.ok(&["install", "--minimal"]);
         f.write("config.toml", CONFIG);
         f.write("handler", HANDLER);
         std::fs::set_permissions(

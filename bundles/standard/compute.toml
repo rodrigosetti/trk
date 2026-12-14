@@ -142,7 +142,7 @@ function wrap(text: string, width: number): string[] {
 }
 
 export default function (pi: ExtensionAPI) {
-	const id = process.env.TRK_ISSUE?.trim();
+	const id = process.env.TRK_ISSUE;
 	if (!id) return;
 	let issue: Issue | undefined;
 	let generation = 0;

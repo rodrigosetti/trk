@@ -40,7 +40,7 @@ fn render(
     servers: BTreeMap<Name, Integration>,
 ) -> LoweredHarness {
     let context = json!({
-        "issue": "proj-abc",
+        "issue": "00a7z",
         "agent": "implementer",
         "harness": compute.harness.as_ref().unwrap().name(),
         "actor": "agent:omp:session",

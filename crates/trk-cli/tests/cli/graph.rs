@@ -19,11 +19,11 @@ fn fixture() -> Env {
         ("f", "Release client"),
         ("z", "Isolated issue"),
     ] {
-        e.create(&[title, "--id", &format!("orch-{suffix}")]);
+        e.create(&[title, "--id", &format!("0000{suffix}")]);
     }
-    e.ok(&["claim", "orch-c"]);
-    e.ok(&["claim", "orch-b"]);
-    e.ok(&["wait", "orch-b", "--reason", "sign-off"]);
+    e.ok(&["claim", "0000c"]);
+    e.ok(&["claim", "0000b"]);
+    e.ok(&["wait", "0000b", "--reason", "sign-off"]);
     for (from, to) in [
         ("a", "d"),
         ("b", "d"),
@@ -35,13 +35,13 @@ fn fixture() -> Env {
         e.ok(&[
             "dep",
             "add",
-            &format!("orch-{from}"),
+            &format!("0000{from}"),
             "--blocks",
-            &format!("orch-{to}"),
+            &format!("0000{to}"),
         ]);
     }
-    e.ok(&["edit", "orch-d", "--blocker-mode", "any"]);
-    e.ok(&["close", "orch-a"]);
+    e.ok(&["edit", "0000d", "--blocker-mode", "any"]);
+    e.ok(&["close", "0000a"]);
     e
 }
 
@@ -64,7 +64,7 @@ fn svg(e: &Env, args: &[&str]) -> String {
 fn selected(text: &str, expected: &[&str]) {
     for suffix in ["a", "b", "c", "d", "e", "f", "z"] {
         assert_eq!(
-            text.contains(&format!("orch-{suffix} / change")),
+            text.contains(&format!("0000{suffix} / change")),
             expected.contains(&suffix),
             "selection of {suffix}: {text}"
         );
@@ -78,20 +78,20 @@ fn graph_scoped_breadth_first_selection_and_arrow_direction() {
         return;
     }
     let e = fixture();
-    selected(&svg(&e, &["orch-f"]), &["d", "e", "f"]);
-    selected(&svg(&e, &["f", "--depth", "0"]), &["f"]);
-    let full = svg(&e, &["orch-f", "--depth", "2"]);
+    selected(&svg(&e, &["0000f"]), &["d", "e", "f"]);
+    selected(&svg(&e, &["0000f", "--depth", "0"]), &["f"]);
+    let full = svg(&e, &["0000f", "--depth", "2"]);
     selected(&full, &["a", "b", "c", "d", "e", "f"]);
     assert_eq!(full.matches("class=\"edge\"").count(), 6);
     // Sorted nodes a,b,c,d,e,f: prerequisite a → d, never d → a.
     assert!(full.contains("<title>n0->n3</title>"));
     assert!(!full.contains("<title>n3->n0</title>"));
-    let downstream = svg(&e, &["orch-a", "--dependents", "--depth", "2"]);
+    let downstream = svg(&e, &["0000a", "--dependents", "--depth", "2"]);
     selected(&downstream, &["a", "d", "e", "f"]);
     assert!(downstream.contains("<title>n0->n1</title>"));
-    selected(&svg(&e, &["orch-a", "--dependents"]), &["a", "d", "e"]);
+    selected(&svg(&e, &["0000a", "--dependents"]), &["a", "d", "e"]);
     selected(
-        &svg(&e, &["orch-f", "--depth", "99"]),
+        &svg(&e, &["0000f", "--depth", "99"]),
         &["a", "b", "c", "d", "e", "f"],
     );
 }
@@ -102,21 +102,18 @@ fn graph_queries_include_isolates_induced_edges_and_explicit_expansion() {
         return;
     }
     let e = fixture();
-    let all = svg(&e, &["--query", "id=orch-*"]);
+    let all = svg(&e, &["--query", "id=0000*"]);
     selected(&all, &["a", "b", "c", "d", "e", "f", "z"]);
     assert_eq!(all.matches("class=\"edge\"").count(), 6);
-    let subset = svg(&e, &["--query", "id in (orch-d,orch-f,orch-z)"]);
+    let subset = svg(&e, &["--query", "id in (0000d,0000f,0000z)"]);
     selected(&subset, &["d", "f", "z"]);
     assert_eq!(subset.matches("class=\"edge\"").count(), 1);
     selected(
-        &svg(&e, &["--query", "id=orch-d", "--depth", "1"]),
+        &svg(&e, &["--query", "id=0000d", "--depth", "1"]),
         &["a", "b", "d"],
     );
     selected(
-        &svg(
-            &e,
-            &["--query", "id=orch-a", "--dependents", "--depth", "1"],
-        ),
+        &svg(&e, &["--query", "id=0000a", "--dependents", "--depth", "1"]),
         &["a", "d", "e"],
     );
     e.configure(|config| {
@@ -125,7 +122,7 @@ fn graph_queries_include_isolates_induced_edges_and_explicit_expansion() {
             .or_insert_with(|| toml::Value::Table(toml::Table::new()));
         views.as_table_mut().unwrap().insert(
             "graph".into(),
-            toml::Value::try_from(json!({"query":"id=orch-*", "sort":"id", "limit":1})).unwrap(),
+            toml::Value::try_from(json!({"query":"id=0000*", "sort":"id", "limit":1})).unwrap(),
         );
     });
     selected(&svg(&e, &["--query", "@graph"]), &["a"]);
@@ -140,25 +137,25 @@ fn graph_crops_preserve_readiness_progress_and_nonblocking_any_alternatives() {
     }
     let e = fixture();
     let before = e.ok(&["list"]);
-    let any = svg(&e, &["orch-d", "--depth", "0"]);
+    let any = svg(&e, &["0000d", "--depth", "0"]);
     assert!(any.contains("Readiness: ready"));
     assert!(any.contains("ANY 1/2 done · satisfied"));
     assert!(any.contains("2 prerequisite(s) outside view"));
-    let all = svg(&e, &["orch-e", "--depth", "0"]);
+    let all = svg(&e, &["0000e", "--depth", "0"]);
     assert!(all.contains("Readiness: blocked"));
     assert!(all.contains("ALL 1/2 done · blocked"));
-    let full = svg(&e, &["orch-f", "--depth", "2"]);
+    let full = svg(&e, &["0000f", "--depth", "2"]);
     assert!(full.contains("State: waiting") && full.contains("State: claimed"));
     assert!(full.contains("Readiness: not eligible (not open)"));
     assert_eq!(full.matches("stroke-dasharray=").count(), 3);
     assert_eq!(e.ok(&["list"]), before, "graph mutated tracker data");
-    e.ok(&["reopen", "orch-a"]);
-    e.ok(&["close", "orch-a", "--abandoned"]);
-    let abandoned = svg(&e, &["orch-d"]);
+    e.ok(&["reopen", "0000a"]);
+    e.ok(&["close", "0000a", "--abandoned"]);
+    let abandoned = svg(&e, &["0000d"]);
     assert!(abandoned.contains("ANY 0/2 done · blocked"));
     assert!(!abandoned.contains("stroke-dasharray="));
-    e.ok(&["reopen", "orch-a"]);
-    assert!(svg(&e, &["orch-d"]).contains("ANY 0/2 done · blocked"));
+    e.ok(&["reopen", "0000a"]);
+    assert!(svg(&e, &["0000d"]).contains("ANY 0/2 done · blocked"));
 }
 
 #[test]

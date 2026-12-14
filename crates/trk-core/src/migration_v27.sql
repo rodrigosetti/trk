@@ -4,7 +4,7 @@
 PRAGMA legacy_alter_table = ON;
 ALTER TABLE issue RENAME TO issue_v26;
 CREATE TABLE issue (
-  id               TEXT PRIMARY KEY,      -- '<prefix>-<base32>': 'orch-4kq'
+  id               TEXT PRIMARY KEY,      -- Opaque key; existing values are copied verbatim.
   state            TEXT NOT NULL DEFAULT 'open'
                    CHECK (state IN ('open', 'claimed', 'waiting', 'closed')),
   title            TEXT NOT NULL CHECK (length(title) > 0),

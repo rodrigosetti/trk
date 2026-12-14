@@ -147,25 +147,25 @@ trk create "Trim surrounding whitespace in slugify" --type change \
   --field acceptance_criteria="slugify('  Hello World  ') equals slugify('Hello World'); tabs and newlines at the edges behave the same way; existing slug tests still pass." --json
 ```
 
-Use the returned issue ID instead of `orch-4kq` below. Separating creation from
+Use the returned issue ID instead of `04kq7` below. Separating creation from
 launch makes the first handoff easy to inspect:
 
 ```sh
-trk run orch-4kq --dry-run --full --json
-trk run orch-4kq --json
+trk run 04kq7 --dry-run --full --json
+trk run 04kq7 --json
 trk sessions --json
-trk show orch-4kq --with runs,claims --json
+trk show 04kq7 --with runs,claims --json
 ```
 
 Review the dry-run's harness, model, instructions, workspace and landing policy.
 It does not contact Rex or prove provider access. The real run claims the issue,
-creates/reuses its issue branch and worktree, and starts the compiled native
-harness. The real run returns a compact receipt; use `--full` only when the full
+creates or reuses its worktree and branch (`trk/04kq7` for a new branch), and
+starts the compiled native harness. The real run returns a compact receipt; use `--full` only when the full
 plan is needed. Briefing delivery is not harness acknowledgement or completion.
 Inspect the actual session, not just the launch result:
 
 ```sh
-trk attach orch-4kq
+trk attach 04kq7
 ```
 
 Resolve any remaining trust, authentication or approval prompts yourself. For a
@@ -173,7 +173,7 @@ tracker wait requesting your decision, authorize continuation from your human
 shell, for example:
 
 ```sh
-trk resume orch-4kq --message "Use the existing normalization rules; continue with the whitespace fix." --json
+trk resume 04kq7 --message "Use the existing normalization rules; continue with the whitespace fix." --json
 ```
 
 Resume restores the same eligible live waiting session; it does not create a
@@ -195,10 +195,10 @@ Once waiting, inspect its diff, accepted gate identity, inputs and evidence.
 The gate invokes the trusted verification command before guarded publication:
 
 ```sh
-trk show orch-4kq --json
-trk queue run orch-4kq --dry-run --json
-trk queue run orch-4kq --json
-trk show orch-4kq --json
+trk show 04kq7 --json
+trk queue run 04kq7 --dry-run --json
+trk queue run 04kq7 --json
+trk show 04kq7 --json
 ```
 
 The real queue pass, not the dry-run, performs verification and the local merge.
@@ -223,7 +223,7 @@ trk queue stop --json
 Start success can mean supervisor-only startup; look for a live runner, not just
 enabled intent. Starting workers does not start the queue, and starting the queue
 does not start workers. An explicit-ID pass does not collect resources. When
-finished, preview `trk gc orch-4kq --dry-run --json` before requesting cleanup;
+finished, preview `trk gc 04kq7 --dry-run --json` before requesting cleanup;
 normal non-ID queue passes also perform eligible cleanup after the grace period.
 
 ## Alternatives and recovery
@@ -246,7 +246,7 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
   set `[launcher] use = ["tmux"]` or `["hc"]`. This is not recovery by rerouting an
   old Rex run. Preserve original named profiles and endpoint bindings for retained
   attempts. See [launcher profiles](launchers.md).
-- **Foreground is interactive:** `trk run orch-4kq --foreground` uses your current
+- **Foreground is interactive:** `trk run 04kq7 --foreground` uses your current
   terminal, not a durable Rex destination. It is useful for attended work, not a
   guarantee of later attach/send/wake/resume support after exit.
 - **Prepared is not running:** `--print` claims and writes session files but does
@@ -259,7 +259,7 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
   run only after reconciling the old session. Historical pi-host runs remain
   readable but cannot be resumed through a terminal fallback.
 - **Unavailable endpoint or uncertain launch:** restore the recorded local Rex
-  endpoint and inspect `trk show orch-4kq --with runs,claims --json`. A lost
+  endpoint and inspect `trk show 04kq7 --with runs,claims --json`. A lost
   creation reply can leave a live or delayed bootstrap; its claim and worker
   slot can remain reserved through expiry. Do not blindly retry, release,
   force-claim or create a replacement. Follow the diagnostic and reconcile

@@ -6,9 +6,7 @@ use trk_core::{State, Store, StoreOpts};
 
 const HUMAN: &str = "human:alice@example.com";
 const AGENT: &str = "agent:omp:fts";
-const ID: &str = "trk-fts";
-
-fn setup(mode: &str) -> (tempfile::TempDir, Store) {
+fn setup(mode: &str, id: &str) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let path = dir.path().join("trk.db");
     let mut store = Store::install(&path, StoreOpts::default()).unwrap();
@@ -30,12 +28,12 @@ fn setup(mode: &str) -> (tempfile::TempDir, Store) {
         store
             .write(HUMAN, false, |c| {
                 c.create(NewIssue {
-                    id: Some(ID.into()),
+                    id: Some(id.into()),
                     title: "quartz".into(),
                     description: "cobalt".into(),
                     ..Default::default()
                 })?;
-                c.note(ID, "saffron", None)
+                c.note(id, "saffron", None)
             })
             .unwrap();
     }
@@ -74,11 +72,11 @@ fn setup(mode: &str) -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-fn matches(store: &Store, word: &str) -> bool {
+fn matches(store: &Store, id: &str, word: &str) -> bool {
     let issues = store
         .read(None, |c| c.list(&format!("text~{word}"), None, None))
         .unwrap();
-    issues.iter().any(|issue| issue.id == ID)
+    issues.iter().any(|issue| issue.id == id)
 }
 
 fn measure(store: &mut Store, mode: &str, op: &str, expected: i64, f: impl FnOnce(&mut Store)) {
@@ -99,23 +97,28 @@ fn measure(store: &mut Store, mode: &str, op: &str, expected: i64, f: impl FnOnc
 }
 
 fn workload(mode: &str) {
-    let (_dir, mut store) = setup(mode);
+    let id = if mode == "historical" {
+        "trk-fts"
+    } else {
+        "00f75"
+    };
+    let (_dir, mut store) = setup(mode, id);
     for word in ["quartz", "cobalt", "saffron"] {
-        assert!(matches(&store, word), "{mode}: preserved {word}");
+        assert!(matches(&store, id, word), "{mode}: preserved {word}");
     }
     let rewrites = i64::from(mode == "baseline");
     measure(&mut store, mode, "claim", rewrites, |s| {
-        s.write(AGENT, false, |c| c.claim(ID, ClaimOpts::default()))
+        s.write(AGENT, false, |c| c.claim(id, ClaimOpts::default()))
             .unwrap();
     });
     measure(&mut store, mode, "release", rewrites, |s| {
-        s.write(AGENT, false, |c| c.release_claim(ID, false, None))
+        s.write(AGENT, false, |c| c.release_claim(id, false, None))
             .unwrap();
     });
     store
         .write(AGENT, false, |c| {
             c.claim(
-                ID,
+                id,
                 ClaimOpts {
                     host: Some(trk_core::system::hostname().unwrap().into()),
                     terminal: Some("terminal".into()),
@@ -128,7 +131,7 @@ fn workload(mode: &str) {
     measure(&mut store, mode, "wait", rewrites, |s| {
         s.write(AGENT, false, |c| {
             c.wait(
-                ID,
+                id,
                 WaitOpts {
                     reason: Some("Decision".into()),
                     ..Default::default()
@@ -140,9 +143,9 @@ fn workload(mode: &str) {
     measure(&mut store, mode, "resume", rewrites, |s| {
         s.write(HUMAN, false, |c| {
             c.resume(
-                ID,
-                c.session_claim(ID)?.unwrap().id,
-                c.issue_revision(ID)?,
+                id,
+                c.session_claim(id)?.unwrap().id,
+                c.issue_revision(id)?,
                 "Continue",
                 false,
             )
@@ -150,17 +153,17 @@ fn workload(mode: &str) {
         .unwrap();
     });
     measure(&mut store, mode, "close", rewrites, |s| {
-        s.write(AGENT, false, |c| c.close(ID, "done", None, false))
+        s.write(AGENT, false, |c| c.close(id, "done", None, false))
             .unwrap();
     });
     assert_eq!(
-        store.read(None, |c| c.issue(ID)).unwrap().state,
+        store.read(None, |c| c.issue(id)).unwrap().state,
         State::Closed
     );
     measure(&mut store, mode, "title edit", 1, |s| {
         s.write(HUMAN, false, |c| {
             c.edit(
-                ID,
+                id,
                 Edit {
                     title: Some("zircon".into()),
                     ..Default::default()
@@ -169,13 +172,13 @@ fn workload(mode: &str) {
         })
         .unwrap();
     });
-    assert!(!matches(&store, "quartz"));
-    assert!(matches(&store, "zircon"));
-    assert!(matches(&store, "cobalt"));
+    assert!(!matches(&store, id, "quartz"));
+    assert!(matches(&store, id, "zircon"));
+    assert!(matches(&store, id, "cobalt"));
     measure(&mut store, mode, "description edit", 1, |s| {
         s.write(HUMAN, false, |c| {
             c.edit(
-                ID,
+                id,
                 Edit {
                     description: Some("indigo".into()),
                     ..Default::default()
@@ -184,19 +187,19 @@ fn workload(mode: &str) {
         })
         .unwrap();
     });
-    assert!(!matches(&store, "cobalt"));
-    assert!(matches(&store, "indigo"));
-    assert!(matches(&store, "zircon"));
+    assert!(!matches(&store, id, "cobalt"));
+    assert!(matches(&store, id, "indigo"));
+    assert!(matches(&store, id, "zircon"));
     measure(&mut store, mode, "unchanged text SQL", rewrites, |s| {
         s.conn()
             .execute(
                 "UPDATE issue SET title = title, description = description WHERE id = ?1",
-                [ID],
+                [id],
             )
             .unwrap();
     });
     measure(&mut store, mode, "note", 0, |s| {
-        s.write(HUMAN, false, |c| c.note(ID, "vermillion", None))
+        s.write(HUMAN, false, |c| c.note(id, "vermillion", None))
             .unwrap();
     });
     let note_inserts: i64 = store
@@ -208,8 +211,8 @@ fn workload(mode: &str) {
         )
         .unwrap();
     assert_eq!(note_inserts, 1);
-    assert!(matches(&store, "vermillion"));
-    assert!(matches(&store, "saffron"));
+    assert!(matches(&store, id, "vermillion"));
+    assert!(matches(&store, id, "saffron"));
 }
 
 #[test]

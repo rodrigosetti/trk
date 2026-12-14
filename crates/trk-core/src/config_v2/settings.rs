@@ -18,8 +18,6 @@ pub struct User {
 #[serde(default, deny_unknown_fields)]
 pub struct Issues {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_type: Option<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_type_without_repository: Option<Name>,

@@ -30,7 +30,7 @@ def finish(c, ids):
     c.key("q", 1)
 
     c.chapter("03 / Real branch work, not a simulated agent session. Run/attach/send need a harness.")
-    c.command(f"git worktree add -q -b {story} .trk/worktrees/{story}", 2)
+    c.command(f"git worktree add -q -b trk/{story} .trk/worktrees/{story}", 2)
     c.command(f"trk claim {story} --worktree .trk/worktrees/{story} --json | jq '.data | {{id, state}}'", 2)
     (ROOT / f".trk/worktrees/{story}/harbor.txt").write_text("Harbor departures\nLocal tide times: consult the dock board.\n")
     c.dashboard()

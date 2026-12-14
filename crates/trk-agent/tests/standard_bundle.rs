@@ -43,7 +43,7 @@ fn issue(catalog: &Catalog, name: &str, legacy: bool) -> Value {
         })
         .collect();
     json!({
-        "id": "trk-package", "title": "Packaged route", "type": name, "priority": "P2",
+        "id": "00a7z", "title": "Packaged route", "type": name, "priority": "P2",
         "difficulty": null,
         "content": if legacy {
             json!({"kind":"legacy_description", "text":"Historical task {{ unevaluated }}"})

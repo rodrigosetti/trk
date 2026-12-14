@@ -14,7 +14,7 @@ trk list 'tag=backend tag=security'
 trk ready 'tag in (backend,frontend) priority<=P1'
 trk list 'claimed-by=me'
 trk list 'claimed-by=agent:*'
-trk list 'blocks=orch-m1 state!=closed'
+trk list 'blocks=m16jg state!=closed'
 trk list 'closed>-7d reason=done'
 trk list 'text~"feature flag"'
 ```
@@ -66,8 +66,8 @@ SQLite `LIKE` with `%` added at both ends. In this nonglob form, `%` matches
 zero or more characters and `_` matches one character; they are not escaped,
 even inside quoted values. For example, `title~"release_1%"` also matches
 `release-12`. For `text`, use `text~"feature flag"` for a full-text phrase.
-Blocker fields resolve full issue IDs or unique prefixes of either full IDs or
-suffixes, rather than matching arbitrary strings.
+Blocker fields resolve exact, case-sensitive issue IDs rather than matching
+arbitrary strings.
 
 Tag predicates support `=`, `!=`, and `in`, matching literal stored names, not
 descriptions, substrings, globs, or the actor alias `me`. `tag=a tag=b` requires
@@ -132,14 +132,14 @@ claims and partial-failure outcomes.
 Graphviz with `brew install graphviz` (macOS) or `apt install graphviz`
 (Debian/Ubuntu); `dot` must be on `PATH`.
 
-Choose exactly one selection: an issue ID (full or unique prefix) or `--query`
+Choose exactly one selection: an exact issue ID or `--query`
 with the same query/saved-view semantics as `trk list`.
 
 ```sh
-trk graph orch-m1 -o release.svg
-trk graph orch-m1 --depth 3 -o prerequisites.svg
-trk graph orch-m1 --depth 0
-trk graph orch-m1 --dependents --depth 2 -o impact.svg
+trk graph m16jg -o release.svg
+trk graph m16jg --depth 3 -o prerequisites.svg
+trk graph m16jg --depth 0
+trk graph m16jg --dependents --depth 2 -o impact.svg
 trk graph --query 'epic=release' -o release.svg
 trk graph --query '@backend state!=closed' --depth 1 -o backend.svg
 ```

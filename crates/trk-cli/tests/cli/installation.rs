@@ -47,11 +47,10 @@ fn commands_require_an_installed_project() {
     // Nothing was created by the refused commands.
     assert!(!bare.join(".trk").exists());
 
-    // Outside git, install uses the working directory; the prefix comes
-    // from its name.
+    // Outside Git, install uses the working directory.
     let (code, v) = trk(&["install"]);
     assert_eq!(code, 0, "{v:#}");
-    assert_eq!(v["data"]["prefix"], "bare");
+    assert!(v["data"].get("prefix").is_none());
     assert_eq!(v["data"]["db_created"], true);
     assert!(bare.join(".trk/trk.db").is_file());
     let (code, v) = trk(&["fields", "--type", "change"]);
@@ -81,8 +80,14 @@ deliverable = "notes"
         ),
     )
     .unwrap();
-    let (_, v) = trk(&["create", "First", "--type", "local"]);
-    assert!(v["data"]["id"].as_str().unwrap().starts_with("bare-"));
+    let (code, v) = trk(&["create", "First", "--type", "local"]);
+    assert_eq!(code, 0, "{v:#}");
+    let id = v["data"]["id"].as_str().unwrap();
+    assert_eq!(id.len(), 5);
+    assert!(
+        id.bytes()
+            .all(|byte| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&byte))
+    );
     // The removed commands and scopes are gone.
     for args in [
         &["init"][..],
@@ -117,7 +122,6 @@ fn install_writes_the_project_directory_and_the_skill() {
     let config = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     let parsed: toml::Value = toml::from_str(&config).unwrap();
     assert_eq!(parsed["schema"].as_integer(), Some(2));
-    assert_eq!(parsed["issues"]["prefix"].as_str(), Some("orch"));
     assert_eq!(parsed["user"]["email"].as_str(), Some("alice@example.com"));
     assert_eq!(parsed["claims"]["agent_lease"].as_str(), Some("30m"));
     assert_eq!(parsed["run"]["worktrees"].as_str(), Some(".trk/worktrees"));
@@ -181,14 +185,7 @@ fn install_writes_the_project_directory_and_the_skill() {
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
         "mine"
     );
-    // A prefix is only taken when the config is written.
-    e.err(&["install", "--prefix", "other"], 2, "bad_args");
-    e.err(
-        &["install", "--prefix", "Bad-1", "--force"],
-        4,
-        "config_invalid",
-    );
-    let v = e.ok(&["install", "--force", "--prefix", "other"]);
+    let v = e.ok(&["install", "--force"]);
     assert!(
         v["written"]
             .as_array()
@@ -198,16 +195,6 @@ fn install_writes_the_project_directory_and_the_skill() {
     assert_eq!(
         std::fs::read_to_string(dir.join("prompts/briefing.md.j2")).unwrap(),
         "mine"
-    );
-    assert!(
-        e.create(&[
-            "New prefix",
-            "--field",
-            "scope=New",
-            "--field",
-            "acceptance_criteria=Prefix"
-        ])
-        .starts_with("other-")
     );
     assert_eq!(e.ok(&["show", &id])["id"], json!(id), "old ids remain");
 

@@ -18,7 +18,6 @@ pub(super) fn whoami(env: &Env) -> Result<Out> {
         "dir": env.loc.home.dir,
         "user_dir": env.config.user_path,
         "db": env.loc.home.db,
-        "prefix": env.user.issues.prefix,
         "worktrees": env.worktrees_dir(),
         "skill": skill::configured_state(&env.loc.root, &env.user.skill),
         "default_type": env.user.issues.default_type,

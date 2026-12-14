@@ -520,7 +520,7 @@ type, workflow and landing fragments in preview, check and launch:
 | `issue.repository` | Object with `root` (primary checkout), or null. Guard checkout-only inputs with `{% if issue.repository %}`. |
 | `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
 | `epics` | Active curated epic menu |
-| `project.name`, `project.root`, `project.prefix` | Project directory name and root (both null without a repository), configured ID prefix |
+| `project.name`, `project.root` | Project directory name and root (both null without a repository) |
 | `type.name`, `type.description`, `type.fields`, `type.repository` | Selected type's name, catalog description, effective field list and repository policy; description can be null |
 | `agent.name`, `agent.description` | Selected agent metadata; description can be null |
 | `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
@@ -815,7 +815,7 @@ The optional settings fields are:
 | Table | Fields and types |
 | --- | --- |
 | `user` | `email` string |
-| `issues` | `prefix` string, `default_type` and `default_type_without_repository` names |
+| `issues` | `default_type` and `default_type_without_repository` names |
 | `claims` | `agent_lease` string |
 | `wait` | `chat_resume` boolean |
 | `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |

@@ -147,7 +147,14 @@ esac
     }
 
     fn worktree(&self, id: &str) -> PathBuf {
-        self.worktree_at(id, &self.e.trk_dir().join("worktrees").join(id))
+        self.worktree_at(
+            &format!("trk/{id}"),
+            &self.e.trk_dir().join("worktrees").join(id),
+        )
+    }
+
+    fn create_issue_branch(&self, id: &str) {
+        self.git_at(&self.e.repo(), &["branch", &format!("trk/{id}")]);
     }
 
     fn store_at(&self, now: &str) -> trk_core::Store {
@@ -291,7 +298,7 @@ esac
                 "show-ref",
                 "--verify",
                 "--quiet",
-                &format!("refs/heads/{id}"),
+                &format!("refs/heads/trk/{id}"),
             ])
             .status()
             .unwrap()

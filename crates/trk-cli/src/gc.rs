@@ -87,6 +87,7 @@ struct Plan {
     id: String,
     revision: i64,
     claims: Vec<(Claim, bool, Option<trk_core::rex::RexRun>)>,
+    branch: Option<String>,
     gate: Option<&'static str>,
 }
 
@@ -514,10 +515,16 @@ fn collect_with_recovery(
                 } else {
                     Vec::new()
                 };
+                let branch = if claims.is_empty() {
+                    None
+                } else {
+                    crate::run::issue_branch_binding(c, &id, None)?
+                };
                 Ok(Plan {
                     revision: c.issue_revision(&id)?,
                     id,
                     claims,
+                    branch,
                     gate,
                 })
             })
@@ -539,6 +546,7 @@ fn collect_with_recovery(
                 id,
                 revision,
                 claims,
+                branch: recorded_branch,
                 gate,
             } = plan;
             if let Some(reason) = gate {
@@ -692,7 +700,13 @@ fn collect_with_recovery(
                 Resource::new("absent", "no recorded worktrees or associated branch")
             } else if let Some(repo) = &repo {
                 capture(
-                    branch(repo, &id, clear, &planned_paths, dry_run),
+                    branch(
+                        repo,
+                        &recorded_branch.unwrap_or_else(|| crate::run::issue_branch(&id)),
+                        clear,
+                        &planned_paths,
+                        dry_run,
+                    ),
                     &mut errors,
                 )
             } else {

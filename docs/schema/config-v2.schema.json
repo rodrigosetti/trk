@@ -2196,12 +2196,6 @@
     "Issues": {
       "type": "object",
       "properties": {
-        "prefix": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "default_type": {
           "anyOf": [
             {

@@ -42,7 +42,7 @@ def exercise(binary, root, environment, sources):
                      ("remote", "add", "origin", "https://github.com/example/offline.git"),
                      ("commit", "-q", "--allow-empty", "-m", "Trial")):
             subprocess.run(["git", "-C", str(repo), *args], env=env, check=True)
-        cli(repo, "install", "--prefix", "trial", *install)
+        cli(repo, "install", *install)
         return repo
 
     def envelope(repo, *args):

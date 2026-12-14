@@ -125,7 +125,7 @@ fn shared(loc: &env::Location) -> Result<bool> {
     Ok(available(&schema, loc).is_ok())
 }
 
-pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
+pub(super) fn run(g: &Global) -> Result<Out> {
     if g.json
         || matches!(g.format.as_deref(), Some("json" | "jsonl"))
         || !io::stdin().is_terminal()
@@ -138,14 +138,6 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
     }
     let loc = env::Location::find(g);
     let existing = loc.home.dir.join("config.toml").exists();
-    if let Some(prefix) = &prefix {
-        trk_core::store::check_prefix(prefix)?;
-        if existing {
-            return Err(bad_args(
-                "existing project prefix is preserved; edit [issues] prefix in config.toml",
-            ));
-        }
-    }
     println!("Guided project setup — q or EOF cancels; nothing is written before confirmation.");
     println!(
         "Binary: {} (already installed; not moved)",
@@ -205,12 +197,11 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         if setup.minimal {
             // Shared composition owns compute and landing policy; do not replace
             // custom resources with similarly named standard bundle exports.
-            return super::install(g, false, prefix, setup.preset, None, true, Some(&setup));
+            return super::install(g, false, setup.preset, None, true, Some(&setup));
         }
         let source = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
             .replace("{{EMAIL_LINE}}", "# email not set")
-            .replace("{{PREFIX}}", "trk")
             .replace("{{BASE}}", "\"main\"");
         let mut source = source
             .parse::<toml_edit::DocumentMut>()
@@ -298,15 +289,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             ("run", "verify", toml::Value::String(verify)),
         ];
     }
-    super::install(
-        g,
-        false,
-        prefix,
-        setup.preset,
-        None,
-        setup.minimal,
-        Some(&setup),
-    )
+    super::install(g, false, setup.preset, None, setup.minimal, Some(&setup))
 }
 
 fn verification(command: &str) -> &str {

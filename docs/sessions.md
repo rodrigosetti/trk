@@ -7,22 +7,22 @@ Tracking issues alone requires none of this setup.
 
 ```sh
 trk run                          # start the highest-priority ready issue
-trk run orch-4kq                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
-trk run orch-4kq "Focus on the parser edge case" # one-time note appended to this launch's prompt
+trk run 04kq7                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
+trk run 04kq7 "Focus on the parser edge case" # one-time note appended to this launch's prompt
 trk run --query 'type=bug priority<=P1' # start one matching ready issue
 trk run --query '@backend' --dry-run   # preview a saved view's first ready match
 trk run --limit 3                     # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
 trk sessions                         # active and waiting sessions: terminal/session liveness
-trk runs orch-4kq --json              # retained execution attempts and independent diagnostics
+trk runs 04kq7 --json              # retained execution attempts and independent diagnostics
 trk dashboard                    # live full-screen overview of all of this; ? lists the keys
-trk attach orch-4kq              # inspect the current active or eligible waiting terminal
-trk attach orch-4kq --run <full-run-id> --json # inspect one retained attempt
-trk send orch-4kq "Wrap up and finish" # native Rex/legacy terminal delivery
+trk attach 04kq7              # inspect the current active or eligible waiting terminal
+trk attach 04kq7 --run <full-run-id> --json # inspect one retained attempt
+trk send 04kq7 "Wrap up and finish" # native Rex/legacy terminal delivery
 trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
-trk run orch-4kq --dry-run       # preview a compact launch receipt; claims nothing
-trk run orch-4kq --model provider/model --dry-run --full --json # full plan with resolved argv
-trk agent preview std.agents.implementer --issue orch-4kq --json # rendered instructions and briefing
+trk run 04kq7 --dry-run       # preview a compact launch receipt; claims nothing
+trk run 04kq7 --model provider/model --dry-run --full --json # full plan with resolved argv
+trk agent preview std.agents.implementer --issue 04kq7 --json # rendered instructions and briefing
 ```
 
 Agent preview shows rendered instructions and briefing; it does not expose a tracker tool catalog.
@@ -40,7 +40,7 @@ context remain complete.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
 A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
-you can with `trk link orch-4kq https://… -l "PR #12"`; `trk unlink` removes it.
+you can with `trk link 04kq7 https://… -l "PR #12"`; `trk unlink` removes it.
 In the terminal dashboard, left-click the first link's compact row chip or any
 label/URL in the detail **Links** section to open its full stored URL. Truncation
 does not change the target. Surrounding text and the `+N` count are not clickable.
@@ -179,9 +179,9 @@ Repository-change workflows use issue worktrees; notes, service-operation and
 configuration workflows do not. These use the primary checkout or isolated session
 scratch; configuration writes are restricted to the selected manifest, not the
 workspace. Inside Git, issue-worktree policy creates or reuses
-`.trk/worktrees/<ID>` on a branch named after the issue. New issue branches start at
-the resolved `[run] base`; existing issue branches are reused, so a later session
-on the same issue finds the earlier work. The worktree contains the whole repository;
+`.trk/worktrees/<ID>` on a new `trk/<ID>` branch at the resolved `[run] base`.
+Existing branches recorded for an issue, including legacy branch names, are reused.
+The worktree contains the whole repository;
 the session starts at the project's relative path inside it (for example,
 `<worktree>/services/api` for a project at `repo/services/api`). Claims record the
 worktree root, not that nested launch directory.

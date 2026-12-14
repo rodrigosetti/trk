@@ -18,7 +18,10 @@ fn gc_removes_merged_done_resources_and_records_the_calling_actor() {
             "completed work",
         ],
     );
-    fixture.git_at(&fixture.e.repo(), &["merge", "--ff-only", &id]);
+    fixture.git_at(
+        &fixture.e.repo(),
+        &["merge", "--ff-only", &format!("trk/{id}")],
+    );
     let before = fixture.notes(&id).as_array().unwrap().len();
 
     let data = fixture.run(&["gc", &id]);
@@ -145,7 +148,7 @@ fn gc_keeps_worktrees_outside_the_configured_directory() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Closed issue"]);
     let outside = fixture.e.dir.path().join("outside-worktree");
-    let path = fixture.worktree_at(&id, &outside);
+    let path = fixture.worktree_at(&format!("trk/{id}"), &outside);
     fixture.claim(&id, Some(&path), "term-target", &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
     let preview = fixture.run(&["gc", &id, "--dry-run"]);
@@ -362,7 +365,7 @@ fn gc_collects_every_historical_local_claim_not_only_the_latest() {
     fixture.e.ok(&["release", &id]);
     let second_branch = format!("{id}-second");
     let second = fixture.worktree_at(
-        &second_branch,
+        &format!("trk/{second_branch}"),
         &fixture.e.trk_dir().join("worktrees").join(&second_branch),
     );
     fixture.claim(&id, Some(&second), "term-target", &fixture.host);
@@ -443,7 +446,7 @@ fn gc_removes_ignored_build_artifacts_through_git() {
 fn gc_rejects_a_worktree_reached_through_an_escaping_symlink() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Outside worktree"]);
-    let path = fixture.worktree_at(&id, &fixture.e.dir.path().join("outside"));
+    let path = fixture.worktree_at(&format!("trk/{id}"), &fixture.e.dir.path().join("outside"));
     let root = fixture.e.trk_dir().join("worktrees");
     std::fs::create_dir_all(&root).unwrap();
     let link = root.join(&id);
@@ -473,7 +476,7 @@ fn gc_still_collects_git_resources_when_the_terminal_is_gone() {
 fn gc_without_recorded_worktrees_keeps_an_unrelated_issue_named_branch() {
     let fixture = GcEnv::new();
     let id = fixture.e.create(&["Never launched"]);
-    fixture.git_at(&fixture.e.repo(), &["branch", &id]);
+    fixture.create_issue_branch(&id);
     fixture.e.ok(&["close", &id]);
     let notes = fixture.notes(&id);
 
@@ -504,7 +507,7 @@ fn gc_primary_checkout_claims_do_not_own_git_resources() {
     std::os::unix::fs::symlink(fixture.e.repo(), &alias).unwrap();
     fixture.claim(&id, Some(&alias), "missing-terminal", &fixture.host);
     fixture.close_at(&id, "done", "2026-11-20T10:00:00Z");
-    fixture.git_at(&fixture.e.repo(), &["branch", &id]);
+    fixture.create_issue_branch(&id);
     let notes = fixture.notes(&id);
     let claims = fixture.e.ok(&["show", &id, "--with", "claims"])["claims"].clone();
 
@@ -556,7 +559,7 @@ fn gc_absent_historical_worktrees_are_not_outside_directory_skips() {
         );
         fixture.e.ok(&["release", &id]);
         let path = fixture.worktree_at(
-            &id,
+            &format!("trk/{id}"),
             &fixture
                 .e
                 .dir
@@ -643,7 +646,7 @@ fn gc_worktreeless_run_never_collects_a_coincidentally_named_branch() {
     assert!(!fixture.e.trk_dir().join("worktrees").join(&id).exists());
     assert!(!fixture.branch_exists(&id));
 
-    fixture.git_at(&fixture.e.repo(), &["branch", &id]);
+    fixture.create_issue_branch(&id);
     fixture
         .e
         .ok(&["--as", claim["actor"].as_str().unwrap(), "close", &id]);

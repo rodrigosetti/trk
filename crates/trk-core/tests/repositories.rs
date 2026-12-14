@@ -43,6 +43,8 @@ fn switch(repository: Option<Checkout>) -> Edit {
 
 #[test]
 fn explicit_associations_have_immutable_attributed_history_without_a_checkout() {
+    const ID: &str = "00a7z";
+
     let (dir, mut store) = setup();
     let mut fields = FieldList {
         fields: vec!["question".into()],
@@ -53,11 +55,13 @@ fn explicit_associations_have_immutable_attributed_history_without_a_checkout() 
     let id = store
         .write(HUMAN, false, |c| {
             c.create(NewIssue {
+                id: Some(ID.into()),
                 answers: Some(vec![("question".into(), "literal #app-001".into())]),
                 ..filing(None)
             })
         })
         .unwrap();
+    assert_eq!(id, ID);
     let original = store.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(original.repository_id, None);
     assert!(store.read(None, |c| c.repositories()).unwrap().is_empty());
@@ -89,10 +93,9 @@ fn explicit_associations_have_immutable_attributed_history_without_a_checkout() 
     let linked = store.read(None, |c| c.issue(&id)).unwrap();
     assert_eq!(linked.content, original.content);
     assert_eq!(linked.repository_id.as_ref(), Some(&repo));
-    assert_eq!(
-        store.read(None, |c| c.show(&id, With::default())).unwrap()["repository"]["id"],
-        repo
-    );
+    let shown = store.read(None, |c| c.show(&id, With::default())).unwrap();
+    assert_eq!(shown["id"], ID);
+    assert_eq!(shown["repository"]["id"], repo);
     assert_eq!(
         store.read(None, |c| c.list("", None, None)).unwrap()[0]
             .repository
@@ -132,8 +135,11 @@ fn explicit_associations_have_immutable_attributed_history_without_a_checkout() 
     let store = Store::open_read_only(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
     store
         .read(None, |c| {
-            assert_eq!(c.issue(&id)?.repository_id, None);
-            assert_eq!(c.issue(&id)?.content, original.content);
+            let reopened = c.issue(ID)?;
+            assert_eq!(reopened.id, ID);
+            assert_eq!(reopened.title, "Renamed");
+            assert_eq!(reopened.repository_id, None);
+            assert_eq!(reopened.content, original.content);
             let events = c.events(&id)?;
             assert_eq!(events.len(), 4);
             assert_eq!(events[1].payload["changes"], json!(changes));
@@ -284,9 +290,16 @@ fn previews_and_late_failures_leave_no_registration_or_partial_graph() {
 
 #[test]
 fn runs_pin_their_original_association_across_release_reassignment_and_relocation() {
+    const ID: &str = "00b7z";
+
     let (dir, mut store) = setup();
     let id = store
-        .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                id: Some(ID.into()),
+                ..filing(Some(checkout("one")))
+            })
+        })
         .unwrap();
     let launch = |store: &mut Store, actor: &str, path: &str| {
         store
@@ -358,12 +371,16 @@ fn runs_pin_their_original_association_across_release_reassignment_and_relocatio
             assert_eq!(c.issue(&id)?.state, State::Open);
             assert!(c.active_claim(&id)?.is_none());
             let history = c.run_history(&id)?;
+            assert_eq!(history[0].issue_id, ID);
+            assert_eq!(history[1].issue_id, ID);
             assert_eq!(history[0].repository_id, run.repository_id);
             assert_eq!(history[0].checkout, run.checkout);
             assert_eq!(history[0].worktree, run.worktree);
             assert_eq!(history[0].launcher, run.launcher);
             assert_eq!(history[1].repository_id, None);
-            assert_ne!(c.issue(&id)?.repository_id, run.repository_id);
+            let reassigned = c.issue(ID)?;
+            assert_eq!(reassigned.id, ID);
+            assert_ne!(reassigned.repository_id, run.repository_id);
             Ok(())
         })
         .unwrap();
@@ -375,6 +392,7 @@ fn retained_branch_blocks_detach_until_successful_collection() {
     let id = store
         .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
         .unwrap();
+    let branch = format!("trk/{id}");
     store
         .write(AGENT, false, |c| {
             let claim = c.claim(
@@ -387,7 +405,7 @@ fn retained_branch_blocks_detach_until_successful_collection() {
             c.prepare_run(
                 claim.id,
                 RunOpts {
-                    branch: Some(id.clone()),
+                    branch: Some(branch.clone()),
                     ..Default::default()
                 },
             )?;
@@ -410,7 +428,7 @@ fn retained_branch_blocks_detach_until_successful_collection() {
             c.reopen(&id, None)?;
             c.edit(&id, switch(None))?;
             assert!(c.issue(&id)?.repository_id.is_none());
-            assert_eq!(c.run_history(&id)?[0].branch.as_ref(), Some(&id));
+            assert_eq!(c.run_history(&id)?[0].branch.as_ref(), Some(&branch));
             Ok(())
         })
         .unwrap();

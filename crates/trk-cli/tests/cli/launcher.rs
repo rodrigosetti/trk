@@ -556,10 +556,7 @@ fn named_custom_template_uses_project_and_resolved_routing_and_keeps_claim_addre
         let profile = config["launcher"]["profiles"]["tmux"]
             .as_table_mut()
             .unwrap();
-        profile.insert(
-            "name".into(),
-            "{project}.{prefix}.{agent}.{type}.{id}".into(),
-        );
+        profile.insert("name".into(), "{project}.{agent}.{type}.{id}".into());
         profile.insert("name_max".into(), 64.into());
         profile.insert("name_chars".into(), "a-z0-9_.-".into());
     });
@@ -569,7 +566,7 @@ fn named_custom_template_uses_project_and_resolved_routing_and_keeps_claim_addre
     let mut cmd = tmux.cmd();
     cmd.env("TRK_TEST_START", "stderr-only");
     let launched = resume::success(cmd, &["run", &id, "--harness", "harnesses.omp"]);
-    let expected = format!("repo.orch.researcher.research.{id}");
+    let expected = format!("repo.researcher.research.{id}");
     assert_eq!(tmux.text("generated"), expected);
     assert_eq!(launched["terminal"], expected);
     assert_eq!(tmux.e.ok(&["show", &id])["claim"]["terminal"], expected);

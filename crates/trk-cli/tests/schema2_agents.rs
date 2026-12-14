@@ -96,7 +96,7 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             id: String::new(),
         };
-        fixture.ok(&["install", "--minimal", "--prefix", "diag"]);
+        fixture.ok(&["install", "--minimal"]);
         std::fs::write(
             fixture.root().join(".trk/roles.toml"),
             r#"

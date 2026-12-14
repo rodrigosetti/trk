@@ -17,7 +17,7 @@ use crate::{Global, env::Env};
 #[group(skip)]
 #[command(group(clap::ArgGroup::new("graph_selection").required(true).args(["id", "query"])))]
 pub(crate) struct GraphArgs {
-    /// Issue ID or unique prefix; defaults to one hop of prerequisites
+    /// Exact issue ID; defaults to one hop of prerequisites
     pub id: Option<String>,
     /// Select seeds using trk list syntax or @saved-view; defaults to depth 0
     #[arg(long, value_name = "QUERY")]

@@ -20,7 +20,7 @@ type Command = { handler(args: string, ctx: Context): Promise<void> };
 type Response = { ok: boolean; data?: { id: string | undefined; state: string; title: string; waiting?: { pending_work: string }; links?: { url: string; label: string | null }[] }; error?: { code: string } };
 const withoutLinks = (text: string) => text.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "");
 
-function setup(id: string | undefined = "demo-123", mode = "tui") {
+function setup(id: string | undefined = "01234", mode = "tui") {
 	const old = process.env.TRK_ISSUE;
 	if (id) process.env.TRK_ISSUE = id; else delete process.env.TRK_ISSUE;
 	const events = new Map<string, Handler>();
@@ -57,52 +57,56 @@ function setup(id: string | undefined = "demo-123", mode = "tui") {
 test("startup handles absent/empty links and calls only inherited-context trk show", async () => {
 	const app = setup();
 	await app.event("session_start");
-	assert.deepEqual(app.widget, ["demo-123 · claimed · The complete issue title"]);
-	assert.deepEqual(app.calls, [["trk", ["show", "demo-123", "--json"], { cwd: process.cwd(), timeout: 5000 }]]);
+	assert.deepEqual(app.widget, ["01234 · claimed · The complete issue title"]);
+	assert.deepEqual(app.calls, [["trk", ["show", "01234", "--json"], { cwd: process.cwd(), timeout: 5000 }]]);
 	assert.match(await app.details(), /No links/);
-	app.response = { ok: true, data: { id: "demo-123", state: "open", title: "Empty", links: [] } };
+	app.response = { ok: true, data: { id: "01234", state: "open", title: "Empty", links: [] } };
 	await app.event("agent_end");
-	assert.deepEqual(app.widget, ["demo-123 · open · Empty"]);
+	assert.deepEqual(app.widget, ["01234 · open · Empty"]);
 });
 
 test("fresh command and turn refresh preserve link order, labels and generic URLs", async () => {
 	const app = setup();
 	await app.event("session_start");
-	app.response = { ok: true, data: { id: "demo-123", state: "waiting", title: "Full title " + "long ".repeat(50),
+	app.response = { ok: true, data: { id: "01234", state: "waiting", title: "Full title " + "long ".repeat(50),
 		waiting: { pending_work: "Awaiting design decision" }, links: [
 			{ url: "https://example.org/design", label: "Design document" },
 			{ url: "https://example.net/build/42", label: null },
 			{ url: "mailto:team@example.org", label: "Contact" },
 		] } };
 	const details = await app.details();
-	assert.match(app.widget![0], /^demo-123 · waiting · Design document \+2 · Full title/);
+	assert.match(app.widget![0], /^01234 · waiting · Design document \+2 · Full title/);
 	assert.ok(app.status(120)!.includes("\x1b]8;;https://example.org/design\x1b\\Design document\x1b]8;;\x1b\\"));
 	for (const url of ["https://example.org/design", "https://example.net/build/42", "mailto:team@example.org"]) {
 		assert.ok(app.view!.render(120).join("\n").includes(`\x1b]8;;${url}\x1b\\`));
 	}
 	assert.ok(details.replaceAll("\n", "").includes("Full title " + "long ".repeat(50)));
 	for (const value of ["Awaiting design decision", "Design document", "https://example.org/design", "https://example.net/build/42", "Contact", "mailto:team@example.org"]) assert.ok(details.includes(value));
-	app.response = { ok: true, data: { id: "demo-123", state: "waiting", title: "Updated", links: [{ url: "https://example.org/new", label: "" }, { url: "https://example.org/design", label: "Design document" }, { url: "https://example.net/build/42", label: null }, { url: "mailto:team@example.org", label: "Contact" }] } };
+	app.response = { ok: true, data: { id: "01234", state: "waiting", title: "Updated", links: [{ url: "https://example.org/new", label: "" }, { url: "https://example.org/design", label: "Design document" }, { url: "https://example.net/build/42", label: null }, { url: "mailto:team@example.org", label: "Contact" }] } };
 	await app.event("agent_end");
-	assert.match(app.widget![0], /^demo-123 · waiting · https:\/\/example.org\/new \+3/);
+	assert.match(app.widget![0], /^01234 · waiting · https:\/\/example.org\/new \+3/);
 	// The host clips widgets from the right, so narrow terminals retain ID before title.
-	assert.equal(app.widget![0].slice(0, 8), "demo-123");
+	assert.equal(app.widget![0].slice(0, 5), "01234");
 	app.view!.handleInput("\x1b[B");
 	app.view!.render(20);
 	app.view!.handleInput("\x1b");
 	assert.equal(app.closed, true);
 });
 test("lookup failure clears old state and links, including command details", async () => {
-	const app = setup();
+	const app = setup("Legacy-A7");
 	await app.event("session_start");
 	app.code = 1;
 	await app.event("agent_end");
-	assert.deepEqual(app.widget, ["demo-123"]);
+	assert.deepEqual(app.widget, ["Legacy-A7"]);
 	assert.match(await app.details(), /Tracker lookup failed/);
 	app.code = 0;
 	app.response = { ok: false, error: { code: "not_found" } };
 	await app.event("session_start");
-	assert.deepEqual(app.widget, ["demo-123"]);
+	assert.deepEqual(app.widget, ["Legacy-A7"]);
+	app.response = { ok: true, data: { id: "legacy-a7", state: "open", title: "Different issue" } };
+	await app.event("session_start");
+	assert.deepEqual(app.widget, ["Legacy-A7"]);
+	assert.deepEqual(app.calls[0], ["trk", ["show", "Legacy-A7", "--json"], { cwd: process.cwd(), timeout: 5000 }]);
 });
 
 test("missing context and noninteractive mode perform no lookup or UI writes", async () => {
@@ -111,7 +115,7 @@ test("missing context and noninteractive mode perform no lookup or UI writes", a
 	assert.equal(absent.commands.size, 0);
 	assert.equal(absent.calls.length, 0);
 	assert.equal(absent.widget, undefined);
-	const print = setup("demo-123", "print");
+	const print = setup("01234", "print");
 	await print.event("session_start");
 	await print.event("agent_end");
 	await print.commands.get("trk")!.handler("", print.ctx);
@@ -122,7 +126,7 @@ test("missing context and noninteractive mode perform no lookup or UI writes", a
 test("truncated PR labels retain exact stored OSC 8 targets and narrow widths retain ID", async () => {
 	const app = setup();
 	const url = "https://example.org/repo/pull/42?tab=files#diff-123";
-	app.response = { ok: true, data: { id: "demo-123", state: "open", title: "Title", links: [
+	app.response = { ok: true, data: { id: "01234", state: "open", title: "Title", links: [
 		{ url, label: "PR #42: " + "Long label ".repeat(10) },
 	] } };
 	await app.event("session_start");
@@ -130,7 +134,7 @@ test("truncated PR labels retain exact stored OSC 8 targets and narrow widths re
 	assert.ok(narrow.includes(`\x1b]8;;${url}\x1b\\PR #42:`));
 	assert.ok(narrow.endsWith("…\x1b]8;;\x1b\\"));
 	assert.ok(withoutLinks(narrow).length <= 40);
-	assert.equal(app.status(8), "demo-123 · open");
+	assert.equal(app.status(5), "01234 · open");
 });
 
 test("details close on terminal-protocol Escape and Enter, not key releases", async () => {

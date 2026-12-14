@@ -22,14 +22,14 @@ Use `observe` when an existing session needs to block until another local issue
 finishes successfully, without model polling or a shell watcher:
 
 ```sh
-trk observe orch-4kq --timeout 20m --json
+trk observe 04kq7 --timeout 20m --json
 # An unmanaged caller may identify its own issue explicitly:
-trk observe orch-4kq --timeout 20m --observer orch-7ab --json
+trk observe 04kq7 --timeout 20m --observer 7abx4 --json
 ```
 
 `--timeout` is required: a positive integer with unit `ms`, `s`, `m`, `h`, `d`
 or `w` (not bare seconds). Both issue arguments
-require exact full local IDs: prefixes are not expanded, and any `:` qualification
+require exact, case-sensitive local IDs, and any `:` qualification
 is rejected as unsupported cross-project observation. The selected tracker's
 canonical database path and file identity are pinned; removal or replacement is
 an error, not permission to follow a different tracker.
@@ -49,7 +49,7 @@ exit status before using the result:
 
 | Condition | Error / exit |
 | --- | --- |
-| Missing target or explicit observer | `not_found` / 3; no prefix lookup |
+| Missing target or explicit observer | `not_found` / 3 |
 | Missing/nonpositive/invalid timeout or qualified ID | `bad_args` / 2 |
 | Explicit observer differs from the issue bound to inherited `TRK_RUN_ID`, or its pinned claim expires, ends or is replaced | `not_permitted` / 5 |
 | Observer is the target, or an existing dependency path makes the observer block the target transitively | `cycle` / 4 |
@@ -104,9 +104,9 @@ Keep these separate:
 Start recovery by reading the issue and timeline:
 
 ```sh
-trk show orch-4kq --json
-trk log orch-4kq --json
-trk runs orch-4kq --json
+trk show 04kq7 --json
+trk log 04kq7 --json
+trk runs 04kq7 --json
 ```
 
 Then follow the current state, not an older successful wait:
@@ -114,19 +114,19 @@ Then follow the current state, not an older successful wait:
 | Current state | Recovery |
 | --- | --- |
 | Claimed by the restored original session | That claimant inspects the exact result, repairs the reported problem or finishes pending work, then accepts a new wait or closes when actually done. Other sessions must coordinate, not take over. |
-| Waiting; original session can continue | A human runs `trk resume orch-4kq --message "Inspect the recorded result and continue" --json`. This restores the claim before delivery; it does not rerun the gate. |
+| Waiting; original session can continue | A human runs `trk resume 04kq7 --message "Inspect the recorded result and continue" --json`. This restores the claim before delivery; it does not rerun the gate. |
 | Waiting; original session is confirmed gone locally | A human can add `--start-if-gone` to resume and supply instructions for a fresh tracked session. Without that opt-in, resume does not start anything. |
 | Waiting; original session cannot be verified | Inspect the recorded run and launcher. Do not treat unknown as gone. Once it is safe to restart, a human can explicitly reopen and run the issue. |
-| Open after failed delivery, replacement launch failure or restored-lease expiry | A human can run `trk run orch-4kq --json` once any uncertain launch is resolved; do not use resume on an open issue. |
+| Open after failed delivery, replacement launch failure or restored-lease expiry | A human can run `trk run 04kq7 --json` once any uncertain launch is resolved; do not use resume on an open issue. |
 | Closed | Review the completion evidence; reopen only if work remains, then start a replacement. |
 
 An agent that is waiting has no active claim and cannot resume itself, replace its
 wait or reopen its own launched wait to bypass authorization. The only chat path
 is the original **manual** waiting session reporting a genuine unmarked human
-reply with `trk resume orch-4kq --chat-reply --message "verbatim human reply" --json`,
+reply with `trk resume 04kq7 --chat-reply --message "verbatim human reply" --json`,
 when chat resume is enabled. Gate results, notes and tracker deliveries are not
 human replies. Only a human may grant another successful pass-wake with
-`trk resume orch-4kq --allow-pass-wake --message "Continue once more" --json`.
+`trk resume 04kq7 --allow-pass-wake --message "Continue once more" --json`.
 
 If queue ownership blocks recovery, inspect `trk queue status --json`; wait for
 live work to finish. Only after verifying the old runner and process group have
@@ -141,8 +141,8 @@ schema and disabled reasons. Discovery never executes handlers or probes credent
 A definition existing in a manifest does not make it eligible.
 
 ```sh
-trk gates --issue orch-4kq --json
-trk wait orch-4kq --gate gates.report --param 'report="build-42"' \
+trk gates --issue 04kq7 --json
+trk wait 04kq7 --gate gates.report --param 'report="build-42"' \
   --reason "Publish after the report is ready" --json
 ```
 
@@ -218,7 +218,7 @@ operations. It resumes stated pending work; elapsed time never completes an issu
 or replaces its required landing gate.
 
 ```sh
-trk wait orch-4kq --gate timer --param 'after="20m"' \
+trk wait 04kq7 --gate timer --param 'after="20m"' \
   --reason "Inspect report after cooldown" --json
 # Alternatively, use --param 'at="2026-12-06T14:00:00Z"'.
 ```
@@ -238,7 +238,7 @@ Changing the deadline, gate or wait reason does not reset it. To request another
 enter a manual decision wait; only a human can explicitly grant one further wake:
 
 ```sh
-trk resume orch-4kq --allow-pass-wake --message "Inspect the report once more" --json
+trk resume 04kq7 --allow-pass-wake --message "Inspect the report once more" --json
 ```
 
 That authorization is recorded separately for the original session and consumed
@@ -297,7 +297,7 @@ credentials remain inside the trusted executor/broker, never guest environment,
 files, argv, script contents, results or tracker history.
 
 ```sh
-trk wait orch-ops --gate production-check --script-file health-check.sh \
+trk wait 0p5h8 --gate production-check --script-file health-check.sh \
   --reason "Inspect the healthy snapshot and record rollout findings" --json
 ```
 
@@ -486,18 +486,18 @@ Select the completion gate supplied by the project's landing policy; do not
 replace it with an inline merge or PR-polling command.
 
 ```sh
-trk gates --issue orch-4kq --json
+trk gates --issue 04kq7 --json
 # Local delivery:
-trk wait orch-4kq --gate local-merged --reason "Land the verified revision" --json
+trk wait 04kq7 --gate local-merged --reason "Land the verified revision" --json
 # GitHub delivery instead (replace 12 with the actual PR):
-trk wait orch-4kq --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --json
+trk wait 04kq7 --gate pr-merged --param pr=12 --reason "Deliver through PR 12" --json
 # A human decision instead:
-trk wait orch-4kq --reason "SQLite or Dolt?" --json
+trk wait 04kq7 --reason "SQLite or Dolt?" --json
 
 trk queue                     # list accepted waits
 trk queue schedule --json     # read stored execution and schedule information
 trk queue run                 # execute due gates, serialized
-trk queue run orch-4kq        # select this gate; isolated retry schedules still apply
+trk queue run 04kq7        # select this gate; isolated retry schedules still apply
 trk queue run --dry-run       # preview due gates and eligible cleanup
 trk queue run --no-gc         # execute without automatic cleanup
 trk queue status              # inspect queue intent and liveness
@@ -798,7 +798,7 @@ when execution starts or the condition is rescheduled.
 A human can continue a manual or gated wait by resuming the original live session:
 
 ```sh
-trk resume orch-4kq --message "Use SQLite; continue the implementation" --json
+trk resume 04kq7 --message "Use SQLite; continue the implementation" --json
 ```
 
 Instructions are required and must contain non-whitespace text. By default,
@@ -815,7 +815,7 @@ If you also want a fresh session when the original is confirmed gone on this
 machine, explicitly opt in:
 
 ```sh
-trk resume orch-4kq --message "Inspect the recorded result and continue" --start-if-gone --json
+trk resume 04kq7 --message "Inspect the recorded result and continue" --start-if-gone --json
 ```
 
 If the original is live, it still resumes normally. A replacement follows ordinary
@@ -846,7 +846,7 @@ restoration, trk ends only that exact restored claim, opens pending work and rec
 the failure without overriding subsequent session actions.
 
 If resume or replacement launch fails, inspect the error and
-`trk show orch-4kq --with runs,claims --json` before recovery. A replacement that
+`trk show 04kq7 --with runs,claims --json` before recovery. A replacement that
 fails after claiming the issue may leave it open or leave a launch pending.
 If it is open with no pending launch, use ordinary `trk run`; if the launch is
 pending, resolve it before trying another start. If the issue is still waiting and

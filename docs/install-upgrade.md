@@ -228,7 +228,7 @@ declaring manifest, not the invocation directory.
 recursive directory copy or implicit manifest discovery occurs. Copied legacy
 agents, types and prompts are not a compatibility runtime: declare resources
 explicitly in schema-2 configuration or imported manifests.
-`--minimal` writes explicit `schema = 2`, identity, prefix and base settings
+`--minimal` writes explicit `schema = 2`, identity and base settings
 without project agents, types or prompts. It neither deletes existing resources
 nor implicitly activates standard. Configure explicit catalog resources before
 managed launches.
@@ -257,8 +257,7 @@ trk install --guided
 Both stdin and stdout must be terminals. Guided setup rejects `--json`,
 `--format json` / `jsonl`, and those values of `TRK_FORMAT`; it cannot be combined
 with `--force`, `--bundle`, `--from`, `--minimal`, or `--list-bundles`.
-`--prefix` is supported for a new configuration. Ordinary `trk install`, including
-scripted and JSON installs, is unchanged and never asks setup questions, even in a terminal.
+Ordinary `trk install` never asks setup questions, even in a terminal.
 
 Choose tracking only (the default) or running agents. Tracking only skips agent
 questions but activates the dormant standard catalog so you can create issues now
@@ -308,6 +307,10 @@ silently rebound to a new policy.
 
 
 ### Upgrading existing projects
+
+If an existing schema-2 configuration sets `[issues] prefix`, remove that key
+from project and user settings. This does not rename existing issues; keep using
+their exact stored IDs.
 
 Inspect a project **before opening it with ordinary commands**:
 

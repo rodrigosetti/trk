@@ -169,16 +169,15 @@ impl Env {
         let config = trk_core::seed::BUNDLE_CONFIG
             .replace("{{COMPOSITION}}", "local")
             .replace("{{EMAIL_LINE}}", "email = 'alice@example.com'")
-            .replace("{{PREFIX}}", "orch")
             .replace("{{BASE}}", "'main'");
         let mut table: toml::Table = toml::from_str(&config).unwrap();
         // This fixture defines its own Git-only types and routes, including
         // research. Import standard resources without inheriting filing defaults.
         table.remove("use");
-        table["issues"]
-            .as_table_mut()
-            .unwrap()
-            .insert("default_type".into(), "change".into());
+        table.insert(
+            "issues".into(),
+            toml::Table::from_iter([("default_type".into(), "change".into())]).into(),
+        );
         let types = [
             "change",
             "feature",
@@ -276,9 +275,9 @@ impl Env {
         }
         let e = Env { dir };
         if minimal {
-            e.ok(&["install", "--minimal", "--prefix", "orch"]);
+            e.ok(&["install", "--minimal"]);
         } else {
-            e.ok(&["install", "--prefix", "orch"]);
+            e.ok(&["install"]);
         }
         e
     }
@@ -682,7 +681,7 @@ fn issue_lifecycle_and_json_format() {
     let who = e.ok(&["whoami"]);
     assert_eq!(who["issues"]["closed"], 2);
     assert_eq!(who["default_type"], "change");
-    assert_eq!(who["prefix"], "orch");
+    assert!(who.get("prefix").is_none());
     assert_eq!(who["skill"], "current");
     assert!(who["db"].as_str().unwrap().ends_with("/repo/.trk/trk.db"));
     assert!(who.get("project").is_none() && who.get("repo").is_none());
@@ -955,7 +954,7 @@ esac
         assert!(
             StdCommand::new("git")
                 .current_dir(self.e.repo())
-                .args(["worktree", "add", "-q", "-b", &id])
+                .args(["worktree", "add", "-q", "-b", &format!("trk/{id}")])
                 .arg(&worktree)
                 .status()
                 .unwrap()

@@ -9,9 +9,6 @@ std = "builtin:standard@1"
 [user]
 {{EMAIL_LINE}}
 
-[issues]
-prefix = "{{PREFIX}}"
-
 [claims]
 agent_lease = "30m"
 

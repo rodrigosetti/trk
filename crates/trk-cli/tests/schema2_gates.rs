@@ -7,7 +7,6 @@ use serde_json::Value;
 const CONFIG: &str = r#"
 schema = 2
 [issues]
-prefix = "gate"
 default_type = "change"
 [skill]
 path = ""
@@ -68,7 +67,7 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             id: String::new(),
         };
-        fixture.ok(&["install", "--minimal", "--prefix", "gate"]);
+        fixture.ok(&["install", "--minimal"]);
         fixture.config(CONFIG);
         fixture.id = fixture.ok(&["create", "Inspect report"])["id"]
             .as_str()
@@ -364,7 +363,7 @@ receipt = { bindings = ["wait_id", "revision", "repository", "base", "head"], ev
         "add",
         "-q",
         "-b",
-        &fixture.id,
+        &format!("trk/{}", fixture.id),
         worktree.to_str().unwrap(),
         "main",
     ]);

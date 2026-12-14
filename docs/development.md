@@ -61,7 +61,7 @@ candidate discover the surrounding live tracker.
 | Catalog and prompts | `schema2`, core `config_v2/{graph,resources,catalog,effective_settings}` and agent `plan_prompt` retain user/project graphs and declaring bundle identities. Standard roles and workflows guard optional checkout facts and use a separate manifest target. Only branch landings require a worktree. |
 | Launch identity | CLI `commands/{claims,agents,install/guided,upgrade/semantic}` and `run/schema2` distinguish invocation Git, selected primary, component cwd and session files. `launcher`, `rex`, `herdr`, `session`, `run_status` and core `run`, `rex`, `worker`, `wake` retain profile, destination, run, claim and generation bindings. `gates` inspects actual worktree metadata; `check/gate` and the branch handlers use pinned context, not current cwd. |
 | Locks and cleanup | `check/{lifecycle,supervisor,watch}`, `worker` and `check.rs` use queue-control, queue-supervisor, worker-dispatch and worker-retirement files, queue logs, SQLite check ownership and GC reservations. Supervisor children and dashboard commands propagate `TRK_DIR`. `gc` and `herdr/cleanup` check configured roots and recorded resources. Git `info/exclude.trk.lock` and `skill`'s install lock protect their own targets, not the database. |
-| IDs and clients | Core `config`, `config_v2`, `store::{check_prefix,Ctx::resolve}` and `ops` validate, allocate and resolve prefixed IDs and suffixes. Check schema SQL, seed settings, install/guided defaults, `whoami`, qualified `show`, exact `observe`, dashboard `highlight_ids`, terminal naming, branch names and gate bindings together. Herdr `trk` pins `--dir`; `trk-tabs` watches project database paths. Include `skills/trk`, packaging, dashboard tour and upgrade scripts in selector changes. |
+| IDs and clients | Core storage allocates and resolves exact, case-sensitive string IDs. Check new allocation and legacy ID lookup, qualified `show`, `observe`, dashboard `highlight_ids`, terminal naming, branch names and gate bindings together. Herdr `trk` pins `--dir`; `trk-tabs` watches project database paths. Include `skills/trk`, packaging, dashboard tour and upgrade scripts in selector changes. |
 
 ### Offline import fixture matrix
 
@@ -234,7 +234,8 @@ After the workflow is on `main`, **Actions → Release archives → Run workflow
 also supports a dry run on a selected branch. Leave `tag` empty to use Cargo's
 version, or supply a candidate tag to validate it. Even a manual run on an
 existing tag cannot publish. For exact-candidate evidence, push the committed
-issue branch and dispatch with `gh workflow run release.yml --ref <issue-branch>`.
+issue branch and dispatch with `gh workflow run release.yml --ref trk/04kq7`,
+substituting your actual branch name.
 Record the run URL and verify its `headSha` equals the full candidate commit;
 GitHub dispatch requires a branch or tag ref, not a raw SHA. Keep the branch fixed
 until the run completes. Require both native **Packaged trial** jobs and
@@ -258,9 +259,8 @@ Generated files live in ignored `dist/`. Build outputs remain in this worktree.
 
 ### Upgrade, recovery, and uninstall trial
 
-The following trial is for **historical project binaries only**. It expects
-migration on open and must not be used to qualify the per-user installation.
-For that boundary use the `trk-core` storage and `trk-cli` admission tests.
+This disposable project trial checks the issue-ID cutover against a retained
+prefix-capable binary. It does not qualify a per-user installation or offline import.
 
 ```sh
 python3 scripts/exercise_upgrade.py \
@@ -268,23 +268,16 @@ python3 scripts/exercise_upgrade.py \
   --current /path/to/unpacked-current/trk
 ```
 
-The trial requires Python 3.12+, Git, and tar. It isolates HOME, user configuration
-and tracker environment in a disposable repository. The previous binary installs
-a project, creates an issue, and customizes the queue interval and a project prompt.
-After stopping its queue, the trial backs up the entire `.trk/` and retains its binary.
-It checks migrate-on-open and the automatic database snapshot, ordinary installation,
-fresh-process restart, issue/config/prompt preservation, `newer_database` from the old
-binary, and full-directory recovery with the matching old binary. It creates a
-post-upgrade issue/config change to prove recovery actually returns to the backup.
-Finally it removes the archive-installed executable, checks every project data file
-and the generated skill remain unchanged, and reinstalls to reopen the issue.
-It does not start agent harnesses or exercise live session migration or Herdr UI.
+The trial requires Python 3.12+, Git, and tar. It backs up a disposable project
+created with the previous binary, then checks that the current binary refuses
+the obsolete setting without rewriting it. The trial removes that key explicitly
+from the fixture, verifies exact reads of the unchanged legacy ID, rejects its
+suffix, and creates a prefix-free ID without changing the database schema.
+It checks ordinary reinstall, restart, rollback with the matching old binary,
+and uninstall without changing project data.
 
-The previous binary must create SQLite schema **26** and supported schema-2
-configuration; the second must support a project upgrade through 27–29. Retain both binaries'
-exact build identities. An older pre-baseline revision is not an upgrade fixture:
-it must be rejected without modification, not silently imported. The trial fails
-rather than skipping migration coverage when both database schemas match.
+Use a previous prefix-capable binary that creates SQLite schema **30** and
+schema-2 configuration. Both builds must support the same SQLite schema.
 Use retained native binaries from the supported baseline and the candidate's
 actual unpacked archive. Keep build outputs and disposable fixtures inside the
 issue worktree, with `TMPDIR` under its `target/` directory.

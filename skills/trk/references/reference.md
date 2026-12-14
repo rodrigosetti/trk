@@ -43,7 +43,7 @@ trk list 'state in (open,claimed) priority in (P0,P1)' --json
 trk list 'claimed-by=me' --json
 trk list 'epic=auth-rework' --json
 trk ready 'epic=""' --json                         # no epic assigned
-trk list 'blocks=orch-m1 state!=closed' --json       # its nonclosed blockers
+trk list 'blocks=m16jg state!=closed' --json       # its nonclosed blockers
 trk list 'closed>-7d reason=done' --json
 trk list 'text~"feature flag"' --json
 ```
@@ -60,7 +60,7 @@ Install Graphviz (`brew install graphviz` or `apt install graphviz`), then run
 `trk graph ID -o release.svg`. Embed with `<img src="release.svg" alt="Dependencies">`.
 The command invokes `dot` internally; no DOT file, pipeline or viewer is needed.
 
-Choose exactly one ID/unique prefix or `--query 'epic=release'` (list syntax,
+Choose either one exact issue ID or `--query 'epic=release'` (list syntax,
 including `@saved-view` defaults). An ID includes direct prerequisites by default
 (depth 1); a query includes every match, isolated nodes and all edges among matches
 (depth 0). `--depth N` expands up to N hops; 0 keeps seeds only. `--dependents`
@@ -140,9 +140,9 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
 | `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
-| `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable issue-ID branches |
+| `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
 | `trk agent list`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check` | Inspect agents; preview JSON includes rendered instructions and briefing |
-| `trk install [--bundle local or github] [--from FILE.toml or --minimal] [--force] [--prefix P]`, `trk install --list-bundles` | Install project state and skill; normal projects select the local composition. Directory imports are unsupported; source options are mutually exclusive. |
+| `trk install [--bundle local or github] [--from FILE.toml or --minimal] [--force]`, `trk install --list-bundles` | Install project state and skill; normal projects select the local composition. Directory imports are unsupported; source options are mutually exclusive. |
 | `trk whoami`, `trk backup <PATH>` | Environment and backup |
 
 `-d` and `-c` take text, `@file`, or `@-` for stdin.
@@ -255,8 +255,8 @@ completion.
 `[run] base` in `.trk/config.toml` selects the base branch. When writing a new config,
 `trk install` detects the branch named by `origin/HEAD`, then the current branch of the
 primary checkout, then falls back to `main`. Older configs without `base` use the same
-detection at runtime; an explicit value wins. New issue branches start at that base;
-existing issue branches are reused. Landing gates bind the trusted base and issue
+detection at runtime; an explicit value wins. New issue branches use `trk/<ID>`
+and start at that base; existing issue branches are reused. Landing gates bind the trusted base and issue
 revision at acceptance; prompt templates can use `{{ base }}`.
 
 Built-in installs detect launchers (Herdr, `hc`, tmux) and harness commands
@@ -513,7 +513,7 @@ cleanup is skipped. Profile-specific files outside the session directory are not
 
 Existing worktrees must be below the configured worktree directory, never the primary
 checkout or current worktree. Already-missing paths are absent even outside that directory.
-`git worktree remove` is never forced. Only the issue-ID branch is deleted, with
+`git worktree remove` is never forced. Only the managed issue branch is deleted, with
 `git branch -d` in the primary checkout after every recorded issue worktree is removed or
 absent. A claim's cwd resolving to the primary checkout, including a symlink alias, does not
 establish disposable worktree or branch ownership or block actual issue-worktree cleanup.
@@ -569,7 +569,7 @@ recovery receipt above. An unchanged second run adds no cleanup note.
 | --- | --- | --- |
 | 1 | Internal error | `internal`, `db_corrupt`, `newer_database` |
 | 2 | Usage | `bad_args`, `bad_query` |
-| 3 | Not found | `not_found`, `ambiguous_id` (see `candidates`), `not_installed` |
+| 3 | Not found | `not_found`, `not_installed` |
 | 4 | Validation | `invalid_field` (see `allowed`), `invalid_state` (see `state`), `cycle`, `config_invalid` |
 | 5 | Conflict | `claimed_by_other` (see `claimant`), `not_claimant`, `blocked` (see `blocked_by`), `busy`, `not_permitted` |
 

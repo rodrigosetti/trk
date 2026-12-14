@@ -51,7 +51,7 @@ fn shared_landing(ui: &WaitingUi) -> String {
     assert!(
         StdCommand::new("git")
             .current_dir(ui.e.repo())
-            .args(["worktree", "add", "-q", "-b", &id])
+            .args(["worktree", "add", "-q", "-b", &format!("trk/{id}")])
             .arg(&worktree)
             .status()
             .unwrap()
@@ -1035,7 +1035,7 @@ fn waiting_check_preserves_historical_dedicated_space_marking() {
     assert!(
         StdCommand::new("git")
             .current_dir(ui.e.repo())
-            .args(["worktree", "add", "-q", "-b", &id])
+            .args(["worktree", "add", "-q", "-b", &format!("trk/{id}")])
             .arg(&worktree)
             .status()
             .unwrap()

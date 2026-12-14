@@ -26,13 +26,10 @@ fn ok(e: &Env, cwd: &Path, args: &[&str]) -> Value {
     value["data"].clone()
 }
 
-fn copy_config(e: &Env, root: &Path, prefix: &str) {
-    let mut config: toml::Table =
-        toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
-    config["issues"]["prefix"] = prefix.into();
-    std::fs::write(
+fn copy_config(e: &Env, root: &Path) {
+    std::fs::copy(
+        e.trk_dir().join("config.toml"),
         root.join(".trk/config.toml"),
-        toml::to_string_pretty(&config).unwrap(),
     )
     .unwrap();
 }
@@ -55,10 +52,10 @@ fn api(e: &Env) -> PathBuf {
             "init",
         ],
     );
-    ok(e, &root, &["install", "--minimal", "--prefix", "api"]);
-    copy_config(e, &root, "api");
-    ok(e, &root, &["create", "API issue", "--id", "api-4kq"]);
-    ok(e, &root, &["note", "api-4kq", "Target project note"]);
+    ok(e, &root, &["install", "--minimal"]);
+    copy_config(e, &root);
+    ok(e, &root, &["create", "API issue", "--id", "004kq"]);
+    ok(e, &root, &["note", "004kq", "Target project note"]);
     std::fs::canonicalize(root).unwrap()
 }
 
@@ -96,7 +93,7 @@ fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
     let e = Env::new();
     let target = api(&e);
-    e.create(&["Local issue", "--id", "orch-4kq"]);
+    e.create(&["Local issue", "--id", "004kq"]);
     let nested = e.repo().join("nested/deeper");
     std::fs::create_dir_all(&nested).unwrap();
     let worktree = e.dir.path().join("issue-worktree");
@@ -117,22 +114,14 @@ fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
             let (code, value) = run(
                 &e,
                 &cwd,
-                &[
-                    "show",
-                    "--verbose",
-                    "../api:api-4kq",
-                    "../api:4kq",
-                    ".:4kq",
-                    "4kq",
-                    "orch-4kq",
-                ],
+                &["show", "--verbose", "../api:004kq", ".:004kq", "004kq"],
                 inherited_dir,
             );
             assert_eq!(code, 0, "{cwd:?}: {value:#}");
             let items = value["data"].as_array().unwrap();
-            assert_eq!(items.len(), 5);
-            for item in &items[..2] {
-                assert_eq!(item["id"], "api-4kq");
+            assert_eq!(items.len(), 3);
+            for item in &items[..1] {
+                assert_eq!(item["id"], "004kq");
                 assert_eq!(item["title"], "API issue");
                 assert_eq!(item["notes"][0]["body"], "Target project note");
                 assert_eq!(item["routing"]["type"], "change");
@@ -141,14 +130,14 @@ fn qualified_show_is_stable_from_root_nested_directory_and_linked_worktree() {
                     "fixture"
                 );
             }
-            for item in &items[2..] {
-                assert_eq!(item["id"], "orch-4kq");
+            for item in &items[1..] {
+                assert_eq!(item["id"], "004kq");
                 assert_eq!(item["title"], "Local issue");
             }
         }
     }
     assert_eq!(snapshot(&target), before);
-    e.err(&["show", "api-4kq"], 3, "not_found");
+    e.err(&["show", "../api:04kq"], 3, "not_found");
 }
 
 #[test]
@@ -168,17 +157,17 @@ fn qualified_show_accepts_absolute_paths_spaces_and_target_worktrees() {
         ],
     );
     for path in [target, worktree] {
-        let reference = format!("{}:api-4kq", path.display());
+        let reference = format!("{}:004kq", path.display());
         assert_eq!(e.ok(&["show", &reference])["title"], "API issue");
     }
     let pretty = e
         .cmd()
-        .args(["show", "../api:4kq", "--format", "pretty", "--no-color"])
+        .args(["show", "../api:004kq", "--format", "pretty", "--no-color"])
         .output()
         .unwrap();
     assert!(pretty.status.success());
     let text = String::from_utf8(pretty.stdout).unwrap();
-    assert!(text.contains("api-4kq"));
+    assert!(text.contains("004kq"));
     assert!(text.contains("API issue"));
     assert!(text.contains("Target project note"));
 }
@@ -187,30 +176,30 @@ fn qualified_show_accepts_absolute_paths_spaces_and_target_worktrees() {
 fn qualified_show_errors_do_not_initialize_migrate_or_modify_targets() {
     let e = Env::new();
     let target = api(&e);
-    e.create(&["Only local", "--id", "orch-zzz"]);
+    e.create(&["Only local", "--id", "00zzz"]);
     let before = snapshot(&target);
-    let error = e.err(&["show", "../api:zzz"], 3, "not_found");
+    let error = e.err(&["show", "../api:00zzz"], 3, "not_found");
     assert!(error["message"].as_str().unwrap().contains("api"));
     assert!(error["hint"].as_str().unwrap().contains("trk list"));
-    assert_eq!(error["issue"], "../api:zzz");
+    assert_eq!(error["issue"], "../api:00zzz");
     assert_eq!(snapshot(&target), before);
 
     let missing = e.dir.path().join("missing");
-    let error = e.err(&["show", "../missing:api-4kq"], 3, "not_found");
+    let error = e.err(&["show", "../missing:004kq"], 3, "not_found");
     assert!(error["hint"].as_str().unwrap().contains("checkout"));
     assert!(!missing.exists());
 
     let uninstalled = e.repo().join("uninstalled");
     std::fs::create_dir(&uninstalled).unwrap();
     let before = snapshot(&uninstalled);
-    let error = e.err(&["show", "uninstalled:orch-zzz"], 3, "not_installed");
+    let error = e.err(&["show", "uninstalled:00zzz"], 3, "not_installed");
     assert!(error["message"].as_str().unwrap().contains("uninstalled"));
     assert!(error["hint"].as_str().unwrap().contains("trk install"));
     assert_eq!(snapshot(&uninstalled), before);
 
     let file = e.repo().join("not-a-directory");
     std::fs::write(&file, "keep").unwrap();
-    e.err(&["show", "not-a-directory:api-4kq"], 3, "not_found");
+    e.err(&["show", "not-a-directory:004kq"], 3, "not_found");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
 
     let store = trk_core::Store::open(&target.join(".trk/trk.db"), Default::default()).unwrap();
@@ -224,7 +213,7 @@ fn qualified_show_errors_do_not_initialize_migrate_or_modify_targets() {
         .unwrap();
     drop(store);
     let before = snapshot(&target);
-    let error = e.err(&["show", "../api:api-4kq"], 1, "unsupported_database");
+    let error = e.err(&["show", "../api:004kq"], 1, "unsupported_database");
     assert!(
         error["hint"]
             .as_str()
@@ -233,22 +222,22 @@ fn qualified_show_errors_do_not_initialize_migrate_or_modify_targets() {
     );
     assert_eq!(snapshot(&target), before);
 
-    for reference in [":api-4kq", "../api:", ".: "] {
+    for reference in [":004kq", "../api:", ".: "] {
         e.err(&["show", reference], 2, "bad_args");
     }
 }
 
 #[test]
-fn qualified_show_preserves_target_ambiguity() {
+fn qualified_show_rejects_partial_ids_in_the_selected_tracker() {
     let e = Env::new();
     let target = api(&e);
     ok(
         &e,
         &target,
-        &["create", "Second API issue", "--id", "api-4kr"],
+        &["create", "Second API issue", "--id", "004kr"],
     );
-    let error = e.err(&["show", "../api:4k"], 3, "ambiguous_id");
-    assert_eq!(error["candidates"], json!(["api-4kq", "api-4kr"]));
+    e.err(&["show", "../api:004k"], 3, "not_found");
+    assert_eq!(e.ok(&["show", "../api:004kr"])["title"], "Second API issue");
 }
 
 #[test]
@@ -259,9 +248,9 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
     std::fs::create_dir_all(&project).unwrap();
     let trk_dir = project.join(".trk");
     let trk_dir = trk_dir.to_str().unwrap();
-    e.ok(&["--dir", trk_dir, "install", "--minimal", "--prefix", "web"]);
-    copy_config(&e, &project, "web");
-    e.ok(&["--dir", trk_dir, "create", "Web issue", "--id", "web-4kq"]);
+    e.ok(&["--dir", trk_dir, "install", "--minimal"]);
+    copy_config(&e, &project);
+    e.ok(&["--dir", trk_dir, "create", "Web issue", "--id", "004kq"]);
     let nested = project.join("nested");
     std::fs::create_dir(&nested).unwrap();
     let worktree = e.dir.path().join("web-worktree");
@@ -279,12 +268,12 @@ fn qualified_show_uses_primary_root_for_subdirectory_projects_and_dot_selects_se
     let worktree_project = worktree.join("services/web");
     std::fs::create_dir_all(&worktree_project).unwrap();
     for cwd in [project, nested, worktree_project] {
-        let issues = ok(&e, &cwd, &["show", "../api:4kq", ".:4kq"]);
-        assert_eq!(issues[0]["id"], "api-4kq");
-        assert_eq!(issues[1]["id"], "web-4kq");
+        let issues = ok(&e, &cwd, &["show", "../api:004kq", ".:004kq"]);
+        assert_eq!(issues[0]["title"], "API issue");
+        assert_eq!(issues[1]["title"], "Web issue");
     }
-    let reference = format!("{}:4kq", target.display());
-    assert_eq!(e.ok(&["show", &reference])["id"], "api-4kq");
+    let reference = format!("{}:004kq", target.display());
+    assert_eq!(e.ok(&["show", &reference])["title"], "API issue");
 }
 
 #[test]
@@ -333,30 +322,21 @@ fn qualified_show_outside_git_uses_project_root() {
             project_dir.to_str().unwrap(),
             "install",
             "--minimal",
-            "--prefix",
-            "plain",
         ],
     );
-    copy_config(&e, &root, "plain");
-    ok(&root, &["create", "Plain issue", "--id", "plain-4kq"]);
+    copy_config(&e, &root);
+    ok(&root, &["create", "Plain issue", "--id", "004kq"]);
     let dir = target.join(".trk");
     ok(
         &target,
-        &[
-            "--dir",
-            dir.to_str().unwrap(),
-            "install",
-            "--minimal",
-            "--prefix",
-            "other",
-        ],
+        &["--dir", dir.to_str().unwrap(), "install", "--minimal"],
     );
-    copy_config(&e, &target, "other");
-    ok(&target, &["create", "Other issue", "--id", "other-4kq"]);
+    copy_config(&e, &target);
+    ok(&target, &["create", "Other issue", "--id", "004kq"]);
     for cwd in [&root, &nested] {
-        let issues = ok(cwd, &["show", "other:4kq", ".:4kq"]);
-        assert_eq!(issues[0]["id"], "other-4kq");
-        assert_eq!(issues[1]["id"], "plain-4kq");
+        let issues = ok(cwd, &["show", "other:004kq", ".:004kq"]);
+        assert_eq!(issues[0]["title"], "Other issue");
+        assert_eq!(issues[1]["title"], "Plain issue");
     }
 }
 
@@ -367,7 +347,7 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
     let database = target.join(".trk/trk.db");
     let store = trk_core::Store::open(&database, Default::default()).unwrap();
     // This commit remains in WAL while the connection above keeps it alive.
-    ok(&e, &target, &["note", "api-4kq", "Committed WAL note"]);
+    ok(&e, &target, &["note", "004kq", "Committed WAL note"]);
     assert!(
         std::fs::metadata(target.join(".trk/trk.db-wal"))
             .unwrap()
@@ -379,19 +359,19 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
         .execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;")
         .unwrap();
     let before = snapshot(&target);
-    let shown = e.ok(&["show", "../api:4kq"]);
+    let shown = e.ok(&["show", "../api:004kq"]);
     assert_eq!(shown["notes"][1]["body"], "Committed WAL note");
     assert_eq!(snapshot(&target), before);
     store.conn().execute_batch("ROLLBACK").unwrap();
 
     store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = snapshot(&target);
-    let error = e.err(&["show", "../api:4kq"], 5, "busy");
+    let error = e.err(&["show", "../api:004kq"], 5, "busy");
     assert!(error["hint"].as_str().unwrap().contains("retry"));
     assert_eq!(snapshot(&target), before);
     store.conn().execute_batch("ROLLBACK").unwrap();
     assert_eq!(
-        e.ok(&["show", "../api:4kq"])["notes"][1]["body"],
+        e.ok(&["show", "../api:004kq"])["notes"][1]["body"],
         "Committed WAL note"
     );
 
@@ -405,7 +385,7 @@ fn qualified_show_reads_committed_wal_without_touching_source_or_reader_locks() 
     assert!(!target.join(".trk/trk.db-shm").exists());
     let before = snapshot(&target);
     assert_eq!(
-        e.ok(&["show", "../api:4kq"])["notes"][1]["body"],
+        e.ok(&["show", "../api:004kq"])["notes"][1]["body"],
         "Committed WAL note"
     );
     assert_eq!(snapshot(&target), before);
@@ -423,19 +403,19 @@ fn qualified_show_without_wal_index_requires_exclusive_database_lock() {
         .unwrap();
     assert!(!target.join(".trk/trk.db-shm").exists());
     let before = snapshot(&target);
-    let error = e.err(&["show", "../api:4kq"], 5, "busy");
+    let error = e.err(&["show", "../api:004kq"], 5, "busy");
     assert!(error["hint"].as_str().unwrap().contains("retry"));
     assert_eq!(snapshot(&target), before);
     store.conn().execute_batch("ROLLBACK").unwrap();
-    assert_eq!(e.ok(&["show", "../api:4kq"])["title"], "API issue");
+    assert_eq!(e.ok(&["show", "../api:004kq"])["title"], "API issue");
     assert_eq!(snapshot(&target), before);
 }
 
 #[test]
 fn qualified_show_can_follow_local_reads_in_the_same_tracker() {
     let e = Env::new();
-    e.create(&["Local issue", "--id", "orch-4kq"]);
-    let issues = e.ok(&["show", "4kq", ".:4kq", "4kq", ".:4kq"]);
+    e.create(&["Local issue", "--id", "004kq"]);
+    let issues = e.ok(&["show", "004kq", ".:004kq", "004kq", ".:004kq"]);
     for issue in issues.as_array().unwrap() {
         assert_eq!(issue["title"], "Local issue");
     }

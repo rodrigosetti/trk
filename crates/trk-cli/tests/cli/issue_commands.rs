@@ -60,13 +60,14 @@ fn issue_agent_flags_are_rejected() {
 }
 
 #[test]
-fn deps_and_imported_ids() {
+fn deps_and_explicit_ids() {
     let e = Env::new();
-    let a = e.create(&["A", "--id", "orch-aaa"]);
-    assert_eq!(a, "orch-aaa");
+    let a = e.create(&["A", "--id", "00aaa"]);
+    assert_eq!(a, "00aaa");
     let b = e.create(&["B"]);
     let c = e.create(&["C", "--blocks", &a]);
-    assert_eq!(e.ok(&["dep", "add", "aaa", "--blocks", &b])["added"], true);
+    e.err(&["dep", "add", "aaa", "--blocks", &b], 3, "not_found");
+    assert_eq!(e.ok(&["dep", "add", &a, "--blocks", &b])["added"], true);
     assert_eq!(e.ok(&["dep", "add", &a, "--blocks", &b])["added"], false);
     e.err(&["dep", "add", &b, "--blocks", &c], 4, "cycle");
     assert_eq!(
@@ -76,8 +77,10 @@ fn deps_and_imported_ids() {
     assert_eq!(e.ok(&["list", "blocked"]).as_array().unwrap().len(), 2);
     e.ok(&["dep", "remove", &a, "--blocks", &b]);
     e.err(&["dep", "remove", &a, "--blocks", &b], 3, "not_found");
-    e.err(&["create", "X", "--id", "other-1"], 2, "bad_args");
-    e.err(&["create", "X", "--id", "orch-aaa"], 2, "bad_args");
+    for invalid in ["other-1", "00AAA", "00ali", "0aaa"] {
+        e.err(&["create", "X", "--id", invalid], 2, "bad_args");
+    }
+    e.err(&["create", "X", "--id", "00aaa"], 2, "bad_args");
 }
 
 #[test]
@@ -135,11 +138,8 @@ fn errors_and_exit_codes() {
     assert_eq!(err["claimant"], "agent:omp:s1");
     let err = e.err(&["close", &id], 5, "not_claimant");
     assert!(!err["hint"].as_str().unwrap().contains("trk release"));
-    let err = e.err(
-        &["release", id.strip_prefix("orch-").unwrap()],
-        5,
-        "not_claimant",
-    );
+    e.err(&["release", &id[..4]], 3, "not_found");
+    let err = e.err(&["release", &id], 5, "not_claimant");
     assert_eq!(err["issue"], id);
     assert_eq!(err["claimant"], "agent:omp:s1");
     assert!(
@@ -183,16 +183,15 @@ fn errors_and_exit_codes() {
     let other = e.create(&["Other"]);
     assert_eq!(e.ok(&["close", &other, "--dry-run"])["state"], "closed");
     assert_eq!(e.ok(&["show", &other])["state"], "open");
-    // Full-ID and suffix prefixes resolve identically; ambiguous prefixes are refused.
-    e.create(&["P", "--id", "orch-ab1"]);
-    e.create(&["Q", "--id", "orch-ab2"]);
-    e.create(&["R", "--id", "orch-ac123"]);
-    for reference in ["orch-ac123", "orch-ac", "ac123", "ac"] {
-        assert_eq!(e.ok(&["show", reference])["id"], "orch-ac123");
+    // A shared start and a unique start are both rejected; full IDs remain exact.
+    for id in ["00ab1", "00ab2", "00ac123", "00ac1"] {
+        e.create(&["Exact ID", "--id", id]);
+        assert_eq!(e.ok(&["show", id])["id"], id);
     }
-    for reference in ["ab", "orch-ab"] {
-        let err = e.err(&["show", reference], 3, "ambiguous_id");
-        assert_eq!(err["candidates"].as_array().unwrap().len(), 2);
+    for reference in [
+        "00ab", "00ac", "00AB1", " 00ab1", "00ab1 ", "ab1", "00a%", "#00ab1",
+    ] {
+        e.err(&["show", reference], 3, "not_found");
     }
     // Without --json on a non-TTY the output is still JSON.
     let out = e.cmd().args(["show", "nope-zzz"]).output().unwrap();

@@ -256,7 +256,7 @@ fn invalid_create_answers_never_write_any_associated_records() {
             let error = store
                 .write("human:rejected@example.com", false, |c| {
                     c.create(NewIssue {
-                        id: Some("trk-rejected".into()),
+                        id: Some("0ab7z".into()),
                         issue_type: explicit.then(|| "bug".into()),
                         answers: submitted.clone(),
                         epic: Some("content".into()),

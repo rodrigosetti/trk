@@ -19,7 +19,7 @@ Project state stays in `.trk/` at its root:
 .trk/                     (found from the working directory; $TRK_DIR / --dir override it)
   .gitignore              "*": nothing here is tracked until you edit it
   trk.db                  the database
-  config.toml             user, issue id prefix, leases, condition interval and timeout, worktrees,
+  config.toml             user, leases, condition interval and timeout, worktrees,
                           launcher profiles, saved views, project workers and bundle imports
   worktrees/<ID>/         git worktrees made by `trk run` ([run] worktrees)
   sessions/<uuid>/        per-session files
@@ -35,8 +35,8 @@ agents, types or prompts. No database or session state is stored there.
 the lower layer. Named `[views.<name>]` views therefore inherit unspecified keys.
 `[workers.<name>]` is an exception: only project definitions
 are used, and worker fields never inherit from user settings. Project `[user]` identity
-and `[issues] prefix` take precedence; when absent they can inherit from the user
-layer. Built-in defaults fill absent ordinary settings, not resource definitions.
+takes precedence; when absent it can inherit from the user layer. Built-in defaults
+fill absent ordinary settings, not resource definitions.
 Rex is preferred only for qualifying fresh built-in installs, not required by
 standard bundles or tracking. Herdr, hc, tmux and custom profiles remain selectable
 for new runs; ordinary upgrades preserve existing launcher choices. Changing
@@ -49,11 +49,6 @@ profile names and definitions for retained attempts; missing provenance or liven
 does not authorize borrowing another profile. See [launcher profiles](launchers.md)
 for optional operations, driver behavior and recovery.
 Omitted skill settings use `.agents/skills/trk` without links.
-`[issues] prefix` names new issues (`<prefix>-<base32>`). Normal installation derives
-it from the directory name: lowercase ASCII letters, keep only ASCII letters and
-digits, then remove leading digits; use `trk` if nothing remains. For example,
-`123-My_Project` becomes `myproject`. Override it with `trk install --prefix NAME`.
-Changing it later only affects new issues.
 `[issues] default_type` selects the type with a checkout; use
 `default_type_without_repository` for the no-checkout context. If omitted,
 the latter reuses the former only if the type allows filing without a checkout.
@@ -83,7 +78,7 @@ schema-2 imports/activation instead of copying standard agents, types and prompt
 Remove project setting keys to inherit user values. `schema = 2` versions the
 grammar independently of the packaged bundle identifier `builtin:standard@1`.
 For shared settings, `trk install --minimal` writes a schema-2 project with identity,
-issue prefix and base branch, plus database, ignore file and CLI skill. It does not
+base branch, plus database, ignore file and CLI skill. It does not
 implicitly activate standard; declare the resources needed before launching.
 `--from FILE.toml` imports the canonical manifest as `custom` and selects
 `custom.compositions.local`, also without implicit standard activation.

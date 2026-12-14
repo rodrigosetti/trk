@@ -359,7 +359,7 @@ mod tests {
     fn default_terminal_names_are_sanitized_and_bounded() {
         let launcher = Launcher::default();
         for (id, expected) in [
-            ("orch-4kq", "trk-orch-4kq"),
+            ("004kq", "trk-004kq"),
             ("ABC_09-!é", "trk-abc_09---"),
             (
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",

@@ -15,7 +15,6 @@ fn authorization_expiry_blocks_handler_and_allows_subsequent_check() {
         r#"
 schema = 2
 [issues]
-prefix = "test"
 default_type = "change"
 [types.change]
 repository = "optional"

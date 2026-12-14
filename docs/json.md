@@ -26,16 +26,16 @@ An ordinary successful `--json` command writes one JSON document to stdout:
 ```json
 {
   "ok": true,
-  "schema_version": 10,
+  "schema_version": 11,
   "data": [
-    {"id": "orch-4kq", "state": "open", "type": "change"}
+    {"id": "04kq7", "state": "open", "type": "change"}
   ]
 }
 ```
 
 This example could be produced by
 `trk list --fields id,state,type --json`. The current output schema version is
-**10**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
+**11**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
@@ -51,8 +51,10 @@ Manual waits omit gate and execution fields. Old shell-wait evidence is refused
 at the upgrade boundary, never converted or executed. Version 10 makes `trk run`
 return compact receipts by default, including preview, preparation and batch
 results; `--full` preserves its previous full output shapes. Stored launch-plan
-snapshots are unchanged. The public envelope version is independent of database
-schema and configuration grammar versions.
+snapshots are unchanged. Version 11 removes `prefix` from installation receipts
+and `whoami` data and drops the `ambiguous_id` error: only exact, case-sensitive
+issue IDs resolve. Treat IDs as strings, preserving leading zeroes. The public
+envelope version is independent of database schema and configuration grammar versions.
 See the [upgrade boundary](waiting-and-queue.md#upgrade-boundary).
 `fields` returns `type`, `repository` (`required`, `optional` or `forbidden`)
 and ordered `fields`. `trk fields --type TYPE --verbose --json` adds `origin`,
@@ -248,8 +250,8 @@ a stream of successful rows.
 
 ```sh
 trk list 'state!=closed' --fields id,state,type --format jsonl
-trk log orch-4kq --format jsonl
-trk show orch-4kq --json | jq '.data.derived'
+trk log 04kq7 --format jsonl
+trk show 04kq7 --json | jq '.data.derived'
 ```
 
 ## Dashboard long polling
@@ -279,7 +281,7 @@ Long polling requires the literal `--json` flag: automatic JSON output,
 `TRK_FORMAT=json`, and `--format json` alone do not qualify. Omitting it with
 `--wait-change`, or using `--timeout` without `--wait-change`, returns `bad_args`.
 Both a change and a timeout return the latest complete snapshot in the ordinary
-`{"ok":true,"schema_version":10,"data":...}` success envelope and exit 0.
+`{"ok":true,"schema_version":11,"data":...}` success envelope and exit 0.
 On timeout the token may be unchanged; no separate timeout result is emitted.
 
 The command uses one read-only database connection, checks SQLite
@@ -580,7 +582,7 @@ A normal single `trk queue run --json` pass returns data shaped like:
   "busy": false,
   "results": [
     {
-      "issue": "orch-4kq",
+      "issue": "04kq7",
       "title": "Add claim leases",
       "result": "retry",
       "exit": 75,
@@ -677,19 +679,19 @@ After CLI argument parsing, command errors in JSON and JSONL modes are written t
 ```json
 {
   "ok": false,
-  "schema_version": 10,
+  "schema_version": 11,
   "error": {
     "code": "blocked",
-    "message": "orch-9xa is blocked by orch-4kq",
-    "issue": "orch-9xa",
-    "blocked_by": ["orch-4kq"],
+    "message": "9xaj2 is blocked by 04kq7",
+    "issue": "9xaj2",
+    "blocked_by": ["04kq7"],
     "hint": "complete the required blockers as done, or remove the edge with `trk dep remove`"
   }
 }
 ```
 
 `code` and `message` identify the error. `issue` and `hint` are optional, and
-code-specific detail keys (for example `blocked_by`, `claimant`, `candidates`,
+code-specific detail keys (for example `blocked_by`, `claimant`,
 `allowed` or `problems`) are merged into the error object. Do not assume that
 every failure supplies a hint or issue ID.
 
@@ -698,14 +700,14 @@ every failure supplies a hint or issue ID.
 | 0 | Successful command/result | No error code. |
 | 1 | Internal or compatibility error | `internal`, `db_corrupt`, `newer_database`, `unsupported_database` |
 | 2 | Usage error | `bad_args`, `bad_query`; parser failures have no envelope or error code. |
-| 3 | Not found | `not_found`, `ambiguous_id`, `not_installed` |
+| 3 | Not found | `not_found`, `not_installed` |
 | 4 | Validation failure | `invalid_field`, `invalid_state`, `cycle`, `config_invalid` |
 | 5 | Conflict or claimant restriction | `claimed_by_other`, `not_claimant`, `blocked`, `busy`, `not_permitted` |
 
 Argument-parser errors occur before the renderer exists: unknown options,
 missing required CLI arguments and invalid option values use the parser's
 stderr text and exit 2, with empty stdout even with `--json`. For example,
-`trk resume orch-4kq -m "continue" --json` uses the removed `-m` option and
+`trk resume 04kq7 -m "continue" --json` uses the removed `-m` option and
 produces a usage diagnostic, not an `ok: false` envelope; pass the message as a
 positional argument instead. Help/version output is also not a JSON envelope.
 

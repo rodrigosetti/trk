@@ -21,6 +21,7 @@ gate = importlib.util.module_from_spec(SPEC)
 with mock.patch.object(sys, "dont_write_bytecode", True):
     LOADER.exec_module(gate)
 ACCEPTED, ADVANCED, MERGE, OTHER = (character * 40 for character in "abcd")
+HEAD_BRANCH = "trk/08md2"
 
 FAKE_GH = """#!{python}
 import json, os, pathlib, sys
@@ -51,7 +52,7 @@ else:
 
 def request(completion_policy="strict_ancestry"):
     return {"protocol": "gate-v1", "inputs": {"pr": 42},
-            "context": {"repository": "/canonical/common.git", "base": "main", "head": "issue-42",
+            "context": {"repository": "/canonical/common.git", "base": "main", "head": HEAD_BRANCH,
                         "head_oid": ACCEPTED, "completion_policy": completion_policy,
                         "provider": {"host": "github.com", "repository": "owner/repo", "head_repository": "owner/repo"},
                         "policy": dict(gate.DEFAULT_POLICY)},
@@ -65,7 +66,7 @@ def connection(nodes=(), more=False, cursor=None):
 
 def pull_request(**changes):
     value = {"number": 42, "state": "OPEN", "merged": False, "mergedAt": None,
-             "mergeable": "MERGEABLE", "baseRefName": "main", "headRefName": "issue-42",
+             "mergeable": "MERGEABLE", "baseRefName": "main", "headRefName": HEAD_BRANCH,
              "headRefOid": ACCEPTED, "repository": {"nameWithOwner": "owner/repo"},
              "headRepository": {"nameWithOwner": "owner/repo"}, "mergeCommit": None,
              "reviewThreads": connection()}

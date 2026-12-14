@@ -189,7 +189,7 @@ fn check_gc_watch_sweeps_on_cadence_and_keeps_skipped_resources_quiet() {
         &fixture.host,
     );
     fixture.close_at(&primary, "done", "2026-11-20T10:00:00Z");
-    fixture.git_at(&fixture.e.repo(), &["branch", &primary]);
+    fixture.create_issue_branch(&primary);
     let absent = fixture.e.create(&["Absent outside-root worktree"]);
     let absent_path = fixture.e.dir.path().join("old-worktrees").join(&absent);
     fixture.claim(

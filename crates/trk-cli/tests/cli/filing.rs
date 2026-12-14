@@ -3,12 +3,10 @@ use super::*;
 const REPRO: &str = "  First line\n\nsecond=value\n尾\n  ";
 
 fn custom_catalog(e: &Env, fields: &str) {
-    let config = include_str!("../../../../examples/config-v2/custom.toml")
-        .replace("[issues]", "[issues]\nprefix = \"orch\"")
-        .replace(
-            "fields = [\"question\", \"scope\"]",
-            &format!("fields = {fields}"),
-        );
+    let config = include_str!("../../../../examples/config-v2/custom.toml").replace(
+        "fields = [\"question\", \"scope\"]",
+        &format!("fields = {fields}"),
+    );
     std::fs::write(e.trk_dir().join("config.toml"), config).unwrap();
 }
 
@@ -28,7 +26,7 @@ fn bug(e: &Env) -> String {
 fn filing_documented_follow_up_uses_standard_change_fields() {
     let e = Env::with_install(false);
     // A follow-up must select its intended type even when the project default differs.
-    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    e.set_config("[claims]", "[issues]\ndefault_type = \"bug\"\n\n[claims]");
     assert_eq!(
         e.ok(&["fields", "--type", "change"])["fields"],
         json!(["scope", "acceptance_criteria"])
@@ -89,7 +87,7 @@ fn filing_research_json_consumers_can_opt_into_full_detail() {
 #[test]
 fn filing_discovery_and_creation_use_explicit_and_effective_default_bug() {
     let e = Env::with_install(false);
-    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    e.set_config("[claims]", "[issues]\ndefault_type = \"bug\"\n\n[claims]");
     let before = std::fs::read(e.trk_dir().join("trk.db")).unwrap();
     let fields = e.ok(&["fields", "--type", "bug"]);
     assert_eq!(e.ok(&["fields"]), fields);
@@ -312,7 +310,7 @@ fn filing_explicit_empty_lists_and_saved_labels_survive_catalog_changes() {
 #[test]
 fn filing_rejects_all_invalid_create_answers_without_writes() {
     let e = Env::with_install(false);
-    e.set_config("[issues]", "[issues]\ndefault_type = \"bug\"");
+    e.set_config("[claims]", "[issues]\ndefault_type = \"bug\"\n\n[claims]");
     let cases: Vec<(Vec<&str>, &str, Value)> = vec![
         (
             vec![],
@@ -567,7 +565,11 @@ fn filing_historical_descriptions_and_unrelated_edits_remain_compatible() {
     );
     let config = e.trk_dir().join("config.toml");
     let original = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, "schema = 2\nuse = \"std.compositions.local\"\n[imports]\nstd = \"builtin:standard@1\"\n[issues]\nprefix = \"orch\"\n").unwrap();
+    std::fs::write(
+        &config,
+        "schema = 2\nuse = \"std.compositions.local\"\n[imports]\nstd = \"builtin:standard@1\"\n",
+    )
+    .unwrap();
     let updated = e.ok(&["edit", &id, "-t", "Unrelated title", "-p", "P1"]);
     assert_eq!(updated["content"], edited["content"]);
     let old_text = e.ok(&["edit", &id, "-d", "Still legacy"]);

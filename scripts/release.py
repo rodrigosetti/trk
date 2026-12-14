@@ -152,7 +152,7 @@ def smoke(archive, data):
             require(result["ok"], f"trk {args} failed: {result}")
             return result["data"]
 
-        installed = cli("install", "--prefix", "trial")
+        installed = cli("install")
         require(installed["db_created"], "install did not create a database")
         project_skill = repo / ".agents/skills/trk"
         require(project_skill.is_symlink() and os.readlink(project_skill) == str(packaged_skill),

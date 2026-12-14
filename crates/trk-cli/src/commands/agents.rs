@@ -16,7 +16,7 @@ fn schema2_plan(
 ) -> Result<Value> {
     use trk_agent::plan::{CompileInput, SessionContext};
 
-    let id = issue["id"].as_str().unwrap_or("sample");
+    let id = issue["id"].as_str().expect("issue or diagnostic sample ID");
     // Prospective paths and identities only: diagnostics never prepare a session.
     let paths = env.loc.run_paths(&env.schema2, id, "preview")?;
     let worktree = paths
@@ -45,7 +45,12 @@ fn schema2_plan(
                 if issue["claim"].is_object() || issue["state"] == "waiting" {
                     crate::gates::for_issue(env, id)?
                 } else {
-                    crate::gates::current(env, issue, worktree)?
+                    crate::gates::current(
+                        env,
+                        issue,
+                        worktree,
+                        Some(&crate::run::issue_branch(id)),
+                    )?
                 },
             ),
         },
@@ -64,7 +69,7 @@ fn schema2_sample(env: &Env, issue_type: &str) -> Value {
         .collect();
     let answers: BTreeMap<_, _> = fields.iter().map(|name| (*name, "Sample answer")).collect();
     json!({
-        "id": "proj-abc", "title": "Sample", "description": "",
+        "id": "0a2cd", "title": "Sample", "description": "",
         "content": {"kind": "fields", "fields": fields, "answers": answers},
         "state": "open", "priority": "P2", "difficulty": null,
         "type": issue_type, "epic": null, "close_reason": null,

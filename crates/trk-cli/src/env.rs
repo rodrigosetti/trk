@@ -397,7 +397,6 @@ impl Env {
                     .map(|(name, _)| name.as_str().to_owned())
                     .collect(),
             ),
-            prefix: self.user.issues.prefix.clone(),
             default_type: self.user.issues.default_type.clone(),
             tags: self.user.tags.clone(),
             known_types: self.schema2.catalog.types.keys().cloned().collect(),
@@ -526,7 +525,7 @@ mod tests {
     const BUNDLE: &str = r#"
 schema = 2
 [issues]
-prefix = "imported-settings-must-not-apply"
+default_type = "dormant"
 [exports.compositions]
 local = "compositions.local"
 [exports.types]
@@ -640,7 +639,6 @@ kit = "bundle.toml"
         std::fs::write(f.project.join("types/stray.toml"), "not valid TOML").unwrap();
         let env = f.env().unwrap();
         assert_eq!(env.user.issues.default_type, "filing");
-        assert_eq!(env.user.issues.prefix, "trk");
         let opts = env.store_opts().unwrap();
         assert_eq!(opts.known_types, ["filing"]);
         let fields = &opts.type_fields.as_ref().unwrap()["filing"];
@@ -750,20 +748,18 @@ kit = "bundle.toml"
         let f = Fixture::new();
         f.user(&format!(
             "{PROJECT}\n[user]\nemail = 'user@example.test'\n\
-             [issues]\nprefix = 'shared'\n\
              [queue]\nmax_wakes = 0\ngc = false\n\
              [launcher]\nuse = ['terminal']\nsend_delay = 0\n\
              [launcher.profiles.terminal]\n\
              send = ['old-send', '{{name}}']\nattach = ['old-attach', '{{name}}']\n"
         ));
         f.project(
-            "schema = 2\n[issues]\nprefix = 'local'\n\
+            "schema = 2\n\
              [queue]\ntimeout = '2m'\n\
              [launcher.profiles.terminal]\nsend = ['new-send', '{name}']\n",
         );
         let env = f.env().unwrap();
         assert_eq!(env.user.user.email.as_deref(), Some("user@example.test"));
-        assert_eq!(env.user.issues.prefix, "local");
         assert_eq!(env.user.issues.default_type, "filing");
         assert_eq!(env.store_opts().unwrap().known_types, ["filing"]);
         assert_eq!(env.user.check.max_wakes, 0);
@@ -795,6 +791,21 @@ kit = "bundle.toml"
         );
         assert!(!f.project.join(DB_NAME).exists());
         assert!(!f.temp.path().join("state").exists());
+    }
+
+    #[test]
+    fn legacy_prefix_is_rejected_without_rewriting_configuration() {
+        let f = Fixture::new();
+        let text = "schema = 2\n[issues]\nprefix = 'local'\n";
+        f.project(text);
+        let error = f.env().err().unwrap();
+        assert_eq!(error.code(), Code::ConfigInvalid);
+        assert!(error.message().contains("prefix"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(f.project.join("config.toml")).unwrap(),
+            text
+        );
+        assert!(!f.project.join(DB_NAME).exists());
     }
 
     #[test]

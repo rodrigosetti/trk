@@ -5,19 +5,19 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 ## Orient
 
 ```bash
-trk whoami --json                         # actor, project directory, database, id prefix
+trk whoami --json                         # actor, project directory, database
 trk list 'state=open' --json                # open issues in this project
 trk list 'state=waiting' --json             # waiting issues
 trk show <ID> --json                      # content, notes, blockers, claim, waiting, derived
-trk show ../api:api-4kq --json             # issue in an explicitly named local project
+trk show ../api:8d1np --json             # issue in an explicitly named local project
 trk log <ID> --json                       # every change and note, attributed
 ```
 
 `trk ready` lists open issues whose blocker mode is satisfied, ordered by priority (P0 urgent, P1 high, P2 normal, P3 low), then oldest first. `all` (default) requires every incoming blocker to finish as done; `any` requires one. Only `closed` with `close_reason: "done"` counts, never abandoned or waiting. No blockers satisfies either mode. Reopening a done blocker recomputes readiness; satisfying `any` does not mutate sibling blockers.
 
 
-`trk show path:issue-id` selects an explicit local tracker; bare IDs and unique
-suffixes stay local, and `.:ID` selects the same project. Relative paths start at
+`trk show path:issue-id` selects an explicit local tracker; bare IDs stay local,
+and `.:ID` selects the same project. Every ID must match exactly. Relative paths start at
 the primary Git checkout root (the project root outside Git), not the invocation
 directory or issue worktree. Qualified reads snapshot the database and WAL under
 file locks without creating or changing target files or upgrading its schema.

@@ -64,8 +64,8 @@ Legacy retry settings on `[launcher]` apply unless overridden on the profile.
 
 Each profile can set `name = "trk-{id}"`, `name_max = 32` and
 `name_chars = "a-z0-9_-"` (the defaults). Templates accept `{id}` (full issue ID),
-`{prefix}`, `{project}` (project-root directory name), `{agent}` and `{type}`.
-Use, for example, `name = "{project}-{id}"` to distinguish projects sharing a prefix.
+`{project}` (project-root directory name), `{agent}` and `{type}`.
+Use, for example, `name = "{project}-{id}"` to show the project in terminal names.
 Names are ASCII-lowercased, characters outside `name_chars` become `-`, and the
 result is limited to `name_max` characters. Character sets accept inclusive ranges
 and literal characters; a trailing `-` is literal. Changing naming rules does not

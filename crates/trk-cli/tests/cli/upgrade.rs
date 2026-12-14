@@ -1450,7 +1450,11 @@ fn install_and_upgrade_refuse_unversioned_and_unsupported_configs_without_writes
             } else {
                 e.trk_dir().join("config.toml")
             };
-            std::fs::write(path, format!("{version}[issues]\nprefix = 'unsupported'\n")).unwrap();
+            std::fs::write(
+                path,
+                format!("{version}[issues]\ndefault_type = 'change'\n"),
+            )
+            .unwrap();
             std::fs::write(
                 e.repo().join(".agents/skills/trk/SKILL.md"),
                 "stale skill must not refresh",

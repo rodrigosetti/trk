@@ -25,6 +25,8 @@ class LocalMergedTests(unittest.TestCase):
         self.directory = Path(self.temporary.name).resolve()
         self.primary = self.directory / "primary"
         self.issue = self.directory / "issue"
+        self.issue_id = "08md2"
+        self.branch = f"trk/{self.issue_id}"
         self.primary.mkdir()
         self.git(self.primary, "init", "-b", "main")
         self.git(self.primary, "config", "user.name", "Gate acceptance")
@@ -32,7 +34,7 @@ class LocalMergedTests(unittest.TestCase):
         self.git(self.primary, "config", "commit.gpgsign", "false")
         self.commit(self.primary, "shared", "original\n")
         self.initial = self.oid(self.primary)
-        self.git(self.primary, "worktree", "add", "-b", "issue", str(self.issue))
+        self.git(self.primary, "worktree", "add", "-b", self.branch, str(self.issue))
         self.accepted = self.commit(self.issue, "issue-only", "accepted\n")
         self.operation = self.primary / ".git" / "landing-operation"
         self.marker = self.directory / "verification-count"
@@ -40,10 +42,11 @@ class LocalMergedTests(unittest.TestCase):
             "protocol": "gate-v1", "inputs": {},
             "context": {"repository": str((self.primary / ".git").resolve()),
                         "primary_worktree": str(self.primary), "worktree": str(self.issue),
-                        "branch": "issue", "base": "main", "head": "issue", "head_oid": self.accepted,
+                        "branch": self.branch, "base": "main", "head": self.branch,
+                        "head_oid": self.accepted,
                         "verify": "", "policy": {"delivery": "local"},
                         "operation_dir": str(self.operation)},
-            "execution": {"issue": "example", "wait_id": "wait-1", "revision": 7,
+            "execution": {"issue": self.issue_id, "wait_id": "wait-1", "revision": 7,
                           "attempt_id": "attempt-1", "definition_fingerprint": "sha256:definition",
                           "timeout_ms": 30000, "started_at": "2026-12-07T00:00:00Z"}}
 
@@ -144,7 +147,9 @@ runpy.run_path(handler, run_name='__main__')
 
     def test_integrates_current_base_and_verifies_combined_tree(self):
         base = self.commit(self.primary, "base-only", "current base\n")
-        self.request["context"]["verify"] = "test -f base-only && test -f issue-only && test \"$(git branch --show-current)\" = issue"
+        self.request["context"]["verify"] = (
+            f'test -f base-only && test -f issue-only && test "$(git branch --show-current)" = {shlex.quote(self.branch)}'
+        )
         capability = self.invoke()
         self.assert_landed(capability)
         self.assertEqual(capability["evidence"]["base_oid"], base)
@@ -353,7 +358,7 @@ runpy.run_path(handler, run_name='__main__')
 
     def assert_ignored_collision_blocked(self, fast_forward=False):
         if fast_forward:
-            self.git(self.primary, "merge", "--ff-only", "issue")
+            self.git(self.primary, "merge", "--ff-only", self.branch)
         base = self.commit(self.primary, "local-settings.json", "incoming tracked bytes\n")
         (self.primary / ".git/info/exclude").write_text("local-settings.json\n")
         local = self.issue / "local-settings.json"
@@ -366,7 +371,7 @@ runpy.run_path(handler, run_name='__main__')
 
         self.assertEqual(local.read_bytes(), original)
         self.assertEqual(self.oid(self.primary, "refs/heads/main"), base)
-        self.assertEqual(self.oid(self.issue, "refs/heads/issue"), self.accepted)
+        self.assertEqual(self.oid(self.issue, f"refs/heads/{self.branch}"), self.accepted)
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.ledger()["stage"], "accepted")
         self.assertNotIn("verification_result", self.ledger())
@@ -445,7 +450,7 @@ runpy.run_path(handler, run_name='__main__')
         self.assertFalse(self.operation.exists())
 
     def test_inherited_git_environment_cannot_redirect_landing(self):
-        self.request["context"]["verify"] = "test \"$(git branch --show-current)\" = issue"
+        self.request["context"]["verify"] = f'test "$(git branch --show-current)" = {shlex.quote(self.branch)}'
         capability = self.invoke(environment={
             "GIT_DIR": str(self.primary / ".git"), "GIT_WORK_TREE": str(self.primary),
             "GIT_INDEX_FILE": str(self.directory / "hostile-index"),

@@ -676,7 +676,7 @@ impl<'g, 'p> Compiler<'g, 'p> {
             input.issue,
             json!({
                 "epics": input.epics,
-                "project": { "name": project.and_then(|path| path.file_name()).map(|name| name.to_string_lossy()), "root": project, "prefix": settings.issues.prefix },
+                "project": { "name": project.and_then(|path| path.file_name()).map(|name| name.to_string_lossy()), "root": project },
                 "type": { "name": issue_type, "description": issue_type_def.description.as_ref().map(|field| &field.value), "fields": issue_type_def.fields.as_ref().map(|field| &field.value), "repository": issue_type_def.repository_policy() },
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
                 "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable, "configuration": workspace_plan.configuration },

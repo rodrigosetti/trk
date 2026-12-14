@@ -87,26 +87,24 @@ fn minimal_install_writes_only_project_settings_and_keeps_existing_files() {
     let config: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(config["schema"].as_integer(), Some(2));
     assert_eq!(config["user"]["email"].as_str(), Some("alice@example.com"));
-    assert_eq!(config["issues"]["prefix"].as_str(), Some("orch"));
     assert_eq!(config["run"]["base"].as_str(), Some("main"));
     assert_eq!(config["run"].as_table().unwrap().len(), 1);
     for directory in ["agents", "types", "prompts"] {
         assert!(!e.trk_dir().join(directory).exists());
     }
     assert!(e.trk_dir().join("trk.db").is_file());
-    assert_eq!(e.ok(&["whoami"])["prefix"], "orch");
     assert_eq!(e.ok(&["agent", "list"]), json!([]));
     e.err(&["create", "Minimal project"], 4, "invalid_field");
     shared_config(&e.user_dir());
-    assert!(e.create(&["Minimal project"]).starts_with("orch-"));
+    let id = e.create(&["Minimal project"]);
     let again = e.ok(&["install", "--minimal"]);
     assert_eq!(again["written"], json!([]));
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), text);
 
     // Minimal installation does not delete existing project-owned resources.
     write_file(&e.trk_dir(), "agents/custom.toml", "name = \"custom\"\n");
-    e.ok(&["install", "--minimal", "--force", "--prefix", "local"]);
-    assert_eq!(e.ok(&["whoami"])["prefix"], "local");
+    e.ok(&["install", "--minimal", "--force"]);
+    assert_eq!(e.ok(&["show", &id])["title"], "Minimal project");
     assert!(e.trk_dir().join("agents/custom.toml").is_file());
     // The ordinary install remains complete and usable without a user layer.
     std::fs::remove_dir_all(e.user_dir()).unwrap();

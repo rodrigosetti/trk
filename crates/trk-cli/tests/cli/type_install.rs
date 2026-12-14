@@ -16,7 +16,7 @@ fn install_compositions_share_embedded_routes_with_distinct_landings() {
     for composition in ["local", "github"] {
         let e = Env::new();
         std::fs::remove_dir_all(e.trk_dir()).unwrap();
-        let result = e.ok(&["install", "--bundle", composition, "--prefix", "orch"]);
+        let result = e.ok(&["install", "--bundle", composition]);
         assert_eq!(
             sorted_paths(&result["written"]),
             [".gitignore", "config.toml"]
@@ -138,7 +138,7 @@ fn install_rejects_unknown_compositions_and_conflicting_options() {
         vec!["install", "--list-bundles", "--force"],
         vec!["install", "--preset", "local"],
         vec!["install", "--list-presets"],
-        vec!["install", "--list-bundles", "--prefix", "orch"],
+        vec!["install", "--prefix", "orch"],
         vec!["install", "--list-bundles", "--bundle", "github"],
         vec![
             "install",
@@ -223,7 +223,7 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
     for bundle in ["local", "github"] {
         let e = Env::with_install(false);
         std::fs::remove_dir_all(e.trk_dir()).unwrap();
-        packaged(&e, &["install", "--bundle", bundle, "--prefix", "orch"]);
+        packaged(&e, &["install", "--bundle", bundle]);
         let created = packaged(
             &e,
             &[
@@ -304,7 +304,7 @@ fn packaged_bundles_render_routes_without_checkout_or_resource_copies() {
 fn packaged_minimal_inherits_only_explicit_shared_composition() {
     let e = Env::with_install(false);
     std::fs::remove_dir_all(e.trk_dir()).unwrap();
-    packaged(&e, &["install", "--minimal", "--prefix", "orch"]);
+    packaged(&e, &["install", "--minimal"]);
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
     assert_eq!(config["schema"].as_integer(), Some(2));
@@ -317,7 +317,7 @@ fn packaged_minimal_inherits_only_explicit_shared_composition() {
         "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
     )
     .unwrap();
-    packaged(&e, &["install", "--minimal", "--prefix", "orch"]);
+    packaged(&e, &["install", "--minimal"]);
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(e.trk_dir().join("config.toml")).unwrap()).unwrap();
     assert_eq!(config["schema"].as_integer(), Some(2));
@@ -376,10 +376,7 @@ routes = { task = { agent = "agents.custom", workflow = "workflows.notes" } }
 compute = { default = "compute.normal" }
 "#;
     std::fs::write(&manifest, authored).unwrap();
-    let installed = packaged(
-        &e,
-        &["install", "--from", "../custom.toml", "--prefix", "orch"],
-    );
+    let installed = packaged(&e, &["install", "--from", "../custom.toml"]);
     assert_eq!(
         installed["install_source"]["source"],
         json!({

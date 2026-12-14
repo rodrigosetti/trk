@@ -102,8 +102,6 @@ impl Default for SkillSection {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct IssuesSection {
-    /// Prefix of new issue ids: `<prefix>-<base32>`.
-    pub prefix: String,
     /// Type assigned to issues created without an explicit type.
     #[serde(default = "default_type")]
     pub default_type: String,
@@ -112,7 +110,6 @@ pub struct IssuesSection {
 impl Default for IssuesSection {
     fn default() -> Self {
         IssuesSection {
-            prefix: "trk".into(),
             default_type: default_type(),
         }
     }
@@ -335,8 +332,7 @@ mod tests {
 
     #[test]
     fn issues_config_preserves_configured_default_type() {
-        let issues: IssuesSection =
-            toml::from_str("prefix = \"custom\"\ndefault_type = \"investigation\"").unwrap();
+        let issues: IssuesSection = toml::from_str("default_type = \"investigation\"").unwrap();
         assert_eq!(issues.default_type, "investigation");
     }
 

@@ -106,7 +106,7 @@ verify = "$(touch /never-run-verify)"
 "#;
 
 fn issue(kind: &str) -> Value {
-    json!({"id":"trk-test", "title":"Original title", "type":kind, "priority":"P0",
+    json!({"id":"00a7z", "title":"Original title", "type":kind, "priority":"P0",
         "content":{"kind":"fields", "fields":["criteria", "report"], "origin":{"file":"old.toml"},
         "answers":{"report":"  {{ 7 * 7 }}\n{% include 'private' %}  ", "criteria":"Criterion"}}})
 }
@@ -579,7 +579,7 @@ fn no_eligible_gates_still_produces_a_reason_only_manual_choice() {
     .unwrap();
     assert!(plan.gates.gates.is_empty());
     assert!(plan.gates.manual.available);
-    assert!(plan.briefing.contains("trk wait trk-test --reason"));
+    assert!(plan.briefing.contains("trk wait 00a7z --reason"));
     assert!(!plan.gates.manual.example.contains("--gate"));
 }
 
@@ -626,7 +626,7 @@ fn recent_handoff_bounds_unicode_preserves_order_and_full_custom_context() {
     )));
     assert!(!text.contains("END"));
     assert!(text.contains("Omitted history has not been reviewed"));
-    assert!(text.contains("trk show trk-test --with notes --json"));
+    assert!(text.contains("trk show 00a7z --with notes --json"));
     assert!(text.contains("Our epic"));
     assert!(!text.contains("Not relevant"));
     assert_eq!(plan.issue["notes"], input["notes"]);

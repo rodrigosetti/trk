@@ -292,7 +292,7 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         let landing = &catalog.bindings[&workflow.identity].value.landing;
         let outside_git = discover(
             &catalog,
-            "demo-6",
+            "00a7z",
             workflow,
             Some(landing),
             &GateWorkspace::default(),
@@ -311,11 +311,11 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         assert!(!disabled.contains(&outside_git.gates[1].example));
         let workspace = GateWorkspace {
             issue_worktree: true,
-            branch: Some("demo-6".into()),
+            branch: Some("trk/00a7z".into()),
             base: Some("main".into()),
             repository: Some("/repo/.git".into()),
         };
-        let discovery = discover(&catalog, "demo-6", workflow, Some(landing), &workspace).unwrap();
+        let discovery = discover(&catalog, "00a7z", workflow, Some(landing), &workspace).unwrap();
         assert_eq!(discovery.gates.len(), 2);
         assert!(discovery.select("land").is_ok());
         let briefing = discovery.briefing();
@@ -324,7 +324,7 @@ fn local_and_pr_bindings_contribute_only_their_selected_completion_gate() {
         ));
         assert!(briefing.contains("Completion: default on-pass close; requires a validated completion receipt, including on-pass wake."));
         assert!(briefing.contains(&discovery.gates[1].example));
-        let replaced = discover(&catalog, "demo-6", workflow, None, &workspace).unwrap();
+        let replaced = discover(&catalog, "00a7z", workflow, None, &workspace).unwrap();
         assert!(replaced.manual.available);
         assert!(replaced.gates.is_empty());
         assert!(replaced.disabled_reason.unwrap().contains("differs"));

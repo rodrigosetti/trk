@@ -212,14 +212,14 @@ fn reopen_invalidates_historical_success_until_a_new_done_revision() {
 #[test]
 fn target_and_observer_require_exact_existing_local_ids() {
     let e = Env::new();
-    let id = e.create(&["Exact target"]);
-    let prefix = &id[..id.len() - 1];
-    assert_eq!(e.ok(&["show", prefix])["id"], id);
+    let id = e.create(&["Exact target", "--id", "012345"]);
+    let partial = &id[..id.len() - 1];
+    e.err(&["show", partial], 3, "not_found");
     let before = snapshot(&e, &id);
-    for target in [prefix, "orch-missing"] {
+    for target in [partial, "54321"] {
         e.err(&["observe", target, "--timeout", "100ms"], 3, "not_found");
     }
-    for observer in [prefix, "orch-missing"] {
+    for observer in [partial, "54321"] {
         e.err(
             &["observe", &id, "--timeout", "100ms", "--observer", observer],
             3,

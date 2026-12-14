@@ -4,7 +4,7 @@ Closing retains the terminal, session directory, worktree and branch; use explic
 
 ```sh
 trk gc --dry-run --json                   # preview all closed-as-done issues
-trk gc orch-4kq --json                    # clean up one issue
+trk gc 04kq7 --json                    # clean up one issue
 trk gc --older-than 7d --abandoned --json # include abandoned issues closed over a week ago
 ```
 
@@ -54,13 +54,13 @@ Its `removed` outcome describes the owned resource, not an entire Rex session.
 
 Historical claims whose working directory canonically resolves to the
 local primary checkout (including symlink aliases) do not establish ownership of a
-disposable worktree or issue-ID branch; their sessions remain eligible, and they do not
+disposable worktree or managed issue branch; their sessions remain eligible, and they do not
 block cleanup of actual issue worktrees recorded by other claims.
 Already-missing worktree paths are reported as absent before deletion-boundary checks,
 even outside today's configured directory. Existing worktrees are removed only below
 the configured worktree directory, never the primary checkout or current worktree.
 Git worktree removal is not forced;
-branch deletion uses `git branch -d` in the primary checkout, only for the issue-ID branch
+branch deletion uses `git branch -d` in the primary checkout, only for the managed issue branch
 and only after all recorded issue worktrees are removed or absent. Dirty or locked
 worktrees, unmerged branches, existing outside-directory worktrees and other unsafe or
 refused targets are reported as skipped. A missing directory's remaining Git registration
@@ -97,8 +97,8 @@ For historical claims with a NULL or empty launcher profile, explicitly select i
 and opt in only after independently verifying that the sessions came from `hc`:
 
 ```sh
-trk gc orch-4kq --legacy-hc --dry-run --json
-trk gc orch-4kq --legacy-hc --json
+trk gc 04kq7 --legacy-hc --dry-run --json
+trk gc 04kq7 --legacy-hc --json
 ```
 
 `--legacy-hc` requires at least one explicit issue ID. It asserts independently verified

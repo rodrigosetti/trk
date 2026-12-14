@@ -29,7 +29,7 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
         config["harnesses"].as_table_mut().unwrap().insert(
             "omp".into(),
             toml::Value::try_from(json!({
-                "command": "sh", "args": ["-c", "printf '%s\\n' \"$1\"", "trk-harness", "{{ briefing }}"],
+                "command": "sh", "args": ["-c", "printf '%s\\n' \"$TRK_ISSUE\" \"$TRK_RUN_ID\" > session-payload; printf '%s\\n' \"$1\"", "trk-harness", "{{ briefing }}"],
                 "tool_policy": {"unrestricted": []}, "integrations": [], "briefing": "arg"
             })).unwrap(),
         );
@@ -44,6 +44,8 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
     let launched = e.ok(&[
         "create",
         "Review this change",
+        "--id",
+        "000abc",
         "--field",
         "report=Check the edge cases.",
         "--type",
@@ -53,11 +55,34 @@ fn create_run_launches_the_new_issue_and_preserves_it_on_launch_failure() {
         "--run",
     ]);
     let id = launched["issue"].as_str().unwrap();
+    assert_eq!(id, "000abc");
+    let worktree = e.trk_dir().join("worktrees").join(id);
+    assert_eq!(
+        worktree.canonicalize().unwrap(),
+        Path::new(launched["worktree"].as_str().unwrap())
+            .canonicalize()
+            .unwrap()
+    );
+    let branch = StdCommand::new("git")
+        .current_dir(&worktree)
+        .args(["branch", "--show-current"])
+        .output()
+        .unwrap();
+    assert!(branch.status.success(), "{branch:?}");
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "trk/000abc");
+    let run_id = launched["run_id"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("session-payload")).unwrap(),
+        format!("000abc\n{run_id}\n")
+    );
     let issue = e.ok(&["show", id]);
     assert_eq!(issue["title"], "Review this change");
     assert_eq!(issue["state"], "open");
     assert!(issue["claim"].is_null());
     let history = e.ok(&["show", id, "--with", "claims"]);
+    assert_eq!(history["runs"][0]["id"], run_id);
+    assert_eq!(history["runs"][0]["issue_id"], "000abc");
+    assert_eq!(history["runs"][0]["branch"], "trk/000abc");
     assert_eq!(history["claims"][0]["actor"], launched["actor"]);
     assert_eq!(history["claims"][0]["worktree"], launched["worktree"]);
     assert_eq!(history["claims"][0]["agent"], "implementer");
@@ -325,8 +350,7 @@ fn agent_preview_and_run_dry_run() {
         ])["agent"]["reference"]["identity"]["name"],
         "researcher"
     );
-    // --print claims, creates the worktree on a branch named after the issue,
-    // and writes the files.
+    // --print claims, creates the issue worktree and branch, and writes the files.
     let spec = e.ok(&[
         "run",
         &id,
@@ -344,7 +368,10 @@ fn agent_preview_and_run_dry_run() {
         .args(["branch", "--show-current"])
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), id);
+    assert_eq!(
+        String::from_utf8_lossy(&branch.stdout).trim(),
+        format!("trk/{id}")
+    );
     let v = e.ok(&["show", &id]);
     assert_eq!(v["claim"]["agent"], "implementer");
     assert_eq!(v["state"], "claimed");
@@ -358,7 +385,7 @@ fn agent_preview_and_run_dry_run() {
     );
     let history = e.ok(&["show", &id, "--with", "claims"]);
     assert_eq!(history["runs"][0]["id"], spec["run_id"]);
-    assert_eq!(history["runs"][0]["branch"], id);
+    assert_eq!(history["runs"][0]["branch"], format!("trk/{id}"));
     assert!(history["runs"][0]["launch_intent"].as_str().is_some());
     assert_eq!(e.ok(&["sessions"])[0]["issue"], json!(id));
     e.err(
@@ -651,7 +678,7 @@ fn types_without_worktrees_run_and_check_in_the_project_root() {
         let branch = StdCommand::new("git")
             .current_dir(&root)
             .args(["show-ref", "--verify", "--quiet"])
-            .arg(format!("refs/heads/{id}"))
+            .arg(format!("refs/heads/trk/{id}"))
             .status()
             .unwrap();
         assert_eq!(branch.code(), Some(1));

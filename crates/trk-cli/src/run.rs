@@ -288,8 +288,29 @@ fn worktree_git_path(checkout: &Path, flag: &str) -> Result<PathBuf> {
     Ok(std::fs::canonicalize(Path::new(OsStr::from_bytes(path)))?)
 }
 
+pub(crate) fn issue_branch(id: &str) -> String {
+    format!("trk/{id}")
+}
+
+pub(crate) fn issue_branch_binding(
+    c: &trk_core::Ctx<'_>,
+    id: &str,
+    run: Option<&str>,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    // Older managed runs keep their original branch, independent of ID format.
+    Ok(c.conn
+        .query_row(
+            "SELECT branch FROM run WHERE issue_id = ?1 AND branch IS NOT NULL
+         AND (?2 IS NULL OR id = ?2) ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            rusqlite::params![id, run],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Preview and launch share this read-only decision; no checkout is adopted.
-fn select_worktree(checkout: &Path, path: &Path, branch: &str) -> Result<WorktreePlan> {
+fn select_worktree(checkout: &Path, path: &Path, id: &str, branch: &str) -> Result<WorktreePlan> {
     struct Registration<'a> {
         path: PathBuf,
         branch: Option<&'a [u8]>,
@@ -321,7 +342,7 @@ fn select_worktree(checkout: &Path, path: &Path, branch: &str) -> Result<Worktre
                 path.display()
             ),
         )
-        .with_issue(branch)
+        .with_issue(id)
         .with_detail("expected_path", json!(path))
         .with_hint(hint)
     };
@@ -1231,7 +1252,7 @@ pub(crate) fn replace_gate_session(
     let id = &previous.issue_id;
     let run_id = previous.run_id.as_deref().expect("tracked original");
     let run = store.read(None, |c| c.run_record(run_id))?;
-    if run.branch.as_deref() != previous.worktree.as_ref().map(|_| id.as_str()) {
+    if run.branch.is_some() != previous.worktree.is_some() {
         return Err(Error::new(
             Code::InvalidState,
             "the original issue branch binding cannot be preserved",

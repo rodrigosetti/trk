@@ -140,7 +140,6 @@ impl Schema2 {
                 email: settings.user.email.clone(),
             },
             issues: config::IssuesSection {
-                prefix: effective(&settings.issues.prefix),
                 // No active default means an explicit active type is required,
                 // never a fallback to the legacy built-in issue type.
                 default_type: self

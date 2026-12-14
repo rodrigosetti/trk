@@ -32,7 +32,12 @@ pub(crate) fn run(env: &Env, id: &str) -> Result<Out> {
 }
 
 /// A new launch explicitly selects current policy; a live session does not.
-pub(crate) fn current(env: &Env, issue: &Value, worktree: Option<&Path>) -> Result<GateDiscovery> {
+pub(crate) fn current(
+    env: &Env,
+    issue: &Value,
+    worktree: Option<&Path>,
+    branch: Option<&str>,
+) -> Result<GateDiscovery> {
     let id = issue["id"].as_str().unwrap_or_default();
     let schema = &env.schema2;
     let (active, _) = schema
@@ -49,7 +54,7 @@ pub(crate) fn current(env: &Env, issue: &Value, worktree: Option<&Path>) -> Resu
     let workspace = workspace(
         worktree.or(Some(&default_worktree)),
         env.user.run.base.clone(),
-        id,
+        branch.unwrap_or_default(),
     );
     gate_discovery::discover(&schema.catalog, id, workflow, landing, &workspace).map_err(invalid)
 }
@@ -98,7 +103,6 @@ impl Origin {
             let issue = c.show(id, With::default())?;
             let id = issue["id"].as_str().expect("shown issue identity");
             let claim = originating_claim(c, &issue)?;
-            let runs = c.run_history(id)?;
             let events = c.log(id)?;
             let run_id = claim.as_ref().and_then(|claim| claim.run_id.as_deref());
             let plan = events.iter().rev().find_map(|event| {
@@ -115,10 +119,8 @@ impl Origin {
                 };
                 matches.then(|| plan.clone())
             });
-            let branch = run_id
-                .and_then(|id| runs.iter().find(|run| run.id == id))
-                .and_then(|run| run.branch.clone())
-                .unwrap_or_else(|| id.to_owned());
+            let branch = crate::run::issue_branch_binding(c, id, run_id)?
+                .unwrap_or_else(|| crate::run::issue_branch(id));
             let revision = c.issue_revision(id)?;
             Ok(Self {
                 issue,
@@ -181,7 +183,7 @@ fn discover_origin(
                 "The live session has no recorded workflow/landing plan; select current policy in a new session",
             ));
         }
-        return current(env, issue, worktree.map(Path::new));
+        return current(env, issue, worktree.map(Path::new), Some(&origin.branch));
     };
     let schema = &env.schema2;
     let workflow = definition.and_then(|definition| definition.lineage.last());
@@ -416,7 +418,7 @@ pub(crate) fn accept(
             }
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         };
-        if git(recorded, &["branch", "--show-current"])? != discovery.issue
+        if git(recorded, &["branch", "--show-current"])? != origin.branch
             || !git(
                 recorded,
                 &["status", "--porcelain", "--untracked-files=all"],

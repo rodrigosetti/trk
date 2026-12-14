@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -115,7 +115,7 @@ function spaceState() {
   };
 }
 
-const reply = (data, schema_version = 10) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
+const reply = (data, schema_version = 11) => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version, data }) });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 async function pollingDashboard(overrides = {}) {
@@ -370,7 +370,7 @@ test("working rows prefix the title once and omit empty metadata without losing 
   view.panesBy = new Map();
   view.liveTerminals = new Set(["t3"]);
   const issue = {
-    id: "test-working", title: "A long title that can wrap", priority: "P2", type: "code-change",
+    id: "08md2", title: "A long title that can wrap", priority: "P2", type: "code-change",
     state: "claimed", group: "running", attention: [], links: [], session: { terminal: "t3" },
   };
   const columns = { id: 88, type: 112 };
@@ -494,8 +494,8 @@ test("terminal presence does not imply harness readiness or resurrect a claim, a
 
 test("unclaim failures show the CLI recovery hint in the dashboard status", async () => {
   const state = spaceState();
-  const message = "orch-123 is claimed by agent:omp:s1; only the claimant may release it";
-  const hint = "run `trk release orch-123 --force` to override (recorded)";
+  const message = "04kq7 is claimed by agent:omp:s1; only the claimant may release it";
+  const hint = "run `trk release 04kq7 --force` to override (recorded)";
   state.output = {
     code: 5, stderr: "",
     stdout: JSON.stringify({ ok: false, error: { code: "not_claimant", message, hint } }),
@@ -503,13 +503,13 @@ test("unclaim failures show the CLI recovery hint in the dashboard status", asyn
   const { view } = await dashboard(state);
   let pending;
   const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
-  view.act(cx, "release orch-123", ["release", "orch-123"]);
+  view.act(cx, "release 04kq7", ["release", "04kq7"]);
   await pending;
   assert.equal(view.status.level, "error");
   assert.equal(view.busy, null);
   view.data = { issues: [] };
   view.folded = new Set();
-  assert.ok(content(view.render()).includes(`release orch-123: ${message}\n${hint}`));
+  assert.ok(content(view.render()).includes(`release 04kq7: ${message}\n${hint}`));
 });
 
 test("CLI errors without hints retain their message and fallback diagnostics", async () => {
@@ -523,13 +523,13 @@ test("CLI errors without hints retain their message and fallback diagnostics", a
     ["", "", "trk exited 5"],
   ]) {
     state.output = { code: 5, stdout, stderr };
-    await assert.rejects(view.trk(["release", "orch-123"]), { message: expected });
+    await assert.rejects(view.trk(["release", "04kq7"]), { message: expected });
   }
 });
 
 test("current CLI renders notes, closes issues, releases claims and resumes sessions only with human authorization", async () => {
   const repo = fileURLToPath(new URL("../../../", import.meta.url));
-  const target = join(repo, "target");
+  const target = resolve(repo, process.env.CARGO_TARGET_DIR ?? "target");
   execFileSync("cargo", ["build", "--locked", "-p", "trk-cli", "--target-dir", target], { cwd: repo, stdio: "pipe" });
   const temporary = join(target, "tmp");
   await mkdir(temporary, { recursive: true });
@@ -581,7 +581,7 @@ tool_policy = { unrestricted = [] }
 integrations = []
 briefing = "arg"
 `);
-    cli(["--json", "install", "--from", manifest, "--prefix", "test"]);
+    cli(["--json", "install", "--from", manifest]);
     const identity = JSON.parse(cli(["--json", "whoami"])).data;
     assert.equal(identity.db, join(folder, ".trk", "trk.db"));
     assert.match(await readFile(join(folder, ".trk", "config.toml"), "utf8"), /^schema = 2$/m);
@@ -876,7 +876,7 @@ send = ["sh", "-c", "printf '%s\\\\n%s\\\\n' \\"$0\\" \\"$1\\" >> deliveries", "
 test("an incompatible CLI version still renders the refresh warning", async () => {
   const state = spaceState();
   state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-    ok: true, schema_version: 7, data: { issues: [] },
+    ok: true, schema_version: 10, data: { issues: [] },
   }) };
   const { view } = await dashboard(state);
   view.context = { cwd: "/current-project", root: "/current-project" };
@@ -959,7 +959,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
   // Exercise the real snapshot/detail refresh, not just a repaint.
   state.exec = async (_command, args) => ({
     code: 0, stderr: "", stdout: JSON.stringify({
-      ok: true, schema_version: 10,
+      ok: true, schema_version: 11,
       data: args.includes("dashboard") ? { issues: [...issues].reverse() } : { id: "b" },
     }),
   });
@@ -986,7 +986,7 @@ test("Run confirmation survives refresh and dispatches once after a stale action
     code: args.includes("run") ? 5 : 0, stderr: "", stdout: JSON.stringify(
       args.includes("run")
         ? { ok: false, error: { message: "b is claimed, not ready", hint: "Refresh before retrying" } }
-        : { ok: true, schema_version: 10, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
+        : { ok: true, schema_version: 11, data: args.includes("dashboard") ? { issues } : { id: "b" } }),
   });
   clickRun();
   clickRun();
@@ -1209,7 +1209,7 @@ test("sort stays within groups and drives navigation and agent order without los
     view.key({ key_char }, sortContext);
     assert.equal(view.selected, selected);
   }
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues: [...issues, attention].reverse() } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues: [...issues, attention].reverse() } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1493,7 +1493,7 @@ test("epic folds survive sorting, refresh, parent folding and grouping toggles w
   findElement(tree, "group-epic").click({}, sortContext);
   view.context = { root: "/current-project", cwd: "/current-project" };
   const refreshed = [...epicIssues().reverse(), { ...epicIssues()[0], id: "new-alpha" }];
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues: refreshed } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues: refreshed } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1558,7 +1558,7 @@ test("grouping and refresh cannot leave a selected issue inside a folded epic; a
   view.selected = "b";
   view.context = { root: "/current-project", cwd: "/current-project" };
   const issues = epicIssues().map((i) => i.id === "b" ? { ...i, epic: null } : i);
-  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 10, data: { issues } }) };
+  state.output = { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, schema_version: 11, data: { issues } }) };
   let pending;
   const cx = { ...sortContext, spawn: (run) => { pending = run(cx); } };
   view.load(cx);
@@ -1686,7 +1686,7 @@ test("normal refresh supplies Waiting Queue in tab, split and fixed layout witho
     const cx = { notify() {}, spawn: (run) => { pending = run(cx); } };
     const refresh = async (runs) => {
       state.output = { code: 0, stderr: "", stdout: JSON.stringify({
-        ok: true, schema_version: 10, data: { issues: [], condition_runs: runs },
+        ok: true, schema_version: 11, data: { issues: [], condition_runs: runs },
       }) };
       view.load(cx);
       await pending;

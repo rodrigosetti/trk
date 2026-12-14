@@ -229,7 +229,7 @@ fn dirty_matching_worktree_is_reused_without_losing_any_user_data() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Reuse dirty issue checkout"]);
     let target = f.target(&id);
-    f.add(&target, &id);
+    f.add(&target, &format!("trk/{id}"));
     dirty(&target);
     f.reuse(&id, &target);
 }
@@ -239,7 +239,7 @@ fn dirty_external_issue_checkout_is_a_read_only_conflict_with_move_guidance() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Issue already checked out elsewhere"]);
     let external = f.e.dir.path().join("external checkout with spaces");
-    f.add(&external, &id);
+    f.add(&external, &format!("trk/{id}"));
     dirty(&external);
     for error in f.conflicts(&id, &[&external]) {
         assert_paths(&error, &[&external, &f.target(&id)]);
@@ -259,7 +259,7 @@ fn missing_registered_issue_checkouts_are_not_recreated_or_given_live_move_advic
         } else {
             f.target(&id)
         };
-        f.add(&registered, &id);
+        f.add(&registered, &format!("trk/{id}"));
         std::fs::remove_dir_all(&registered).unwrap();
         for error in f.conflicts(&id, &[]) {
             assert_paths(&error, &[&registered, &f.target(&id)]);
@@ -332,7 +332,7 @@ fn registered_target_replaced_by_an_unrelated_linked_checkout_is_not_reused() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Replaced registered checkout"]);
     let target = f.target(&id);
-    f.add(&target, &id);
+    f.add(&target, &format!("trk/{id}"));
     dirty(&target);
     let saved = f.e.dir.path().join("saved original checkout");
     std::fs::rename(&target, &saved).unwrap();
@@ -360,7 +360,14 @@ fn registered_target_replaced_by_an_unrelated_linked_checkout_is_not_reused() {
     );
     git(
         &other,
-        &["worktree", "add", "-q", "-b", &id, target.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &format!("trk/{id}"),
+            target.to_str().unwrap(),
+        ],
     );
     dirty(&target);
     assert!(target.join(".git").is_file());
@@ -379,7 +386,7 @@ fn registered_target_replaced_by_an_unrelated_linked_checkout_is_not_reused() {
 fn primary_checkout_is_not_reusable_even_through_a_matching_branch_symlink() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Primary checkout alias"]);
-    git(&f.e.repo(), &["checkout", "-q", "-b", &id]);
+    git(&f.e.repo(), &["checkout", "-q", "-b", &format!("trk/{id}")]);
     dirty(&f.e.repo());
     let target = f.target(&id);
     std::fs::create_dir_all(&f.root).unwrap();
@@ -398,7 +405,7 @@ fn linked_checkout_identity_survives_spaces_and_symlink_aliases() {
         let id = f.e.create(&["Aliased configured checkout"]);
         let physical_root = f.e.dir.path().join("physical worktrees with spaces");
         let physical = physical_root.join(&id);
-        f.add(&physical, &id);
+        f.add(&physical, &format!("trk/{id}"));
         dirty(&physical);
         f.root = f.e.dir.path().join("configured alias with spaces");
         if alias_parent {
@@ -439,7 +446,7 @@ fn absent_configured_target_beneath_a_symlink_is_available_for_creation() {
     );
     assert_eq!(
         git(&checkout, &["symbolic-ref", "HEAD"]),
-        format!("refs/heads/{id}\n").as_bytes()
+        format!("refs/heads/trk/{id}\n").as_bytes()
     );
     assert_eq!(
         std::fs::canonicalize(std::fs::read_to_string(&f.launcher).unwrap()).unwrap(),
@@ -457,7 +464,7 @@ fn absent_configured_target_beneath_a_symlink_is_available_for_creation() {
 fn issue_branch_in_primary_checkout_is_not_movable_worktree_conflict() {
     let f = WorktreeEnv::new();
     let id = f.e.create(&["Issue branch checked out in primary"]);
-    git(&f.e.repo(), &["checkout", "-q", "-b", &id]);
+    git(&f.e.repo(), &["checkout", "-q", "-b", &format!("trk/{id}")]);
     dirty(&f.e.repo());
     for error in f.conflicts(&id, &[&f.e.repo()]) {
         assert_paths(&error, &[&f.e.repo(), &f.target(&id)]);

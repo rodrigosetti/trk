@@ -52,7 +52,6 @@ fn ordinary_builtins_match_legacy_without_a_legacy_default_type() {
     let fixture = Fixture::new();
     let project = fixture.graph("project.toml", "schema = 2\n");
     let settings = EffectiveSettings::resolve(None, &project);
-    let issues = config::IssuesSection::default();
     let claims = config::ClaimsSection::default();
     let wait = config::WaitSection::default();
     let queue = config::CheckSection::default();
@@ -60,10 +59,6 @@ fn ordinary_builtins_match_legacy_without_a_legacy_default_type() {
     let skill = config::SkillSection::default();
 
     assert_eq!(settings.user.email, None);
-    assert_eq!(
-        settings.issues.prefix.as_deref(),
-        Some(issues.prefix.as_str())
-    );
     assert_eq!(settings.issues.default_type, None);
     assert_eq!(
         settings.claims.agent_lease.as_deref(),
@@ -100,8 +95,7 @@ fn ordinary_builtins_match_legacy_without_a_legacy_default_type() {
     assert!(settings.launcher.profiles.is_empty());
     assert!(settings.views.is_empty());
     for field in [
-        &["issues", "prefix"][..],
-        &["issues", "default_type"],
+        &["issues", "default_type"][..],
         &["wait", "chat_resume"],
         &["queue", "gc"],
         &["run", "base"],
@@ -123,7 +117,6 @@ schema = 2
 [user]
 email = "user@example.com"
 [issues]
-prefix = "usr"
 default_type = "investigation"
 [claims]
 agent_lease = "2h"
@@ -145,8 +138,6 @@ send_retries = 7
 schema = 2
 [user]
 email = "project@example.com"
-[issues]
-prefix = "proj"
 [queue]
 interval = "2m"
 [run]
@@ -158,7 +149,6 @@ send_delay = 9
     let settings = resolve_settings(Some(&user), &project);
 
     assert_eq!(settings.user.email.as_deref(), Some("project@example.com"));
-    assert_eq!(settings.issues.prefix.as_deref(), Some("proj"));
     assert_eq!(
         settings
             .issues
@@ -175,13 +165,13 @@ send_delay = 9
     assert_eq!(settings.skill.path.as_deref(), Some("user-skills"));
     assert_eq!(settings.launcher.send_delay, Some(9));
     assert_eq!(settings.launcher.send_retries, Some(7));
-    let prefix = ["issues", "prefix"];
+    let interval = ["queue", "interval"];
     assert_eq!(
-        settings.provenance[&key(&prefix)],
+        settings.provenance[&key(&interval)],
         [
             SettingOrigin::Builtin,
-            source(&user, &prefix),
-            source(&project, &prefix),
+            source(&user, &interval),
+            source(&project, &interval),
         ]
     );
     let default_type = ["issues", "default_type"];
@@ -189,12 +179,12 @@ send_delay = 9
         settings.provenance[&key(&default_type)],
         [SettingOrigin::Builtin, source(&user, &default_type),]
     );
-    let SettingOrigin::Source(origin) = settings.provenance[&key(&prefix)].last().unwrap() else {
-        panic!("expected authored prefix origin");
+    let SettingOrigin::Source(origin) = settings.provenance[&key(&interval)].last().unwrap() else {
+        panic!("expected authored queue interval origin");
     };
     assert_eq!(
         &project.source(&project.root)[origin.span.clone()],
-        "\"proj\""
+        "\"2m\""
     );
 }
 
@@ -224,8 +214,6 @@ use = ["terminal"]
 schema = 2
 [user]
 email = ""
-[issues]
-prefix = ""
 [claims]
 agent_lease = ""
 [wait]
@@ -264,7 +252,6 @@ limit = 0
     );
     let settings = resolve_settings(Some(&user), &project);
     assert_eq!(settings.user.email.as_deref(), Some(""));
-    assert_eq!(settings.issues.prefix.as_deref(), Some(""));
     assert_eq!(settings.claims.agent_lease.as_deref(), Some(""));
     assert_eq!(settings.wait.chat_resume, Some(false));
     assert_eq!(settings.queue.interval.as_deref(), Some(""));
@@ -315,7 +302,6 @@ schema = 2
 [user]
 email = "import@example.com"
 [issues]
-prefix = "imported"
 default_type = "imported"
 [wait]
 chat_resume = false
@@ -340,8 +326,6 @@ query = "all"
 schema = 2
 [imports]
 shared = "bundle.toml"
-[issues]
-prefix = "user"
 "#,
     );
     let project = fixture.graph(
@@ -354,7 +338,6 @@ shared = "bundle.toml"
     );
     let settings = resolve_settings(Some(&user), &project);
     assert_eq!(settings.user.email, None);
-    assert_eq!(settings.issues.prefix.as_deref(), Some("user"));
     assert_eq!(settings.issues.default_type, None);
     assert_eq!(settings.wait.chat_resume, Some(true));
     assert_eq!(settings.queue.max_wakes, Some(5));

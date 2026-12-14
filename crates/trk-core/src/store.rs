@@ -32,8 +32,6 @@ pub struct StoreOpts {
     pub chat_resume: bool,
     /// Installed launchers usable by automatic wake routing; None skips admission checks.
     pub routable_launchers: Option<Vec<String>>,
-    /// Prefix of new issue ids: `<prefix>-<base32>`.
-    pub prefix: String,
     /// Type assigned to issues created without an explicit type.
     pub default_type: String,
     /// Project type names accepted when creating an issue or setting its type.
@@ -59,7 +57,6 @@ impl Default for StoreOpts {
             max_wakes: 5,
             chat_resume: true,
             routable_launchers: None,
-            prefix: "trk".into(),
             default_type: crate::seed::DEFAULT_TYPE.into(),
             known_types: vec![crate::seed::DEFAULT_TYPE.into()],
             tags: BTreeMap::new(),
@@ -156,7 +153,6 @@ impl Store {
     }
 
     fn connect(path: &Path, opts: StoreOpts, create: bool) -> Result<Store> {
-        check_prefix(&opts.prefix)?;
         // Refuse unsupported versions and incompatible data before any writable
         // connection, journal-mode change, backup, or recovery attempt.
         if !create {
@@ -333,24 +329,6 @@ pub fn schema_version() -> u32 {
     30
 }
 
-/// Issue id prefixes: a lowercase letter, then lowercase letters and digits.
-pub fn check_prefix(prefix: &str) -> Result<()> {
-    if prefix.starts_with(|c: char| c.is_ascii_lowercase())
-        && prefix
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    {
-        return Ok(());
-    }
-    Err(Error::new(
-        Code::ConfigInvalid,
-        format!(
-            "invalid issue id prefix '{prefix}': use lowercase letters and digits, starting with a letter"
-        ),
-    )
-    .with_hint("set [issues] prefix in .trk/config.toml"))
-}
-
 // ----------------------------------------------------------------------
 // Helpers on the transaction context
 // ----------------------------------------------------------------------
@@ -466,40 +444,23 @@ impl<'a> Ctx<'a> {
     // Lookups
     // ------------------------------------------------------------------
 
-    /// Resolve a full id, or a unique prefix of an id or of its suffix.
-    pub fn resolve_id(&self, s: &str) -> Result<String> {
-        let s = s.trim();
-        if s.is_empty() {
+    /// Check for an exact stored ID, including historical keys.
+    pub fn resolve_id(&self, id: &str) -> Result<String> {
+        if id.is_empty() {
             return Err(bad_args("empty issue id"));
         }
-        if let Some(id) = self
+        if !self.issue_exists(id)? {
+            return Err(not_found("issue", id));
+        }
+        Ok(id.to_owned())
+    }
+
+    pub(crate) fn issue_exists(&self, id: &str) -> Result<bool> {
+        Ok(self
             .conn
-            .query_row("SELECT id FROM issue WHERE id = ?1", [s], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_row("SELECT 1 FROM issue WHERE id = ?1", [id], |_| Ok(()))
             .optional()?
-        {
-            return Ok(id);
-        }
-        let like = format!("{}%", s.replace('%', "").replace('_', "\\_"));
-        let mut st = self.conn.prepare(
-            "SELECT id FROM issue
-             WHERE id LIKE ?1 ESCAPE '\\'
-                OR substr(id, instr(id, '-') + 1) LIKE ?1 ESCAPE '\\'
-             ORDER BY id LIMIT 11",
-        )?;
-        let ids: Vec<String> = st
-            .query_map([&like], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        match ids.len() {
-            0 => Err(not_found("issue", s)),
-            1 => Ok(ids.into_iter().next().unwrap()),
-            _ => Err(
-                Error::new(Code::AmbiguousId, format!("'{s}' matches several issues"))
-                    .with_detail("candidates", json!(ids))
-                    .with_hint("use more characters of the id"),
-            ),
-        }
+            .is_some())
     }
 
     pub fn issue(&self, id: &str) -> Result<Issue> {
@@ -2233,7 +2194,6 @@ mod tests {
         let actor = "agent:omp:upgrade";
         let opts = StoreOpts {
             now: Some("2026-11-20T10:00:00Z".parse().unwrap()),
-            prefix: "orch".into(),
             ..Default::default()
         };
         let mut store = Store::install(&path, opts.clone()).unwrap();

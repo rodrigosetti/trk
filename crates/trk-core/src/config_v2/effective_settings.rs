@@ -44,12 +44,7 @@ pub struct EffectiveSettings {
 macro_rules! fields {
     ($apply:ident) => {
         $apply!(user, email);
-        $apply!(
-            issues,
-            prefix,
-            default_type,
-            default_type_without_repository
-        );
+        $apply!(issues, default_type, default_type_without_repository);
         $apply!(claims, agent_lease);
         $apply!(wait, chat_resume);
         $apply!(
@@ -87,7 +82,6 @@ impl EffectiveSettings {
     }
 
     fn builtins() -> Self {
-        let issues = config::IssuesSection::default();
         let claims = config::ClaimsSection::default();
         let wait = config::WaitSection::default();
         let queue = config::CheckSection::default();
@@ -95,11 +89,7 @@ impl EffectiveSettings {
         let skill = config::SkillSection::default();
         let mut effective = Self {
             user: settings::User::default(),
-            issues: settings::Issues {
-                prefix: Some(issues.prefix),
-                default_type: None,
-                default_type_without_repository: None,
-            },
+            issues: settings::Issues::default(),
             claims: settings::Claims {
                 agent_lease: Some(claims.agent_lease),
             },

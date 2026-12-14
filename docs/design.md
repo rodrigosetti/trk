@@ -61,11 +61,10 @@ description), priority (`P0` urgent through `P3` low; default `P2`), and require
 routing type. Notes are history events, not a mutable description extension.
 The system owns state, close reason, waiting metadata, authorship and timestamps.
 
-IDs have the form `<prefix>-<random lowercase base32 suffix>`. New suffixes start
-at three characters and lengthen on collisions. The prefix is configurable;
-changing it does not rename existing issues. A full ID or a unique prefix of either
-the full ID or its suffix may be used in the CLI; ambiguous matches fail rather
-than selecting an issue arbitrarily.
+New issue IDs are random strings at least five characters long, using
+`0123456789abcdefghjkmnpqrstvwxyz`. Repeated collisions cause allocation to try
+longer IDs. Lookups match the complete, case-sensitive string, including leading
+zeroes. Opening an existing tracker does not rewrite legacy issue IDs.
 
 Links are issue-owned HTTP(S) pointers with optional single-line labels of at most
 40 characters. Their URL is the key: adding it again updates its label. Links
