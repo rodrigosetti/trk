@@ -12,6 +12,10 @@ use crate::store::{CLAIM_COLS, Ctx, row_to_claim};
 pub struct RunRecord {
     pub id: String,
     pub issue_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<crate::repository::Checkout>,
     pub actor: String,
     pub harness: Option<String>,
     pub worktree: Option<String>,
@@ -47,12 +51,15 @@ pub struct RunAuthority {
 }
 
 const COLS: &str = "id, issue_id, actor, harness, worktree, branch, worker, launch_intent, \
-    authority_generation, phase, created_at, ended_at, outcome, host, launcher, terminal";
+    authority_generation, phase, created_at, ended_at, outcome, host, launcher, terminal, \
+    repository_id, primary_root, git_common_dir, git_identity";
 
 fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     Ok(RunRecord {
         id: row.get(0)?,
         issue_id: row.get(1)?,
+        repository_id: row.get(16)?,
+        checkout: crate::repository::Checkout::from_row(row, 17)?,
         actor: row.get(2)?,
         harness: row.get(3)?,
         worktree: row.get(4)?,
@@ -128,10 +135,13 @@ impl Ctx<'_> {
         let id = uuid::Uuid::new_v4().to_string();
         self.conn.execute(
             "INSERT INTO run (id, issue_id, actor, harness, worktree, branch, launch_intent,
-                authority_generation, current_claim, phase, created_at, host, launcher, terminal)
+                authority_generation, current_claim, phase, created_at, host, launcher, terminal,
+                repository_id, primary_root, git_common_dir, git_identity)
              SELECT ?1, c.issue_id, c.actor, a.harness, c.worktree, ?3, ?4, 1, c.id,
-                'reserved', c.claimed_at, c.host, c.launcher, c.terminal
-             FROM claim c JOIN actor a ON a.id = c.actor WHERE c.id = ?2",
+                'reserved', c.claimed_at, c.host, c.launcher, c.terminal,
+                i.repository_id, r.primary_root, r.git_common_dir, r.git_identity
+             FROM claim c JOIN actor a ON a.id = c.actor JOIN issue i ON i.id = c.issue_id
+             LEFT JOIN repository r ON r.id = i.repository_id WHERE c.id = ?2",
             params![id, claim.id, opts.branch, opts.launch_intent],
         )?;
         self.conn

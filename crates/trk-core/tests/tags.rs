@@ -375,13 +375,11 @@ fn orphan_tags_survive_unrelated_edits_and_replacements_but_can_be_removed() {
 }
 
 #[test]
-fn supported_baseline_preserves_tag_arrays_without_rewriting_fields() {
+fn historical_issue_preserves_tag_arrays_without_rewriting_fields() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("fixtures/schema_v26.sql"))
-        .unwrap();
-    conn.pragma_update(None, "user_version", 26).unwrap();
+    let store = Store::install(&path, StoreOpts::default()).unwrap();
+    let conn = store.conn();
     conn.execute(
         "INSERT INTO actor(id, kind, first_seen) VALUES (?1, 'human', '2026-11-20T10:00:00Z')",
         [HUMAN],
@@ -394,7 +392,7 @@ fn supported_baseline_preserves_tag_arrays_without_rewriting_fields() {
         [HUMAN],
     )
     .unwrap();
-    drop(conn);
+    drop(store);
 
     let mut store = Store::open(&path, StoreOpts::default()).unwrap();
     let before = issue(&store, "trk-old");

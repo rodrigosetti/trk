@@ -7,7 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 rusqlite.workspace = true
-rusqlite_migration.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -23,5 +22,6 @@ schemars = "1"
 url = "2"
 
 [dev-dependencies]
+rusqlite_migration.workspace = true
 tempfile.workspace = true
 jsonschema = { version = "0.37", default-features = false }

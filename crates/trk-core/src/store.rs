@@ -5,10 +5,9 @@
 //! leases and ownership. Reads use deferred transactions.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
 use serde_json::{Value, json};
 
 use crate::error::{Code, Error, Result, bad_args, not_found};
@@ -17,7 +16,7 @@ use crate::model::*;
 pub const ISSUE_COLS: &str = "i.id, i.state, i.title, i.description, \
      i.priority, i.type, i.close_reason, i.waiting_reason, i.check_interval, \
      i.next_check_at, i.last_check_at, i.wait_cwd, i.created_by, i.created_at, \
-     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content, i.tags";
+     i.updated_at, i.closed_at, i.wake_count, i.epic, i.waiting_on_pass, i.blocker_mode, i.difficulty, i.content, i.tags, i.repository_id";
 
 #[derive(Debug, Clone)]
 pub struct StoreOpts {
@@ -98,7 +97,7 @@ fn register_time_collation(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 impl Store {
-    /// Open the project's database. It must exist: `trk install` creates it.
+    /// Open an existing installation, never a project import source.
     pub fn open(path: &Path, opts: StoreOpts) -> Result<Store> {
         if !path.is_file() {
             return Err(Error::new(
@@ -126,12 +125,7 @@ impl Store {
         )?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         register_time_collation(&conn)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        validate_version(path, version)?;
-        if version != i64::from(schema_version()) {
-            return Err(version_error(path, version)
-                .with_hint("finish sessions and stop observers, back up the tracker, then open it with the current trk to upgrade; observers never migrate"));
-        }
+        validate_database(&conn, path)?;
         Ok(Store { conn, opts })
     }
 
@@ -178,19 +172,20 @@ impl Store {
         register_time_collation(&conn)?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        // REPLACE must not bypass deletion guards on immutable history.
+        conn.pragma_update(None, "recursive_triggers", "ON")?;
         if create {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            tx.pragma_update(None, "application_id", INSTALLATION_ID)?;
             tx.pragma_update(None, "user_version", schema_version())?;
             tx.commit()?;
         } else {
             validate_database(&conn, path)?;
-            migrate(&mut conn, path, &migrations())?;
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Store { conn, opts })
     }
 
@@ -291,9 +286,10 @@ impl Store {
     }
 }
 
-/// First supported SQLite identity. Version numbers below this floor are never
-/// replayed or repurposed, including zero on an existing empty file.
-pub const MIN_SCHEMA_VERSION: u32 = 26;
+/// SQLite application ID "TRKU". No project version is an earlier release
+/// of the installation database, even if its user_version was restamped.
+const INSTALLATION_ID: i64 = 0x54524b55;
+pub const MIN_SCHEMA_VERSION: u32 = 30;
 
 fn version_error(path: &Path, version: i64) -> Error {
     Error::new(
@@ -304,226 +300,37 @@ fn version_error(path: &Path, version: i64) -> Error {
     .with_detail("database_version", version)
     .with_detail("minimum_supported_version", MIN_SCHEMA_VERSION)
     .with_detail("supported_version", schema_version())
-    .with_hint("use a compatible trk binary and preserve the original tracker and handoff; no importer, downgrade, reset, or automatic destructive recovery is provided")
-}
-
-fn validate_version(path: &Path, version: i64) -> Result<()> {
-    if !(i64::from(MIN_SCHEMA_VERSION)..=i64::from(schema_version())).contains(&version) {
-        return Err(version_error(path, version));
-    }
-    Ok(())
+    .with_hint("preserve the original database and use a compatible trk binary; project databases require explicit offline import, not an in-place upgrade, downgrade or reset; observers never migrate")
 }
 
 fn validate_database(conn: &Connection, path: &Path) -> Result<()> {
-    let version = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    validate_version(path, version)?;
-    if version < 27 {
-        let (unsupported, live): (bool, bool) =
-            conn.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        if unsupported {
-            return Err(Error::new(Code::UnsupportedDatabase,
-                "SQLite storage contains unsupported wait state or historical shell-wait evidence")
-                .with_hint("preserve this tracker; finish pending named gates with the original binary before upgrading. No wait importer or automatic deletion is provided"));
-        }
-        if live {
-            return Err(Error::new(Code::Busy,
-                "SQLite storage upgrade refused while session or queue ownership remains")
-                .with_hint("finish sessions and stop queue/worker supervisors and observers with the original binary, then back up the tracker before upgrading; never clear ownership to bypass this check"));
-        }
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if !(i64::from(MIN_SCHEMA_VERSION)..=i64::from(schema_version())).contains(&version) {
+        return Err(version_error(path, version));
+    }
+    let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    if app != INSTALLATION_ID
+        || conn
+            .prepare(
+                "SELECT i.repository_id, r.primary_root, r.git_common_dir, r.git_identity,
+                e.previous_repository_id, e.repository_id, x.repository_id, x.git_identity,
+                m.old_key, m.destination_key, s.fingerprint
+         FROM issue i, repository r, event e, run x, import_mapping m, import_source s LIMIT 0",
+            )
+            .is_err()
+    {
+        return Err(Error::new(Code::UnsupportedDatabase,
+            format!("{} is not a compatible trk installation database", path.display()))
+            .with_detail("database", path.to_string_lossy().as_ref())
+            .with_detail("database_version", version)
+            .with_hint("preserve the database; use a compatible binary or an explicit offline import for project storage"));
     }
     Ok(())
-}
-
-fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<()> {
-    let database_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let needs_backup = (database_version as usize) < migrations.len()
-        && (database_version != 0
-            || conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )?);
-    let backup = if needs_backup {
-        Some(migration_backup(conn, path)?)
-    } else {
-        None
-    };
-    let result = Migrations::from_slice(migrations).to_latest(conn);
-    let backup = backup
-        .map(|backup| finish_migration_backup(path, &backup, result.is_ok()))
-        .transpose()?;
-    match result {
-        Err(rusqlite_migration::Error::MigrationDefinition(
-            MigrationDefinitionError::DatabaseTooFarAhead,
-        )) => {
-            let database_version: u32 =
-                conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            Err(Error::new(
-                Code::NewerDatabase,
-                format!(
-                    "{} has SQLite migration version {database_version}, but this trk supports \
-                     only up to {}; the database was opened by a newer trk",
-                    path.display(),
-                    migrations.len(),
-                ),
-            )
-            .with_detail("database", path.to_string_lossy().as_ref())
-            .with_detail("database_version", database_version)
-            .with_detail("supported_version", migrations.len())
-            .with_hint(
-                "upgrade trk, then run `trk show` with the same project directory, issue and \
-                 actor before resuming. If the claim is gone or the issue is blocked, preserve \
-                 the handoff for the human; do not bypass claim or blocker rules. Do not \
-                 downgrade or reset the database.",
-            ))
-        }
-        Err(error) => {
-            let mut error = Error::new(Code::Internal, format!("SQLite migration failed: {error}"))
-                .with_detail("database", path.to_string_lossy().as_ref())
-                .with_detail("database_version", database_version)
-                .with_hint("the migration transaction was rolled back; preserve the original database and recovery backup, fix the reported cause with a compatible binary, and retry; never reset or automatically restore over live data");
-            if let Some(backup) = backup {
-                error = error.with_detail("backup", backup.to_string_lossy().as_ref());
-            }
-            Err(error)
-        }
-        Ok(()) => {
-            if let Some(backup) = backup {
-                eprintln!(
-                    "trk: migrated database from version {database_version} to {}; backup: {:?}",
-                    migrations.len(),
-                    backup
-                );
-            }
-            Ok(())
-        }
-    }
-}
-
-const AUTOMATIC_BACKUP_LIMIT: usize = 5;
-
-fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
-    let directory = path.with_file_name("backups");
-    std::fs::create_dir_all(&directory)?;
-    let prefix = format!(
-        "{}.migration-",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    );
-    let backup = directory.join(format!(
-        "{prefix}{:020}-{:016x}.db.attempt",
-        jiff::Timestamp::now().as_nanosecond(),
-        rand::random::<u64>()
-    ));
-    conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
-    Ok(backup)
-}
-
-fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Result<PathBuf> {
-    let directory = path.with_file_name("backups");
-    let prefix = format!(
-        "{}.migration-",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    );
-    let pending = directory.join(format!("{prefix}pending.db"));
-    // Failed retries replace one recovery point without consuming history slots.
-    // Rename only after VACUUM completes, so a failed snapshot cannot replace it.
-    if !succeeded {
-        std::fs::rename(attempt, &pending)?;
-        return Ok(pending);
-    }
-    let backup = attempt.with_extension("");
-    std::fs::rename(attempt, &backup)?;
-    match std::fs::remove_file(&pending) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-
-    // Only our timestamp/random names are eligible; manual backups stay intact.
-    let mut automatic = Vec::new();
-    for entry in std::fs::read_dir(&directory)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Some((timestamp, random)) = name
-            .strip_prefix(&prefix)
-            .and_then(|name| name.strip_suffix(".db"))
-            .and_then(|name| name.split_once('-'))
-        else {
-            continue;
-        };
-        if timestamp.len() == 20
-            && timestamp.bytes().all(|b| b.is_ascii_digit())
-            && random.len() == 16
-            && random.bytes().all(|b| b.is_ascii_hexdigit())
-            && entry.file_type()?.is_file()
-        {
-            automatic.push(entry.path());
-        }
-    }
-    automatic.sort_unstable();
-    let mut remaining = automatic.len();
-    for old in &automatic {
-        if remaining <= AUTOMATIC_BACKUP_LIMIT {
-            break;
-        }
-        // Even if the clock moved backwards, keep the snapshot for this attempt.
-        if old != &backup {
-            std::fs::remove_file(old)?;
-            remaining -= 1;
-        }
-    }
-    Ok(backup)
 }
 
 /// Latest SQLite migration version supported by this binary; opens no database.
 pub fn schema_version() -> u32 {
-    29
-}
-
-fn migrations() -> [M<'static>; 29] {
-    // Reserved version slots preserve rusqlite_migration's absolute numbering.
-    // Admission rejects every pre-floor database; fresh installs use schema.sql.
-    // These slots are not an alternate initializer or historical importer.
-    std::array::from_fn(|index| {
-        if index < MIN_SCHEMA_VERSION as usize {
-            M::up("")
-        } else if index == 26 {
-            M::up_with_hook("", |tx: &rusqlite::Transaction<'_>| {
-                // Recheck under the write lock: preflight and backup must not
-                // grant permission to discard a concurrent old process's work.
-                let (unsupported, live): (bool, bool) =
-                    tx.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })?;
-                if unsupported || live {
-                    return Err(rusqlite_migration::HookError::Hook(
-                        "SQLite migration admission changed; preserve the tracker and stop old processes before retrying".into(),
-                    ));
-                }
-                tx.execute_batch(include_str!("migration_v27.sql"))?;
-                if tx
-                    .prepare("PRAGMA foreign_key_check")?
-                    .query([])?
-                    .next()?
-                    .is_some()
-                {
-                    return Err(rusqlite_migration::HookError::Hook(
-                        "SQLite migration failed foreign-key validation".into(),
-                    ));
-                }
-                Ok(())
-            })
-        } else if index == 27 {
-            M::up(include_str!("migration_v28.sql"))
-        } else {
-            M::up(include_str!("migration_v29.sql"))
-        }
-    })
+    30
 }
 
 /// Issue id prefixes: a lowercase letter, then lowercase letters and digits.
@@ -876,6 +683,7 @@ fn state_col(r: &rusqlite::Row, idx: usize) -> rusqlite::Result<State> {
 pub fn row_to_issue(r: &rusqlite::Row) -> rusqlite::Result<Issue> {
     Ok(Issue {
         id: r.get(0)?,
+        repository_id: r.get(23)?,
         state: state_col(r, 1)?,
         title: r.get(2)?,
         description: r.get(3)?,
@@ -955,13 +763,225 @@ mod tests {
     use super::*;
     use crate::ops::{ClaimOpts, NewIssue, WaitOpts};
     use crate::view::With;
+    use rusqlite_migration::{M, MigrationDefinitionError, Migrations};
+    use std::path::PathBuf;
+
+    // Frozen project migrations exercise disposable source fixtures only.
+    // No runtime Store admission path may replay them into an installation.
+    const PROJECT_BASELINE: u32 = 26;
+
+    fn project_preflight(conn: &Connection) -> Result<()> {
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 27 {
+            let (unsupported, live): (bool, bool) =
+                conn.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            if unsupported {
+                return Err(Error::new(Code::UnsupportedDatabase,
+                "SQLite storage contains unsupported wait state or historical shell-wait evidence")
+                .with_hint("preserve this tracker; finish pending named gates with the original binary before upgrading. No wait importer or automatic deletion is provided"));
+            }
+            if live {
+                return Err(Error::new(Code::Busy,
+                "SQLite storage upgrade refused while session or queue ownership remains")
+                .with_hint("finish sessions and stop queue/worker supervisors and observers with the original binary, then back up the tracker before upgrading; never clear ownership to bypass this check"));
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate(conn: &mut Connection, path: &Path, migrations: &[M<'_>]) -> Result<()> {
+        let database_version: u32 =
+            conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let needs_backup = (database_version as usize) < migrations.len()
+            && (database_version != 0
+                || conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?);
+        let backup = if needs_backup {
+            Some(migration_backup(conn, path)?)
+        } else {
+            None
+        };
+        let result = Migrations::from_slice(migrations).to_latest(conn);
+        let backup = backup
+            .map(|backup| finish_migration_backup(path, &backup, result.is_ok()))
+            .transpose()?;
+        match result {
+            Err(rusqlite_migration::Error::MigrationDefinition(
+                MigrationDefinitionError::DatabaseTooFarAhead,
+            )) => {
+                let database_version: u32 =
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+                Err(Error::new(
+                    Code::NewerDatabase,
+                    format!(
+                        "{} has SQLite migration version {database_version}, but this trk supports \
+                     only up to {}; the database was opened by a newer trk",
+                        path.display(),
+                        migrations.len(),
+                    ),
+                )
+                .with_detail("database", path.to_string_lossy().as_ref())
+                .with_detail("database_version", database_version)
+                .with_detail("supported_version", migrations.len())
+                .with_hint(
+                    "upgrade trk, then run `trk show` with the same project directory, issue and \
+                 actor before resuming. If the claim is gone or the issue is blocked, preserve \
+                 the handoff for the human; do not bypass claim or blocker rules. Do not \
+                 downgrade or reset the database.",
+                ))
+            }
+            Err(error) => {
+                let mut error = Error::new(Code::Internal, format!("SQLite migration failed: {error}"))
+                .with_detail("database", path.to_string_lossy().as_ref())
+                .with_detail("database_version", database_version)
+                .with_hint("the migration transaction was rolled back; preserve the original database and recovery backup, fix the reported cause with a compatible binary, and retry; never reset or automatically restore over live data");
+                if let Some(backup) = backup {
+                    error = error.with_detail("backup", backup.to_string_lossy().as_ref());
+                }
+                Err(error)
+            }
+            Ok(()) => {
+                if let Some(backup) = backup {
+                    eprintln!(
+                        "trk: migrated database from version {database_version} to {}; backup: {:?}",
+                        migrations.len(),
+                        backup
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    const AUTOMATIC_BACKUP_LIMIT: usize = 5;
+
+    fn migration_backup(conn: &Connection, path: &Path) -> Result<PathBuf> {
+        let directory = path.with_file_name("backups");
+        std::fs::create_dir_all(&directory)?;
+        let prefix = format!(
+            "{}.migration-",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let backup = directory.join(format!(
+            "{prefix}{:020}-{:016x}.db.attempt",
+            jiff::Timestamp::now().as_nanosecond(),
+            rand::random::<u64>()
+        ));
+        conn.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+        Ok(backup)
+    }
+
+    fn finish_migration_backup(path: &Path, attempt: &Path, succeeded: bool) -> Result<PathBuf> {
+        let directory = path.with_file_name("backups");
+        let prefix = format!(
+            "{}.migration-",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let pending = directory.join(format!("{prefix}pending.db"));
+        // Failed retries replace one recovery point without consuming history slots.
+        // Rename only after VACUUM completes, so a failed snapshot cannot replace it.
+        if !succeeded {
+            std::fs::rename(attempt, &pending)?;
+            return Ok(pending);
+        }
+        let backup = attempt.with_extension("");
+        std::fs::rename(attempt, &backup)?;
+        match std::fs::remove_file(&pending) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        // Only our timestamp/random names are eligible; manual backups stay intact.
+        let mut automatic = Vec::new();
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some((timestamp, random)) = name
+                .strip_prefix(&prefix)
+                .and_then(|name| name.strip_suffix(".db"))
+                .and_then(|name| name.split_once('-'))
+            else {
+                continue;
+            };
+            if timestamp.len() == 20
+                && timestamp.bytes().all(|b| b.is_ascii_digit())
+                && random.len() == 16
+                && random.bytes().all(|b| b.is_ascii_hexdigit())
+                && entry.file_type()?.is_file()
+            {
+                automatic.push(entry.path());
+            }
+        }
+        automatic.sort_unstable();
+        let mut remaining = automatic.len();
+        for old in &automatic {
+            if remaining <= AUTOMATIC_BACKUP_LIMIT {
+                break;
+            }
+            // Even if the clock moved backwards, keep the snapshot for this attempt.
+            if old != &backup {
+                std::fs::remove_file(old)?;
+                remaining -= 1;
+            }
+        }
+        Ok(backup)
+    }
+    fn migrations() -> [M<'static>; 29] {
+        // Reserved version slots preserve rusqlite_migration's absolute numbering.
+        // Admission rejects every pre-floor database; fresh installs use schema.sql.
+        // These slots are not an alternate initializer or historical importer.
+        std::array::from_fn(|index| {
+            if index < PROJECT_BASELINE as usize {
+                M::up("")
+            } else if index == 26 {
+                M::up_with_hook("", |tx: &rusqlite::Transaction<'_>| {
+                    // Recheck under the write lock: preflight and backup must not
+                    // grant permission to discard a concurrent old process's work.
+                    let (unsupported, live): (bool, bool) =
+                        tx.query_row(include_str!("migration_v27_preflight.sql"), [], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })?;
+                    if unsupported || live {
+                        return Err(rusqlite_migration::HookError::Hook(
+                        "SQLite migration admission changed; preserve the tracker and stop old processes before retrying".into(),
+                    ));
+                    }
+                    tx.execute_batch(include_str!("migration_v27.sql"))?;
+                    if tx
+                        .prepare("PRAGMA foreign_key_check")?
+                        .query([])?
+                        .next()?
+                        .is_some()
+                    {
+                        return Err(rusqlite_migration::HookError::Hook(
+                            "SQLite migration failed foreign-key validation".into(),
+                        ));
+                    }
+                    Ok(())
+                })
+            } else if index == 27 {
+                M::up(include_str!("migration_v28.sql"))
+            } else {
+                M::up(include_str!("migration_v29.sql"))
+            }
+        })
+    }
 
     fn baseline_connection(path: &Path) -> Connection {
         let conn = Connection::open(path).unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         conn.execute_batch(include_str!("../tests/fixtures/schema_v26.sql"))
             .unwrap();
-        conn.pragma_update(None, "user_version", MIN_SCHEMA_VERSION)
+        conn.pragma_update(None, "user_version", PROJECT_BASELINE)
             .unwrap();
         conn
     }
@@ -1172,11 +1192,17 @@ mod tests {
         )
         .unwrap();
         drop(conn);
+        assert_eq!(
+            project_preflight(&Connection::open(&path).unwrap())
+                .unwrap_err()
+                .code(),
+            Code::UnsupportedDatabase
+        );
         assert_refused_without_changes(&path, Code::UnsupportedDatabase);
     }
 
     #[test]
-    fn fresh_install_and_supported_upgrade_have_equivalent_schema_and_consumers() {
+    fn project_migrations_preserve_evidence_but_never_create_an_installation() {
         let upgraded_dir = tempfile::tempdir().unwrap();
         let upgraded_path = upgraded_dir.path().join("trk.db");
         let conn = baseline_connection(&upgraded_path);
@@ -1200,39 +1226,14 @@ mod tests {
             .iter()
             .map(|table| sql_rows(&conn, &format!("SELECT * FROM {table} ORDER BY rowid")))
             .collect();
-        drop(conn);
-        let opts = StoreOpts {
-            now: Some("2026-11-20T11:00:00Z".parse().unwrap()),
-            ..Default::default()
-        };
-        let mut upgraded = Store::open(&upgraded_path, opts.clone()).unwrap();
-        let fresh_dir = tempfile::tempdir().unwrap();
-        let fresh_path = fresh_dir.path().join("trk.db");
-        let mut fresh = Store::install(&fresh_path, opts).unwrap();
-        seed_supported_records(fresh.conn());
-        assert!(!fresh_dir.path().join("backups").exists());
-        assert_eq!(
-            structural_schema(upgraded.conn()),
-            structural_schema(fresh.conn())
-        );
-        assert!(
-            upgraded
-                .conn
-                .prepare("SELECT waiting_check FROM issue")
-                .is_err()
-        );
-        assert!(
-            upgraded
-                .conn
-                .prepare("SELECT last_check_exit FROM issue")
-                .is_err()
-        );
-        assert!(
-            upgraded
-                .conn
-                .prepare("SELECT * FROM legacy_wait_result")
-                .is_err()
-        );
+        project_preflight(&conn).unwrap();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        let mut conn = conn;
+        migrate(&mut conn, &upgraded_path, &migrations()).unwrap();
+        assert!(sql_rows(&conn, "PRAGMA foreign_key_check").is_empty());
+        assert!(conn.prepare("SELECT waiting_check FROM issue").is_err());
+        assert!(conn.prepare("SELECT last_check_exit FROM issue").is_err());
+        assert!(conn.prepare("SELECT * FROM legacy_wait_result").is_err());
         let backups: Vec<_> = std::fs::read_dir(upgraded_dir.path().join("backups"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -1243,7 +1244,7 @@ mod tests {
             backup
                 .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            MIN_SCHEMA_VERSION
+            PROJECT_BASELINE
         );
         assert!(
             backup
@@ -1252,10 +1253,35 @@ mod tests {
         );
         for (table, records) in tables.iter().zip(&before) {
             let sql = format!("SELECT * FROM {table} ORDER BY rowid");
-            assert_eq!(sql_rows(upgraded.conn(), &sql), *records, "{table}");
+            assert_eq!(sql_rows(&conn, &sql), *records, "{table}");
             assert_eq!(sql_rows(&backup, &sql), *records, "backup {table}");
         }
-        for database in [&mut upgraded, &mut fresh] {
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            29
+        );
+        drop(backup);
+        drop(conn);
+        assert_refused_without_changes(&upgraded_path, Code::UnsupportedDatabase);
+    }
+
+    #[test]
+    fn fresh_install_preserves_historical_records_across_consumers_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trk.db");
+        let mut fresh = Store::install(
+            &path,
+            StoreOpts {
+                now: Some("2026-11-20T11:00:00Z".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        seed_supported_records(fresh.conn());
+        let schema = structural_schema(fresh.conn());
+        {
+            let database = &mut fresh;
             assert_eq!(
                 database
                     .conn
@@ -1401,17 +1427,9 @@ mod tests {
             }
             assert!(sql_rows(database.conn(), "PRAGMA foreign_key_check").is_empty());
         }
-        assert_eq!(
-            upgraded
-                .read(None, |ctx| ctx.show("trk-old", With::default()))
-                .unwrap(),
-            fresh
-                .read(None, |ctx| ctx.show("trk-old", With::default()))
-                .unwrap()
-        );
-        drop(backup);
-        drop(upgraded);
-        let reopened = Store::open_read_only(&upgraded_path, StoreOpts::default()).unwrap();
+        drop(fresh);
+        let reopened = Store::open_read_only(&path, StoreOpts::default()).unwrap();
+        assert_eq!(schema, structural_schema(reopened.conn()));
         assert_eq!(
             reopened
                 .read(None, |ctx| ctx.issue("trk-old"))
@@ -1420,13 +1438,8 @@ mod tests {
             "Renamed searchable issue"
         );
         drop(reopened);
-        Store::install(&upgraded_path, StoreOpts::default()).unwrap();
-        assert_eq!(
-            std::fs::read_dir(upgraded_dir.path().join("backups"))
-                .unwrap()
-                .count(),
-            1
-        );
+        Store::install(&path, StoreOpts::default()).unwrap();
+        assert!(!dir.path().join("backups").exists());
     }
 
     #[test]
@@ -1502,20 +1515,31 @@ mod tests {
     }
 
     #[test]
-    fn supported_older_read_only_open_never_upgrades_or_creates_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trk.db");
-        let conn = baseline_connection(&path);
-        seed_supported_records(&conn);
-        drop(conn);
-        let before = directory_snapshot(dir.path());
-        Store::check_upgrade(&path).unwrap();
-        assert_eq!(directory_snapshot(dir.path()), before);
-        let error = Store::open_read_only(&path, StoreOpts::default())
-            .err()
-            .unwrap();
-        assert_eq!(error.code(), Code::UnsupportedDatabase);
-        assert_eq!(directory_snapshot(dir.path()), before);
+    fn project_versions_and_restamped_layouts_are_not_installations() {
+        for version in PROJECT_BASELINE..=schema_version() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("trk.db");
+            let mut conn = baseline_connection(&path);
+            seed_supported_records(&conn);
+            conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            let steps = migrations();
+            Migrations::from_slice(&steps[..(version as usize).min(steps.len())])
+                .to_latest(&mut conn)
+                .unwrap();
+            if version == schema_version() {
+                // Simulate a damaged/restamped project database, not a migration.
+                conn.pragma_update(None, "user_version", version).unwrap();
+            }
+            drop(conn);
+            assert_refused_without_changes(&path, Code::UnsupportedDatabase);
+            if version == schema_version() {
+                let conn = Connection::open(&path).unwrap();
+                conn.pragma_update(None, "application_id", INSTALLATION_ID)
+                    .unwrap();
+                drop(conn);
+                assert_refused_without_changes(&path, Code::UnsupportedDatabase);
+            }
+        }
     }
 
     #[test]
@@ -1539,6 +1563,7 @@ mod tests {
             let conn = baseline_connection(&path);
             seed_legacy_database(&conn);
             conn.execute_batch(evidence).unwrap();
+            assert_eq!(project_preflight(&conn).unwrap_err().code(), Code::UnsupportedDatabase);
             drop(conn);
             assert_refused_without_changes(&path, Code::UnsupportedDatabase);
         }
@@ -1594,8 +1619,9 @@ mod tests {
                     .unwrap();
                 }
             }
+            assert_eq!(project_preflight(&conn).unwrap_err().code(), Code::Busy);
             drop(conn);
-            assert_refused_without_changes(&path, Code::Busy);
+            assert_refused_without_changes(&path, Code::UnsupportedDatabase);
         }
     }
 
@@ -1620,8 +1646,9 @@ mod tests {
                 )
                 .unwrap();
             }
+            assert_eq!(project_preflight(&conn).unwrap_err().code(), Code::Busy);
             drop(conn);
-            assert_refused_without_changes(&path, Code::Busy);
+            assert_refused_without_changes(&path, Code::UnsupportedDatabase);
         }
     }
 
@@ -1639,17 +1666,17 @@ mod tests {
             let conn = baseline_connection(&path);
             seed_supported_records(&conn);
             conn.execute_batch(evidence).unwrap();
+            assert_eq!(project_preflight(&conn).unwrap_err().code(), Code::Busy);
             drop(conn);
-            assert_refused_without_changes(&path, Code::Busy);
+            assert_refused_without_changes(&path, Code::UnsupportedDatabase);
         }
     }
 
     #[test]
-    fn supported_upgrade_preserves_worker_ownership_through_wait_and_resume() {
+    fn fresh_install_preserves_worker_ownership_through_wait_and_resume() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trk.db");
-        drop(baseline_connection(&path));
-        let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+        let mut store = Store::install(&path, StoreOpts::default()).unwrap();
         let owner = "agent:omp:migrated-worker";
         let issue = store
             .write("human:alice@example.com", false, |ctx| {

@@ -32,6 +32,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             env,
             id,
             Edit {
+                repository: None,
                 title,
                 description: description.as_deref().map(read_value).transpose()?,
                 answers: super::fields::parse_answers(fields)?,
@@ -65,6 +66,7 @@ fn edit(env: &Env, id: String, e: Edit, dry_run: bool) -> Result<Out> {
     let actor = env.actor()?.to_string();
     let mut store = env.store()?;
     let nothing = e.title.is_none()
+        && e.repository.is_none()
         && e.description.is_none()
         && e.answers.is_none()
         && e.priority.is_none()

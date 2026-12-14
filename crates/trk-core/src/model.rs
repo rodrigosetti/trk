@@ -184,6 +184,8 @@ impl OnPass {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Issue {
     pub id: String,
+    #[serde(default)]
+    pub repository_id: Option<String>,
     pub state: State,
     pub title: String,
     pub description: String,

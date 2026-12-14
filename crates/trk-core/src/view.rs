@@ -139,6 +139,11 @@ impl Ctx<'_> {
         let derived = self.derived(issue, &blockers, &blocks);
         Ok(IssueView {
             id: issue.id.clone(),
+            repository: issue
+                .repository_id
+                .as_deref()
+                .map(|id| self.repository(id))
+                .transpose()?,
             title: issue.title.clone(),
             description: issue.description.clone(),
             content: issue.content.clone(),

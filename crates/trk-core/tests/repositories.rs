@@ -1,0 +1,491 @@
+use std::sync::Barrier;
+
+use serde_json::json;
+use trk_core::content::FieldList;
+use trk_core::ops::{ClaimOpts, Edit, NewIssue};
+use trk_core::provenance::ImportMapping;
+use trk_core::repository::Checkout;
+use trk_core::run::RunOpts;
+use trk_core::view::With;
+use trk_core::{Code, State, Store, StoreOpts};
+
+const HUMAN: &str = "human:owner@example.com";
+const AGENT: &str = "agent:omp:checkout";
+
+fn checkout(clone: &str) -> Checkout {
+    Checkout {
+        primary_root: format!("/work/{clone}/api"),
+        git_common_dir: format!("/work/{clone}/api/.git"),
+        git_identity: format!("device:inode:{clone}"),
+    }
+}
+
+fn setup() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::install(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    (dir, store)
+}
+
+fn filing(repository: Option<Checkout>) -> NewIssue {
+    NewIssue {
+        title: "Inspect API".into(),
+        repository,
+        ..Default::default()
+    }
+}
+
+fn switch(repository: Option<Checkout>) -> Edit {
+    Edit {
+        repository: Some(repository),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn explicit_associations_have_immutable_attributed_history_without_a_checkout() {
+    let (dir, mut store) = setup();
+    let mut fields = FieldList {
+        fields: vec!["question".into()],
+        origin: json!({"catalog":"filing"}),
+    };
+    let issue_type = store.opts.default_type.clone();
+    store.opts.type_fields = Some([(issue_type.clone(), fields.clone())].into());
+    let id = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                answers: Some(vec![("question".into(), "literal #app-001".into())]),
+                ..filing(None)
+            })
+        })
+        .unwrap();
+    let original = store.read(None, |c| c.issue(&id)).unwrap();
+    assert_eq!(original.repository_id, None);
+    assert!(store.read(None, |c| c.repositories()).unwrap().is_empty());
+    fields.origin = json!({"catalog":"destination"});
+    store.opts.type_fields = Some([(issue_type.clone(), fields.clone())].into());
+    let changes = store
+        .write(HUMAN, false, |c| c.edit(&id, switch(Some(checkout("one")))))
+        .unwrap();
+    let repo = store
+        .read(None, |c| c.repository_id(&checkout("one")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        changes["repository_id"],
+        json!({"from":null, "to":repo, "origin":fields.origin})
+    );
+    store.opts.type_fields = Some(Default::default());
+    store
+        .write(HUMAN, false, |c| {
+            c.edit(
+                &id,
+                Edit {
+                    title: Some("Renamed".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let linked = store.read(None, |c| c.issue(&id)).unwrap();
+    assert_eq!(linked.content, original.content);
+    assert_eq!(linked.repository_id.as_ref(), Some(&repo));
+    assert_eq!(
+        store.read(None, |c| c.show(&id, With::default())).unwrap()["repository"]["id"],
+        repo
+    );
+    assert_eq!(
+        store.read(None, |c| c.list("", None, None)).unwrap()[0]
+            .repository
+            .as_ref()
+            .unwrap()
+            .checkout,
+        checkout("one")
+    );
+    fields.fields.push("extra".into());
+    store.opts.type_fields = Some([(issue_type.clone(), fields.clone())].into());
+    let error = store
+        .write(HUMAN, false, |c| c.edit(&id, switch(Some(checkout("two")))))
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidField);
+    assert_eq!(store.read(None, |c| c.issue(&id)).unwrap(), linked);
+    assert_eq!(
+        store
+            .read(None, |c| c.repository_id(&checkout("two")))
+            .unwrap(),
+        None
+    );
+    fields.fields.pop();
+    store.opts.type_fields = Some([(issue_type, fields)].into());
+    store
+        .write(HUMAN, false, |c| c.edit(&id, switch(None)))
+        .unwrap();
+    for sql in [
+        "DELETE FROM repository",
+        "UPDATE issue SET repository_id = 'missing'",
+        "UPDATE event SET payload = '{}'",
+        "DELETE FROM event",
+        "INSERT OR REPLACE INTO event SELECT seq, issue_id, actor, at, op, '{}' FROM event",
+    ] {
+        assert!(store.conn().execute(sql, []).is_err(), "{sql}");
+    }
+    drop(store);
+    let store = Store::open_read_only(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    store
+        .read(None, |c| {
+            assert_eq!(c.issue(&id)?.repository_id, None);
+            assert_eq!(c.issue(&id)?.content, original.content);
+            let events = c.events(&id)?;
+            assert_eq!(events.len(), 4);
+            assert_eq!(events[1].payload["changes"], json!(changes));
+            assert_eq!(events[3].actor, HUMAN);
+            assert_eq!(events[3].payload["changes"]["repository_id"]["from"], repo);
+            assert!(events[3].payload["changes"]["repository_id"]["to"].is_null());
+            assert_eq!(c.repository(&repo)?.checkout, checkout("one"));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn competing_first_uses_converge_without_collapsing_names_or_rebinding_paths() {
+    let (dir, store) = setup();
+    let path = dir.path().join("trk.db");
+    let barrier = Barrier::new(2);
+    let create = |mut connection: Store| {
+        barrier.wait();
+        connection
+            .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
+            .unwrap()
+    };
+    let other = Store::open(&path, StoreOpts::default()).unwrap();
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| create(store));
+        let second = create(other);
+        (first.join().unwrap(), second)
+    });
+    let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+    let one = store
+        .read(None, |c| {
+            assert_ne!(a, b);
+            assert_eq!(c.repositories()?.len(), 1);
+            let one = c.issue(&a)?.repository_id.unwrap();
+            assert_eq!(c.issue(&b)?.repository_id.as_ref(), Some(&one));
+            assert_eq!(c.events(&b)?[0].payload["repository_id"], one);
+            Ok(one)
+        })
+        .unwrap();
+    for conflict in [
+        Checkout {
+            git_identity: "replaced".into(),
+            ..checkout("one")
+        },
+        Checkout {
+            git_common_dir: checkout("one").git_common_dir,
+            ..checkout("two")
+        },
+        Checkout {
+            git_identity: checkout("one").git_identity,
+            ..checkout("two")
+        },
+    ] {
+        let error = store
+            .write(HUMAN, false, |c| c.create(filing(Some(conflict))))
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidState);
+    }
+    let clone = store
+        .write(HUMAN, false, |c| c.create(filing(Some(checkout("two")))))
+        .unwrap();
+    store
+        .read(None, |c| {
+            assert_ne!(c.issue(&clone)?.repository_id.unwrap(), one);
+            assert_eq!(c.repositories()?.len(), 2);
+            assert_eq!(c.list("", None, None)?.len(), 3);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn previews_and_late_failures_leave_no_registration_or_partial_graph() {
+    let (_dir, mut store) = setup();
+    let issue = store
+        .write(HUMAN, false, |c| c.create(filing(None)))
+        .unwrap();
+    let before = store.read(None, |c| c.events(&issue)).unwrap();
+    assert_eq!(
+        store
+            .read(None, |c| c.repository_id(&checkout("one")))
+            .unwrap(),
+        None
+    );
+    store
+        .write(HUMAN, true, |c| c.create(filing(Some(checkout("one")))))
+        .unwrap();
+    let error = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                blocked_by: vec![issue.clone()],
+                blocks: vec![issue.clone()],
+                ..filing(Some(checkout("one")))
+            })
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), Code::Cycle);
+    assert!(
+        store
+            .write(HUMAN, false, |c| c.edit(
+                &issue,
+                Edit {
+                    title: Some("  ".into()),
+                    ..switch(Some(checkout("one")))
+                }
+            ))
+            .is_err()
+    );
+    store
+        .read(None, |c| {
+            assert!(c.repositories()?.is_empty());
+            assert_eq!(c.events(&issue)?, before);
+            assert_eq!(c.list("", None, None)?.len(), 1);
+            assert!(c.blocked_by(&issue)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    let linked = store
+        .write(HUMAN, false, |c| {
+            c.create(NewIssue {
+                blocked_by: vec![issue.clone()],
+                ..filing(Some(checkout("one")))
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        store.read(None, |c| c.blocked_by(&linked)).unwrap(),
+        std::slice::from_ref(&issue)
+    );
+    assert_eq!(
+        store
+            .write(AGENT, false, |c| c.claim(&linked, ClaimOpts::default()))
+            .unwrap_err()
+            .code(),
+        Code::Blocked
+    );
+    store
+        .write(HUMAN, false, |c| c.close(&issue, "done", None, false))
+        .unwrap();
+    assert!(
+        store
+            .read(None, |c| c.blocked_by(&linked))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn runs_pin_their_original_association_across_release_reassignment_and_relocation() {
+    let (dir, mut store) = setup();
+    let id = store
+        .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
+        .unwrap();
+    let launch = |store: &mut Store, actor: &str, path: &str| {
+        store
+            .write(actor, false, |c| {
+                let claim = c.claim(
+                    &id,
+                    ClaimOpts {
+                        worktree: Some(path.into()),
+                        launcher: Some("test".into()),
+                        ..Default::default()
+                    },
+                )?;
+                c.prepare_run(claim.id, RunOpts::default())
+            })
+            .unwrap()
+    };
+    let run = launch(&mut store, AGENT, &checkout("one").primary_root);
+    assert_eq!(run.checkout, Some(checkout("one")));
+    assert_eq!(
+        run.repository_id,
+        store.read(None, |c| c.issue(&id)).unwrap().repository_id
+    );
+    let error = store
+        .write(HUMAN, false, |c| c.edit(&id, switch(None)))
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidState);
+    store
+        .read(None, |c| {
+            assert_eq!(c.issue(&id)?.state, State::Claimed);
+            assert_eq!(c.active_claim(&id)?.unwrap().run_id.as_ref(), Some(&run.id));
+            Ok(())
+        })
+        .unwrap();
+    store
+        .write(AGENT, false, |c| c.release_claim(&id, false, None))
+        .unwrap();
+    store
+        .write(HUMAN, false, |c| c.edit(&id, switch(None)))
+        .unwrap();
+    let replacement = "agent:omp:replacement";
+    let scratch = launch(&mut store, replacement, "/scratch");
+    assert_eq!((scratch.repository_id, scratch.checkout), (None, None));
+    store
+        .write(replacement, false, |c| c.release_claim(&id, false, None))
+        .unwrap();
+    store
+        .write(HUMAN, false, |c| c.edit(&id, switch(Some(checkout("two")))))
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE repository SET primary_root = '/moved', label = 'new' WHERE id = ?1",
+            [&run.repository_id],
+        )
+        .unwrap();
+    assert!(
+        store
+            .conn()
+            .execute(
+                "UPDATE run SET primary_root = '/moved' WHERE id = ?1",
+                [&run.id]
+            )
+            .is_err()
+    );
+    drop(store);
+    let store = Store::open(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    store
+        .read(None, |c| {
+            assert_eq!(c.issue(&id)?.state, State::Open);
+            assert!(c.active_claim(&id)?.is_none());
+            let history = c.run_history(&id)?;
+            assert_eq!(history[0].repository_id, run.repository_id);
+            assert_eq!(history[0].checkout, run.checkout);
+            assert_eq!(history[0].worktree, run.worktree);
+            assert_eq!(history[0].launcher, run.launcher);
+            assert_eq!(history[1].repository_id, None);
+            assert_ne!(c.issue(&id)?.repository_id, run.repository_id);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn retained_branch_blocks_detach_until_successful_collection() {
+    let (_dir, mut store) = setup();
+    let id = store
+        .write(HUMAN, false, |c| c.create(filing(Some(checkout("one")))))
+        .unwrap();
+    store
+        .write(AGENT, false, |c| {
+            let claim = c.claim(
+                &id,
+                ClaimOpts {
+                    worktree: Some("/worktrees/one".into()),
+                    ..Default::default()
+                },
+            )?;
+            c.prepare_run(
+                claim.id,
+                RunOpts {
+                    branch: Some(id.clone()),
+                    ..Default::default()
+                },
+            )?;
+            c.release_claim(&id, false, None)
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .write(HUMAN, false, |c| c.edit(&id, switch(None)))
+            .unwrap_err()
+            .code(),
+        Code::InvalidState
+    );
+    store
+        .write(HUMAN, false, |c| {
+            c.close(&id, "done", None, false)?;
+            c.check_lock_take(41, None)?;
+            assert!(c.gc_reserve(&id, c.issue_revision(&id)?, 41)?);
+            assert!(c.gc_finish(&id, 41, true)?);
+            c.reopen(&id, None)?;
+            c.edit(&id, switch(None))?;
+            assert!(c.issue(&id)?.repository_id.is_none());
+            assert_eq!(c.run_history(&id)?[0].branch.as_ref(), Some(&id));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn import_ledger_namespaces_keys_and_preserves_binary_evidence_atomically() {
+    let (dir, mut store) = setup();
+    let mapping = |destination: &str| ImportMapping {
+        entity_kind: "event".into(),
+        old_key: "001".into(),
+        destination_key: destination.into(),
+        original: Some(vec![0xff, 0, b'{', b'}']),
+    };
+    store
+        .write(HUMAN, false, |c| {
+            c.create(filing(None))?;
+            c.create(filing(None))
+        })
+        .unwrap();
+    assert!(
+        store
+            .write(HUMAN, false, |c| c.record_import(
+                "api",
+                "hash-a",
+                &[mapping("1"), mapping("2")]
+            ))
+            .is_err()
+    );
+    assert_eq!(
+        store.read(None, |c| c.import_fingerprint("api")).unwrap(),
+        None
+    );
+    for (source, hash, key) in [("api", "hash-a", "1"), ("web", "hash-b", "2")] {
+        store
+            .write(HUMAN, false, |c| {
+                c.record_import(source, hash, &[mapping(key)])
+            })
+            .unwrap();
+    }
+    assert!(
+        store
+            .write(HUMAN, false, |c| c.record_import(
+                "api",
+                "changed",
+                &[mapping("43")]
+            ))
+            .is_err()
+    );
+    assert!(
+        store
+            .write(HUMAN, false, |c| c.record_import(
+                "copy",
+                "hash-a",
+                &[mapping("44")]
+            ))
+            .is_err()
+    );
+    for sql in [
+        "DELETE FROM import_source",
+        "UPDATE import_source SET fingerprint = 'new'",
+        "DELETE FROM import_mapping",
+        "UPDATE import_mapping SET original = NULL",
+    ] {
+        assert!(store.conn().execute(sql, []).is_err());
+    }
+    drop(store);
+    let store = Store::open_read_only(&dir.path().join("trk.db"), StoreOpts::default()).unwrap();
+    store
+        .read(None, |c| {
+            assert_eq!(c.import_mapping("api", "event", "001")?, Some(mapping("1")));
+            assert_eq!(c.import_mapping("web", "event", "001")?, Some(mapping("2")));
+            assert_eq!(c.import_mapping("api", "claim", "001")?, None);
+            assert_eq!(c.import_fingerprint("api")?.as_deref(), Some("hash-a"));
+            Ok(())
+        })
+        .unwrap();
+}

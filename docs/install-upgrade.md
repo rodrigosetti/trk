@@ -505,16 +505,21 @@ restart the queue with `trk queue start` only when ready for conditions to run.
 #### Supported SQLite baseline
 
 Configuration grammar **2**, SQLite schema versions, the JSON envelope version
-and bundle API versions are independent. New databases are created directly at
-SQLite schema **28**. The automatic upgrade floor is **26**, with migrations
-**26 → 27 → 28**. Older databases are rejected before modification; newer databases
-are rejected with `newer_database`. Schema **25** has a separate, explicit
-[copy migration procedure](#schema-25-copy-migration-and-operator-cutover) below;
-ordinary commands do not import it. Other unsupported versions require a matching
-binary or backup. Do not reset the tracker or edit its version number to bypass
-the floor.
+and bundle API versions are independent. The per-user storage format starts
+at SQLite **30**. This build accepts only version 30 with the installation
+identity and layout. Newer databases return `newer_database`.
 
-The 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
+**Do not replace an existing project binary with this build.** Project databases
+through 29 require an explicit offline import into a separate installation.
+`install`, ordinary commands and observers refuse them. An upgrade preview
+does not offer an in-place migration. Preserve the original binary, complete
+tracker directory and backups. Never edit SQLite header values to bypass admission.
+
+#### Historical project upgrades only
+
+The following migration and backup behavior describes compatible project
+binaries, not conversion to the per-user format.
+The project 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
 `legacy_wait_result`. It refuses a database containing any populated legacy check
 or exit value, any legacy result row, or an accepted wait with a `legacy_shell` or
 `legacy_record` definition. Pending named gates also block migration: their old
@@ -568,6 +573,9 @@ it as part of a source upgrade.
 Running agent sessions keep the binary they started with.
 
 #### Schema 25 copy migration and operator cutover
+
+This procedure produces **project schema 28**, not a per-user installation.
+Use only with the matching historical project tools.
 
 The supported tool is `scripts/migrate_schema25.py` from this source checkout.
 It requires Python 3.12+ with its standard-library SQLite module (FTS5 and JSON),

@@ -1,4 +1,4 @@
--- trk schema: one database per project, in <project>/.trk/trk.db.
+-- trk installation schema. Project databases are separate import sources.
 -- One kind of issue, four states: open, claimed, waiting, closed.
 -- Connection pragmas (set on every open, not here): journal_mode=WAL,
 -- synchronous=NORMAL, foreign_keys=ON, busy_timeout=5000.
@@ -39,6 +39,57 @@ CREATE TABLE epic (
   archived_at  TEXT
 );
 
+-- Resolved checkout metadata can change; the opaque ID cannot. Neither
+-- display names nor remotes identify a local clone.
+CREATE TABLE repository (
+  id             TEXT PRIMARY KEY NOT NULL CHECK (length(id) > 0),
+  primary_root   TEXT NOT NULL UNIQUE CHECK (length(primary_root) > 0),
+  git_common_dir TEXT NOT NULL UNIQUE CHECK (length(git_common_dir) > 0),
+  git_identity   TEXT NOT NULL UNIQUE CHECK (length(trim(git_identity)) > 0),
+  label          TEXT,
+  unavailable_since TEXT
+);
+CREATE TRIGGER repository_id_immutable BEFORE UPDATE OF id ON repository
+WHEN OLD.id <> NEW.id
+BEGIN SELECT RAISE(ABORT, 'repository identity is immutable'); END;
+
+-- Offline import provenance. A source token binds exactly one snapshot.
+-- Original evidence is opaque bytes, never a live command or authority.
+CREATE TABLE import_source (
+  token       TEXT PRIMARY KEY NOT NULL CHECK (length(token) > 0),
+  fingerprint TEXT NOT NULL UNIQUE CHECK (length(fingerprint) > 0)
+);
+CREATE TABLE import_mapping (
+  source_token    TEXT NOT NULL REFERENCES import_source(token),
+  entity_kind     TEXT NOT NULL CHECK (length(entity_kind) > 0),
+  old_key         TEXT NOT NULL CHECK (length(old_key) > 0),
+  destination_key TEXT NOT NULL CHECK (length(destination_key) > 0),
+  original        BLOB,
+  -- Protect translated identity-bearing rows; shared entities such as actors
+  -- and epics can be reconciled across multiple source namespaces.
+  issue_id TEXT GENERATED ALWAYS AS (CASE WHEN entity_kind = 'issue' THEN destination_key END) REFERENCES issue(id),
+  repository_id TEXT GENERATED ALWAYS AS (CASE WHEN entity_kind = 'repository' THEN destination_key END) REFERENCES repository(id),
+  run_id TEXT GENERATED ALWAYS AS (CASE WHEN entity_kind = 'run' THEN destination_key END) REFERENCES run(id),
+  claim_id INTEGER GENERATED ALWAYS AS (CASE WHEN entity_kind = 'claim' THEN destination_key END) REFERENCES claim(id),
+  event_seq INTEGER GENERATED ALWAYS AS (CASE WHEN entity_kind = 'event' THEN destination_key END) REFERENCES event(seq),
+  PRIMARY KEY (source_token, entity_kind, old_key)
+);
+CREATE INDEX import_by_destination ON import_mapping(entity_kind, destination_key);
+CREATE INDEX import_by_old_key ON import_mapping(entity_kind, old_key);
+CREATE UNIQUE INDEX import_issue ON import_mapping(issue_id) WHERE issue_id IS NOT NULL;
+CREATE UNIQUE INDEX import_run ON import_mapping(run_id) WHERE run_id IS NOT NULL;
+CREATE UNIQUE INDEX import_claim ON import_mapping(claim_id) WHERE claim_id IS NOT NULL;
+CREATE UNIQUE INDEX import_event ON import_mapping(event_seq) WHERE event_seq IS NOT NULL;
+CREATE INDEX import_repository ON import_mapping(repository_id) WHERE repository_id IS NOT NULL;
+CREATE TRIGGER import_source_no_update BEFORE UPDATE ON import_source
+BEGIN SELECT RAISE(ABORT, 'import sources are immutable'); END;
+CREATE TRIGGER import_source_no_delete BEFORE DELETE ON import_source
+BEGIN SELECT RAISE(ABORT, 'import sources are immutable'); END;
+CREATE TRIGGER import_mapping_no_update BEFORE UPDATE ON import_mapping
+BEGIN SELECT RAISE(ABORT, 'import mappings are immutable'); END;
+CREATE TRIGGER import_mapping_no_delete BEFORE DELETE ON import_mapping
+BEGIN SELECT RAISE(ABORT, 'import mappings are immutable'); END;
+
 -- ============================================================
 -- Issues
 -- ============================================================
@@ -48,7 +99,8 @@ CREATE TABLE epic (
 -- waiting : an accepted manual wait or named gate decides what happens next
 -- closed  : done or abandoned
 CREATE TABLE issue (
-  id               TEXT PRIMARY KEY,      -- '<prefix>-<base32>': 'orch-4kq'
+  id               TEXT PRIMARY KEY,
+  repository_id    TEXT REFERENCES repository(id),
   state            TEXT NOT NULL DEFAULT 'open'
                    CHECK (state IN ('open', 'claimed', 'waiting', 'closed')),
   title            TEXT NOT NULL CHECK (length(title) > 0),
@@ -82,6 +134,7 @@ CREATE TABLE issue (
   CHECK (state = 'waiting' OR (waiting_reason IS NULL AND next_check_at IS NULL))
 );
 CREATE INDEX issue_state         ON issue(state);
+CREATE INDEX issue_repository_state ON issue(repository_id, state);
 CREATE INDEX issue_updated       ON issue(updated_at);
 CREATE INDEX issue_due           ON issue(next_check_at) WHERE state = 'waiting';
 CREATE INDEX issue_epic          ON issue(epic);
@@ -103,6 +156,10 @@ CREATE INDEX dep_by_dst ON dep(dst);
 CREATE TABLE run (
   id TEXT PRIMARY KEY,
   issue_id TEXT NOT NULL REFERENCES issue(id),
+  repository_id TEXT REFERENCES repository(id),
+  primary_root TEXT,
+  git_common_dir TEXT,
+  git_identity TEXT,
   actor TEXT NOT NULL REFERENCES actor(id),
   harness TEXT,
   worktree TEXT,
@@ -118,11 +175,19 @@ CREATE TABLE run (
   host TEXT,
   launcher TEXT,
   terminal TEXT,
+  resources_collected_at TEXT,
+  CHECK ((repository_id IS NULL) = (primary_root IS NULL)
+     AND (repository_id IS NULL) = (git_common_dir IS NULL)
+     AND (repository_id IS NULL) = (git_identity IS NULL)),
   CHECK ((phase = 'ended') = (ended_at IS NOT NULL)),
   CHECK ((ended_at IS NULL) = (outcome IS NULL))
 );
 CREATE INDEX run_issue ON run(issue_id, created_at);
 CREATE INDEX run_actor_live ON run(actor) WHERE ended_at IS NULL;
+CREATE INDEX run_repository ON run(repository_id, ended_at);
+CREATE TRIGGER run_checkout_immutable
+BEFORE UPDATE OF issue_id, repository_id, primary_root, git_common_dir, git_identity ON run
+BEGIN SELECT RAISE(ABORT, 'run checkout is immutable'); END;
 
 CREATE TABLE claim (
   id              INTEGER PRIMARY KEY,
@@ -167,9 +232,20 @@ CREATE TABLE event (
               'create', 'set', 'claim', 'release', 'wait', 'check', 'close',
               'reopen', 'dep_add', 'dep_rm', 'note', 'resume_chat',
               'epic_create', 'epic_rename', 'epic_archive')),
-  payload   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload))
+  payload   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload)),
+  -- Keep the attributed event as the single history record. Foreign keys
+  -- protect both endpoints even after a detach and without any runs.
+  previous_repository_id TEXT GENERATED ALWAYS AS (
+    CASE WHEN op = 'set' THEN json_extract(payload, '$.changes.repository_id.from') END
+  ) REFERENCES repository(id),
+  repository_id TEXT GENERATED ALWAYS AS (
+    CASE op WHEN 'create' THEN json_extract(payload, '$.repository_id')
+            WHEN 'set' THEN json_extract(payload, '$.changes.repository_id.to') END
+  ) REFERENCES repository(id)
 );
 CREATE INDEX event_by_issue ON event(issue_id, seq);
+CREATE INDEX event_repository ON event(repository_id) WHERE repository_id IS NOT NULL;
+CREATE INDEX event_previous_repository ON event(previous_repository_id) WHERE previous_repository_id IS NOT NULL;
 
 CREATE TRIGGER event_no_update BEFORE UPDATE ON event
 BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;

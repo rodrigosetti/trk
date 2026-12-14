@@ -209,6 +209,8 @@ pub struct Derived {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueView {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::repository::Repository>,
     pub title: String,
     pub description: String,
     pub content: crate::content::IssueContent,

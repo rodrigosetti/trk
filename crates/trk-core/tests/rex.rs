@@ -924,15 +924,8 @@ fn worker_destination_is_human_owned_durable_and_does_not_rewrite_runs() {
 }
 
 #[test]
-fn v28_migration_does_not_invent_a_worker_destination() {
-    let (dir, store) = setup();
-    drop(store);
-    let path = dir.path().join("trk.db");
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    raw.execute_batch("DROP TABLE worker_rex_destination; PRAGMA user_version = 28;")
-        .unwrap();
-    drop(raw);
-    let mut store = Store::open(&path, StoreOpts::default()).unwrap();
+fn fresh_install_does_not_invent_a_worker_destination() {
+    let (_dir, mut store) = setup();
     assert!(
         store
             .read(None, |ctx| ctx.worker_rex_destination("bugs"))

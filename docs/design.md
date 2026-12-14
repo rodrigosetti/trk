@@ -276,32 +276,34 @@ directory nor the tracker changes which manifest owns an import or prompt.
   isolated attempts recover the same attempt's receipt without resubmitting code;
   completed evidence is reused for delivery, not executed again.
 
-Normal read/write opens admit supported SQLite `user_version` identities before
-applying ordered migrations. Storage versions below 26 or above 27 are refused,
-not imported, downgraded or reset. The 26→27 upgrade also refuses historical shell
-wait evidence and session/queue ownership. Config grammar 2 is independent.
-`trk dashboard --json --wait-change ETAG` opens read-only and requires current
-storage. Finish sessions, stop observers and supervisors, and preserve a full
-tracker backup before upgrading. Migration backups use `VACUUM INTO`.
+The per-user storage boundary is SQLite version **30** with application ID
+`TRKU`. Ordinary opens, read-only observers, install and upgrade admission check
+the installation identity and layout. Project versions through 29 are not
+earlier installation versions. Keep their matching binary and complete backups;
+they require explicit offline import, never an in-place upgrade. Configuration
+grammar 2 and JSON output versions are independent.
 
 ### Data model
 
 [`schema.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/schema.sql)
 initializes fresh databases directly at the current storage identity.
-The frozen supported baseline is
-[`schema_v26.sql`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql).
-Ordered forward steps and version admission live in
-[`store.rs`](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/src/store.rs);
-retired version numbers are never reused:
+The frozen [project fixture](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql)
+and forward steps through 29 exercise legacy layouts separately. No repository
+is inferred by storage. A resolved checkout is registered only in the same
+transaction as an issue creation or explicit reassignment. Missing checkout
+directories do not prevent historical reads.
 
 | Table | Purpose |
 | --- | --- |
 | `harness`, `actor` | Actor identities, delegation and session metadata |
-| `issue` | Authored fields, lifecycle/waiting metadata, timestamps and wake count |
+| `repository` | Stable random ID, canonical primary root and common directory, local Git identity, optional label and unavailability time |
+| `issue` | Optional repository ID, authored fields, lifecycle/waiting metadata, timestamps and wake count |
+| `run` | Original repository ID or null, checkout snapshot, workspace, branch, launcher and session authority |
+| `import_source`, `import_mapping` | Snapshot fingerprint and source-qualified old keys, destination keys and original evidence bytes |
 | `dep` | Directed blocker edges (`src` blocks `dst`) |
 | `link` | Current issue URLs and labels; changes remain in events |
 | `claim` | All claims, including ended claims and pinned launcher identity |
-| `event` | Append-only attributed history with JSON payloads |
+| `event` | Append-only attributed history, including protected references to previous and new repositories |
 | `check_lock` | Serialized queue lock holder and active process group |
 | `search` | FTS5 index of titles, descriptions and notes |
 

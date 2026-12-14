@@ -80,6 +80,8 @@ impl CheckWatch {
 pub struct NewIssue {
     /// A fixed id (imports); otherwise one is allocated.
     pub id: Option<String>,
+    /// Explicit, already resolved checkout. Omission never infers a repository.
+    pub repository: Option<crate::repository::Checkout>,
     pub title: String,
     pub description: String,
     /// Named text inputs; a sequence retains duplicate names for validation.
@@ -101,6 +103,8 @@ pub struct NewIssue {
 /// Changes to the authored fields; `None` leaves a field alone.
 #[derive(Debug, Clone, Default)]
 pub struct Edit {
+    /// Omit to preserve; Some(None) explicitly detaches.
+    pub repository: Option<Option<crate::repository::Checkout>>,
     pub title: Option<String>,
     pub description: Option<String>,
     /// Replaces the complete answer set, or explicitly converts legacy content.
@@ -607,10 +611,15 @@ impl Ctx<'_> {
             }
             None => self.new_id()?,
         };
+        let repository_id = new
+            .repository
+            .as_ref()
+            .map(|r| self.associate(r))
+            .transpose()?;
         self.conn.execute(
             "INSERT INTO issue (id, state, title, description, priority, type,
-                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content, tags)
-             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                created_by, created_at, updated_at, epic, blocker_mode, difficulty, content, tags, repository_id)
+             VALUES (?1, 'open', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 title,
@@ -624,6 +633,7 @@ impl Ctx<'_> {
                 new.difficulty,
                 content.as_ref().map(serde_json::to_string).transpose()?,
                 serde_json::to_string(&new.tags)?,
+                repository_id,
             ],
         )?;
         let mut payload = json!({
@@ -634,6 +644,9 @@ impl Ctx<'_> {
             "tags": new.tags,
             "followup_of": followup_of,
         });
+        if let Some(repository_id) = repository_id {
+            payload["repository_id"] = json!(repository_id);
+        }
         if let Some(content) = content {
             payload["content"] = json!(content);
         }
@@ -683,8 +696,47 @@ impl Ctx<'_> {
         }
         let target_type = e.issue_type.as_deref().unwrap_or(&issue.issue_type).trim();
         let type_changed = target_type != issue.issue_type;
-        if e.issue_type.is_some() {
+        if e.issue_type.is_some() || e.repository.is_some() {
             self.selected_type(target_type)?;
+        }
+        if let Some(repository) = &e.repository {
+            self.check_reassignment(&issue)?;
+            // An unchanged answer set keeps its filing-time labels, order and
+            // provenance. A different contract requires explicit replacement.
+            if !type_changed
+                && e.answers.is_none()
+                && let Some(types) = &self.opts.type_fields
+            {
+                let fields = &types[target_type].fields;
+                let compatible = match &issue.content {
+                    crate::content::IssueContent::Fields { answers, .. } => {
+                        fields.len() == answers.len()
+                            && fields.iter().all(|name| answers.contains_key(name))
+                    }
+                    crate::content::IssueContent::LegacyDescription { .. } => fields.is_empty(),
+                };
+                if !compatible {
+                    return Err(Error::new(
+                        Code::InvalidField,
+                        "supply complete answers for the destination catalog",
+                    ));
+                }
+            }
+            let to = repository.as_ref().map(|r| self.associate(r)).transpose()?;
+            if to != issue.repository_id {
+                let origin = self
+                    .opts
+                    .type_fields
+                    .as_ref()
+                    .map(|types| &types[target_type].origin);
+                changes.insert(
+                    "repository_id".into(),
+                    json!({
+                        "from": issue.repository_id, "to": to, "origin": origin,
+                    }),
+                );
+                issue.repository_id = to;
+            }
         }
         let content = if e.answers.is_some()
             || (type_changed
@@ -781,6 +833,12 @@ impl Ctx<'_> {
         }
         if changes.is_empty() {
             return Ok(changes);
+        }
+        if changes.contains_key("repository_id") {
+            self.conn.execute(
+                "UPDATE issue SET repository_id = ?2 WHERE id = ?1",
+                params![id, issue.repository_id],
+            )?;
         }
         if changes.contains_key("tags") {
             self.conn.execute(
@@ -2363,6 +2421,11 @@ impl Ctx<'_> {
         if collected {
             self.conn.execute(
                 "UPDATE issue SET gc_collected_at = ?1 WHERE id = ?2",
+                params![self.ts(), id],
+            )?;
+            self.conn.execute(
+                "UPDATE run SET resources_collected_at = ?1
+                 WHERE issue_id = ?2 AND ended_at IS NOT NULL AND resources_collected_at IS NULL",
                 params![self.ts(), id],
             )?;
         }

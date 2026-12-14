@@ -227,7 +227,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
         "semantic_migration": semantic,
-        "apply": {"supported":true, "command": command, "preserves": preserves, "refreshes": refreshes},
+        "apply": {"supported":admission.is_ok(), "command": command, "preserves": preserves, "refreshes": refreshes},
         "warnings": warnings,
     });
     let mut text = format!(

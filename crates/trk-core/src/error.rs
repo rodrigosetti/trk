@@ -9,8 +9,6 @@ pub enum Error {
     Coded(Box<Coded>),
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("migration error: {0}")]
-    Migration(#[from] rusqlite_migration::Error),
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
     #[error("json error: {0}")]

@@ -127,7 +127,7 @@ fn normal_list_refuses_unsupported_storage_without_changing_source() {
 }
 
 #[test]
-fn upgrade_supported_database_and_wal_data_leave_everything_unchanged() {
+fn upgrade_reports_project_database_without_changing_wal_or_backups() {
     let e = Env::with_install(true);
     let database = e.trk_dir().join("trk.db");
     std::fs::remove_file(&database).unwrap();
@@ -159,11 +159,11 @@ fn upgrade_supported_database_and_wal_data_leave_everything_unchanged() {
         report["database"]["target_version"],
         trk_core::store::schema_version()
     );
-    assert_eq!(
-        report["database"]["pending_migrations"],
-        trk_core::store::schema_version() - 26
-    );
-    assert_eq!(report["database"]["backup_required"], true);
+    assert_eq!(report["database"]["status"], "unsupported");
+    assert_eq!(report["database"]["pending_migrations"], 0);
+    assert_eq!(report["database"]["backup_required"], false);
+    assert_eq!(report["apply"]["supported"], false);
+    assert_eq!(report["apply"]["command"], Value::Null);
     assert_eq!(report["resources"]["status"], "unknown");
     assert_eq!(report["selected_source"], Value::Null);
     let explicit = unchanged(&e, &["upgrade", "--bundle", "github"]);
@@ -1396,7 +1396,7 @@ fn upgrade_apply_preserves_uncertain_rex_admissions_without_resolving_them() {
 }
 
 #[test]
-fn install_upgrades_supported_database_without_losing_legacy_issue_content() {
+fn install_refuses_project_database_without_losing_legacy_issue_content() {
     let e = Env::named();
     let database = e.trk_dir().join("trk.db");
     std::fs::remove_file(&database).unwrap();
@@ -1423,45 +1423,20 @@ fn install_upgrades_supported_database_without_losing_legacy_issue_content() {
         ).unwrap();
     }
     drop(conn);
-    let config = std::fs::read(e.trk_dir().join("config.toml")).unwrap();
+    let before = snapshot(&e.trk_dir());
     let preview = unchanged(&e, &["upgrade", "--bundle", "local"]);
     assert_eq!(preview["database"]["current_version"], 26);
-    assert_eq!(
-        preview["database"]["pending_migrations"],
-        trk_core::store::schema_version() - 26
-    );
-    e.ok(&["install", "--bundle", "local"]);
-    assert_eq!(
-        std::fs::read(e.trk_dir().join("config.toml")).unwrap(),
-        config
-    );
-    let issue = e.ok(&["show", "orch-old", "--with", "claims"]);
-    assert_eq!(
-        issue["description"],
-        "Literal {{ history }}\nRetained bytes"
-    );
-    assert_eq!(issue["content"]["kind"], "legacy_description");
-    assert_eq!(issue["created_by"], "human:legacy@example.com");
-    assert_eq!(issue["created_at"], "2026-01-01T00:00:00Z");
-    let claims = issue["claims"].as_array().unwrap();
-    assert_eq!(claims.len(), 5);
-    for (claim, launcher) in claims
-        .iter()
-        .zip(["rex", "tmux", "hc", "herdr", "site-custom"])
-    {
-        assert_eq!(claim["launcher"], launcher);
-        assert_eq!(claim["terminal"], format!("original-{launcher}"));
-        assert_eq!(claim["actor"], "human:legacy@example.com");
-        assert_eq!(claim["host"], "retained.invalid");
-        assert_eq!(claim["worktree"], "/retained/worktree");
-        assert_eq!(claim["release_reason"], "unclaimed");
+    assert_eq!(preview["database"]["status"], "unsupported");
+    assert_eq!(preview["database"]["pending_migrations"], 0);
+    assert_eq!(preview["apply"]["command"], Value::Null);
+    for args in [
+        &["install", "--bundle", "local"][..],
+        &["show", "orch-old", "--with", "claims"],
+    ] {
+        let error = e.err(args, 1, "unsupported_database");
+        assert!(error["hint"].as_str().unwrap().contains("offline import"));
+        assert_unchanged(&e.trk_dir(), before.clone());
     }
-    let upgraded = unchanged(&e, &["upgrade", "--bundle", "local"]);
-    assert_eq!(
-        upgraded["database"]["current_version"],
-        trk_core::store::schema_version()
-    );
-    assert_eq!(upgraded["database"]["pending_migrations"], 0);
 }
 
 #[test]

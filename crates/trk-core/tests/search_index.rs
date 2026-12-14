@@ -11,11 +11,9 @@ const ID: &str = "trk-fts";
 fn setup(mode: &str) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let path = dir.path().join("trk.db");
-    if matches!(mode, "v26" | "v27") {
-        let conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
-        conn.execute_batch(include_str!("fixtures/schema_v26.sql"))
-            .unwrap();
+    let mut store = Store::install(&path, StoreOpts::default()).unwrap();
+    if mode == "historical" {
+        let conn = store.conn();
         conn.execute_batch(
             r#"INSERT INTO actor(id, kind, first_seen)
              VALUES ('human:alice@example.com', 'human', '2026-12-09T00:00:00Z');
@@ -27,14 +25,7 @@ fn setup(mode: &str) -> (tempfile::TempDir, Store) {
                      'note', '{"body":"saffron"}');"#,
         )
         .unwrap();
-        if mode == "v27" {
-            conn.execute_batch(include_str!("../src/migration_v27.sql"))
-                .unwrap();
-        }
-        conn.pragma_update(None, "user_version", if mode == "v26" { 26 } else { 27 })
-            .unwrap();
     }
-    let mut store = Store::install(&path, StoreOpts::default()).unwrap();
     if matches!(mode, "fresh" | "baseline") {
         store
             .write(HUMAN, false, |c| {
@@ -232,11 +223,6 @@ fn fresh_lifecycle_fts_writes() {
 }
 
 #[test]
-fn upgraded_v26_lifecycle_fts_writes() {
-    workload("v26");
-}
-
-#[test]
-fn upgraded_v27_lifecycle_fts_writes() {
-    workload("v27");
+fn historical_content_lifecycle_fts_writes() {
+    workload("historical");
 }

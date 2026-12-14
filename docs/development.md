@@ -77,7 +77,7 @@ receipts in the source namespace; never import process or replay authority.
 | CLI `monorepo`, `qualified_show`, `run_worktree`, `user_config` | Linked and nested projects, two catalogs in one checkout, same-name separate clones, non-Git and missing roots, symlink aliases and relocated copies. Compare owner-relative imports/includes, workspace and landing previews. |
 | Core `store`, `content`, `blockers`, `epics`, `search_index` | Two sources with identical full IDs, suffixes, event numbers and epic names plus a populated destination. Compare legacy descriptions, saved fields, amended notes, cross-source edges, cycles, readiness and rebuilt search. |
 | Core `runs`, `waits`, `recovery`; CLI `branch_gates`, `named_gates`, `worker` | Manual waits, historical receipts, unresolved publication, live leases, enabled automation and conflicting destinations. Compare history and evidence bytes; block activation on ownership or unresolved references. |
-| CLI `upgrade`, core `store.rs` migration tests, `scripts/fixtures/schema_v25.sql` | Use `MIN_SCHEMA_VERSION` through `schema_version()` for supported copies; include retired, newer, invalid and WAL-bearing sources. Exercise duplicate snapshots, drift, interrupted activation and rollback separately from schema upgrade. |
+| CLI `upgrade`, core `store.rs` admission tests, `scripts/fixtures/schema_v25.sql` | Project fixtures 26–29 and retired, newer, invalid and WAL-bearing sources. Test refusal separately from offline translation, duplicate snapshots, drift, interrupted activation and rollback. |
 
 ## Standard bundle conformance
 
@@ -258,8 +258,9 @@ Generated files live in ignored `dist/`. Build outputs remain in this worktree.
 
 ### Upgrade, recovery, and uninstall trial
 
-Run the [operator procedure](install-upgrade.md#upgrading-existing-projects) against
-two real native binaries, not a hand-edited SQLite version:
+The following trial is for **historical project binaries only**. It expects
+migration on open and must not be used to qualify the per-user installation.
+For that boundary use the `trk-core` storage and `trk-cli` admission tests.
 
 ```sh
 python3 scripts/exercise_upgrade.py \
@@ -280,7 +281,7 @@ and the generated skill remain unchanged, and reinstalls to reopen the issue.
 It does not start agent harnesses or exercise live session migration or Herdr UI.
 
 The previous binary must create SQLite schema **26** and supported schema-2
-configuration; the current binary creates schema **27**. Retain both binaries'
+configuration; the second must support a project upgrade through 27–29. Retain both binaries'
 exact build identities. An older pre-baseline revision is not an upgrade fixture:
 it must be rejected without modification, not silently imported. The trial fails
 rather than skipping migration coverage when both database schemas match.
@@ -310,10 +311,11 @@ forced migration is part of these checks.
 
 ### Adding a SQLite migration
 
-Configuration grammar **2** is a separate contract from SQLite: the supported
-database floor is **26**, current is **27**, and new installations execute the
-current schema directly rather than replaying historical migrations. There is
-no importer for databases below the floor or unsupported configuration grammars.
+Configuration grammar **2** is a separate contract from SQLite. The installation
+floor and current version are **30**, with SQLite application ID `TRKU`.
+New installations execute the current schema directly. Project versions 26–29
+are frozen test inputs, not a migration path into the installation. The
+historical project migration and backup tests use disposable databases only.
 
 For each future database change:
 

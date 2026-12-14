@@ -521,20 +521,18 @@ fn legacy_edits_stay_legacy_until_explicit_validated_conversion() {
 }
 
 #[test]
-fn existing_legacy_database_reads_without_converting_descriptions() {
+fn historical_content_reads_without_converting_descriptions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("fixtures/schema_v26.sql"))
-        .unwrap();
-    conn.pragma_update(None, "user_version", 26).unwrap();
+    let store = Store::install(&path, StoreOpts::default()).unwrap();
+    let conn = store.conn();
     conn.execute(
         "INSERT INTO actor(id, kind, first_seen) VALUES (?1, 'human', '2026-11-20T10:00:00Z')",
         [HUMAN],
     )
     .unwrap();
     conn.execute("INSERT INTO issue(id, title, description, type, created_by, created_at, updated_at) VALUES ('trk-old', 'Historical', ?1, 'removed-type', ?2, '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z')", [TEXT, HUMAN]).unwrap();
-    drop(conn);
+    drop(store);
     let mut store = Store::open(
         &path,
         StoreOpts {
