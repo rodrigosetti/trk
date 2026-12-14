@@ -53,7 +53,7 @@ fn choose(label: &str, choices: &[String]) -> Result<Option<usize>> {
     }
 }
 
-fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<()> {
+fn available(schema: &crate::schema2::Schema2, loc: &env::Location) -> Result<()> {
     use trk_agent::plan::{CompileInput, Overrides, SessionContext};
     let issue_type = schema
         .catalog
@@ -69,19 +69,7 @@ fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<()> {
         "state": "open", "claim": null, "tags": [], "notes": [],
         "deps": {"blocked_by": [], "blocks": []}
     });
-    let directory = root.join(".trk/sessions/setup-preview");
-    let checkout = env::git_info(root);
-    let worktree = root
-        .join(env::expand_tilde(
-            schema
-                .catalog
-                .settings
-                .run
-                .worktrees
-                .as_deref()
-                .unwrap_or(".trk/worktrees"),
-        ))
-        .join("setup-preview");
+    let paths = loc.run_paths(schema, "setup-preview", "setup-preview")?;
     let binary = std::env::current_exe()?;
     let environment = std::collections::BTreeMap::new();
     let plan = schema.compiler().compile(CompileInput {
@@ -90,11 +78,7 @@ fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<()> {
         note: None,
         overrides: Overrides::default(),
         session: SessionContext {
-            project_root: root,
-            checkout_root: checkout.as_ref().map(|git| git.toplevel.as_path()),
-            issue_worktree: checkout.as_ref().map(|_| worktree.as_path()),
-            session_dir: &directory,
-            is_git: checkout.is_some(),
+            paths: &paths,
             base: schema
                 .catalog
                 .settings
@@ -115,7 +99,7 @@ fn available(schema: &crate::schema2::Schema2, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn shared(root: &Path) -> Result<bool> {
+fn shared(loc: &env::Location) -> Result<bool> {
     let Some(path) = trk_core::config::user_dir() else {
         return Ok(false);
     };
@@ -135,7 +119,7 @@ fn shared(root: &Path) -> Result<bool> {
     }
     // Inheritance needs a usable default harness, not an available launcher.
     // Launcher probes belong to interactive selection of a built-in profile.
-    Ok(available(&schema, root).is_ok())
+    Ok(available(&schema, loc).is_ok())
 }
 
 pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
@@ -150,7 +134,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
         );
     }
     let loc = env::Location::find(g);
-    let existing = loc.dir.join("config.toml").exists();
+    let existing = loc.home.dir.join("config.toml").exists();
     if let Some(prefix) = &prefix {
         trk_core::store::check_prefix(prefix)?;
         if existing {
@@ -174,8 +158,8 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
     }
     println!(
         "Project state: {}\nDatabase: {}",
-        loc.dir.display(),
-        loc.db().display()
+        loc.home.dir.display(),
+        loc.home.db.display()
     );
     let Some(mode) = choose("Setup mode", &["Tracking only".into(), "Run agents".into()])? else {
         return Ok(cancelled());
@@ -200,7 +184,7 @@ pub(super) fn run(g: &Global, prefix: Option<String>) -> Result<Out> {
             verification(&env.user.run.verify)
         );
     } else if agents {
-        if shared(&loc.root)? {
+        if shared(&loc)? {
             let Some(source) = choose(
                 "Resource source",
                 &[

@@ -1179,7 +1179,7 @@ pub fn check(
             if !watch.enabled(&store)? {
                 return Ok(Out::Silent(json!({"disabled": true})));
             }
-            lifecycle::bound_log(&env.dir)?;
+            lifecycle::bound_log(&env.loc.home.dir)?;
             interrupt.check()?;
             if executable.changed()? {
                 executable.restart(env, &completed, watch.managed())?;
@@ -1226,7 +1226,7 @@ pub fn check(
                 }
             }
             watch.pass(true)?;
-            lifecycle::bound_log(&env.dir)?;
+            lifecycle::bound_log(&env.loc.home.dir)?;
             if !watch.enabled(&store)? {
                 return Ok(Out::Silent(json!({"disabled": true})));
             }
@@ -1253,7 +1253,7 @@ pub fn check(
                     if !watch.enabled(&store)? {
                         return Ok(Out::Silent(json!({"disabled": true})));
                     }
-                    lifecycle::bound_log(&env.dir)?;
+                    lifecycle::bound_log(&env.loc.home.dir)?;
                     if executable.changed()? {
                         executable.restart(env, &completed, watch.managed())?;
                     }

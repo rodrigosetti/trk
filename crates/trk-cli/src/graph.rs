@@ -40,7 +40,7 @@ pub(crate) fn run(g: &Global, args: GraphArgs) -> Result<()> {
         .as_deref()
         .map(|q| crate::query::resolve(&env, q, None, None, None, false))
         .transpose()?;
-    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let nodes = store.read(env.actor.as_deref(), |c| {
         let seeds = if let Some(id) = &args.id {
             vec![c.issue_view(

@@ -8,6 +8,7 @@ use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::{BundleId, ImportGraph};
 use trk_core::config_v2::resources::{AssetIdentity, BuiltinResources};
 use trk_core::config_v2::{Deliverable, LandingKind, Workspace};
+use trk_core::context::{RepositoryWorkspace, RunPaths};
 
 const ROUTES: &[(&str, &str, &str)] = &[
     ("change", "implementer", "repository_change"),
@@ -79,11 +80,15 @@ fn compile_with_overrides(
         note: None,
         overrides,
         session: SessionContext {
-            project_root: root,
-            checkout_root: Some(root),
-            issue_worktree: Some(&worktree),
-            session_dir: &session_dir,
-            is_git,
+            paths: &RunPaths {
+                project_root: root.to_owned(),
+                session_dir: session_dir.clone(),
+                repository: is_git.then(|| RepositoryWorkspace {
+                    primary: root,
+                    worktree: worktree.clone(),
+                    cwd: worktree.clone(),
+                }),
+            },
             base: "integration",
             actor: "agent:package-test",
             terminal: "package-test",

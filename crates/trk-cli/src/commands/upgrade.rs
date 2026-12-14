@@ -97,7 +97,7 @@ pub(super) fn run(
     if !loc.installed() {
         return Err(loc.not_installed());
     }
-    let provenance = install_source::status(&loc.dir);
+    let provenance = install_source::status(&loc.home.dir);
     let selected = if minimal {
         Some(Source::Shared)
     } else if let Some(path) = from {
@@ -136,14 +136,14 @@ pub(super) fn run(
 }
 
 fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -> Result<Out> {
-    let provenance = install_source::status(&loc.dir);
-    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.dir))?;
+    let provenance = install_source::status(&loc.home.dir);
+    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.home.dir))?;
 
     // Copy DB + WAL/journal under source locks. SQLite recovery, if needed,
     // touches only this disposable copy. Never call Store::open/install here.
     let snapshot = tempfile::tempdir()?;
     let database = snapshot.path().join(DB_NAME);
-    super::show_snapshot::copy(&loc.db(), &database)?;
+    super::show_snapshot::copy(&loc.home.db, &database)?;
     let conn = rusqlite::Connection::open(&database)?;
     let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let target = trk_core::store::schema_version();
@@ -168,7 +168,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "current"
     };
     let resources = match &selected {
-        Some(source) => compare(&loc.dir, source)
+        Some(source) => compare(&loc.home.dir, source)
             .unwrap_or_else(|error| Resources::empty("unavailable", Some(error.to_string()))),
         None => match &provenance {
             Status::Unavailable { reason, .. } => {
@@ -195,7 +195,7 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
             let mut args = vec![
                 "trk".to_owned(),
                 "--dir".into(),
-                loc.dir.to_string_lossy().into_owned(),
+                loc.home.dir.to_string_lossy().into_owned(),
                 "install".into(),
             ];
             match source {
@@ -219,11 +219,11 @@ fn inspect(loc: &Location, selected: Option<Source>, candidate: Option<&Path>) -
         "Agent skill and already-installed Herdr integration",
     ];
     let data = json!({
-        "read_only": true, "root": loc.root, "dir": loc.dir,
+        "read_only": true, "root": loc.root, "dir": loc.home.dir,
         "install_source": provenance, "selected_source": selected,
         "database": {"current_version": current, "target_version": target, "minimum_supported_version": minimum, "pending_migrations": pending, "status": status,
             "admission_error": admission.as_ref().err().map(|error| error.to_json()),
-            "backup_required": backup_required, "backup_directory": loc.dir.join("backups"),
+            "backup_required": backup_required, "backup_directory": loc.home.dir.join("backups"),
             "backup_policy": "On successful migration keep five historical automatic snapshots; failed attempts replace the pending snapshot. Manual backups are preserved."},
         "resources": resources,
         "semantic_migration": semantic,

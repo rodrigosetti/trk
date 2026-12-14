@@ -235,7 +235,7 @@ fn session_dir(env: &Env, session: &str, cwd: &Path, dry_run: bool) -> Result<Re
     if uuid::Uuid::parse_str(session).is_err() {
         return Ok(Resource::new("skipped", "session id is not a UUID"));
     }
-    let path = env.sessions_dir().join(session);
+    let path = env.loc.home.sessions_dir().join(session);
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -248,7 +248,7 @@ fn session_dir(env: &Env, session: &str, cwd: &Path, dry_run: bool) -> Result<Re
     };
     // Do not let a symlinked sessions root redefine the deletion boundary, or
     // a UUID symlink establish ownership of another session's directory.
-    let root = resolved(&env.dir)?.join("sessions");
+    let root = resolved(&env.loc.home.dir)?.join("sessions");
     let target = resolved(&path)?;
     if !metadata.is_dir() || target == root || !target.starts_with(&root) {
         return Ok(Resource::new(
@@ -626,6 +626,8 @@ fn collect_with_recovery(
                             .any(|item| item["terminal"] == terminal && item["status"] == "skipped")
                     }) && (rex.is_some()
                         || env
+                            .loc
+                            .home
                             .sessions_dir()
                             .join(session)
                             .join("herdr-session.json")
@@ -648,7 +650,7 @@ fn collect_with_recovery(
                         removed.push(resource.reason.clone());
                     }
                     let mut item = serde_json::to_value(resource)?;
-                    item["path"] = json!(env.sessions_dir().join(session));
+                    item["path"] = json!(env.loc.home.sessions_dir().join(session));
                     directories.push(item);
                 }
                 if let Some(path) = &claim.worktree

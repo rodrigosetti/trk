@@ -634,8 +634,8 @@ pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<
             .with_hint("open Herdr, then run this again")
     })?;
     let own = std::env::var("HC_TERMINAL_ID").ok();
-    let target = pick_space(&ui, space, own.as_deref(), &env.root)?;
-    let file = env.dir.join(PANELS_FILE);
+    let target = pick_space(&ui, space, own.as_deref(), &env.loc.root)?;
+    let file = env.loc.home.dir.join(PANELS_FILE);
     let mut panels = read_panels(&file);
     let show_space = || -> Result<()> {
         if !target.active {
@@ -666,7 +666,7 @@ pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<
         }
     }
 
-    let props = json!({"folder": env.root}).to_string();
+    let props = json!({"folder": env.loc.root}).to_string();
     let made = match place {
         Place::Tab => json_command(
             "herdr-app",
@@ -699,10 +699,13 @@ pub fn open(env: &Env, app: &Path, place: Place, space: Option<&str>) -> Result<
         text.push_str(&format!("{line}\n"));
     }
     text.push_str(&match place {
-        Place::Tab => format!("opened the trk panel for {} as a tab", env.root.display()),
+        Place::Tab => format!(
+            "opened the trk panel for {} as a tab",
+            env.loc.root.display()
+        ),
         _ => format!(
             "opened the trk panel for {} beside this pane",
-            env.root.display()
+            env.loc.root.display()
         ),
     });
     text.push_str("\nIt stays in this space until you close it in Herdr.");

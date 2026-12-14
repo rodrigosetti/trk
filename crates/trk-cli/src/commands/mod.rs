@@ -120,7 +120,7 @@ pub(super) fn dispatch(
     if !readonly {
         // This dispatch is called only by main, before source SQLite connections.
         // Runtime configuration reloads must not take these process-wide file locks.
-        show_snapshot::check_upgrade(&env.db)?;
+        show_snapshot::check_upgrade(&env.loc.home.db)?;
     }
     match cmd {
         Cmd::Install { .. } | Cmd::Upgrade { .. } | Cmd::Graph(_) => unreachable!(),

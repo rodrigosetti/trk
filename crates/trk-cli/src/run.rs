@@ -521,7 +521,7 @@ fn foreground_status(shell_command: &str) -> std::io::Result<ExitStatus> {
 fn launch_store(env: &Env) -> Result<trk_core::Store> {
     let mut opts = env.store_opts()?;
     opts.run_authority = None;
-    trk_core::Store::open(&env.db, opts)
+    trk_core::Store::open(&env.loc.home.db, opts)
 }
 
 pub fn run(env: &Env, a: RunArgs) -> Result<Out> {

@@ -177,3 +177,82 @@ fn repository_root_projects_keep_run_check_and_gc_behavior() {
         project_workflow("", external);
     }
 }
+
+#[test]
+fn explicit_tracker_uses_selected_checkout_for_preview_review_and_launch() {
+    let e = Env::new();
+    let repo = e.repo().canonicalize().unwrap();
+    let project = repo.join("services/api");
+    let state = project.join("custom state");
+    let worktrees = e.dir.path().canonicalize().unwrap().join("external trees");
+    let caller = e.dir.path().join("other");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir(&caller).unwrap();
+    git(&caller, &["init", "-q", "-b", "other"]);
+    e.configure(|config| {
+        config["run"]["worktrees"] = worktrees.to_str().unwrap().into();
+        config["types"]["change"].as_table_mut().unwrap().insert(
+            "guidance".into(),
+            toml::Value::try_from(["kit.prompts.info"]).unwrap(),
+        );
+        config["imports"]
+            .as_table_mut()
+            .unwrap()
+            .insert("kit".into(), "kit/bundle.toml".into());
+    });
+    std::fs::rename(e.trk_dir(), &state).unwrap();
+    let kit = state.join("kit");
+    std::fs::create_dir(&kit).unwrap();
+    std::fs::write(
+        kit.join("bundle.toml"),
+        "schema = 2\n[exports.prompts]\ninfo = 'prompts.info'\n[prompts.info]\nsource = 'file'\npath = 'main.j2'\n",
+    ).unwrap();
+    std::fs::write(kit.join("main.j2"), "{% include 'source.j2' %}").unwrap();
+    std::fs::write(kit.join("source.j2"), "DECLARING BUNDLE {{ project.root }}").unwrap();
+    std::fs::write(state.join("source.j2"), "wrong source").unwrap();
+    let selected = |args: &[&str]| {
+        let mut cmd = e.cmd();
+        cmd.env("TRK_DIR", &state);
+        success(cmd, &caller, args)
+    };
+    let issue = selected(&["create", "Keep the checkout and runtime distinct"]);
+    let id = issue["id"].as_str().unwrap();
+    let worktree = worktrees.join(id);
+    let preview = selected(&["run", id, "--dry-run", "--full"]);
+    assert_eq!(preview["workspace"]["worktree"], json!(worktree));
+    assert_eq!(
+        preview["workspace"]["cwd"],
+        json!(worktree.join("services/api"))
+    );
+    assert!(
+        preview["instructions"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("DECLARING BUNDLE {}", project.display()))
+    );
+    let agent = selected(&["agent", "preview", "agents.worker", "--issue", id]);
+    assert_eq!(agent["workspace"], preview["workspace"]);
+    let report = selected(&["upgrade"]);
+    let change = report["semantic_migration"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["type"] == "change")
+        .unwrap();
+    for version in ["old", "new"] {
+        assert_eq!(
+            change[version]["plan"]["workspace"]["cwd"],
+            json!(worktrees.join("migration-preview/services/api"))
+        );
+    }
+    assert!(!worktree.exists());
+    let prepared = selected(&["run", id, "--print", "--full"]);
+    assert_eq!(prepared["workspace"], preview["workspace"]);
+    let session = Path::new(prepared["identity"]["session_dir"].as_str().unwrap());
+    assert!(session.starts_with(state.join("sessions")));
+    assert!(session.join("briefing.md").is_file());
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), id);
+    assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains(worktree.to_str().unwrap()));
+    assert!(!caller.join(".trk").exists());
+    assert!(!project.join(".trk").exists());
+}

@@ -48,9 +48,9 @@ pub(in crate::commands) fn apply(
         ));
     }
     let loc = Location::find(g);
-    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.dir))?;
-    super::super::show_snapshot::check_upgrade(&loc.db())?;
-    if report["data"]["dir"] != json!(loc.dir) || report["data"]["root"] != json!(loc.root) {
+    crate::schema2::Schema2::validate_versions(&trk_core::config::ConfigDir::new(&loc.home.dir))?;
+    super::super::show_snapshot::check_upgrade(&loc.home.db)?;
+    if report["data"]["dir"] != json!(loc.home.dir) || report["data"]["root"] != json!(loc.root) {
         return Err(bad_args("preview belongs to another project"));
     }
     if artifact["selected_source"].is_null() {
@@ -81,7 +81,7 @@ pub(in crate::commands) fn apply(
     let after = artifact["candidate"]["config_toml"]
         .as_str()
         .ok_or_else(|| bad_args("preview has no candidate configuration"))?;
-    let config = loc.dir.join("config.toml");
+    let config = loc.home.dir.join("config.toml");
     if !fs::symlink_metadata(&config)?.file_type().is_file() {
         return Err(bad_args(
             "migration requires a regular, non-symlink config.toml",
@@ -89,7 +89,7 @@ pub(in crate::commands) fn apply(
     }
     // Lock the directory inode, which survives config replacement. Serializes
     // semantic applies without creating a lock file on a refused application.
-    let directory = File::open(&loc.dir)?;
+    let directory = File::open(&loc.home.dir)?;
     match directory.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -99,7 +99,7 @@ pub(in crate::commands) fn apply(
         }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    let recovery = loc.dir.join("migrations").join(&hash);
+    let recovery = loc.home.dir.join("migrations").join(&hash);
     let journal_path = recovery.join("journal.json");
     let before = fs::read(&config)?;
     let before_hash = artifact["identities"]["files"][config.to_string_lossy().as_ref()]["sha256"]
@@ -142,11 +142,11 @@ pub(in crate::commands) fn apply(
             "stale preview: reviewed inputs changed; generate and review a fresh preview",
         ));
     }
-    super::super::show_snapshot::check_upgrade(&loc.db())?;
+    super::super::show_snapshot::check_upgrade(&loc.home.db)?;
     // Configuration publication never removes or rewrites custom resources.
     if !prepared {
         fs::create_dir_all(&recovery)?;
-        File::open(loc.dir.join("migrations"))?.sync_all()?;
+        File::open(loc.home.dir.join("migrations"))?.sync_all()?;
         directory.sync_all()?;
         publish(&recovery.join("config.before"), &before)?;
         publish(&recovery.join("config.after"), after.as_bytes())?;

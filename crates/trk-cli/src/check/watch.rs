@@ -53,7 +53,7 @@ impl<'a> Watch<'a> {
         let (stop, receiver) = mpsc::channel();
         watch.stop = Some(stop);
         // A separate connection also refreshes during long checks and GC.
-        let dir = env.dir.clone();
+        let dir = env.loc.home.dir.clone();
         watch.worker = Some(
             thread::Builder::new()
                 .name("check-heartbeat".into())

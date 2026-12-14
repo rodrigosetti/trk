@@ -82,12 +82,12 @@ fn launch_worktree(
 fn write_files(
     plan: &RunPlan,
     env: &Env,
-    session_dir: &Path,
-    checkout: Option<&Path>,
+    paths: &trk_core::context::RunPaths<'_>,
     id: &str,
     base: &str,
     reuse_worktree: bool,
 ) -> Result<Vec<String>> {
+    let checkout = paths.repository.as_ref().map(|repo| repo.primary);
     if let (Some(checkout), Some(worktree)) = (checkout, plan.workspace.worktree.as_deref()) {
         let decision = launch_worktree(checkout, worktree, id, reuse_worktree)?;
         ensure_worktree(checkout, worktree, id, base, decision)?;
@@ -95,7 +95,7 @@ fn write_files(
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(session_dir)?;
+        .create(&paths.session_dir)?;
     std::fs::create_dir_all(&plan.workspace.cwd)?;
     let installed =
         crate::skill::install(&plan.workspace.cwd, checkout.is_some(), &env.user.skill)?;
@@ -190,17 +190,16 @@ pub(super) fn run(
         ))
     })?;
     let uuid = uuid::Uuid::new_v4().to_string();
-    let session_dir = env.sessions_dir().join(&uuid);
-    let checkout = env.checkout();
-    // Git discovery returns physical roots; use the same identity for explicit TRK_DIR aliases.
-    let project_root = std::fs::canonicalize(&env.root)?;
-    let worktree = checkout.as_ref().map(|_| env.worktrees_dir().join(id));
+    let paths = env.loc.run_paths(config, id, &uuid)?;
+    let session_dir = &paths.session_dir;
+    let checkout = paths.repository.as_ref().map(|repo| repo.primary);
+    let worktree = paths
+        .repository
+        .as_ref()
+        .map(|repo| repo.worktree.as_path());
     let base = env.base();
     let binary = PathBuf::from(trk_bin());
-    let mut trk_env = BTreeMap::from([("TRK_DIR".into(), env.dir_env())]);
-    if let Some(path) = &env.config.user_path {
-        trk_env.insert("TRK_USER_DIR".into(), path.to_string_lossy().into_owned());
-    }
+    let mut trk_env = env.launch_env(env.config.user_path.as_deref());
     if let Ok(path) = std::env::var("PATH") {
         trk_env.insert("PATH".into(), path);
     }
@@ -220,17 +219,13 @@ pub(super) fn run(
                 note: args.note.as_deref(),
                 overrides: overrides.clone(),
                 session: SessionContext {
-                    project_root: &project_root,
-                    checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
-                    issue_worktree: worktree.as_deref(),
-                    session_dir: &session_dir,
-                    is_git: checkout.is_some(),
+                    paths: &paths,
                     base: &base,
                     actor,
                     terminal,
                     trk_bin: &binary,
                     trk_env,
-                    gate_discovery: Some(crate::gates::current(env, issue, worktree.as_deref())?),
+                    gate_discovery: Some(crate::gates::current(env, issue, worktree)?),
                 },
             };
             if selection.is_none() {
@@ -255,7 +250,12 @@ pub(super) fn run(
         selected = Some(choose_launcher(&mut decisions, env)?);
     }
     let naming = selected.clone().unwrap_or_default();
-    let project = env.root.file_name().unwrap_or_default().to_string_lossy();
+    let project = env
+        .loc
+        .root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
     let issue_type = issue["type"].as_str().unwrap_or_default().to_owned();
     let mut terminal = naming.terminal_name(&[
         ("id", id),
@@ -310,7 +310,7 @@ pub(super) fn run(
             "replacement launch would introduce a different workspace",
         ));
     }
-    if let (Some(checkout), Some(worktree)) = (&checkout, &plan.workspace.worktree) {
+    if let (Some(checkout), Some(worktree)) = (checkout, &plan.workspace.worktree) {
         launch_worktree(checkout, worktree, id, reuse_worktree)?;
     }
     if queue_replacement
@@ -457,16 +457,8 @@ pub(super) fn run(
             Ok(())
         });
     };
-    let mut warnings = write_files(
-        &plan,
-        env,
-        &session_dir,
-        checkout.as_deref(),
-        id,
-        &base,
-        reuse_worktree,
-    )
-    .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
+    let mut warnings = write_files(&plan, env, &paths, id, &base, reuse_worktree)
+        .inspect_err(|error| undo(&mut store, &format!("launch failed: {error}")))?;
     if args.print {
         let data = if args.full {
             snapshot
@@ -538,7 +530,7 @@ pub(super) fn run(
             &cwd,
             &vars["shell_command"],
             matches!(plan.workspace.kind, Workspace::ProjectRoot),
-            &session_dir,
+            session_dir,
         ) {
             Ok(launched) => launched,
             Err(failure) => {

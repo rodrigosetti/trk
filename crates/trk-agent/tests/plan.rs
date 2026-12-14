@@ -9,6 +9,7 @@ use trk_agent::plan::{
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::ImportGraph;
 use trk_core::config_v2::{Reasoning, ToolPolicy};
+use trk_core::context::{RepositoryWorkspace, RunPaths};
 
 const CONFIG: &str = r#"
 schema = 2
@@ -136,7 +137,9 @@ fn compile_with_epics(
     })?;
     let session_dir = dir.path().join("session-not-created");
     let worktree = dir.path().join("worktree-not-created");
-    let env = BTreeMap::from([("TRK_DIR".into(), dir.path().to_string_lossy().into_owned())]);
+    let home = dir.path().join("state");
+    let checkout = dir.path().join("checkout");
+    let env = BTreeMap::from([("TRK_DIR".into(), home.to_string_lossy().into_owned())]);
     let mut issue = issue.clone();
     issue["difficulty"] = json!(difficulty);
     let result = Compiler::new(&catalog, None, &graph).compile(CompileInput {
@@ -145,11 +148,15 @@ fn compile_with_epics(
         note: None,
         overrides,
         session: SessionContext {
-            project_root: dir.path(),
-            checkout_root: Some(dir.path()),
-            issue_worktree: Some(&worktree),
-            session_dir: &session_dir,
-            is_git,
+            paths: &RunPaths {
+                project_root: dir.path().join("project"),
+                session_dir: session_dir.clone(),
+                repository: is_git.then(|| RepositoryWorkspace {
+                    primary: &checkout,
+                    worktree: worktree.clone(),
+                    cwd: worktree.join("service"),
+                }),
+            },
             base: "main",
             actor: "agent:test",
             terminal: "test-session",
@@ -173,6 +180,15 @@ fn compile_with_epics(
 fn compiles_ordered_content_guidance_and_default_without_difficulty() {
     let plan = compile(CONFIG, &issue("bug"), Overrides::default(), true, None).unwrap();
     assert!(plan.difficulty.is_none());
+    let root = Path::new(&plan.execution.env["TRK_DIR"]).parent().unwrap();
+    assert_eq!(
+        plan.workspace.worktree,
+        Some(root.join("worktree-not-created"))
+    );
+    assert_eq!(
+        plan.workspace.cwd,
+        root.join("worktree-not-created/service")
+    );
     assert_eq!(plan.model.as_deref(), Some("normal"));
     assert_eq!(plan.reasoning, Some(Reasoning::Medium));
     assert_eq!(plan.execution.argv[0], "/never-run-harness");

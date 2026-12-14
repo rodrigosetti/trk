@@ -303,7 +303,7 @@ pub(crate) fn accept(
 ) -> Result<Admission> {
     // Wait admission is a lifecycle operation, not a sidecar-preserving probe.
     // Cooperate with supervisor writes through SQLite instead of raw file locks.
-    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let origin = Origin::read(env, id, &store)?;
     let workflow = origin.workflow(env)?;
     let discovery = discover_origin(env, &origin, workflow)?;
@@ -397,10 +397,10 @@ pub(crate) fn accept(
                 admission_error("branch completion requires the recorded issue Git worktree")
             })?;
         let recorded = Path::new(recorded);
-        let primary = env
-            .project_git
-            .as_ref()
-            .ok_or_else(|| admission_error("branch completion requires a primary Git checkout"))?;
+        let primary =
+            env.loc.project_git.as_ref().ok_or_else(|| {
+                admission_error("branch completion requires a primary Git checkout")
+            })?;
         let git = |cwd: &Path, args: &[&str]| -> Result<String> {
             let output = std::process::Command::new("git")
                 .args(args)
@@ -538,7 +538,11 @@ pub(crate) fn accept(
         definition_fingerprint: selected.definition_fingerprint.clone(),
         inputs: serde_json::to_value(inputs)?,
         context,
-        handler: pin_handler(definition, selected, &env.checks_dir().join("artifacts"))?,
+        handler: pin_handler(
+            definition,
+            selected,
+            &env.loc.home.checks_dir().join("artifacts"),
+        )?,
         display,
         schedule: GateSchedule {
             interval_seconds: i64::try_from(interval_ms / 1000)
@@ -813,19 +817,15 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
     let schema2 = crate::schema2::Schema2::load(&env.config)?;
     let user = schema2.user_config()?;
     let fresh = Env {
-        root: env.root.clone(),
-        dir: env.dir.clone(),
-        db: env.db.clone(),
+        loc: env.loc.clone(),
         config: env.config.clone(),
         user,
         schema2,
         actor: env.actor.clone(),
-        git: env.git.clone(),
-        project_git: env.project_git.clone(),
     };
     // Queue/broker execution already holds SQLite source connections. A raw
     // file snapshot would release their process-wide locks when its fds close.
-    let store = trk_core::Store::open_read_only(&fresh.db, fresh.store_opts()?)?;
+    let store = trk_core::Store::open_read_only(&fresh.loc.home.db, fresh.store_opts()?)?;
     let discovery = for_issue_from_store(&fresh, id, &store)?;
     let selected = discovery.select(&gate.gate).map_err(admission_error)?;
     if selected.definition_fingerprint != gate.definition_fingerprint {
@@ -835,7 +835,12 @@ pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
     }
     let identity = &selected.origins.last().expect("gate origin").identity;
     let definition = &fresh.schema2.catalog.resources.gates[identity];
-    if pin_handler(definition, selected, &env.checks_dir().join("artifacts"))? != gate.handler {
+    if pin_handler(
+        definition,
+        selected,
+        &env.loc.home.checks_dir().join("artifacts"),
+    )? != gate.handler
+    {
         return Err(admission_error(
             "accepted gate executable or execution policy changed",
         ));

@@ -42,6 +42,43 @@ can restore them. Third-party actions in all workflows use full commit SHAs.
 Dependabot checks Cargo dependencies and GitHub Actions weekly; review and land
 its update PRs to keep the lockfile and action pins current.
 
+## Per-user tracker transition
+
+`PER_USER_TRACKER_SPEC.md` in the source root is the approved design. Until
+cutover, use the installed CLI for coordination and `cargo_bin("trk")` for
+fixtures. Give each fixture its own temporary home, user settings, database
+and Git roots. Clear inherited tracker, actor/run and launcher selection **in
+the child only**, then set fixture values. Bound Git discovery with
+`GIT_CEILING_DIRECTORIES` when temporary directories are inside a worktree;
+use an explicit tracker for an uninstalled non-Git fixture. Never let a
+candidate discover the surrounding live tracker.
+
+### Legacy assumptions to migrate
+
+| Boundary | Current owners and dependencies |
+| --- | --- |
+| Discovery and storage | CLI `env::Location` handles `--dir`/`TRK_DIR`, nearest database, linked checkout mirroring and the explicit directory's parent. `commands/{install,upgrade,project,show,observe}` use installation paths, provenance, backups and qualified reads. `show_snapshot` locks database/WAL files. `upgrade/application` locks the directory across config replacement. |
+| Catalog and prompts | `schema2`, core `config_v2/{graph,resources,catalog,effective_settings}` and agent `plan_prompt` retain user/project graphs and declaring bundle identities. Standard `roles/{tracker_rules,trk_config}`, `workflows/{notes,service_operation,project_configuration,repository_change}` and branch landings assume project settings, root, worktree or base. `compute.toml` passes `trk_env.TRK_DIR` to the harness. |
+| Launch identity | CLI `commands/{claims,agents,install/guided,upgrade/semantic}` and `run/schema2` distinguish invocation Git, selected primary, component cwd and session files. `launcher`, `rex`, `herdr`, `session`, `run_status` and core `run`, `rex`, `worker`, `wake` retain profile, destination, run, claim and generation bindings. `gates` inspects actual worktree metadata; `check/gate` and the branch handlers use pinned context, not current cwd. |
+| Locks and cleanup | `check/{lifecycle,supervisor,watch}`, `worker` and `check.rs` use queue-control, queue-supervisor, worker-dispatch and worker-retirement files, queue logs, SQLite check ownership and GC reservations. Supervisor children and dashboard commands propagate `TRK_DIR`. `gc` and `herdr/cleanup` check configured roots and recorded resources. Git `info/exclude.trk.lock` and `skill`'s install lock protect their own targets, not the database. |
+| IDs and clients | Core `config`, `config_v2`, `store::{check_prefix,Ctx::resolve}` and `ops` validate, allocate and resolve prefixed IDs and suffixes. Check schema SQL, seed settings, install/guided defaults, `whoami`, qualified `show`, exact `observe`, dashboard `highlight_ids`, terminal naming, branch names and gate bindings together. Herdr `trk` pins `--dir`; `trk-tabs` watches project database paths. Include `skills/trk`, packaging, dashboard tour and upgrade scripts in selector changes. |
+
+### Offline import fixture matrix
+
+Build disposable sources, not copies of a running installation. Keep `(source
+token, entity kind, old key) → destination key` plus the snapshot fingerprint
+in the reviewed plan. Allocate issue IDs independently of suffixes, reserve
+existing destination keys, then translate structured edges, claim/run cycles,
+event and delivery references. Keep prose, original payloads and hash-bound
+receipts in the source namespace; never import process or replay authority.
+
+| Fixtures to extend | Inputs and comparisons |
+| --- | --- |
+| CLI `monorepo`, `qualified_show`, `run_worktree`, `user_config` | Linked and nested projects, two catalogs in one checkout, same-name separate clones, non-Git and missing roots, symlink aliases and relocated copies. Compare owner-relative imports/includes, workspace and landing previews. |
+| Core `store`, `content`, `blockers`, `epics`, `search_index` | Two sources with identical full IDs, suffixes, event numbers and epic names plus a populated destination. Compare legacy descriptions, saved fields, amended notes, cross-source edges, cycles, readiness and rebuilt search. |
+| Core `runs`, `waits`, `recovery`; CLI `branch_gates`, `named_gates`, `worker` | Manual waits, historical receipts, unresolved publication, live leases, enabled automation and conflicting destinations. Compare history and evidence bytes; block activation on ownership or unresolved references. |
+| CLI `upgrade`, core `store.rs` migration tests, `scripts/fixtures/schema_v25.sql` | Use `MIN_SCHEMA_VERSION` through `schema_version()` for supported copies; include retired, newer, invalid and WAL-bearing sources. Exercise duplicate snapshots, drift, interrupted activation and rollback separately from schema upgrade. |
+
 ## Standard bundle conformance
 
 Conformance exercises the shipped bundle through the same catalog, compiler and

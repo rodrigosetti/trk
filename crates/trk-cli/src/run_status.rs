@@ -222,9 +222,12 @@ mod tests {
             })
             .unwrap();
         let env = Env {
-            root: dir.path().into(),
-            dir: dir.path().into(),
-            db,
+            loc: crate::env::Location {
+                root: dir.path().into(),
+                home: trk_core::context::TrackerHome::new(dir.path().into()),
+                git: None,
+                project_git: None,
+            },
             config: ConfigDir {
                 path: dir.path().into(),
                 user_path: None,
@@ -236,8 +239,6 @@ mod tests {
             )
             .unwrap(),
             actor: Some(HUMAN.into()),
-            git: None,
-            project_git: None,
         };
         (dir, store, env, run)
     }
@@ -431,7 +432,7 @@ mod tests {
             );
             assert_eq!(dashboard.workers[0].occupied, 1);
             env.schema2 = crate::schema2::Schema2::from_text(
-                &ConfigDir::with_user_dir(&env.dir, None),
+                &env.config,
                 &format!(
                     "schema = 2\n[launcher.profiles.recorded]\nexists = [\"{}\"]\n",
                     if absent { "true" } else { "false" }

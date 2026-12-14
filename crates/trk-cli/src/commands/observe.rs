@@ -137,7 +137,7 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
     if let Some(observer) = observer {
         local_id(observer)?;
     }
-    let database = std::fs::canonicalize(&env.db)?;
+    let database = std::fs::canonicalize(&env.loc.home.db)?;
     let metadata = std::fs::metadata(&database)?;
     let identity = (metadata.dev(), metadata.ino());
     let store = Store::open_read_only(&database, env.store_opts()?)?;
@@ -170,7 +170,8 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
         let metadata =
             std::fs::metadata(&database).map_err(|_| outcome(target, "tracker_changed"))?;
         if identity != (metadata.dev(), metadata.ino())
-            || std::fs::canonicalize(&env.db).map_err(|_| outcome(target, "tracker_changed"))?
+            || std::fs::canonicalize(&env.loc.home.db)
+                .map_err(|_| outcome(target, "tracker_changed"))?
                 != database
         {
             return Err(outcome(target, "tracker_changed"));
@@ -208,7 +209,8 @@ pub(super) fn run(env: &Env, target: &str, timeout: &str, observer: Option<&str>
             let metadata =
                 std::fs::metadata(&database).map_err(|_| outcome(target, "tracker_changed"))?;
             if identity != (metadata.dev(), metadata.ino())
-                || std::fs::canonicalize(&env.db).map_err(|_| outcome(target, "tracker_changed"))?
+                || std::fs::canonicalize(&env.loc.home.db)
+                    .map_err(|_| outcome(target, "tracker_changed"))?
                     != database
             {
                 return Err(outcome(target, "tracker_changed"));

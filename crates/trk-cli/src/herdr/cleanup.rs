@@ -48,7 +48,7 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
         // Historical/manual actors need not name a trk run session directory.
         return Ok(None);
     }
-    let directory = env.sessions_dir().join(session);
+    let directory = env.loc.home.sessions_dir().join(session);
     let path = directory.join("herdr-session.json");
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -56,6 +56,8 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
         Err(error) => return Err(format!("cannot read Herdr session metadata: {error}")),
     };
     let root = env
+        .loc
+        .home
         .dir
         .canonicalize()
         .map_err(|error| error.to_string())?

@@ -20,6 +20,7 @@ use trk_core::config_v2::resources::BundleId;
 use trk_core::config_v2::{
     Deliverable, Harness, Integration, LandingKind, Reasoning, ToolPolicy, Workspace,
 };
+use trk_core::context::RunPaths;
 use trk_core::error::{Code, Error, Result};
 use trk_core::model::Epic;
 
@@ -47,12 +48,7 @@ pub struct Overrides {
 }
 
 pub struct SessionContext<'a> {
-    pub project_root: &'a Path,
-    /// Primary repository root; retains a monorepo project's relative launch cwd.
-    pub checkout_root: Option<&'a Path>,
-    pub issue_worktree: Option<&'a Path>,
-    pub session_dir: &'a Path,
-    pub is_git: bool,
+    pub paths: &'a RunPaths<'a>,
     pub base: &'a str,
     pub actor: &'a str,
     pub terminal: &'a str,
@@ -387,11 +383,19 @@ impl<'g, 'p> Compiler<'g, 'p> {
 
     /// Resolve stable bindings without interpreting identity-dependent templates.
     pub fn select(&self, input: &CompileInput<'_>) -> Result<RunSelection<'g>> {
-        let session = &input.session;
-        for path in [session.project_root, session.session_dir, session.trk_bin]
-            .into_iter()
-            .chain(session.issue_worktree)
-        {
+        let paths = input.session.paths;
+        let repository = paths.repository.as_ref();
+        for path in [
+            paths.project_root.as_path(),
+            &paths.session_dir,
+            input.session.trk_bin,
+        ]
+        .into_iter()
+        .chain(
+            repository
+                .into_iter()
+                .flat_map(|repo| [repo.primary, repo.worktree.as_path(), repo.cwd.as_path()]),
+        ) {
             if !path.is_absolute() {
                 return Err(Error::new(
                     Code::ConfigInvalid,
@@ -457,42 +461,17 @@ impl<'g, 'p> Compiler<'g, 'p> {
             .as_ref()
             .expect("catalog validates workflow")
             .value;
-        if matches!(deliverable, Deliverable::Branch) && !input.session.is_git {
+        if matches!(deliverable, Deliverable::Branch) && repository.is_none() {
             return Err(invalid(workflow_ref, "branch delivery requires Git; select an explicit non-branch workflow outside Git")
                 .with_hint("route this type to a session_directory or project_root workflow with a non-branch deliverable"));
         }
-        let worktree = if matches!(workspace, Workspace::IssueWorktree) && input.session.is_git {
-            Some(
-                input
-                    .session
-                    .issue_worktree
-                    .ok_or_else(|| {
-                        invalid(
-                            workflow_ref,
-                            "issue_worktree requires a prospective worktree path",
-                        )
-                    })?
-                    .to_path_buf(),
-            )
-        } else {
-            None
-        };
-        let cwd = match workspace {
-            Workspace::ProjectRoot => session.project_root.to_path_buf(),
-            Workspace::SessionDirectory => session.session_dir.to_path_buf(),
-            Workspace::IssueWorktree => {
-                let root = worktree.as_deref().unwrap_or(session.session_dir);
-                match session.checkout_root {
-                    Some(checkout) => {
-                        root.join(session.project_root.strip_prefix(checkout).map_err(|_| {
-                            invalid(
-                                workflow_ref,
-                                "project root must be within the supplied repository root",
-                            )
-                        })?)
-                    }
-                    None => root.to_path_buf(),
-                }
+        let (cwd, worktree) = match (workspace, repository) {
+            (Workspace::ProjectRoot, _) => (paths.project_root.clone(), None),
+            (Workspace::IssueWorktree, Some(repo)) => {
+                (repo.cwd.clone(), Some(repo.worktree.clone()))
+            }
+            (Workspace::SessionDirectory, _) | (Workspace::IssueWorktree, None) => {
+                (paths.session_dir.clone(), None)
             }
         };
         let workspace_plan = WorkspacePlan {
@@ -662,18 +641,19 @@ impl<'g, 'p> Compiler<'g, 'p> {
         let deliverable = workspace_plan.deliverable;
         let settings = &self.catalog.settings;
         let session = &input.session;
+        let paths = session.paths;
         let mut context = prompt::rendering_context(
             input.issue,
             json!({
                 "epics": input.epics,
-                "project": { "name": session.project_root.file_name().unwrap_or_default().to_string_lossy(), "root": session.project_root, "prefix": settings.issues.prefix },
+                "project": { "name": paths.project_root.file_name().unwrap_or_default().to_string_lossy(), "root": paths.project_root, "prefix": settings.issues.prefix },
                 "type": { "name": issue_type, "description": issue_type_def.description.as_ref().map(|field| &field.value), "fields": issue_type_def.fields.as_ref().map(|field| &field.value) },
                 "agent": { "name": agent_ref.identity.name, "description": agent_def.description.as_ref().map(|field| &field.value) },
                 "workflow": { "name": workflow_ref.identity.name, "workspace": workspace, "deliverable": deliverable },
                 "landing": landing_kind,
                 "config": { "queue": settings.queue, "wait": settings.wait, "claims": settings.claims, "run": { "base": session.base, "worktrees": settings.run.worktrees, "verify": settings.run.verify, "landing": match landing_kind { Some(LandingKind::LocalMerge) => Some("merge"), Some(LandingKind::GithubPr) => Some("pr"), None => None } } },
                 "worktree": workspace_plan.worktree, "cwd": workspace_plan.cwd,
-                "session_dir": session.session_dir, "base": session.base,
+                "session_dir": paths.session_dir, "base": session.base,
                 "verify": settings.run.verify.as_deref().unwrap_or(""),
                 "actor": session.actor, "harness": harness_ref.identity.name,
                 "fold_instructions": true, "instructions": null,
@@ -733,15 +713,15 @@ impl<'g, 'p> Compiler<'g, 'p> {
         object.insert("instructions".into(), json!(instructions));
         object.insert(
             "briefing_file".into(),
-            json!(session.session_dir.join("briefing.md")),
+            json!(paths.session_dir.join("briefing.md")),
         );
         object.insert(
             "instructions_file".into(),
-            json!(session.session_dir.join("instructions.md")),
+            json!(paths.session_dir.join("instructions.md")),
         );
         object.insert(
             "mcp_json_file".into(),
-            json!(session.session_dir.join("mcp.json")),
+            json!(paths.session_dir.join("mcp.json")),
         );
         object.insert("trk_command".into(), json!(session.trk_bin));
         object.insert("trk_env".into(), json!(session.trk_env));

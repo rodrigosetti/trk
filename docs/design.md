@@ -245,6 +245,15 @@ Launched sessions receive `TRK_DIR` to preserve project identity. Gate handlers
 instead receive accepted repository/worktree/branch/base identity in JSON context;
 trk does not synthesize the former shell-condition `TRK_DIR`/`TRK_BASE` exports.
 
+The approved `PER_USER_TRACKER_SPEC.md` at the source root describes the
+target design, not the current CLI. In particular, an explicit directory
+still selects its parent as the legacy project root. The invocation checkout
+can be unrelated. The selected project's checkout determines Git operations;
+the configured worktree path can be external. A project at `services/api`
+launches in `<issue-worktree>/services/api`, but its claim names the whole
+worktree. Session files stay under the selected tracker. Neither the launch
+directory nor the tracker changes which manifest owns an import or prompt.
+
 ### Transactions and condition ownership
 
 - Connections use WAL, `synchronous=NORMAL`, foreign keys and a five-second busy

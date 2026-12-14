@@ -303,6 +303,8 @@ impl Env {
             // No ~/.claude here: the skill's Claude Code link is opt-in per test.
             .env("TRK_USER_DIR", self.user_dir())
             .env("HOME", self.dir.path().join("home"))
+            .env("GIT_CEILING_DIRECTORIES", self.dir.path())
+            .env_remove("TRK_HOME")
             .env("TRK_ACTOR", "human:alice@example.com")
             .env("TRK_NOW", "2026-11-20T10:00:00Z")
             .env_remove("TRK_FORMAT")

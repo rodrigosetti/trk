@@ -74,6 +74,9 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("trk"));
         cmd.current_dir(&self.root)
+            .env("HOME", self.temp.path().join("home"))
+            .env("GIT_CEILING_DIRECTORIES", self.temp.path())
+            .env_remove("TRK_HOME")
             .env_remove("TRK_DIR")
             .env_remove("TRK_FORMAT")
             .env_remove("TRK_RUN_ID")

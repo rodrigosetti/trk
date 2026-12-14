@@ -61,8 +61,8 @@ fn exclude_runtime(env: &Env) -> Result<()> {
         "worker-dispatch.lock",
         "worker-retirement.lock",
     ] {
-        if let Ok(path) = env.dir.join(name).strip_prefix(&env.root) {
-            git_exclude(&env.root, &format!("/{}", path.display()))?;
+        if let Ok(path) = env.loc.home.dir.join(name).strip_prefix(&env.loc.root) {
+            git_exclude(&env.loc.root, &format!("/{}", path.display()))?;
         }
     }
     Ok(())
@@ -84,7 +84,7 @@ fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(env.dir.join("queue-control.lock"))?;
+        .open(env.loc.home.dir.join("queue-control.lock"))?;
     loop {
         let result = if nonblocking {
             file.try_lock().map_err(std::io::Error::from)
@@ -113,7 +113,7 @@ pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(env.dir.join("worker-retirement.lock"))?;
+        .open(env.loc.home.dir.join("worker-retirement.lock"))?;
     loop {
         match if shared {
             file.lock_shared()
@@ -159,7 +159,7 @@ pub(super) fn failure(env: &Env, message: &str) -> Result<()> {
 pub(crate) fn status(env: &Env) -> Result<Out> {
     let queue = env.store()?.read(None, |c| c.queue())?;
     let mut data = serde_json::to_value(&queue)?;
-    data["log_path"] = json!(env.dir.join("queue.log"));
+    data["log_path"] = json!(env.loc.home.dir.join("queue.log"));
     let mut text = format!(
         "queue: {} (enabled: {})",
         data["status"].as_str().unwrap(),
@@ -178,7 +178,10 @@ pub(crate) fn status(env: &Env) -> Result<Out> {
             runner.last_pass_finished_at.as_deref().unwrap_or("-"),
             runner.next_pass_at.as_deref().unwrap_or("-")));
     }
-    text.push_str(&format!("\nlog: {}", env.dir.join("queue.log").display()));
+    text.push_str(&format!(
+        "\nlog: {}",
+        env.loc.home.dir.join("queue.log").display()
+    ));
     if !data["last_failure"].is_null() {
         text.push_str(&format!(
             "\nlast failure: {} ({})",
@@ -251,14 +254,14 @@ pub(crate) fn start_runner(
     {
         return started(env, Some(watch.pid), &watch.host, true, None);
     }
-    bound_log(&env.dir)?;
+    bound_log(&env.loc.home.dir)?;
     let log = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(env.dir.join("queue.log"))?;
+        .open(env.loc.home.dir.join("queue.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .current_dir(&env.root)
+        .current_dir(&env.loc.root)
         .args(["--as", actor, "--format", "pretty", "queue", "supervise"])
         .env("TRK_DIR", env.dir_env())
         .env_remove("TRK_RUN_ID")
@@ -282,7 +285,7 @@ pub(crate) fn start_runner(
         if let Some(exit) = child.try_wait()? {
             let message = format!(
                 "queue supervisor exited during startup: {exit}; see {}",
-                env.dir.join("queue.log").display()
+                env.loc.home.dir.join("queue.log").display()
             );
             failure(env, &message)?;
             return Err(Error::new(Code::InvalidState, message));
@@ -329,7 +332,7 @@ fn started(
     adopted: bool,
     supervisor_pid: Option<i64>,
 ) -> Result<Out> {
-    let log = env.dir.join("queue.log");
+    let log = env.loc.home.dir.join("queue.log");
     Ok(Out::Text(
         format!(
             "{} queue runner {} on {host}{}\nlog: {}",
@@ -436,7 +439,7 @@ fn signal(pid: i64, started_at: &str) -> Result<()> {
 }
 
 pub(crate) fn log(env: &Env, follow: bool, lines: usize) -> Result<Out> {
-    let path = env.dir.join("queue.log");
+    let path = env.loc.home.dir.join("queue.log");
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !follow => {

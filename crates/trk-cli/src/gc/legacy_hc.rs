@@ -140,7 +140,7 @@ fn collect(
         .worktree
         .as_deref()
         .map(std::path::Path::new)
-        .unwrap_or(&env.root);
+        .unwrap_or(&env.loc.root);
     let cwd_matches = detail["cwd"].as_str().is_some_and(|path| {
         let path = std::path::Path::new(path);
         path == cwd

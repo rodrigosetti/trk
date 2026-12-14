@@ -1,20 +1,12 @@
-//! Resolving the environment: the project's `.trk/` directory, the acting
-//! actor, and opening the store.
-//!
-//! Everything trk keeps lives in `<project root>/.trk/`, created by
-//! `trk install`:
-//!
-//! ```text
-//! .trk/trk.db                         the database
-//! .trk/config.toml agents/ prompts/ types/
-//! .trk/worktrees/<id>/                `trk run` worktrees (configurable)
-//! .trk/sessions/<uuid>/  .trk/checks/ session files and condition logs
-//! ```
+//! Legacy project discovery is the only place that infers a tracker from
+//! checkout ancestry (or a project root from an explicit tracker directory).
+//! Runtime storage, configuration sources and launch paths travel separately.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use trk_core::config::{ConfigDir, UserConfig, parse_duration};
+use trk_core::context::{RepositoryWorkspace, RunPaths, TrackerHome};
 use trk_core::error::{Code, Error, Result};
 use trk_core::{Store, StoreOpts};
 
@@ -22,22 +14,14 @@ use crate::Global;
 use crate::schema2::Schema2;
 
 pub const DIR_NAME: &str = ".trk";
-pub const DB_NAME: &str = "trk.db";
+pub const DB_NAME: &str = trk_core::context::DB_NAME;
 
 pub struct Env {
-    /// The project root: the directory that contains `.trk/`.
-    pub root: PathBuf,
-    /// `<root>/.trk`.
-    pub dir: PathBuf,
-    pub db: PathBuf,
+    pub loc: Location,
     pub config: ConfigDir,
     pub user: UserConfig,
     pub schema2: Schema2,
     pub actor: Option<String>,
-    /// The git checkout of the working directory, if any.
-    pub git: Option<GitInfo>,
-    /// The repository containing the project root, independent of the cwd.
-    pub project_git: Option<GitInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,11 +187,15 @@ pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
 #[path = "env/git_exclude_tests.rs"]
 mod git_exclude_tests;
 
-/// Where the project's `.trk/` is, or would be installed.
+/// The legacy selection, before resolving configuration or opening storage.
+#[derive(Clone)]
 pub struct Location {
     pub root: PathBuf,
-    pub dir: PathBuf,
+    pub home: TrackerHome,
+    /// Invocation checkout, used only to identify a manual claim's worktree.
     pub git: Option<GitInfo>,
+    /// Checkout containing the selected project, independent of invocation.
+    pub project_git: Option<GitInfo>,
 }
 
 impl Location {
@@ -221,6 +209,12 @@ impl Location {
     fn find_with(g: &Global, lookup: fn(&Path) -> Option<GitInfo>) -> Location {
         let cwd = canonical(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let git = lookup(&cwd);
+        let selected = |root: PathBuf, dir: PathBuf, git: Option<GitInfo>| Location {
+            project_git: lookup(&root),
+            home: TrackerHome::new(dir),
+            root,
+            git,
+        };
         if let Some(dir) = &g.dir {
             let dir = if dir.is_absolute() {
                 dir.clone()
@@ -228,7 +222,7 @@ impl Location {
                 cwd.join(dir)
             };
             let root = dir.parent().map(Path::to_path_buf).unwrap_or(cwd);
-            return Location { root, dir, git };
+            return selected(root, dir, git);
         }
         let root = cwd
             .ancestors()
@@ -249,19 +243,50 @@ impl Location {
             })
             .or_else(|| git.as_ref().map(|g| g.primary.clone()))
             .unwrap_or(cwd);
-        Location {
-            dir: root.join(DIR_NAME),
-            root,
-            git,
-        }
+        let dir = root.join(DIR_NAME);
+        selected(root, dir, git)
     }
 
-    pub fn db(&self) -> PathBuf {
-        self.dir.join(DB_NAME)
+    fn worktrees_dir(&self, schema: &Schema2) -> PathBuf {
+        let setting = schema
+            .catalog
+            .settings
+            .run
+            .worktrees
+            .as_deref()
+            .expect("resolved worktrees setting");
+        self.root.join(expand_tilde(setting))
+    }
+
+    /// Map a legacy monorepo component into the prospective issue worktree
+    /// once, before selection. Never project from the caller's checkout.
+    pub fn run_paths(&self, schema: &Schema2, issue: &str, session: &str) -> Result<RunPaths<'_>> {
+        let project_root = canonical(&self.root);
+        let repository = if let Some(git) = &self.project_git {
+            let relative = project_root.strip_prefix(&git.toplevel).map_err(|_| {
+                Error::new(
+                    Code::ConfigInvalid,
+                    "project root must be within the supplied repository root",
+                )
+            })?;
+            let worktree = self.worktrees_dir(schema).join(issue);
+            Some(RepositoryWorkspace {
+                primary: &git.primary,
+                cwd: worktree.join(relative),
+                worktree,
+            })
+        } else {
+            None
+        };
+        Ok(RunPaths {
+            project_root,
+            session_dir: self.home.sessions_dir().join(session),
+            repository,
+        })
     }
 
     pub fn installed(&self) -> bool {
-        self.db().is_file() && self.dir.join("config.toml").is_file()
+        self.home.db.is_file() && self.home.dir.join("config.toml").is_file()
     }
 
     pub fn not_installed(&self) -> Error {
@@ -289,27 +314,17 @@ impl Env {
         if !loc.installed() {
             return Err(loc.not_installed());
         }
-        let config = ConfigDir::new(&loc.dir);
-        Self::with_config_using(loc, g, config, git_info_readonly)
+        Self::at(loc, g)
     }
 
     pub fn at(loc: Location, g: &Global) -> Result<Env> {
-        let config = ConfigDir::new(&loc.dir);
+        let config = ConfigDir::new(&loc.home.dir);
         Self::with_config(loc, g, config)
     }
 
     /// Resolve explicitly selected configuration layers, without changing the
     /// process-wide user directory (also useful to isolated consumers).
     pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
-        Self::with_config_using(loc, g, config, git_info)
-    }
-
-    fn with_config_using(
-        loc: Location,
-        g: &Global,
-        config: ConfigDir,
-        lookup: fn(&Path) -> Option<GitInfo>,
-    ) -> Result<Env> {
         let schema2 = Schema2::load(&config)?;
         let user = schema2.user_config()?;
         let actor = match &g.actor {
@@ -317,15 +332,11 @@ impl Env {
             None => user.user.email.as_ref().map(|e| format!("human:{e}")),
         };
         Ok(Env {
-            project_git: lookup(&loc.root),
-            db: loc.db(),
-            root: loc.root,
-            dir: loc.dir,
+            loc,
             config,
             user,
             schema2,
             actor,
-            git: loc.git,
         })
     }
 
@@ -391,7 +402,7 @@ impl Env {
     }
 
     pub fn store(&self) -> Result<Store> {
-        Store::open(&self.db, self.store_opts()?)
+        Store::open(&self.loc.home.db, self.store_opts()?)
     }
 
     /// Inspect a private copy without creating or modifying source sidecars.
@@ -400,7 +411,7 @@ impl Env {
     pub fn snapshot_store(&self) -> Result<(tempfile::TempDir, Store)> {
         let snapshot = tempfile::tempdir()?;
         let database = snapshot.path().join(DB_NAME);
-        crate::commands::show_snapshot::copy(&self.db, &database)?;
+        crate::commands::show_snapshot::copy(&self.loc.home.db, &database)?;
         let store = Store::open_read_only(&database, self.store_opts()?)?;
         Ok((snapshot, store))
     }
@@ -409,10 +420,10 @@ impl Env {
     /// discovered by searching ancestors. `.` selects this same project.
     pub fn reference_location(&self, path: &str) -> Result<Location> {
         let root = if path == "." {
-            self.root.clone()
+            self.loc.root.clone()
         } else {
             self.checkout()
-                .unwrap_or_else(|| self.root.clone())
+                .unwrap_or_else(|| self.loc.root.clone())
                 .join(path)
         };
         let missing = |root: &Path| {
@@ -440,7 +451,8 @@ impl Env {
             return Err(missing(&root));
         }
         let loc = Location {
-            dir: root.join(DIR_NAME),
+            home: TrackerHome::new(root.join(DIR_NAME)),
+            project_git: git_info(&root),
             root,
             git,
         };
@@ -453,7 +465,7 @@ impl Env {
     /// The primary checkout of the project's repository: where `trk run`
     /// makes worktrees from, and `TRK_REPO` for conditions.
     pub fn checkout(&self) -> Option<PathBuf> {
-        self.project_git.as_ref().map(|g| g.primary.clone())
+        self.loc.project_git.as_ref().map(|g| g.primary.clone())
     }
 
     /// `[run] base`, with repository default-branch detection when omitted.
@@ -462,14 +474,14 @@ impl Env {
             .run
             .base
             .clone()
-            .unwrap_or_else(|| detect_base(&self.root))
+            .unwrap_or_else(|| detect_base(&self.loc.root))
     }
 
     /// The checkout of the working directory, when it belongs to this
     /// project: the project root or one of its worktrees.
     pub fn here(&self) -> Option<PathBuf> {
-        let g = self.git.as_ref()?;
-        (g.primary == self.project_git.as_ref()?.primary).then(|| g.toplevel.clone())
+        let g = self.loc.git.as_ref()?;
+        (g.primary == self.loc.project_git.as_ref()?.primary).then(|| g.toplevel.clone())
     }
 
     pub fn check_timeout(&self) -> Result<std::time::Duration> {
@@ -479,28 +491,24 @@ impl Env {
 
     /// `[run] worktrees`: absolute, `~/…`, or relative to the project root.
     pub fn worktrees_dir(&self) -> PathBuf {
-        let p = expand_tilde(&self.user.run.worktrees);
-        if p.is_absolute() {
-            p
-        } else {
-            self.root.join(p)
-        }
-    }
-
-    /// Per-session files written by `trk run`.
-    pub fn sessions_dir(&self) -> PathBuf {
-        self.dir.join("sessions")
-    }
-
-    /// Logs of running conditions.
-    pub fn checks_dir(&self) -> PathBuf {
-        self.dir.join("checks")
+        self.loc.worktrees_dir(&self.schema2)
     }
 
     /// `TRK_DIR` for child processes, so they reach this project from any
     /// working directory.
     pub fn dir_env(&self) -> String {
-        canonical(&self.dir).to_string_lossy().to_string()
+        canonical(&self.loc.home.dir).to_string_lossy().to_string()
+    }
+
+    pub fn launch_env(
+        &self,
+        user_dir: Option<&Path>,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut vars = std::collections::BTreeMap::from([("TRK_DIR".into(), self.dir_env())]);
+        if let Some(path) = user_dir {
+            vars.insert("TRK_USER_DIR".into(), path.to_string_lossy().into_owned());
+        }
+        vars
     }
 }
 
@@ -546,7 +554,7 @@ kit = "bundle.toml"
 "#;
 
     struct Fixture {
-        _temp: tempfile::TempDir,
+        temp: tempfile::TempDir,
         root: PathBuf,
         project: PathBuf,
         user: PathBuf,
@@ -563,7 +571,7 @@ kit = "bundle.toml"
             std::fs::write(project.join("bundle.toml"), BUNDLE).unwrap();
             std::fs::write(user.join("bundle.toml"), BUNDLE).unwrap();
             Self {
-                _temp: temp,
+                temp,
                 root,
                 project,
                 user,
@@ -582,7 +590,8 @@ kit = "bundle.toml"
             Env::with_config(
                 Location {
                     root: self.root.clone(),
-                    dir: self.project.clone(),
+                    home: TrackerHome::new(self.temp.path().join("state")),
+                    project_git: None,
                     git: None,
                 },
                 &Global {
@@ -597,7 +606,7 @@ kit = "bundle.toml"
         }
 
         fn store(&self, env: &Env) -> Store {
-            Store::install(&env.db, env.store_opts().unwrap()).unwrap()
+            Store::install(&env.loc.home.db, env.store_opts().unwrap()).unwrap()
         }
     }
 
@@ -774,6 +783,7 @@ kit = "bundle.toml"
             text
         );
         assert!(!f.project.join(DB_NAME).exists());
+        assert!(!f.temp.path().join("state").exists());
     }
 
     #[test]
@@ -814,8 +824,11 @@ kit = "bundle.toml"
         let mut store = f.store(&env);
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
         drop(store);
-        let database = std::fs::read(&env.db).unwrap();
-        let sidecars = [f.project.join("trk.db-wal"), f.project.join("trk.db-shm")];
+        let database = std::fs::read(&env.loc.home.db).unwrap();
+        let sidecars = [
+            env.loc.home.dir.join("trk.db-wal"),
+            env.loc.home.dir.join("trk.db-shm"),
+        ];
         for path in &sidecars {
             assert!(!path.exists());
         }
@@ -829,7 +842,7 @@ kit = "bundle.toml"
             },
             "Keep the author's request"
         );
-        assert_eq!(std::fs::read(&env.db).unwrap(), database);
+        assert_eq!(std::fs::read(&env.loc.home.db).unwrap(), database);
         for path in &sidecars {
             assert!(!path.exists());
         }

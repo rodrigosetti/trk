@@ -144,19 +144,20 @@ pub fn dashboard(
     let store = if interactive {
         env.store()?
     } else {
-        Store::open_read_only(&env.db, env.store_opts()?)?
+        Store::open_read_only(&env.loc.home.db, env.store_opts()?)?
     };
     let snap = snapshot(&store, env)?;
     if !interactive {
         return Ok(Out::Data(serde_json::to_value(&snap)?));
     }
     let project = env
+        .loc
         .root
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let (jobs_tx, jobs) = mpsc::channel();
-    let rex = rex::start(&env.root, &project);
+    let rex = rex::start(&env.loc.root, &project);
     let reporter = rex.as_ref().map(|_| attention::Reporter::default());
     let mut app = App {
         ui: Ui::new(project, snap, store.now()),
@@ -205,7 +206,7 @@ fn wait_snapshot(env: &Env, etag: &str, timeout: Duration) -> Result<Dashboard> 
         libc::SIGPIPE,
         std::sync::Arc::clone(&pipe),
     )?);
-    let store = Store::open_read_only(&env.db, env.store_opts()?)?;
+    let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let version = || -> Result<i64> {
         Ok(store
             .conn()

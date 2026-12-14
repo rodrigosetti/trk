@@ -276,7 +276,7 @@ pub(crate) fn start(
     let _control = crate::check::lifecycle::control(env)?;
     // Reload under the lifecycle lock: another start may have defined this name
     // after this invocation loaded its environment.
-    let path = env.dir.join("config.toml");
+    let path = env.config.path.join("config.toml");
     let text = std::fs::read_to_string(&path)?;
     let config: toml::Value = toml::from_str(&text)
         .map_err(|error| Error::new(Code::ConfigInvalid, error.to_string()))?;
@@ -319,7 +319,7 @@ pub(crate) fn start(
             proposed = Some(rendered);
         }
     }
-    let validation = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let validation = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     // Validate the whole request before publishing definitions or changing intent.
     for name in names {
         let worker = definitions
@@ -346,13 +346,13 @@ pub(crate) fn start(
         }
     }
     if let Some(proposed) = proposed {
-        let mut file = tempfile::NamedTempFile::new_in(&env.dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(&env.config.path)?;
         file.as_file()
             .set_permissions(std::fs::metadata(&path)?.permissions())?;
         file.write_all(proposed.as_bytes())?;
         file.as_file().sync_all()?;
         file.persist(&path).map_err(|error| error.error)?;
-        std::fs::File::open(&env.dir)?.sync_all()?;
+        std::fs::File::open(&env.config.path)?.sync_all()?;
     }
     let workers = store.write(actor, false, |c| {
         names
@@ -526,7 +526,7 @@ pub(crate) fn snapshot(
             query: worker.map(|worker| worker.query.clone()), slots, occupied,
             available: slots.unwrap_or(0).saturating_sub(occupied),
             intent: intent.into(), status: status.into(), selection, attempts,
-            supervisor: queue.supervisor.clone(), log_path: env.dir.join("queue.log"),
+            supervisor: queue.supervisor.clone(), log_path: env.loc.home.dir.join("queue.log"),
             next_action, setting,
         })
     }).collect()
@@ -634,7 +634,7 @@ fn queue_text(queue: &trk_core::dashboard::QueueState) -> Result<String> {
 }
 
 pub(crate) fn list(env: &Env) -> Result<Out> {
-    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
         Ok((snapshot(env, c, &queue)?, queue))
@@ -653,7 +653,7 @@ pub(crate) fn list(env: &Env) -> Result<Out> {
 }
 
 pub(crate) fn status(env: &Env, name: &str) -> Result<Out> {
-    let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
     let (workers, queue) = store.read(None, |c| {
         let queue = c.queue()?;
         Ok((snapshot(env, c, &queue)?, queue))
@@ -687,7 +687,7 @@ fn destination_output(name: &str, target: Option<trk_core::rex::RexTarget>) -> O
 
 pub(crate) fn destination(env: &Env, name: &str, rebind: bool) -> Result<Out> {
     if !rebind {
-        let store = trk_core::Store::open_read_only(&env.db, env.store_opts()?)?;
+        let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
         let target = store.read(None, |c| {
             let target = c.worker_rex_destination(name)?;
             if target.is_none()
@@ -744,7 +744,7 @@ pub(crate) fn admit(env: &Env, name: &str) -> Result<Out> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(env.dir.join("worker-dispatch.lock"))?;
+        .open(env.loc.home.dir.join("worker-dispatch.lock"))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {

@@ -26,14 +26,14 @@ pub(super) fn run(env: &Env, g: &Global, cmd: Cmd) -> Result<Out> {
                     let target = Env::at(env.reference_location(path)?, g)?;
                     let snapshot = tempfile::tempdir()?;
                     let database = snapshot.path().join(crate::env::DB_NAME);
-                    super::show_snapshot::copy(&target.db, &database)?;
+                    super::show_snapshot::copy(&target.loc.home.db, &database)?;
                     let store = trk_core::Store::open_read_only(&database, target.store_opts()?)
                         .map_err(|error| {
                             Error::new(
                                 error.code(),
                                 format!(
                                     "cannot read tracker in {}: {error}",
-                                    target.root.display()
+                                    target.loc.root.display()
                                 ),
                             )
                             .with_hint(
@@ -46,12 +46,15 @@ pub(super) fn run(env: &Env, g: &Global, cmd: Cmd) -> Result<Out> {
                         if error.code() == Code::NotFound {
                             Error::new(
                                 Code::NotFound,
-                                format!("issue '{id_part}' not found in {}", target.root.display()),
+                                format!(
+                                    "issue '{id_part}' not found in {}",
+                                    target.loc.root.display()
+                                ),
                             )
                             .with_issue(id)
                             .with_hint(format!(
                                 "check the issue ID with `trk list` in {}",
-                                target.root.display()
+                                target.loc.root.display()
                             ))
                         } else {
                             error

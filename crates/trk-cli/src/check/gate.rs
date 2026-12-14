@@ -234,14 +234,15 @@ fn invoke(
             "gate attempt deadline exhausted",
         )));
     }
-    std::fs::create_dir_all(env.checks_dir())?;
-    std::fs::create_dir_all(env.checks_dir().join("operations"))?;
-    let mut request = tempfile::NamedTempFile::new_in(env.checks_dir())?;
+    std::fs::create_dir_all(env.loc.home.checks_dir())?;
+    std::fs::create_dir_all(env.loc.home.checks_dir().join("operations"))?;
+    let mut request = tempfile::NamedTempFile::new_in(env.loc.home.checks_dir())?;
     let scripted = gate.handler.get("executor").is_some();
     let mut trusted_context = gate.context.clone();
     if !scripted {
         trusted_context["operation_dir"] = json!(
-            std::fs::canonicalize(env.checks_dir().join("operations"))?.join(&accepted.wait_id)
+            std::fs::canonicalize(env.loc.home.checks_dir().join("operations"))?
+                .join(&accepted.wait_id)
         );
     }
     let execution = Execution {

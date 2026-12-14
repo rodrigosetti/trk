@@ -73,7 +73,9 @@ impl Supervisor<'_> {
     }
 
     fn project_exists(&self) -> bool {
-        self.env.root.is_dir() && self.env.dir.is_dir() && self.env.dir.join("trk.db").is_file()
+        self.env.loc.root.is_dir()
+            && self.env.loc.home.dir.is_dir()
+            && self.env.loc.home.db.is_file()
     }
 
     fn heartbeat(&mut self) -> Result<()> {
@@ -104,7 +106,7 @@ impl Drop for Supervisor<'_> {
 fn worker(env: &Env, pause: &str, no_gc: bool) -> Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .current_dir(&env.root)
+        .current_dir(&env.loc.root)
         .args([
             "--as",
             env.actor()?,
@@ -143,7 +145,7 @@ fn admission(env: &Env, name: &str) -> Result<Child> {
     // A short-lived child reloads current worker/launcher configuration. It has
     // no condition lock, so slow verification cannot delay dispatch.
     Ok(Command::new(std::env::current_exe()?)
-        .current_dir(&env.root)
+        .current_dir(&env.loc.root)
         .args([
             "--as",
             env.actor()?,
@@ -167,7 +169,7 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(env.dir.join("queue-supervisor.lock"))?;
+        .open(env.loc.home.dir.join("queue-supervisor.lock"))?;
     lock.try_lock().map_err(std::io::Error::from)?;
     let now = jiff::Timestamp::now().to_string();
     let mut supervisor = Supervisor {
@@ -219,7 +221,7 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
             supervisor.heartbeat()?;
             heartbeat_at = Instant::now() + heartbeat_interval;
         }
-        super::lifecycle::bound_log(&env.dir)?;
+        super::lifecycle::bound_log(&env.loc.home.dir)?;
 
         if let Some(current) = supervisor.admission.as_mut()
             && let Some(exit) = current.child.try_wait()?

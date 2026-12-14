@@ -323,6 +323,11 @@ fn launched_cli_resolves_the_same_explicit_or_default_user_layer() {
             }
             command
         };
+        let plans = command_data(cli(), &["agent", "list"]);
+        let keys = plans[0]["execution"]["environment_keys"]
+            .as_array()
+            .unwrap();
+        assert_eq!(keys.iter().any(|key| key == "TRK_USER_DIR"), explicit);
         let id = command_data(cli(), &["create", "Shared CLI session"])["id"]
             .as_str()
             .unwrap()

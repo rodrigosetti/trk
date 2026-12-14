@@ -349,14 +349,14 @@ fn install(
     guided: Option<&guided::Setup>,
 ) -> Result<Out> {
     let loc = env::Location::find(g);
-    let dir = loc.dir.clone();
+    let dir = loc.home.dir.clone();
     let root = loc.root.clone();
     let config_path = dir.join("config.toml");
     if config_path.exists() {
         crate::schema2::Schema2::load(&trk_core::config::ConfigDir::new(&dir))?;
     }
-    if loc.db().exists() {
-        super::show_snapshot::check_upgrade(&loc.db())?;
+    if loc.home.db.exists() {
+        super::show_snapshot::check_upgrade(&loc.home.db)?;
     }
     let mut files = source_files(preset, from, minimal)?;
     let source = if minimal {
@@ -510,8 +510,8 @@ fn install(
         written.push(name);
     }
     let env = Env::at(loc, g)?;
-    let created = !env.db.is_file();
-    trk_core::Store::install(&env.db, env.store_opts()?)?;
+    let created = !env.loc.home.db.is_file();
+    trk_core::Store::install(&env.loc.home.db, env.store_opts()?)?;
     let skill = skill::install(&root, env.checkout().is_some(), &env.user.skill)?;
     let herdr = herdr_ui::refresh(&herdr_ui::app_home())?;
     if record_source {
@@ -529,7 +529,7 @@ fn install(
         } else {
             format!(", kept {} existing (use --force to overwrite)", kept.len())
         },
-        env.db.display(),
+        env.loc.home.db.display(),
         if created { " (created)" } else { "" },
         env.user.issues.prefix,
         install_source,
@@ -621,7 +621,7 @@ fn install(
     }
     Ok(Out::Text(
         text,
-        json!({"root": root, "dir": dir, "db": env.db, "db_created": created,
+        json!({"root": root, "dir": dir, "db": env.loc.home.db, "db_created": created,
                "prefix": env.user.issues.prefix, "written": written, "kept": kept,
                "differ": differ, "detected": detected, "install_source": install_source, "skill": skill.data,
                "herdr": herdr.map(|(_, data)| data), "warnings": warnings}),

@@ -10,7 +10,6 @@ use crate::render::Out;
 
 fn schema2_plan(
     env: &Env,
-    schema2: &crate::schema2::Schema2,
     issue: &Value,
     epics: &[trk_core::model::Epic],
     overrides: trk_agent::plan::Overrides,
@@ -19,29 +18,24 @@ fn schema2_plan(
 
     let id = issue["id"].as_str().unwrap_or("sample");
     // Prospective paths and identities only: diagnostics never prepare a session.
-    let session_dir = env.sessions_dir().join("preview");
-    let worktree = env.worktrees_dir().join(id);
+    let paths = env.loc.run_paths(&env.schema2, id, "preview")?;
+    let worktree = paths
+        .repository
+        .as_ref()
+        .map(|repo| repo.worktree.as_path());
     let base = env.base();
     let terminal = format!("trk-{id}-preview");
     let trk_bin = std::env::current_exe()?;
-    let mut trk_env = BTreeMap::from([("TRK_DIR".into(), env.dir_env())]);
-    if let Some(user_dir) = std::env::var_os("TRK_USER_DIR") {
-        trk_env.insert(
-            "TRK_USER_DIR".into(),
-            user_dir.to_string_lossy().into_owned(),
-        );
-    }
-    let plan = schema2.compiler().compile(CompileInput {
+    // Inspection reports explicit overrides, not inferred XDG/HOME keys.
+    let user_dir = std::env::var_os("TRK_USER_DIR");
+    let trk_env = env.launch_env(user_dir.as_ref().map(std::path::Path::new));
+    let plan = env.schema2.compiler().compile(CompileInput {
         issue,
         epics,
         note: None,
         overrides,
         session: SessionContext {
-            project_root: &env.root,
-            checkout_root: env.project_git.as_ref().map(|git| git.toplevel.as_path()),
-            issue_worktree: Some(&worktree),
-            session_dir: &session_dir,
-            is_git: env.checkout().is_some(),
+            paths: &paths,
             base: &base,
             actor: "agent:<harness>:<preview>",
             terminal: &terminal,
@@ -51,7 +45,7 @@ fn schema2_plan(
                 if issue["claim"].is_object() || issue["state"] == "waiting" {
                     crate::gates::for_issue(env, id)?
                 } else {
-                    crate::gates::current(env, issue, Some(&worktree))?
+                    crate::gates::current(env, issue, worktree)?
                 },
             ),
         },
@@ -146,7 +140,6 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
             };
             schema2_plan(
                 env,
-                schema2,
                 &issue,
                 &epics,
                 Overrides {
@@ -161,13 +154,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                 .types
                 .keys()
                 .map(|name| {
-                    schema2_plan(
-                        env,
-                        schema2,
-                        &schema2_sample(env, name),
-                        &[],
-                        Overrides::default(),
-                    )
+                    schema2_plan(env, &schema2_sample(env, name), &[], Overrides::default())
                 })
                 .collect::<Result<Vec<_>>>()?;
             json!(plans)
@@ -185,7 +172,7 @@ pub(super) fn agent_cmd(env: &Env, cmd: AgentCmd) -> Result<Out> {
                     Some(Difficulty::Hard),
                 ] {
                     issue["difficulty"] = json!(difficulty);
-                    match schema2_plan(env, schema2, &issue, &[], Overrides::default()) {
+                    match schema2_plan(env, &issue, &[], Overrides::default()) {
                         Ok(plan) => plans.push(plan),
                         Err(error) => {
                             let mut diagnostic = error.to_json();

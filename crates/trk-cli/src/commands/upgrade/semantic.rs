@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use trk_agent::plan::{CompileInput, Compiler, Overrides, SessionContext};
+use trk_agent::plan::{CompileInput, Overrides, SessionContext};
 use trk_core::config::ConfigDir;
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::ImportGraph;
@@ -109,48 +109,28 @@ fn sample(name: &str) -> Value {
     })
 }
 
-fn prospective_worktree(loc: &Location, setting: &str) -> std::path::PathBuf {
-    let path = crate::env::expand_tilde(setting);
-    let root = if path.is_absolute() {
-        path
-    } else {
-        loc.root.join(path)
-    };
-    root.join("migration-preview")
-}
-
 fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Value> {
-    let worktree = prospective_worktree(
-        loc,
-        schema
-            .catalog
-            .settings
-            .run
-            .worktrees
-            .as_deref()
-            .unwrap_or(".trk/worktrees"),
-    );
-    let session_dir = loc.dir.join("sessions/migration-preview");
+    let paths = loc
+        .run_paths(schema, "migration-preview", "migration-preview")
+        .map_err(|e| e.to_string())?;
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let env = BTreeMap::new();
     let base = schema.catalog.settings.run.base.clone().unwrap_or_else(|| {
-        loc.git
+        paths
+            .repository
             .as_ref()
-            .map(|g| crate::env::detect_base(&g.primary))
+            .map(|repo| crate::env::detect_base(repo.primary))
             .unwrap_or_else(|| "main".into())
     });
-    let plan = Compiler::new(&schema.catalog, schema.user.as_ref(), &schema.project)
+    let plan = schema
+        .compiler()
         .compile(CompileInput {
             issue,
             epics: &[],
             note: None,
             overrides: Overrides::default(),
             session: SessionContext {
-                project_root: &loc.root,
-                checkout_root: loc.git.as_ref().map(|g| g.toplevel.as_path()),
-                issue_worktree: Some(&worktree),
-                session_dir: &session_dir,
-                is_git: loc.git.is_some(),
+                paths: &paths,
                 base: &base,
                 actor: "agent:preview:migration",
                 terminal: "migration-preview",
@@ -219,8 +199,8 @@ pub(super) fn preview(
     provenance: &Status,
     candidate_path: Option<&Path>,
 ) -> Value {
-    let config = ConfigDir::new(&loc.dir);
-    let text = std::fs::read_to_string(loc.dir.join("config.toml"));
+    let config = ConfigDir::new(&loc.home.dir);
+    let text = std::fs::read_to_string(config.path.join("config.toml"));
     let existing = Schema2::load(&config).map_err(|e| e.to_string());
     let persisted = issues(conn);
     let mut diagnostics = Vec::new();

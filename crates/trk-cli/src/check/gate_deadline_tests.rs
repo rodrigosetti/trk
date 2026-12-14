@@ -37,7 +37,8 @@ send = ["/usr/bin/true", "{name}", "{text}"]
     let env = Env::with_config(
         Location {
             root: temp.path().into(),
-            dir: dir.clone(),
+            home: trk_core::context::TrackerHome::new(dir.clone()),
+            project_git: None,
             git: None,
         },
         &crate::Global {
@@ -50,7 +51,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
         ConfigDir::with_user_dir(&dir, Some(temp.path().join("user"))),
     )
     .unwrap();
-    let mut store = trk_core::Store::install(&env.db, env.store_opts().unwrap()).unwrap();
+    let mut store = trk_core::Store::install(&env.loc.home.db, env.store_opts().unwrap()).unwrap();
     let id = store
         .write(ACTOR, false, |c| {
             let id = c.create(NewIssue {
