@@ -717,3 +717,241 @@ fn relocation_requires_identity_and_quiescence_without_retargeting_history() {
         "selected-base"
     );
 }
+
+fn research(e: &Fixture, cwd: &Path, extra: &[&str]) -> String {
+    let mut cmd = e.cli(cwd);
+    cmd.args([
+        "create",
+        "Compare storage",
+        "--field",
+        "question=Which database?",
+        "--field",
+        "scope=Local",
+    ]);
+    data(cmd.args(extra).output().unwrap())["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn ids(rows: &Value) -> Vec<&str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn installation_views_search_priority_and_archived_epics_share_member_filters() {
+    let e = Fixture::new();
+    let api = e.init("first/api", "main");
+    let web = e.init("second/api", "main");
+    let config = e.root.join("tracker/config.toml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(
+        r#"
+[views.found]
+query = 'text~"storage" epic=delivery'
+limit = 1
+[views.personal]
+query = "repo=none"
+"#,
+    );
+    fs::write(config, settings).unwrap();
+    e.trk(&api, &["epic", "create", "delivery"]);
+    let a = e.create(
+        &api,
+        ".",
+        "Storage engine",
+        &["--epic", "delivery", "-p", "P2"],
+    );
+    let b = e.create(&web, ".", "Client", &["--epic", "delivery", "-p", "P0"]);
+    let a = a["id"].as_str().unwrap();
+    let b = b["id"].as_str().unwrap();
+    let p = research(&e, &web, &["--epic", "delivery", "-p", "P1"]);
+    e.trk(&api, &["note", b, "Storage details"]);
+    e.trk(&api, &["note", a, "Storage details"]);
+    fs::create_dir(api.join(".trk")).unwrap();
+    fs::write(api.join(".trk/config.toml"), "invalid = [").unwrap();
+    for cmd in ["list", "ready"] {
+        assert_eq!(
+            ids(&e.trk(&api, &[cmd, "text~storage"])),
+            [b, p.as_str(), a]
+        );
+        assert_eq!(ids(&e.trk(&api, &[cmd, "@found"])), [b]);
+        assert_eq!(ids(&e.trk(&api, &[cmd, "@found", "--repo", "."])), [a]);
+        assert_eq!(ids(&e.trk(&api, &[cmd, "@found repo=none"])), [p.as_str()]);
+        assert_eq!(ids(&e.trk(&api, &[cmd, "repo!=none"])), [b, a]);
+        assert_eq!(e.trk(&api, &[cmd, "--repo", ".", "@personal"]), json!([]));
+    }
+    for invalid in ["repo=api", "repo~none", "repo in (none,api)"] {
+        e.fail(&["list", invalid], "bad_query");
+    }
+    let table = e
+        .command(env!("CARGO_BIN_EXE_trk"), &api)
+        .args(["--format", "pretty", "list"])
+        .output()
+        .unwrap();
+    assert!(table.status.success());
+    let table = String::from_utf8(table.stdout).unwrap();
+    for root in [&api, &web] {
+        assert!(table.contains(root.to_str().unwrap()), "{table}");
+    }
+    assert_eq!(e.trk(&api, &["epic", "list"])[0]["issue_count"], 3);
+    assert_eq!(
+        e.trk(&api, &["epic", "list", "@found"])[0]["issue_count"],
+        1
+    );
+    e.trk(&api, &["close", b]);
+    e.trk(&web, &["epic", "archive", "delivery"]);
+    assert_eq!(e.trk(&api, &["epic", "list"]), json!([]));
+    assert_eq!(e.trk(&api, &["epic", "list", "--all"])[0]["issue_count"], 3);
+    assert_eq!(
+        e.trk(&web, &["epic", "list", "--all", "--repo", "."])[0]["issue_count"],
+        1
+    );
+    assert_eq!(
+        e.trk(&api, &["epic", "list", "--all", "repo=none"])[0]["issue_count"],
+        1
+    );
+    assert_eq!(
+        ids(&e.trk(&api, &["list", "epic=delivery"])),
+        [b, p.as_str(), a]
+    );
+    assert_eq!(ids(&e.trk(&api, &["ready", "@found"])), [p.as_str()]);
+    let other = research(&e, &api, &[]);
+    e.fail(&["edit", &other, "--epic", "delivery"], "invalid_field");
+}
+
+#[test]
+fn cross_context_blockers_drive_claim_run_and_dispatch_even_without_a_checkout() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let config = e.root.join("tracker/config.toml");
+    let mut settings = fs::read_to_string(&config).unwrap();
+    settings.push_str(
+        "\n[views.web]\nquery = 'title~Client'\n[workers.clients]\nquery = '@web'\nslots = 2\n",
+    );
+    fs::write(config, settings).unwrap();
+    let p = research(&e, &api, &[]);
+    let a = e.create(&api, ".", "API", &[]);
+    let a = a["id"].as_str().unwrap();
+    let all = e.create(
+        &web,
+        ".",
+        "Client all",
+        &["--blocked-by", a, "--blocked-by", &p],
+    );
+    let any = e.create(
+        &api,
+        "../web",
+        "Client any",
+        &["--blocked-by", a, "--blocker-mode", "any"],
+    );
+    let all = all["id"].as_str().unwrap();
+    let any = any["id"].as_str().unwrap();
+    e.trk(&web, &["dep", "add", any, "--blocked-by", &p]);
+    e.trk(&api, &["dep", "add", all, "--blocks", any]);
+    e.fail(&["dep", "add", any, "--blocks", a], "cycle");
+    e.fail(&["dep", "add", any, "--blocks", &p], "cycle");
+    e.trk(&web, &["dep", "remove", all, "--blocks", any]);
+    e.fail(
+        &["dep", "add", &format!("api:{a}"), "--blocks", all],
+        "not_found",
+    );
+    let claim = e.trk(&web, &["claim", a]);
+    assert!(claim["claim"]["worktree"].is_null());
+    e.trk(&web, &["wait", a, "--reason", "Review"]);
+    let blocked = e.trk(&web, &["list", "--repo", ".", "blocked", "--sort", "title"]);
+    assert_eq!(ids(&blocked), [all, any]);
+    let mut blockers = [a, p.as_str()];
+    blockers.sort();
+    assert_eq!(blocked[0]["derived"]["blocked_by"], json!(blockers));
+    assert_eq!(ids(&blocked[0]["deps"]["blocked_by"]), blockers);
+    let pretty = e
+        .command(env!("CARGO_BIN_EXE_trk"), &web)
+        .args(["--format", "pretty", "list", "--repo", "."])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    let text = String::from_utf8(pretty.stdout).unwrap();
+    assert!(
+        text.contains(&format!("by {}", blockers.join(", "))),
+        "{text}"
+    );
+    let dispatch = || e.trk(&web, &["worker", "tick", "clients", "--dry-run"]);
+    let assert_blocked = |id: &str| {
+        for args in [vec!["claim", id], vec!["run", id, "--dry-run"]] {
+            assert_eq!(e.fail(&args, "blocked")["blocked_by"], json!(blockers));
+        }
+    };
+    assert_blocked(any);
+    assert_eq!(dispatch()["results"], json!([]));
+    e.fail(&["run", "--query", "@web", "--dry-run"], "not_found");
+    e.trk(&web, &["reopen", a]);
+    e.trk(&web, &["close", a, "--abandoned"]);
+    assert_blocked(all);
+    assert_blocked(any);
+    e.trk(&web, &["close", &p]);
+    assert_eq!(ids(&e.trk(&web, &["ready", "--repo", "."])), [any]);
+    assert_eq!(
+        dispatch()["results"],
+        json!([{"issue": any, "status": "preview"}])
+    );
+    assert_eq!(
+        e.trk(&web, &["run", "--query", "@web", "--dry-run", "--full"])["issue"]["id"],
+        any
+    );
+    e.trk(&web, &["claim", any]);
+    e.trk(&web, &["release", any]);
+    e.trk(&web, &["reopen", &p]);
+    assert_blocked(any);
+    e.trk(&web, &["reopen", a]);
+    fs::rename(&api, e.root.join("moved")).unwrap();
+    assert_blocked(all);
+    assert_eq!(dispatch()["results"], json!([]));
+    e.fail(&["run", a, "--dry-run"], "invalid_state");
+    assert_eq!(e.trk(&web, &["show", a])["state"], "open");
+    e.trk(&web, &["dep", "remove", any, "--blocked-by", a]);
+    e.trk(&web, &["close", &p]);
+    assert_eq!(e.fail(&["claim", all], "blocked")["blocked_by"], json!([a]));
+    e.trk(&web, &["dep", "add", a, "--blocks", any]);
+    e.trk(&web, &["close", a]);
+    assert_eq!(
+        ids(&e.trk(&web, &["ready", "--repo", ".", "--sort", "title"])),
+        [all, any]
+    );
+    e.trk(&web, &["reopen", a]);
+    assert_eq!(ids(&e.trk(&web, &["ready", "--repo", "."])), [any]);
+}
+
+#[test]
+fn filtered_reads_preserve_ownership_and_writes_sweep_stored_deadlines_globally() {
+    let e = Fixture::new();
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let a = e.create(&api, ".", "API", &[]);
+    let a = a["id"].as_str().unwrap();
+    let p = research(&e, &web, &[]);
+    fs::create_dir(web.join(".trk")).unwrap();
+    fs::write(web.join(".trk/config.toml"), "[claims]\nagent_lease = '1s'").unwrap();
+    let at = |now: &str, args: &[&str]| {
+        data(e.cli(&web).env("TRK_NOW", now).args(args).output().unwrap())
+    };
+    let start = "2026-11-20T10:00:00Z";
+    let later = "2026-11-20T10:05:00Z";
+    at(start, &["claim", a, "--lease", "2m"]);
+    let personal = at(start, &["claim", &p, "--as", "agent:omp:personal"]);
+    assert!(personal["claim"]["worktree"].is_null());
+    assert_eq!(personal["claim"]["lease_until"], "2026-11-20T10:30:00Z");
+    assert_eq!(
+        ids(&at(later, &["list", "stale-lease", "--repo", "../api"])),
+        [a]
+    );
+    assert_eq!(at(later, &["show", a])["state"], "claimed");
+    at(later, &["note", &p, "Trigger a sweep"]);
+    assert_eq!(at(later, &["show", a])["state"], "open");
+    assert_eq!(at(later, &["show", &p])["claim"], personal["claim"]);
+}

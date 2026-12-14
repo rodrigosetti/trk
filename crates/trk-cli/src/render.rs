@@ -8,6 +8,10 @@ use owo_colors::OwoColorize;
 use serde_json::{Value, json};
 use trk_core::error::Error;
 
+fn repo_name(root: &str) -> &str {
+    root.rsplit('/').next().unwrap_or(root)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Pretty,
@@ -288,9 +292,30 @@ impl Renderer {
         }
     }
 
-    /// The DETAIL column: the claimant and its age, what a waiting issue
-    /// waits for, a blocked marker, or blocker progress.
+    /// Keep the lifecycle detail even when a new dependency blocks active work.
     fn detail_cell(&self, i: &Value) -> String {
+        let mut detail = self.lifecycle_detail(i);
+        let derived = &i["derived"];
+        if i["state"] != "closed"
+            && derived["blocked_by"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+        {
+            if !detail.is_empty() {
+                detail.push_str(" · ");
+            }
+            let progress = &derived["progress"];
+            detail.push_str(&format!(
+                "⛔ blocked ({}/{} done) by {}",
+                progress["closed"],
+                progress["total"],
+                cell_text(&derived["blocked_by"])
+            ));
+        }
+        detail
+    }
+
+    fn lifecycle_detail(&self, i: &Value) -> String {
         if let Some(c) = i.get("claim").filter(|c| !c.is_null()) {
             let actor = c["actor"].as_str().unwrap_or("");
             let since = c["claimed_at"].as_str().map(age).unwrap_or_default();
@@ -301,16 +326,6 @@ impl Renderer {
         }
         if let Some(result) = i.get("gate_result") {
             return crate::gate_view::summary(result);
-        }
-        let d = &i["derived"];
-        if i["state"] != "closed" {
-            if d["blocked_by"].as_array().is_some_and(|a| !a.is_empty()) {
-                return match d.get("progress") {
-                    Some(p) => format!("⛔ blocked ({}/{} done)", p["closed"], p["total"]),
-                    None => "⛔ blocked".into(),
-                };
-            }
-            return String::new();
         }
         i["close_reason"].as_str().unwrap_or("").to_string()
     }
@@ -360,7 +375,15 @@ impl Renderer {
         if items.is_empty() {
             return self.dim("no issues");
         }
-        let default = ["id", "priority", "type", "state", "detail", "title"];
+        let default = [
+            "id",
+            "priority",
+            "type",
+            "repository",
+            "state",
+            "detail",
+            "title",
+        ];
         let cols: Vec<String> = match fields {
             Some(f) => f.to_vec(),
             None => default.iter().map(|s| s.to_string()).collect(),
@@ -376,10 +399,36 @@ impl Renderer {
             cols.iter()
                 .map(|c| Cell::new(c.to_uppercase()).add_attribute(Attribute::Bold)),
         );
+        let mut roots = std::collections::HashMap::new();
+        if cols.iter().any(|c| c == "repository") {
+            for root in items
+                .iter()
+                .filter_map(|i| i["repository"]["primary_root"].as_str())
+            {
+                let entry = roots.entry(repo_name(root)).or_insert(Some(root));
+                if *entry != Some(root) {
+                    *entry = None;
+                }
+            }
+        }
         for i in items {
             let row: Vec<Cell> = cols
                 .iter()
                 .map(|c| match c.as_str() {
+                    "repository" => {
+                        let root = i["repository"]["primary_root"].as_str();
+                        Cell::new(match root {
+                            Some(root) => {
+                                let name = repo_name(root);
+                                if roots.get(name) == Some(&Some(root)) {
+                                    name
+                                } else {
+                                    root
+                                }
+                            }
+                            None => "—",
+                        })
+                    }
                     "priority" => self.priority_cell(i["priority"].as_str().unwrap_or("")),
                     "state" | "status" => {
                         let st = i["state"].as_str().unwrap_or("open");
@@ -437,6 +486,9 @@ impl Renderer {
                 .unwrap_or_default()
         );
         s.push_str(&format!("{}\n", self.dim(&meta)));
+        if let Some(root) = i["repository"]["primary_root"].as_str() {
+            s.push_str(&format!("{} {root}\n", self.dim("repository")));
+        }
         let blocker_mode = i["blocker_mode"].as_str().unwrap_or("all");
         let requirement = if blocker_mode == "any" {
             "one blocker must finish as done"

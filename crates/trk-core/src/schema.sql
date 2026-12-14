@@ -365,20 +365,7 @@ SELECT i.*, c.actor AS claimant, c.lease_until
 FROM issue i
 LEFT JOIN active_claim c ON c.issue_id = i.id;
 
--- Open and its incoming blocker mode is satisfied by completed blockers.
-CREATE VIEW ready AS
-SELECT i.* FROM issue i
-WHERE i.state = 'open'
-  AND (
-    NOT EXISTS (
-      SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
-      WHERE d.dst = i.id AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
-    )
-    OR (i.blocker_mode = 'any' AND EXISTS (
-      SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
-      WHERE d.dst = i.id AND b.state = 'closed' AND b.close_reason = 'done'
-    ))
-  );
+-- Store creates the ready view from the same predicate used by live queries.
 
 -- Observed queue supervisor and durable most recent runner failure.
 CREATE TABLE queue_supervisor (

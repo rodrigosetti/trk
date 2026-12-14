@@ -174,6 +174,10 @@ impl Store {
         if create {
             let tx = conn.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(&format!(
+                "CREATE VIEW ready AS SELECT i.* FROM issue i WHERE {}",
+                crate::query::ready_predicate()
+            ))?;
             tx.pragma_update(None, "application_id", INSTALLATION_ID)?;
             tx.pragma_update(None, "user_version", schema_version())?;
             tx.commit()?;
@@ -530,26 +534,34 @@ impl<'a> Ctx<'a> {
     /// The issues this one blocks (`outgoing`) or is blocked by.
     pub fn edges(&self, issue_id: &str, outgoing: bool) -> Result<Vec<Edge>> {
         let sql = if outgoing {
-            "SELECT o.id, o.title, o.state, o.priority, o.epic, o.close_reason
-             FROM dep d JOIN issue o ON o.id = d.dst WHERE d.src = ?1 ORDER BY o.id"
+            "SELECT d.dst, o.title, o.state, o.priority, o.epic, o.close_reason
+             FROM dep d LEFT JOIN issue o ON o.id = d.dst WHERE d.src = ?1 ORDER BY d.dst"
         } else {
-            "SELECT o.id, o.title, o.state, o.priority, o.epic, o.close_reason
-             FROM dep d JOIN issue o ON o.id = d.src WHERE d.dst = ?1 ORDER BY o.id"
+            "SELECT d.src, o.title, o.state, o.priority, o.epic, o.close_reason
+             FROM dep d LEFT JOIN issue o ON o.id = d.src WHERE d.dst = ?1 ORDER BY d.src"
         };
         let mut st = self.conn.prepare(sql)?;
-        let v = st
-            .query_map([issue_id], |r| {
-                Ok(Edge {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    state: state_col(r, 2)?,
-                    priority: r.get(3)?,
-                    epic: r.get(4)?,
-                    close_reason: r.get(5)?,
-                })
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        Ok(v)
+        let mut rows = st.query([issue_id])?;
+        let mut edges = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let Some(title) = row.get(1)? else {
+                return Err(Error::new(
+                    Code::DbCorrupt,
+                    format!("unresolved dependency endpoint {id} for {issue_id}"),
+                )
+                .with_issue(issue_id));
+            };
+            edges.push(Edge {
+                id,
+                title,
+                state: state_col(row, 2)?,
+                priority: row.get(3)?,
+                epic: row.get(4)?,
+                close_reason: row.get(5)?,
+            });
+        }
+        Ok(edges)
     }
 
     /// The issue's links, oldest first.

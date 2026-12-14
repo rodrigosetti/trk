@@ -15,10 +15,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             with_open(env, |s| match cmd {
                 DepCmd::Add(args) => {
                     let (blocker, blocked) = args.endpoints();
-                    let (added, blocker, blocked) = s.write(&actor, false, |c| {
-                        let (a, b) = (c.resolve_id(&blocker)?, c.resolve_id(&blocked)?);
-                        Ok((c.dep_add(&a, &b)?, a, b))
-                    })?;
+                    let added = s.write(&actor, false, |c| c.dep_add(&blocker, &blocked))?;
                     Ok(Out::Text(
                         format!(
                             "{blocker} is a blocker for {blocked}{}",
@@ -29,11 +26,7 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
                 }
                 DepCmd::Remove(args) => {
                     let (blocker, blocked) = args.endpoints();
-                    let (blocker, blocked) = s.write(&actor, false, |c| {
-                        let (a, b) = (c.resolve_id(&blocker)?, c.resolve_id(&blocked)?);
-                        c.dep_rm(&a, &b)?;
-                        Ok((a, b))
-                    })?;
+                    s.write(&actor, false, |c| c.dep_rm(&blocker, &blocked))?;
                     Ok(Out::Text(
                         format!("{blocker} is no longer a blocker for {blocked}"),
                         json!({"blocker": blocker, "blocked": blocked}),

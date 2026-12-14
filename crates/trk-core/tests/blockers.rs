@@ -96,6 +96,12 @@ fn blocker_modes_agree_across_readiness_claims_and_dashboard() {
                         c.list("ready", None, None)?.iter().any(|i| i.id == id),
                         expected
                     );
+                    let ready: bool = c.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM ready WHERE id = ?1)",
+                        [&id],
+                        |row| row.get(0),
+                    )?;
+                    assert_eq!(ready, expected, "{mode:?} {states:?}");
                     assert_eq!(
                         c.list("blocked", None, None)?.iter().any(|i| i.id == id),
                         !expected

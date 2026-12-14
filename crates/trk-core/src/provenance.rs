@@ -61,6 +61,29 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Translate both ends inside the candidate write, after recording the
+    /// source ledgers. Never fall back to a similarly spelled live ID. An
+    /// unknown source, missing issue or cycle aborts the import transaction.
+    pub fn import_dependency(&self, blocker: (&str, &str), blocked: (&str, &str)) -> Result<bool> {
+        let mut lookup = self.conn.prepare(
+            "SELECT i.id FROM import_mapping m JOIN issue i ON i.id = m.issue_id
+             WHERE m.source_token = ?1 AND m.entity_kind = 'issue' AND m.old_key = ?2",
+        )?;
+        let mut resolve = |(source, key): (&str, &str)| -> Result<String> {
+            lookup
+                .query_row([source, key], |row| row.get(0))
+                .optional()?
+                .ok_or_else(|| {
+                    Error::new(
+                        Code::InvalidState,
+                        format!("unresolved dependency endpoint {source}:{key}"),
+                    )
+                    .with_hint("supply the missing source and issue mapping before importing")
+                })
+        };
+        self.dep_insert(&resolve(blocker)?, &resolve(blocked)?)
+    }
+
     pub fn import_mapping(
         &self,
         source: &str,

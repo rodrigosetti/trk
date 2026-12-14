@@ -8,7 +8,7 @@
 //! op     := '=' | '!=' | '<' | '<=' | '>' | '>=' | '~'
 //! flag   := 'ready' | 'blocked' | 'due' | 'stale-lease'
 //! value  := word | quoted | 'me' | '.' | reltime
-//! name   := id | state | priority | type | epic | tag | reason | claimed-by | created-by
+//! name   := id | state | priority | type | repo | epic | tag | reason | claimed-by | created-by
 //!         | title | created | updated | closed | next-run | text | blocks | blocked-by
 //! ```
 
@@ -237,6 +237,7 @@ enum Target {
     Column(&'static str),
     Time(&'static str),
     Text,
+    Repository,
     Tag,
     /// Issues that block the given one.
     Blocks,
@@ -244,7 +245,7 @@ enum Target {
     BlockedBy,
 }
 
-const NAMES: &str = "id state priority type epic tag reason claimed-by created-by title created updated closed next-run text blocks blocked-by";
+const NAMES: &str = "id state priority type repo epic tag reason claimed-by created-by title created updated closed next-run text blocks blocked-by";
 
 fn target(name: &str) -> Result<Target> {
     Ok(match name {
@@ -252,6 +253,7 @@ fn target(name: &str) -> Result<Target> {
         "state" | "status" => Target::Column("i.state"),
         "priority" => Target::Column("i.priority"),
         "type" => Target::Column("i.type"),
+        "repo" => Target::Repository,
         "epic" => Target::Column("i.epic"),
         "tag" => Target::Tag,
         "reason" => Target::Column("i.close_reason"),
@@ -345,6 +347,24 @@ fn cmp(expr: &str, op: Op, v: SqlValue, params: &mut Vec<SqlValue>) -> String {
     }
 }
 
+/// Effective blockers, independent of filters on the outer issue. A dangling
+/// source is never evidence of completion, even for an ANY join.
+pub(crate) const BLOCKING_EDGES: &str = "
+    SELECT d.src, d.dst FROM dep d
+    JOIN issue target ON target.id = d.dst
+    LEFT JOIN issue b ON b.id = d.src
+    WHERE b.id IS NULL OR (
+        (b.state <> 'closed' OR b.close_reason IS NOT 'done')
+        AND (target.blocker_mode = 'all' OR NOT EXISTS (
+            SELECT 1 FROM dep alternative JOIN issue done ON done.id = alternative.src
+            WHERE alternative.dst = d.dst AND done.state = 'closed' AND done.close_reason = 'done'
+        ))
+    )";
+
+pub(crate) fn ready_predicate() -> String {
+    format!("i.state = 'open' AND NOT EXISTS (SELECT 1 FROM ({BLOCKING_EDGES}) WHERE dst = i.id)")
+}
+
 pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
     let mut parts = vec![];
     let mut params: Vec<SqlValue> = vec![];
@@ -352,15 +372,10 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
         let (negated, sql) = match t {
             Term::Flag { negated, flag } => {
                 let sql = match flag {
-                    Flag::Ready => "i.id IN (SELECT id FROM ready)".to_string(),
-                    Flag::Blocked => "i.state <> 'closed' AND EXISTS (
-                        SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
-                        WHERE d.dst = i.id AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
-                    ) AND (i.blocker_mode = 'all' OR NOT EXISTS (
-                        SELECT 1 FROM dep d JOIN issue b ON b.id = d.src
-                        WHERE d.dst = i.id AND b.state = 'closed' AND b.close_reason = 'done'
-                    ))"
-                    .to_string(),
+                    Flag::Ready => ready_predicate(),
+                    Flag::Blocked => format!(
+                        "i.state <> 'closed' AND EXISTS (SELECT 1 FROM ({BLOCKING_EDGES}) WHERE dst = i.id)"
+                    ),
                     Flag::Due => {
                         params.push(SqlValue::Text(ctx.now().to_string()));
                         "(i.state = 'waiting' AND EXISTS (SELECT 1 FROM accepted_wait w WHERE w.issue_id = i.id AND w.revision = (SELECT max(revision) FROM accepted_wait WHERE issue_id = i.id) AND json_extract(w.snapshot, '$.kind') = 'gated') AND (i.next_check_at IS NULL OR i.next_check_at COLLATE trk_timestamp <= ?))".to_string()
@@ -391,6 +406,15 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
                                     _ => {}
                                 }
                             }
+                            if *c == "i.id" {
+                                // Even an all-numeric ID can have significant leading zeroes.
+                                let id = if *op == Op::Eq && !is_glob(v.text()) {
+                                    ctx.resolve_id(v.text())?
+                                } else {
+                                    v.text().to_owned()
+                                };
+                                return Ok(cmp(c, *op, SqlValue::Text(id), params));
+                            }
                             let sv = resolve_value(v, ctx, false)?;
                             let sv = match sv {
                                 SqlValue::Integer(n) => SqlValue::Text(n.to_string()),
@@ -404,19 +428,19 @@ pub fn compile(terms: &[Term], ctx: &dyn QueryCtx) -> Result<Compiled> {
                             } else {
                                 sv
                             };
-                            let sv = if *c == "i.id" {
-                                match &sv {
-                                    SqlValue::Text(s) if !is_glob(s) && *op == Op::Eq => {
-                                        SqlValue::Text(ctx.resolve_id(s)?)
-                                    }
-                                    _ => sv,
-                                }
-                            } else {
-                                sv
-                            };
                             cmp(c, *op, sv, params)
                         }
                         Target::Time(c) => cmp(c, *op, resolve_value(v, ctx, time)?, params),
+                        Target::Repository => match (*op, v.text(), *is_in) {
+                            (Op::Eq, "none", false) => "i.repository_id IS NULL".into(),
+                            (Op::Ne, "none", false) => "i.repository_id IS NOT NULL".into(),
+                            _ => {
+                                return Err(Error::new(
+                                    Code::BadQuery,
+                                    "use repo=none, repo!=none or --repo PATH",
+                                ));
+                            }
+                        },
                         Target::Tag => {
                             if !matches!(op, Op::Eq | Op::Ne) {
                                 return Err(Error::new(

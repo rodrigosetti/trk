@@ -28,10 +28,16 @@ pub(super) fn run(env: &Env, cmd: Cmd) -> Result<Out> {
             with_open(env, |s| {
                 s.write(&actor, false, |c| {
                     let id = c.resolve_id(&id)?;
-                    // Record where the work happens: the given worktree, or the
-                    // working directory when it is a checkout of this project.
-                    let worktree =
-                        explicit.or_else(|| env.here().map(|p| p.to_string_lossy().to_string()));
+                    let worktree = match (explicit, &env.loc.git) {
+                        (None, Some(_)) => c
+                            .issue(&id)?
+                            .repository_id
+                            .map(|repo| c.repository(&repo))
+                            .transpose()?
+                            .and_then(|repo| env.here(&repo.checkout))
+                            .map(|path| path.to_string_lossy().into_owned()),
+                        (path, _) => path,
+                    };
                     c.claim(
                         &id,
                         ClaimOpts {

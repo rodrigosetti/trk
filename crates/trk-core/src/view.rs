@@ -237,30 +237,16 @@ impl Ctx<'_> {
         self.list_in_repository(q, sort, limit, None)
     }
 
-    /// Apply an already resolved repository ID before ordering and limits.
+    /// Resolve the explicit checkout in the same snapshot as the query.
     /// The issue graph remains global when computing readiness and dependencies.
     pub fn list_in_repository(
         &self,
         q: &str,
         sort: Option<&str>,
         limit: Option<usize>,
-        repository: Option<&str>,
+        checkout: Option<&crate::repository::Checkout>,
     ) -> Result<Vec<IssueView>> {
-        let terms = query::parse(q)?;
-        let compiled = query::compile(&terms, self)?;
-        let mut sql = format!(
-            "SELECT {ISSUE_COLS} FROM issue_view i WHERE {}",
-            compiled.where_sql
-        );
-        let mut params = compiled.params;
-        if let Some(id) = repository {
-            sql.push_str(" AND i.repository_id = ?");
-            params.push(rusqlite::types::Value::Text(id.into()));
-        }
-        sql.push_str(&format!(" ORDER BY {}", query::order_by(sort)?));
-        if let Some(n) = limit {
-            sql.push_str(&format!(" LIMIT {n}"));
-        }
+        let (sql, params) = self.issue_selection(ISSUE_COLS, q, sort, limit, checkout)?;
         let mut st = self.conn.prepare(&sql)?;
         let issues: Vec<Issue> = st
             .query_map(rusqlite::params_from_iter(params.iter()), row_to_issue)?
@@ -283,6 +269,33 @@ impl Ctx<'_> {
             )?);
         }
         Ok(out)
+    }
+
+    /// Restrict the selected rows, never the edges used to decide readiness.
+    pub(crate) fn issue_selection(
+        &self,
+        columns: &str,
+        q: &str,
+        sort: Option<&str>,
+        limit: Option<usize>,
+        checkout: Option<&crate::repository::Checkout>,
+    ) -> Result<(String, Vec<rusqlite::types::Value>)> {
+        let compiled = query::compile(&query::parse(q)?, self)?;
+        let mut sql = format!(
+            "SELECT {columns} FROM issue_view i WHERE {}",
+            compiled.where_sql
+        );
+        let mut params = compiled.params;
+        if let Some(checkout) = checkout {
+            // An unused checkout matches nothing, not unassociated work.
+            sql.push_str(" AND i.repository_id = ?");
+            params.push(self.repository_id(checkout)?.into());
+        }
+        sql.push_str(&format!(" ORDER BY {}", query::order_by(sort)?));
+        if let Some(n) = limit {
+            sql.push_str(&format!(" LIMIT {n}"));
+        }
+        Ok((sql, params))
     }
 
     /// Test one issue against the shared query without ordering, limits or hydration.

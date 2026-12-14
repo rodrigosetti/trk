@@ -56,21 +56,11 @@ fn list(
     let query = crate::query::resolve(env, q, fields, sort, limit, ready)?;
     let store = env.store()?;
     let items = store.read(env.actor.as_deref(), |c| {
-        let repository = checkout
-            .as_ref()
-            .map(|checkout| c.repository_id(checkout))
-            .transpose()?
-            .flatten();
-        let limit = if checkout.is_some() && repository.is_none() {
-            Some(0)
-        } else {
-            query.limit
-        };
         c.list_in_repository(
             &query.query,
             query.sort.as_deref(),
-            limit,
-            repository.as_deref(),
+            query.limit,
+            checkout.as_ref(),
         )
     })?;
     let items = items

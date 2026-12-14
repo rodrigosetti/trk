@@ -510,3 +510,112 @@ fn import_ledger_namespaces_keys_and_preserves_binary_evidence_atomically() {
         })
         .unwrap();
 }
+
+#[test]
+fn imported_edges_require_exact_source_mappings_and_share_the_live_dag() {
+    let (_dir, mut store) = setup();
+    let mapping = |id: &str| ImportMapping {
+        entity_kind: "issue".into(),
+        old_key: "old-1".into(),
+        destination_key: id.into(),
+        original: None,
+    };
+    let api = store
+        .write(HUMAN, false, |c| {
+            let id = c.create(NewIssue {
+                id: Some("00012".into()),
+                ..filing(Some(checkout("api")))
+            })?;
+            c.record_import("api", "hash-a", &[mapping(&id)])?;
+            Ok(id)
+        })
+        .unwrap();
+    // Neither another source with the same key nor a live issue with the
+    // missing key may satisfy the reference. Roll back the entire candidate.
+    for endpoint in [("unknown", "old-1"), ("api", api.as_str())] {
+        let err = store
+            .write(HUMAN, false, |c| {
+                let web = c.create(filing(Some(checkout("web"))))?;
+                c.record_import("web", "hash-b", &[mapping(&web)])?;
+                c.import_dependency(endpoint, ("web", "old-1"))
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), Code::InvalidState);
+        assert!(err.message().contains(endpoint.1));
+        store
+            .read(None, |c| {
+                assert_eq!(c.import_fingerprint("web")?, None);
+                assert_eq!(c.repository_id(&checkout("web"))?, None);
+                assert_eq!(c.list("ready", None, None)?.len(), 1);
+                Ok(())
+            })
+            .unwrap();
+    }
+    let web = store
+        .write(HUMAN, false, |c| {
+            let web = c.create(filing(Some(checkout("web"))))?;
+            c.record_import("web", "hash-b", &[mapping(&web)])?;
+            assert!(c.import_dependency(("api", "old-1"), ("web", "old-1"))?);
+            assert_eq!(c.blocked_by(&web)?, std::slice::from_ref(&api));
+            assert!(c.query_matches(&api, "id=00012 ready")?);
+            assert!(c.query_matches(&web, "blocked blocked-by=00012")?);
+            Ok(web)
+        })
+        .unwrap();
+    for imported in [false, true] {
+        let err = store
+            .write(HUMAN, false, |c| {
+                if imported {
+                    c.import_dependency(("web", "old-1"), ("api", "old-1"))
+                } else {
+                    c.dep_add(&web, &api)
+                }
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), Code::Cycle);
+    }
+    store
+        .write(HUMAN, false, |c| {
+            c.close(&api, "done", None, false)?;
+            assert!(c.query_matches(&web, "ready")?);
+            c.reopen(&api, None)?;
+            assert!(!c.query_matches(&web, "ready")?);
+            c.dep_rm(&api, &web)?;
+            c.claim(&web, ClaimOpts::default())?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn incomplete_candidate_edges_never_disappear_from_eligibility() {
+    let (_dir, mut store) = setup();
+    store
+        .write(HUMAN, true, |c| {
+            let done = c.create(filing(None))?;
+            c.close(&done, "done", None, false)?;
+            // Model an incomplete import before the deferred FK check at commit.
+            c.conn.pragma_update(None, "defer_foreign_keys", true)?;
+            for mode in [trk_core::model::BlockerMode::All, trk_core::model::BlockerMode::Any] {
+                let id = c.create(NewIssue {
+                    blocker_mode: mode,
+                    blocked_by: vec![done.clone()],
+                    ..filing(Some(checkout("web")))
+                })?;
+                c.conn.execute(
+                    "INSERT INTO dep (src, dst, created_by, created_at) VALUES ('lost', ?1, ?2, ?3)",
+                    [&id, HUMAN, &c.ts()],
+                )?;
+                assert_eq!(c.blocked_by(&id)?, ["lost"]);
+                assert!(!c.query_matches(&id, "ready")?);
+                assert!(c.query_matches(&id, "blocked")?);
+                assert_eq!(c.claim(&id, ClaimOpts::default()).unwrap_err().code(), Code::Blocked);
+                let err = c.show(&id, With::parse("deps")).unwrap_err();
+                assert_eq!(err.code(), Code::DbCorrupt);
+                assert!(err.message().contains("lost"));
+            }
+            assert!(c.list("ready", None, None)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}

@@ -117,12 +117,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// Query issues; `@view` runs a saved view
+    /// Query installation-wide issues; use `repo=none` for unassociated work
     List {
         /// Restrict to this checkout
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
-        /// Query expression or @saved-view (omit to list all issues)
+        /// Query expression (e.g. text~"phrase") or @saved-view; omit to list all
         query: Vec<String>,
         /// Columns (pretty) or keys (JSON)
         #[arg(long, value_delimiter = ',')]
@@ -139,7 +139,7 @@ enum Cmd {
         /// Restrict to this checkout
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
-        /// Additional query expression to filter ready issues
+        /// Additional query or @saved-view; use repo=none for unassociated work
         query: Vec<String>,
         /// Columns (pretty) or keys (JSON)
         #[arg(long, value_delimiter = ',')]
@@ -299,7 +299,7 @@ enum Cmd {
         /// Lease, e.g. 30m (agent claims default to the configured lease)
         #[arg(long)]
         lease: Option<String>,
-        /// Working directory to record on the claim (default: this project's checkout)
+        /// Working directory to record (defaults to the current worktree only in the issue's repository)
         #[arg(long)]
         worktree: Option<PathBuf>,
         /// Replace an existing claim, including your own, with a fresh claim
@@ -702,11 +702,16 @@ enum EpicCmd {
         #[arg(short = 'd', long)]
         description: String,
     },
-    /// List active epics with descriptions and total issue counts
+    /// List active epics with descriptions and matching issue counts
     List {
         /// Include archived epics
         #[arg(long)]
         all: bool,
+        /// Count only members associated with this checkout
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        /// Restrict members by query or @saved-view, e.g. repo=none
+        query: Vec<String>,
     },
     /// Rename an epic and cascade existing issue references
     Rename {

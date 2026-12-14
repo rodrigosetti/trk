@@ -97,7 +97,7 @@ The type of `data` depends on the command:
 
 | Command/result | JSON `data` |
 | --- | --- |
-| `list`, `ready` | Array of issue objects, or projected objects when `--fields` is set. Empty results are `[]`. |
+| `list`, `ready` | Installation-wide issue array, or projected objects with `--fields`. `--repo PATH` and `repo=none` restrict rows, not `deps` or `derived.blocked_by`. Empty results are `[]`. |
 | `repo list` | Array of recorded checkout objects ordered by `primary_root`, including checkouts that are no longer present on disk. |
 | `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
 | `show <ID>` | One issue object. |
@@ -105,7 +105,7 @@ The type of `data` depends on the command:
 | `fields [--repo PATH] [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds catalog `origin` and `context`. |
 | `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
 | `epic create`, `epic edit`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
-| `epic list [--all]` | Array of epic objects; active by default. |
+| `epic list [--all] [--repo PATH] [QUERY]` | Array of epic objects; active by default. With a member filter, only matching epics appear and `issue_count` counts matching members. |
 | `tag list` | Array of `{name, description}` objects in stable name order, with literal description text. An empty catalog is `[]`. |
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |

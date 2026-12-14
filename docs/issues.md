@@ -40,7 +40,7 @@ trk create "Enable leases in prod" --repo ~/src/orch --blocked-by 04kq7 \
   --field scope="Enable claim leases in production." \
   --field acceptance_criteria="Production uses the verified lease policy."
 trk ready                                   # open, with the issue's blocker mode satisfied
-trk claim 04kq7                          # open → claimed; records the worktree
+trk claim 04kq7                          # open → claimed
 trk note 04kq7 "Lease expiry is processed at the start of every write"
 trk close 04kq7 -m "Merged in 9f2c1e0"   # or leave it waiting, below
 trk log 04kq7
@@ -112,6 +112,11 @@ inventory records.
 that are missing. Global issue reads, history and dependency operations still
 work when a checkout is missing. A bound launch refuses to substitute the caller's
 checkout.
+
+A manual claim records the current worktree only if it belongs to the issue's
+stored checkout. Use `--worktree PATH` to provide an explicit location. Read
+commands leave claims alone. Ordinary writes process expired leases across the
+installation using the stored deadlines, regardless of the invoking checkout.
 
 After physically moving a checkout, use `trk repo move OLD_PATH NEW_PATH`. Use the
 recorded primary path for `OLD_PATH`, which must no longer exist. The original
@@ -227,6 +232,14 @@ Later estimate/config edits affect only later runs.
 
 ## Blockers
 
+Use exact IDs from this installation for `--blocked-by`, `--blocks` and
+`trk dep add` / `trk dep remove`. Either endpoint can be unassociated or in
+another checkout. Adding an edge that creates a cycle rejects the entire write,
+including a new issue and its other edges. No `path:ID` lookup or remote
+tracker access is involved. Losing a checkout does not complete its issues or
+remove their edges. An offline import must resolve both ends through their
+source mappings; an unknown reference blocks import, not just one search result.
+
 An issue's incoming blockers are governed by its own `blocker_mode`:
 
 - `all` (the default): every blocker must finish as **done**.
@@ -238,8 +251,10 @@ unblocked. An issue is ready only when it is open and its blocker mode is satisf
 Reopening a completed blocker recomputes readiness.
 
 ```sh
-trk create "Ship after both reviews" --blocked-by a16v4 --blocked-by b2x89
-trk create "Use either implementation" --blocker-mode any --blocked-by a16v4 --blocked-by b2x89
+trk create "Ship after both reviews" --repo ../api --blocked-by a16v4 --blocked-by b2x89 \
+  --field scope="Publish the API." --field acceptance_criteria="Clients can query the new endpoint."
+trk create "Compare implementations" --blocker-mode any --blocked-by a16v4 --blocked-by b2x89 \
+  --field question="Which approach is faster?" --field scope="Test the first completed implementation."
 trk edit c3p8z --blocker-mode all
 trk dep add a16v4 --blocks c3p8z
 trk dep remove c3p8z --blocked-by b2x89
@@ -259,7 +274,8 @@ count, excluding abandoned blockers; its historical key is unchanged.
 
 ## Epics
 
-Epics are deliberately curated, named groupings for themes; an issue belongs to at most one.
+Epics are installation-wide, curated groups. One epic can span several checkouts
+and unassociated work. An issue belongs to at most one epic.
 Create one explicitly before assigning it. Names start with a lowercase letter and contain
 only lowercase letters, digits and hyphens. Any actor may create an epic.
 
@@ -267,7 +283,7 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 | --- | --- |
 | `trk epic create <name> [-d DESCRIPTION]` | Create an epic explicitly |
 | `trk epic edit <name> -d TEXT` | Replace an existing epic's description; preserve its name, members and archival status |
-| `trk epic list [--all]` | Active epics, descriptions and total member issue counts; `--all` includes archived |
+| `trk epic list [--all] [--repo PATH] [QUERY]` | Active epics and member counts; `--all` includes archived epics |
 | `trk epic rename <old> <new>` | Rename and cascade every existing issue reference |
 | `trk epic archive <name>` | Hide from the default listing and reject assignments; retain existing members |
 | `trk create TITLE --epic <name>` | Assign an existing active epic at creation |
@@ -277,6 +293,11 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 All commands support `--json`. Epic mutations return an epic object; listing returns an array.
 Each epic has `name`, `description`, `created_by`, `created_at`, `archived_at` and `issue_count`.
 Counts include member issues in every state, including closed issues.
+Without a filter the catalog includes empty epics. With a checkout, query or
+saved view, only epics with matching members appear, and only those members
+count. For example, `trk epic list --repo ../api` counts API work and
+`trk epic list --all repo=none` counts unassociated work, including members
+of archived epics. Filtering never changes membership or archival status.
 `-d` (long form `--description`) accepts text, `@file`, or `@-` for stdin.
 It is required for `epic edit`; empty text clears the description. An unknown name fails without creating an epic.
 
@@ -287,8 +308,8 @@ Unrelated edits preserve membership in an archived epic. The interactive editor 
 `trk show` displays the epic in pretty output and as a string or null in JSON.
 
 `trk log [ID]` shows an issue's timeline when given an ID; without one, it shows the entire
-project timeline, including `epic_create`, `epic_rename` and `epic_archive` events with no
-issue ID. Epic description edits record a project `set` event with the epic name and description changes.
+installation timeline, including `epic_create`, `epic_rename` and `epic_archive` events with no
+issue ID. Epic description edits record a `set` event with the epic name and description changes.
 Assigning or clearing membership records an issue `set` event.
 
 ## Tags

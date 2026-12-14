@@ -108,6 +108,31 @@ impl Ctx<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Count only matching members, without hydrating issues or scoping the
+    /// catalog itself. An unfiltered catalog also includes empty epics.
+    pub fn epics_matching(
+        &self,
+        include_archived: bool,
+        q: &str,
+        sort: Option<&str>,
+        limit: Option<usize>,
+        checkout: Option<&crate::repository::Checkout>,
+    ) -> Result<Vec<Epic>> {
+        if checkout.is_none() && q.trim().is_empty() && limit.is_none() {
+            return self.epics(include_archived);
+        }
+        let (members, mut params) = self.issue_selection("i.epic", q, sort, limit, checkout)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.name, e.description, e.created_by, e.created_at, e.archived_at, count(*)
+             FROM ({members}) m JOIN epic e ON e.name = m.epic
+             WHERE ? OR e.archived_at IS NULL GROUP BY e.name ORDER BY e.name"
+        ))?;
+        params.push(include_archived.into());
+        Ok(stmt
+            .query_map(rusqlite::params_from_iter(params), row_to_epic)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Replace the description without changing identity, archival or membership.
     pub fn edit_epic(&self, name: &str, description: &str) -> Result<Epic> {
         let epic = self.require_epic(name)?;

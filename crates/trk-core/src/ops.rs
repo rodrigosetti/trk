@@ -862,16 +862,10 @@ impl Ctx<'_> {
 
     /// Unsatisfied blockers, or none when the issue's blocker mode is satisfied.
     pub fn blocked_by(&self, id: &str) -> Result<Vec<String>> {
-        let mut st = self.conn.prepare(
-            "SELECT d.src FROM dep d
-             JOIN issue b ON b.id = d.src JOIN issue i ON i.id = d.dst
-             WHERE d.dst = ?1 AND (b.state <> 'closed' OR b.close_reason IS NOT 'done')
-               AND (i.blocker_mode = 'all' OR NOT EXISTS (
-                 SELECT 1 FROM dep satisfied JOIN issue done ON done.id = satisfied.src
-                 WHERE satisfied.dst = i.id AND done.state = 'closed' AND done.close_reason = 'done'
-               ))
-             ORDER BY d.src",
-        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT src FROM ({}) WHERE dst = ?1 ORDER BY src",
+            crate::query::BLOCKING_EDGES
+        ))?;
         let v = st
             .query_map([id], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
@@ -2512,12 +2506,11 @@ impl Ctx<'_> {
     // Blockers: `blocker` blocks `blocked`
     // ------------------------------------------------------------------
 
-    fn dep_insert(&self, blocker: &str, blocked: &str) -> Result<bool> {
+    /// Both endpoints have already been resolved in this transaction.
+    pub(crate) fn dep_insert(&self, blocker: &str, blocked: &str) -> Result<bool> {
         if blocker == blocked {
             return Err(Error::new(Code::Cycle, "an issue cannot block itself"));
         }
-        self.issue(blocker)?;
-        self.issue(blocked)?;
         let exists: bool = self
             .conn
             .query_row(

@@ -590,9 +590,11 @@ impl Env {
         })
     }
 
-    /// Invocation worktree for a manual claim.
-    pub fn here(&self) -> Option<PathBuf> {
-        self.loc.git.as_ref().map(|g| g.toplevel.clone())
+    /// An implicit manual worktree is valid only in the issue's own checkout.
+    pub fn here(&self, checkout: &Checkout) -> Option<&Path> {
+        let git = self.loc.git.as_ref()?;
+        (git.primary == Path::new(&checkout.primary_root) && checkout.check_metadata().is_ok())
+            .then_some(&git.toplevel)
     }
 
     pub fn check_timeout(&self) -> Result<std::time::Duration> {

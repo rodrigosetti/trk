@@ -1,12 +1,16 @@
 # Queries and saved views
 
-`trk list QUERY` and `trk ready QUERY` query the current project's database, not
-other projects. `ready` adds the readiness filter to the same query language.
+`trk list QUERY` and `trk ready QUERY` search the entire installation, including
+issues without a repository. The current directory does not select a tracker,
+catalog or saved view. `ready` adds the readiness filter to the same query.
 Quote the query so your shell does not interpret operators, spaces, or globs.
 
 ```sh
 trk list 'state!=closed'
 trk ready 'priority<=P1'
+trk list --repo ../api 'text~"feature flag"'
+trk ready --repo .
+trk list 'repo=none'
 trk list 'state in (open,claimed) type=change'
 trk list 'epic=auth-rework'
 trk ready 'epic=""'
@@ -18,6 +22,18 @@ trk list 'blocks=m16jg state!=closed'
 trk list 'closed>-7d reason=done'
 trk list 'text~"feature flag"'
 ```
+
+`--repo PATH` selects issues associated with that checkout, including when
+PATH is a linked worktree or subdirectory. A checkout with no recorded issues
+matches nothing. `repo=none` selects unassociated work; `repo!=none` selects
+all associated work. Combining `--repo PATH` with `repo=none` matches nothing.
+Both filters apply before ordering and limits. Neither reads checkout settings.
+
+Filters restrict rows, not dependencies. If `8md2x` in API depends on `4kq7m`
+outside API, `trk list --repo ../api blocked` still names `4kq7m` in the
+detail column. Use `--fields id,blocked-by` for just the unsatisfied IDs.
+Full JSON includes every edge in `deps` and the effective blockers in
+`derived.blocked_by`, even if a search, limit or saved view hides the other row.
 
 ## Syntax
 
@@ -36,6 +52,7 @@ ready  blocked  due  stale-lease
 | Field | Meaning |
 | --- | --- |
 | `id`, `title`, `state`, `priority`, `type`, `reason` | Issue ID, authored fields, state, or close reason (`done`, `abandoned`) |
+| `repo` | `repo=none` or `repo!=none`; use `--repo PATH` to select one checkout |
 | `epic` | Curated epic name (including archived epics); `epic=""` matches unassigned issues, `epic!=""` matches assigned issues |
 | `tag` | Exact stored tag membership, including names whose definitions were removed; `tag=""` matches untagged issues, `tag!=""` matches tagged issues |
 | `claimed-by`, `created-by` | Claimant or creator actor |
@@ -91,13 +108,18 @@ trk ready --fields id,priority,type,title --json
 ```
 
 `--fields` chooses pretty-table columns or JSON object keys. `--limit` caps the
-number of issues. See [JSON API and errors](json.md) for output formats.
+number of issues. `repository` displays a checkout name (full path on collision)
+or a dash; in JSON it selects the stored repository object or null.
+See [JSON API and errors](json.md) for output formats.
 
 ## Saved views
 
-Define named views in project or user `config.toml`:
+Define named views in the installation's `config.toml`:
 
 ```toml
+[views.personal]
+query = "repo=none"
+
 [views.mine]
 query = "claimed-by=me"
 
@@ -111,7 +133,8 @@ query = "tag=backend type=bug"
 sort = "priority,created"
 ```
 
-Run `trk list @mine` or `trk list '@waiting priority<=P1'`. Extra terms narrow the
+Run `trk ready @personal`, `trk list --repo ../api @backend` or
+`trk list '@waiting priority<=P1'`. Extra terms narrow the
 view; explicit `--fields`, `--sort`, and `--limit` override its defaults. Settings
 follow the normal [configuration layers](configuration.md).
 
