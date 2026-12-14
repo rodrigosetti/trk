@@ -125,9 +125,23 @@ fn recovery_watcher(e: &Env) -> CheckRunner {
 fn stop_recovery_watcher(e: &Env, watcher: &CheckRunner) {
     let store =
         trk_core::Store::open(&e.trk_dir().join("trk.db"), trk_core::StoreOpts::default()).unwrap();
-    // An idle snapshot does not exclude heartbeat writes. Own the writer lock
-    // before stopping all watcher threads so none can be frozen holding it.
-    store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    // An idle snapshot can race the next pass. Freeze only between passes:
+    // otherwise cleanup from the active pass could delete the seeded lock.
+    recovery_wait_until(e, "an idle period between queue passes", 10, || {
+        store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+        let active: bool = store
+            .conn()
+            .query_row("SELECT EXISTS(SELECT 1 FROM check_lock)", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        if active {
+            store.conn().execute_batch("ROLLBACK").unwrap();
+        }
+        !active
+    });
+    // Keep the writer lock until all watcher threads are stopped so none
+    // can be frozen holding it.
     watcher.signal("-STOP");
     check_wait_until("the recovery watcher to stop", || {
         let mut status = 0;
