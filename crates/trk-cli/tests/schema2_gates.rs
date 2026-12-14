@@ -14,6 +14,7 @@ path = ""
 repository = "optional"
 fields = []
 [types.keep]
+repository = "optional"
 fields = []
 [routes.change]
 agent = "agents.worker"
