@@ -127,15 +127,16 @@ native build, then exercises the extracted archive through
 `scripts/packaged_bundle.py` as described below. The remaining gate contracts
 above supplement that packaged-consumer trial; neither replaces the other.
 
-## Releasing 0.1.0
+## Releasing trk
 
-The first public release is **0.1.0 (beta)**. A human performs the release after
-the release changes have landed on `main`; agents must not create or push the tag.
+A human performs the release after the release changes have landed on `main`.
+Do not reuse `v0.1.0`: it identifies a project-tracker release. An untagged
+rehearsal may still carry that Cargo version; identify builds by commit.
 
 1. In the release checkout, ensure `main` is up to date and the working tree is clean.
-   Confirm `workspace.package.version` in `Cargo.toml` is `0.1.0`.
-2. Review [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md), replace the pending release date with the
-   actual release date, and commit and land that change before tagging.
+   Select a fresh `workspace.package.version` in `Cargo.toml` and update `Cargo.lock`.
+2. Promote the **Unreleased** section of [CHANGELOG.md](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md)
+   to that version and date. Commit and land these changes before tagging.
 3. Record the full candidate commit SHA. Run `cargo test --workspace --locked`,
    `cargo lint`, and
    `node --experimental-vm-modules --test herdr/mods/trk/main.test.mjs` on that exact
@@ -145,9 +146,9 @@ the release changes have landed on `main`; agents must not create or push the ta
 4. Verify the candidate with `trk --version` using an isolated install as below.
    Do not use `./install.sh` to replace a coordinating binary during qualification.
    A Git checkout build prints
-   `trk 0.1.0 (<commit>)`, where `<commit>` is the build's abbreviated Git commit
+   `trk VERSION (<commit>)`, where `<commit>` is the build's abbreviated Git commit
    (requested at 10 characters, longer if needed for uniqueness). Check that it
-   matches the release commit. Without Git metadata, it prints `trk 0.1.0`.
+   matches the release commit. Without Git metadata, it prints `trk VERSION`.
    The version comes from Cargo plus the build commit, not the tag name.
    For candidate verification while sessions remain active, do not replace the live
    binary: install with `cargo install --path crates/trk-cli --locked --root "$sandbox/install"`
@@ -164,9 +165,10 @@ the release changes have landed on `main`; agents must not create or push the ta
 
    ```sh
    candidate='<full verified landed commit SHA>'
-   git merge-base --is-ancestor "$candidate" main &&
-     git tag -a v0.1.0 "$candidate" -m "trk 0.1.0" &&
-     git push origin refs/tags/v0.1.0:refs/tags/v0.1.0
+   version=$(git show "$candidate:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])') &&
+     git merge-base --is-ancestor "$candidate" main &&
+     git tag -a "v$version" "$candidate" -m "trk $version" &&
+     git push origin "refs/tags/v$version"
    ```
 
 6. Watch **Release archives** for that tag. It rejects a tag that does not exactly
@@ -186,28 +188,32 @@ builds and installs from their checkout with a locked dependency graph.
 
 | Archive | Native runner / supported OS floor | libc floor |
 | --- | --- | --- |
-| `trk-0.1.0-aarch64-apple-darwin.tar.gz` | macOS 15, arm64 | macOS system libc |
-| `trk-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | Ubuntu 22.04, x86-64 | glibc 2.35 |
+| `trk-VERSION-aarch64-apple-darwin.tar.gz` | macOS 15, arm64 | macOS system libc |
+| `trk-VERSION-x86_64-unknown-linux-gnu.tar.gz` | Ubuntu 22.04, x86-64 | glibc 2.35 |
 
 These are conservative supported floors, not claims that older systems cannot run
 the binary. Other Linux distributions need glibc 2.35 or newer; musl is not supported.
 macOS builds set `MACOSX_DEPLOYMENT_TARGET=15.0`. Each archive has one versioned
-directory containing `trk`, `LICENSE`, and `RELEASE.json` (version, full and abbreviated
-commit, target, OS/libc floors). Both builds use
+directory containing `trk`, `LICENSE`, `skill/`, `SKILLFILES` and `RELEASE.json`
+(version, full and abbreviated commit, target, OS/libc floors). Both builds use
 `cargo build --release --locked --package trk-cli --bin trk --target <target>`.
 
 Before building, the native release jobs reuse scoped Rust checks for the current
 bundle: core builtin/catalog/resource resolution; agent standard bundle/catalog,
-prompt and local/PR landing contracts; and CLI named-answer filing. These assert
-the shipped package's behavior, not backward parity with a previous `standard@1`.
+prompt and local/PR landing contracts; CLI filing, multi-checkout execution,
+worker scoping, queue delivery, cleanup, upgrade and offline import recovery.
+These assert current behavior, not backward parity with a previous `standard@1`.
 Bundle API changes may ship without a new major; see
 [the release policy](config-schema-2.md#upgrading-bundle-references-and-configuration).
 
 The gate extracts the actual archive into a temporary directory and isolates
 `HOME`, configuration and tracker/Git environment. `scripts/release.py` checks
 the extracted binary's version against Cargo and the checkout commit, then
-initializes a disposable installation, materializes the shared skill, creates an issue
-with required named answers and reads it back through `list`.
+runs the independent [quick start](issues.md#quick-start) without Git or launchers,
+and compares the embedded manuals and linked package skill byte-for-byte with
+`skills/trk/`. With Git available it files independent issues in two checkouts,
+selects a checkout for a change and checks that a filtered ready view respects
+an independent blocker. Neither checkout needs tracker files.
 
 It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
 
@@ -236,8 +242,8 @@ Push an issue branch that changes the release workflow, its Python helpers or
 the standard bundle: **Release archives** runs both native packaged trials and
 uploads the same `release-assets` Actions artifact, but skips publishing. No tag is needed.
 After the workflow is on `main`, **Actions → Release archives → Run workflow**
-also supports a dry run on a selected branch. Leave `tag` empty to use Cargo's
-version, or supply a candidate tag to validate it. Even a manual run on an
+also supports a dry run on a selected branch. Leave `tag` empty while preparing
+**Unreleased** changes. A tag requires promoted version notes. Even a manual run on an
 existing tag cannot publish. For exact-candidate evidence, push the committed
 issue branch and dispatch with `gh workflow run release.yml --ref trk/04kq7`,
 substituting your actual branch name.
@@ -253,7 +259,7 @@ Local checks (Python 3.12+, then Rust for the native build) use the same helpers
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_release.py' -v
-python3 scripts/release.py plan --tag v0.1.0
+python3 scripts/release.py plan
 python3 scripts/release.py build --target aarch64-apple-darwin  # on arm64 macOS
 # Linux x86-64: use --target x86_64-unknown-linux-gnu instead.
 ```

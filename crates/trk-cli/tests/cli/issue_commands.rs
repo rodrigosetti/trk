@@ -212,9 +212,22 @@ fn errors_and_exit_codes() {
         assert_eq!(e.ok(&["show", id])["id"], id);
     }
     for reference in [
-        "00ab", "00ac", "00AB1", " 00ab1", "00ab1 ", "ab1", "00a%", "#00ab1",
+        "00ab",
+        "00ac",
+        "00AB1",
+        " 00ab1",
+        "00ab1 ",
+        "ab1",
+        "00a%",
+        "#00ab1",
+        "project-00ab1",
     ] {
         e.err(&["show", reference], 3, "not_found");
+    }
+    for reference in [".:00ab1", "other:00ab1"] {
+        let error = e.err(&["show", reference], 2, "bad_args");
+        assert_eq!(error["reference"], reference);
+        assert!(error["hint"].as_str().unwrap().contains("import lookup"));
     }
     // Without --json on a non-TTY the output is still JSON.
     let out = e.cmd().args(["show", "nope-zzz"]).output().unwrap();

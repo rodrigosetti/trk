@@ -29,7 +29,7 @@ For compatible per-user upgrades, finish sessions, stop workers and the queue,
 and back up the complete tracker home before replacing the executable.
 Review [legacy settings and upgrade steps](docs/install-upgrade.md#upgrading-existing-projects).
 See [recovery and uninstall](docs/install-upgrade.md#recovery--rollback),
-the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-010).
+the [changelog](CHANGELOG.md), and [release steps](docs/development.md#releasing-trk).
 
 ## Prerequisites
 
@@ -55,8 +55,9 @@ cd trk
 The binary goes in `$CARGO_HOME/bin` when set, otherwise `~/.cargo/bin`;
 put that directory on `PATH`.
 
-Native macOS arm64 and Linux x86-64 archives and a verified per-user shell
-installer are published on [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
+For native macOS arm64 and Linux x86-64 archives, check the notes on
+[GitHub Releases](https://github.com/rodrigosetti/trk/releases) for **per-user** support.
+The historical `v0.1.0` package uses project databases.
 See [archive installation](docs/install-upgrade.md#release-archives) to inspect
 and run the installer with an explicit version, without Rust or tracker setup.
 

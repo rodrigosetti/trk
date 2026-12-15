@@ -661,7 +661,7 @@ fn upgrade_apply_locks_directory_across_config_replacement() {
         assert_ne!(code, 0, "{envelope:#}");
         assert_eq!(
             envelope["error"]["message"],
-            "another migration holds the project directory lock"
+            "another migration holds the tracker home lock"
         );
         assert_unchanged(&e.trk_dir(), before);
     };
@@ -1210,10 +1210,17 @@ fn upgrade_apply_minimal_activates_explicit_candidate_and_enforces_new_fields() 
         .as_array()
         .unwrap()
     {
-        assert_eq!(
-            migration_type(&effective, proposed["type"].as_str().unwrap())["old"]["plan"]["workspace"],
-            proposed["new"]["plan"]["workspace"]
-        );
+        let actual = &migration_type(&effective, proposed["type"].as_str().unwrap())["old"]["plan"];
+        if proposed["type"] == "change" {
+            // The new issue now supplies an actual checkout instead of a sample.
+            assert_eq!(
+                actual["issue"]["repository"]["id"],
+                issue["repository"]["id"]
+            );
+            assert_eq!(actual["workspace"]["deliverable"], "branch");
+        } else {
+            assert_eq!(actual["workspace"], proposed["new"]["plan"]["workspace"]);
+        }
     }
 }
 

@@ -97,9 +97,7 @@ pub(in crate::commands) fn apply(
     match directory.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(bad_args(
-                "another migration holds the project directory lock",
-            ));
+            return Err(bad_args("another migration holds the tracker home lock"));
         }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }

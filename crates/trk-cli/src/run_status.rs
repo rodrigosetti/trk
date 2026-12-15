@@ -263,13 +263,10 @@ mod tests {
                 git: None,
                 project_git: None,
             },
-            config: ConfigDir {
-                path: dir.path().into(),
-                user_path: None,
-            },
+            config: ConfigDir::new(dir.path()),
             user: UserConfig::default(),
             schema2: crate::schema2::Schema2::from_text(
-                &ConfigDir::with_user_dir(dir.path(), None),
+                &ConfigDir::new(dir.path()),
                 &format!("schema = 2\n[launcher.profiles.recorded]\nexists = [\"{probe}\"]\n"),
             )
             .unwrap(),

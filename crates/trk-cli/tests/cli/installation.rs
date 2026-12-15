@@ -7,10 +7,9 @@ fn commands_require_explicit_user_installation_even_outside_git_without_tools() 
     std::fs::create_dir_all(&bare).unwrap();
     let home = dir.path().join("home");
     let tracker = home.join(".trk");
-    let trk = |args: &[&str]| {
-        let out = Command::cargo_bin("trk")
-            .unwrap()
-            .current_dir(&bare)
+    let command = || {
+        let mut cmd = Command::cargo_bin("trk").unwrap();
+        cmd.current_dir(&bare)
             .env("HOME", &home)
             .env("PATH", dir.path().join("empty-bin"))
             .env("TRK_USER_DIR", dir.path().join("user-config"))
@@ -22,10 +21,11 @@ fn commands_require_explicit_user_installation_even_outside_git_without_tools() 
             .env_remove("TRK_RUN_ID")
             .env_remove("TRK_AUTHORITY_GENERATION")
             .env_remove("TRK_FORMAT")
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap();
+            .arg("--json");
+        cmd
+    };
+    let trk = |args: &[&str]| {
+        let out = command().args(args).output().unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         (out.status.code().unwrap(), v)
     };
@@ -93,22 +93,16 @@ deliverable = "notes"
         id.bytes()
             .all(|byte| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&byte))
     );
+    assert_eq!(trk(&["repo", "list"]).1["data"], json!([]));
     // The removed commands and scopes are gone.
     for args in [
         &["init"][..],
         &["project", "list"],
-        &["repo", "list"],
         &["skill", "install"],
         &["list", "--all-projects"],
         &["--project", "x", "list"],
     ] {
-        let out = Command::cargo_bin("trk")
-            .unwrap()
-            .current_dir(&bare)
-            .env("TRK_USER_DIR", dir.path().join("user-config"))
-            .args(args)
-            .output()
-            .unwrap();
+        let out = command().args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
     let (code, v) = trk(&["list", "project=bare"]);
@@ -237,7 +231,7 @@ fn the_same_home_is_used_in_subdirectories_and_linked_worktrees() {
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["data"][0]["id"], json!(id), "{}: {v:#}", cwd.display());
     }
-    // Installing from a worktree or a subdirectory targets the same project.
+    // Neither a worktree nor a subdirectory changes the installation.
     let out = e
         .cmd()
         .current_dir(&outside)

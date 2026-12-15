@@ -1,4 +1,4 @@
-//! Persisted per-project queue enablement, controlled only by human actors.
+//! Persisted installation-wide queue enablement, controlled only by human actors.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};

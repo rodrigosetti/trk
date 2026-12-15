@@ -36,8 +36,7 @@ pub struct StoreOpts {
     pub routable_launchers: Option<Vec<String>>,
     /// Type assigned to issues created without an explicit type.
     pub default_type: String,
-    /// Project type names accepted when creating an issue or setting its type.
-    /// Callers supply names from `.trk/types/*.toml`; reads do not validate them.
+    /// Active catalog types accepted on create and type edits, not historical reads.
     pub known_types: Vec<String>,
     /// Configured tag names and their descriptions; existing memberships remain
     /// readable when a definition is removed.

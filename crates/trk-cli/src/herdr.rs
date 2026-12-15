@@ -130,50 +130,22 @@ pub fn focus(terminal: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-// Same qualification as trk-tabs/project.js: nearest tracker within a physical
-// primary Git checkout (or the exact non-Git directory), with a real database.
-fn project_root(cwd: &str) -> Option<String> {
-    let out = Command::new("sh")
-        .args([
-            "-c",
-            r#"
-set -eu
-export LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1
-command -v git >/dev/null 2>&1 || exit 1
-cd -P -- "$1"
-candidate=$(pwd -P)
-if root=$(git rev-parse --show-toplevel 2>&1); then
-    git_dir=$(git rev-parse --git-dir) || exit 1
-    common_dir=$(git rev-parse --git-common-dir) || exit 1
-    git_dir=$(cd -P -- "$git_dir" && pwd -P) || exit 1
-    common_dir=$(cd -P -- "$common_dir" && pwd -P) || exit 1
-    [ "$git_dir" = "$common_dir" ] || exit 1
-    root=$(cd -P -- "$root" && pwd -P) || exit 1
-    while [ ! -f "$candidate/.trk/trk.db" ]; do
-        [ "$candidate" != "$root" ] || exit 1
-        cd -P ..
-        candidate=$(pwd -P)
-    done
-    root=$candidate
-else
-    [ "$root" = 'fatal: not a git repository (or any of the parent directories): .git' ] || exit 1
-    root=$candidate
-fi
-[ -d "$root/.trk" ] && [ ! -L "$root/.trk" ] || exit 1
-[ -f "$root/.trk/trk.db" ] && [ ! -L "$root/.trk/trk.db" ] || exit 1
-printf '%s\000' "$root"
-"#,
-            "trk-project",
-            cwd,
-        ])
+// Shared tabs belong to the actual primary working tree. A linked worktree
+// shares Git history, but its panes belong to a different workspace.
+fn project_root(cwd: &str) -> Option<std::path::PathBuf> {
+    let dir = std::path::Path::new(cwd);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let out = crate::env::git_command(dir)
+        .args(["rev-parse", "--show-toplevel"])
         .output()
         .ok()?;
     if !out.status.success() {
         return None;
     }
-    let root = String::from_utf8(out.stdout).ok()?;
-    let root = root.strip_suffix('\0')?;
-    (root.starts_with('/') && !root.contains('\0')).then(|| root.to_owned())
+    let root = std::str::from_utf8(&out.stdout).ok()?.strip_suffix('\n')?;
+    std::fs::canonicalize(root).ok()
 }
 
 /// First live terminal cwd in tab/pane order; creation folder only as fallback.
@@ -206,7 +178,7 @@ fn project_space<'a>(
         space["machine"].is_null()
             && project_location(space, terminals)
                 .and_then(project_root)
-                .is_some_and(|path| std::path::Path::new(&path) == root)
+                .is_some_and(|path| path == root)
     };
     let spaces = ui["spaces"].as_array().ok_or("Herdr omitted its spaces")?;
     if let Some(origin) = origin
@@ -418,19 +390,17 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        std::fs::create_dir(root.join(".trk")).unwrap();
-        trk_core::Store::install(&root.join(".trk/trk.db"), Default::default()).unwrap();
-        std::fs::write(
-            root.join(".trk/config.toml"),
-            "schema = 2\nuse = 'std.compositions.local'\n[imports]\nstd = 'builtin:standard@1'\n",
-        )
-        .unwrap();
         let cwd = root.to_str().unwrap();
         let mut ui = json!({"spaces": [
             {"id": "unrelated", "name": "project", "folder": "/other", "active": true},
             {"id": "remote", "folder": cwd, "machine": "server"},
             {"id": "local", "name": "user rename", "folder": cwd, "machine": null}
         ]});
+        assert_eq!(project_space(&ui, &[], cwd, None).unwrap(), Some("local"));
+        let nested = root.join("src");
+        std::fs::create_dir_all(nested.join(".trk")).unwrap();
+        std::fs::write(nested.join(".trk/trk.db"), b"legacy").unwrap();
+        ui["spaces"][2]["folder"] = json!(nested);
         assert_eq!(project_space(&ui, &[], cwd, None).unwrap(), Some("local"));
         assert_eq!(
             project_space(&ui, &[], cwd, Some("unrelated")).unwrap(),

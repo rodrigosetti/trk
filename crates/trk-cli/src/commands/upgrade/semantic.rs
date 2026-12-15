@@ -4,11 +4,12 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use trk_agent::plan::{CompileInput, Overrides, SessionContext};
+use trk_agent::plan::{CompileInput, Compiler, Overrides, SessionContext};
 use trk_core::config::ConfigDir;
+use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::graph::ImportGraph;
 
-use crate::env::Location;
+use crate::env::{GitInfo, Location};
 use crate::install_source::{Source, Status};
 use crate::schema2::Schema2;
 
@@ -60,9 +61,20 @@ fn issues(conn: &rusqlite::Connection) -> ReviewResult<Vec<Value>> {
     } else {
         "NULL"
     };
-    let mut statement = conn.prepare(&format!(
-        "SELECT id,title,description,type,state,priority,{content},{difficulty} FROM issue ORDER BY id"
-    )).map_err(|e| e.to_string())?;
+    let (repository, join) = if columns.contains("repository_id") {
+        (
+            "issue.repository_id, r.primary_root, r.git_common_dir, r.git_identity",
+            "LEFT JOIN repository r ON r.id = issue.repository_id",
+        )
+    } else {
+        ("NULL, NULL, NULL, NULL", "")
+    };
+    let mut statement = conn
+        .prepare(&format!(
+        "SELECT issue.id,title,description,type,state,priority,{content},{difficulty},{repository}
+         FROM issue {join} ORDER BY issue.id"
+    ))
+        .map_err(|e| e.to_string())?;
     statement
         .query_map([], |r| {
             let description: String = r.get(2)?;
@@ -77,11 +89,19 @@ fn issues(conn: &rusqlite::Connection) -> ReviewResult<Vec<Value>> {
                 })?,
                 None => json!({"kind":"legacy_description", "text":description}),
             };
+            let repository = match r.get::<_, Option<String>>(8)? {
+                Some(id) => json!({
+                    "id": id, "primary_root": r.get::<_, String>(9)?,
+                    "git_common_dir": r.get::<_, String>(10)?, "git_identity": r.get::<_, String>(11)?
+                }),
+                None => Value::Null,
+            };
             Ok(
                 json!({"id":r.get::<_,String>(0)?, "title":r.get::<_,String>(1)?,
             "description":description, "type":r.get::<_,String>(3)?,
             "state":r.get::<_,String>(4)?, "priority":r.get::<_,String>(5)?,
             "content":content, "difficulty":r.get::<_,Option<String>>(7)?,
+            "repository":repository,
             "claim":null, "epic":null, "notes":[], "deps":{"blocked_by":[],"blocks":[]},
             "derived":{"ready":false,"blocked_by":[],"due":false,"unblocks_higher_priority":[]}}),
             )
@@ -106,22 +126,63 @@ fn sample(name: &str) -> Value {
     })
 }
 
-fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Value> {
-    let paths = loc.run_paths(schema, "migration-preview", None, "migration-preview");
+fn compile(
+    schema: &Schema2,
+    loc: &Location,
+    issue: &Value,
+    overlay: Option<&ImportGraph<'static>>,
+) -> ReviewResult<Value> {
+    let merged;
+    let (catalog, compiler) = if let Some(graph) = overlay {
+        merged = Catalog::for_repository(&schema.project, graph).map_err(|e| e.to_string())?;
+        (
+            &merged,
+            Compiler::new(&merged, Some(&schema.project), graph),
+        )
+    } else {
+        (&schema.catalog, schema.compiler())
+    };
+    let (_, definition) = catalog
+        .select_type(issue["type"].as_str())
+        .map_err(|e| e.to_string())?;
+    // Only a synthetic sample may stand in for Git work without a saved checkout.
+    let sample = issue.get("repository").is_none() && !definition.repository_policy().allows(false);
+    let primary = if sample {
+        Some(Path::new("/<sample-checkout>"))
+    } else {
+        issue["repository"]["primary_root"].as_str().map(Path::new)
+    };
+    let context = Location {
+        root: primary.unwrap_or(&loc.home.dir).to_owned(),
+        home: loc.home.clone(),
+        git: None,
+        project_git: primary.map(|root| GitInfo {
+            primary: root.to_owned(),
+            toplevel: root.to_owned(),
+        }),
+    };
+    let paths = context.run_paths(
+        schema,
+        "migration-preview",
+        issue["repository"]["id"].as_str(),
+        "migration-preview",
+    );
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let env = BTreeMap::from([(
         "TRK_HOME".into(),
         loc.home.dir.to_string_lossy().into_owned(),
     )]);
-    let base = schema.catalog.settings.run.base.clone().unwrap_or_else(|| {
-        paths
-            .repository
-            .as_ref()
-            .map(|repo| crate::env::detect_base(repo.primary))
-            .unwrap_or_else(|| "main".into())
-    });
-    let plan = schema
-        .compiler()
+    let base = match primary {
+        None => String::new(),
+        Some(root) => catalog.settings.run.base.clone().unwrap_or_else(|| {
+            if sample {
+                "<detected-base>".into()
+            } else {
+                crate::env::detect_base(root)
+            }
+        }),
+    };
+    let plan = compiler
         .compile(CompileInput {
             issue,
             epics: &[],
@@ -139,10 +200,6 @@ fn compile(schema: &Schema2, loc: &Location, issue: &Value) -> ReviewResult<Valu
         })
         .map_err(|e| e.to_string())?;
     let mut value = plan.inspection();
-    let (_, definition) = schema
-        .catalog
-        .select_type(issue["type"].as_str())
-        .map_err(|e| e.to_string())?;
     value["meaning"] = json!(definition.description);
     value["fields"] = json!(definition.fields);
     // Inspection intentionally redacts integration secrets; pin full definitions
@@ -218,10 +275,7 @@ pub(super) fn preview(
             .filter_map(|i| i["type"].as_str().map(String::from)),
     );
     let old_default = match &existing {
-        Ok(schema) => schema
-            .catalog
-            .default_for(loc.project_git.is_some())
-            .map(|f| f.value.clone()),
+        Ok(schema) => schema.catalog.default_for(true).map(|f| f.value.clone()),
         Err(_) => None,
     };
     if let Some(name) = &old_default {
@@ -265,9 +319,6 @@ pub(super) fn preview(
     }
     if let Ok(schema) = &existing {
         graph_identities(&schema.project, &mut identities);
-        if let Some(user) = &schema.user {
-            graph_identities(user, &mut identities);
-        }
     }
     if let Ok(schema) = &proposed {
         names.extend(schema.catalog.types.keys().cloned());
@@ -275,22 +326,42 @@ pub(super) fn preview(
     let new_default = proposed
         .as_ref()
         .ok()
-        .and_then(|s| s.catalog.default_for(loc.project_git.is_some()));
+        .and_then(|s| s.catalog.default_for(true));
+    let independent_default = |schema: &ReviewResult<Schema2>| {
+        schema
+            .as_ref()
+            .ok()?
+            .catalog
+            .default_for(false)
+            .map(|f| f.value.clone())
+    };
     let mut types = Vec::new();
     for name in names {
         let matching: Vec<_> = persisted.iter().filter(|i| i["type"] == name).collect();
         let fallback = sample(&name);
         let issue = matching.first().copied().unwrap_or(&fallback);
-        let old = inspect(match &existing {
-            Ok(schema) => compile(schema, loc, issue),
-            Err(error) => Err(error.clone()),
-        });
-        let new = inspect(
-            proposed
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|schema| compile(schema, loc, issue)),
-        );
+        let overlay = if issue["repository"].is_object() {
+            let checkout: serde_json::Result<trk_core::repository::Checkout> =
+                serde::Deserialize::deserialize(&issue["repository"]);
+            checkout.map_err(|e| e.to_string()).and_then(|checkout| {
+                checkout.check_metadata().map_err(|e| e.to_string())?;
+                Schema2::overlay(&config, Path::new(&checkout.primary_root))
+                    .map_err(|e| e.to_string())
+            })
+        } else {
+            Ok(None)
+        };
+        if let Ok(Some(graph)) = &overlay {
+            graph_identities(graph, &mut identities);
+        }
+        let review = |schema: &ReviewResult<Schema2>| {
+            inspect(schema.as_ref().map_err(Clone::clone).and_then(|schema| {
+                let overlay = overlay.as_ref().map_err(Clone::clone)?;
+                compile(schema, loc, issue, overlay.as_ref())
+            }))
+        };
+        let old = review(&existing);
+        let new = review(&proposed);
         template_identities(&old["plan"], &mut identities);
         template_identities(&new["plan"], &mut identities);
         let mut changes = Vec::new();
@@ -302,6 +373,8 @@ pub(super) fn preview(
             "guidance",
             "fragments",
             "templates",
+            "repository",
+            "base",
             "tools",
             "integrations",
             "integration_identity",
@@ -350,16 +423,17 @@ pub(super) fn preview(
     let mut artifact = json!({
         "artifact_version":1,"status":if proposed.is_ok() {"review_required"} else {"unavailable"},
         "read_only":true,"install_source":provenance,"selected_source":selected,
-        "comparison_scope":"one representative persisted issue per type, or an empty inspection context; no executable availability probes; issue content is never invented or validated against new filing fields",
+        "comparison_scope":"one stored issue per type with its saved association, otherwise an independent sample or /<sample-checkout> for required types; no launcher probes or retroactive filing validation",
         "candidate":{"input":candidate_input,"config_toml":candidate.as_ref().ok().map(|c| &c.0),"mappings":candidate.as_ref().ok().map(|c| &c.1),"diagnostics":diagnostics},
-        "default_type":{"old":old_default,"new":new_default.map(|f| &f.value),"origin":new_default.map(|f| &f.origins),"scope":"new issues only; persisted type strings unchanged"},
+        "default_type":{"old":old_default,"new":new_default.map(|f| &f.value),"origin":new_default.map(|f| &f.origins),"scope":"new issues with a repository"},
+        "default_type_without_repository":{"old":independent_default(&existing),"new":independent_default(&proposed)},
         "types":types,"identities":{"files":identities,"issues_sha256":digest(&serde_json::to_vec(&persisted).expect("issue JSON")),"database_snapshot":conn.path().map(|path| {
             ["", "-wal", "-journal"].into_iter().map(|suffix| {
                 let file = std::fs::read(format!("{path}{suffix}"));
                 json!({"part":format!("database{suffix}"),"sha256":file.ok().map(|bytes| digest(&bytes))})
             }).collect::<Vec<_>>()
         }),"binary":std::env::current_exe().ok().map(|p| identity(&p))},
-        "creation":{"old":{"interface":"named text answers (--field name=text)"},"new":{"interface":"trk fields --type TYPE --json; trk create TITLE [--type TYPE] --field name=text (repeat per required field); editor: one required text input per name","validation":"resolve explicit or effective default type first; exactly one nonblank text answer per listed field; reject missing, empty, whitespace-only, duplicate and unknown names before writes; -d is not an answer","answers_invented":false}},
+        "creation":{"old":{"interface":"named text answers (--field name=text)"},"new":{"interface":"trk fields [--repo PATH] --type TYPE --json; trk create TITLE [--repo PATH] [--type TYPE] --field name=text (repeat per required field); editor: one required text input per name","validation":"resolve explicit or effective default type first; exactly one nonblank text answer per listed field; reject missing, empty, whitespace-only, duplicate and unknown names before writes; -d is not an answer","answers_invented":false}},
         "content":{"legacy_descriptions":legacy_descriptions,"preserve":"verbatim descriptions and historical answers remain readable and runnable; no retroactive required-field validation; no issue type rewrite or active-session retuning",
             "reader_template_differences":"schema-2 readers retain filing-time labels/order/origin; templates use issue.content.kind, issue.content.answers and issue.content.fields for named content, or issue.content.text for legacy content; issue.description is absent for named content and remains original legacy text otherwise, never answers or template source",
             "conversion":{"automatic":false,"proposed":[],"requires":"explicit author-supplied valid complete named answers and acceptance; retain original description in history"}},

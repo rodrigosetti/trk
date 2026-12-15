@@ -301,15 +301,11 @@ impl Location {
         let cwd = std::env::current_dir()?;
         let git = lookup(&cwd);
         let root = git.as_ref().map_or(cwd, |g| g.primary.clone());
-        let project_git = git.as_ref().map(|g| GitInfo {
-            toplevel: g.primary.clone(),
-            primary: g.primary.clone(),
-        });
         Ok(Location {
             home,
             root,
             git,
-            project_git,
+            project_git: None,
         })
     }
 
@@ -456,17 +452,8 @@ impl Env {
         Self::at(loc, g)
     }
 
-    pub fn at(mut loc: Location, g: &Global) -> Result<Env> {
-        // Invocation metadata is useful to manual claims, but never selects a
-        // catalog, default or run workspace.
-        loc.project_git = None;
+    pub fn at(loc: Location, g: &Global) -> Result<Env> {
         let config = ConfigDir::new(&loc.home.dir);
-        Self::with_config(loc, g, config)
-    }
-
-    /// Resolve explicitly selected configuration layers, without changing the
-    /// process-wide user directory (also useful to isolated consumers).
-    pub fn with_config(loc: Location, g: &Global, config: ConfigDir) -> Result<Env> {
         Self::resolve(loc, config, g.actor.clone())
     }
 
@@ -691,43 +678,34 @@ kit = "bundle.toml"
 "#;
 
     struct Fixture {
-        temp: tempfile::TempDir,
+        _temp: tempfile::TempDir,
         root: PathBuf,
-        project: PathBuf,
-        user: PathBuf,
+        home: PathBuf,
     }
 
     impl Fixture {
         fn new() -> Self {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("project");
-            let project = root.join(DIR_NAME);
-            let user = temp.path().join("user");
-            std::fs::create_dir_all(&project).unwrap();
-            std::fs::create_dir_all(&user).unwrap();
-            std::fs::write(project.join("bundle.toml"), BUNDLE).unwrap();
-            std::fs::write(user.join("bundle.toml"), BUNDLE).unwrap();
+            let home = temp.path().join("state");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("bundle.toml"), BUNDLE).unwrap();
             Self {
-                temp,
+                _temp: temp,
                 root,
-                project,
-                user,
+                home,
             }
         }
 
-        fn project(&self, text: &str) {
-            std::fs::write(self.project.join("config.toml"), text).unwrap();
-        }
-
-        fn user(&self, text: &str) {
-            std::fs::write(self.user.join("config.toml"), text).unwrap();
+        fn manifest(&self, text: &str) {
+            std::fs::write(self.home.join("config.toml"), text).unwrap();
         }
 
         fn env(&self) -> Result<Env> {
-            Env::with_config(
+            Env::at(
                 Location {
                     root: self.root.clone(),
-                    home: TrackerHome::new(self.temp.path().join("state")),
+                    home: TrackerHome::new(self.home.clone()),
                     project_git: None,
                     git: None,
                 },
@@ -738,7 +716,6 @@ kit = "bundle.toml"
                     json: true,
                     no_color: true,
                 },
-                ConfigDir::with_user_dir(&self.project, Some(self.user.clone())),
             )
         }
 
@@ -761,9 +738,9 @@ kit = "bundle.toml"
     #[test]
     fn active_default_and_filing_snapshot_come_from_catalog_not_files() {
         let f = Fixture::new();
-        f.project(PROJECT);
-        std::fs::create_dir(f.project.join("types")).unwrap();
-        std::fs::write(f.project.join("types/stray.toml"), "not valid TOML").unwrap();
+        f.manifest(PROJECT);
+        std::fs::create_dir(f.home.join("types")).unwrap();
+        std::fs::write(f.home.join("types/stray.toml"), "not valid TOML").unwrap();
         let env = f.env().unwrap();
         assert_eq!(env.user.issues.default_type, "filing");
         let opts = env.store_opts().unwrap();
@@ -813,7 +790,7 @@ kit = "bundle.toml"
     #[test]
     fn inactive_exports_and_definition_names_are_rejected_at_store_admission() {
         let f = Fixture::new();
-        f.project(PROJECT);
+        f.manifest(PROJECT);
         let env = f.env().unwrap();
         let mut store = f.store(&env);
         for name in ["dormant", "kit.types.dormant", "task"] {
@@ -834,13 +811,13 @@ kit = "bundle.toml"
     #[test]
     fn orphan_reads_and_unrelated_edits_retain_historical_answers() {
         let f = Fixture::new();
-        f.project(PROJECT);
+        f.manifest(PROJECT);
         let mut store = f.store(&f.env().unwrap());
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
         let before = store.read(None, |c| c.issue(&id)).unwrap().content;
         drop(store);
 
-        f.project("schema = 2\n");
+        f.manifest("schema = 2\n");
         let env = f.env().unwrap();
         assert!(env.user.issues.default_type.is_empty());
         let mut store = env.store().unwrap();
@@ -873,30 +850,36 @@ kit = "bundle.toml"
     #[test]
     fn user_catalog_and_typed_settings_project_without_launcher_deep_merge() {
         let f = Fixture::new();
-        f.user(&format!(
+        f.manifest(&format!(
             "{PROJECT}\n[user]\nemail = 'user@example.test'\n\
-             [queue]\nmax_wakes = 0\ngc = false\n\
+             [queue]\nmax_wakes = 0\ngc = false\ntimeout = '2m'\n\
              [launcher]\nuse = ['terminal']\nsend_delay = 0\n\
              [launcher.profiles.terminal]\n\
              send = ['old-send', '{{name}}']\nattach = ['old-attach', '{{name}}']\n"
         ));
-        f.project(
+        std::fs::create_dir_all(f.root.join(DIR_NAME)).unwrap();
+        std::fs::write(
+            f.root.join(".trk/config.toml"),
             "schema = 2\n\
-             [queue]\ntimeout = '2m'\n\
              [launcher.profiles.terminal]\nsend = ['new-send', '{name}']\n",
-        );
-        let env = f.env().unwrap();
+        )
+        .unwrap();
+        let mut loc = f.env().unwrap().loc;
+        loc.project_git = Some(GitInfo {
+            toplevel: f.root.clone(),
+            primary: f.root.clone(),
+        });
+        let env = Env::resolve(loc, ConfigDir::new(&f.home), None).unwrap();
         assert_eq!(env.user.user.email.as_deref(), Some("user@example.test"));
         assert_eq!(env.user.issues.default_type, "filing");
         assert_eq!(env.store_opts().unwrap().known_types, ["filing"]);
         assert_eq!(env.user.check.max_wakes, 0);
         assert!(!env.user.check.gc);
         assert_eq!(env.user.check.timeout, "2m");
-        let launcher = crate::launcher::for_claim(&env, Some("terminal"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(launcher.profile.send.unwrap(), ["new-send", "{name}"]);
-        assert!(launcher.profile.attach.is_none());
+        let launcher = &env.schema2.catalog.settings.launcher;
+        let profile = launcher.profiles.values().next().unwrap();
+        assert_eq!(profile.send.as_ref().unwrap(), &["new-send", "{name}"]);
+        assert!(profile.attach.is_none());
         assert_eq!(launcher.send_delay, Some(0));
         assert_eq!(
             env.store_opts().unwrap().routable_launchers.unwrap(),
@@ -908,67 +891,54 @@ kit = "bundle.toml"
     fn unversioned_project_is_refused_without_writes() {
         let f = Fixture::new();
         let text = "[issues]\nprefix = 'local'\n";
-        f.project(text);
+        f.manifest(text);
         let error = f.env().err().unwrap();
         assert_eq!(error.code(), Code::ConfigInvalid);
         assert!(error.message().contains("unsupported unversioned"));
         assert_eq!(
-            std::fs::read_to_string(f.project.join("config.toml")).unwrap(),
+            std::fs::read_to_string(f.home.join("config.toml")).unwrap(),
             text
         );
-        assert!(!f.project.join(DB_NAME).exists());
-        assert!(!f.temp.path().join("state").exists());
+        assert!(!f.home.join(DB_NAME).exists());
     }
 
     #[test]
     fn legacy_prefix_is_rejected_without_rewriting_configuration() {
         let f = Fixture::new();
         let text = "schema = 2\n[issues]\nprefix = 'local'\n";
-        f.project(text);
+        f.manifest(text);
         let error = f.env().err().unwrap();
         assert_eq!(error.code(), Code::ConfigInvalid);
         assert!(error.message().contains("prefix"), "{error}");
         assert_eq!(
-            std::fs::read_to_string(f.project.join("config.toml")).unwrap(),
+            std::fs::read_to_string(f.home.join("config.toml")).unwrap(),
             text
         );
-        assert!(!f.project.join(DB_NAME).exists());
+        assert!(!f.home.join(DB_NAME).exists());
     }
 
     #[test]
-    fn schema2_requires_explicit_user_migration_but_allows_empty_user_root() {
+    fn empty_installation_manifest_is_not_an_inheritance_request() {
         let f = Fixture::new();
-        f.project(PROJECT);
-        f.user("[user]\nemail = 'legacy@example.test'\n");
+        f.manifest("# no explicit schema\n");
         let error = f.env().err().unwrap();
         assert_eq!(error.code(), Code::ConfigInvalid);
-        assert!(error.message().contains("unversioned user configuration"));
-        assert!(error.message().contains(f.user.to_str().unwrap()));
-        assert!(error.hint().unwrap().contains("migrate"));
-        f.user("# An otherwise empty shared configuration\n");
-        assert_eq!(f.env().unwrap().user.issues.default_type, "filing");
+        assert!(error.message().contains(f.home.to_str().unwrap()));
     }
 
     #[test]
     fn explicit_versions_never_fall_back_and_legacy_project_never_auto_cuts_over() {
         let f = Fixture::new();
         for text in ["schema = 99\n", "schema = 2\nunexpected = true\n"] {
-            f.project(text);
+            f.manifest(text);
             assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
         }
-        f.project(PROJECT);
-        f.user("schema = 99\n");
-        assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
-
-        f.project("[issues]\ndefault_type = 'legacy'\n");
-        f.user("schema = 2\n[user]\nemail = 'explicit@example.test'\n");
-        assert_eq!(f.env().err().unwrap().code(), Code::ConfigInvalid);
     }
 
     #[test]
     fn snapshot_store_does_not_create_source_sidecars() {
         let f = Fixture::new();
-        f.project(PROJECT);
+        f.manifest(PROJECT);
         let env = f.env().unwrap();
         let mut store = f.store(&env);
         let id = store.write(HUMAN, false, |c| c.create(filing())).unwrap();
@@ -1001,7 +971,7 @@ kit = "bundle.toml"
     fn typed_launcher_names_do_not_collide_with_legacy_reserved_settings() {
         let f = Fixture::new();
         for name in ["use", "send_delay", "send_retries", "send_retry_delay"] {
-            f.project(&format!(
+            f.manifest(&format!(
                 "schema = 2\n[launcher]\nuse = ['{name}']\nsend_delay = 0\n\
                  [launcher.profiles.{name}]\n\
                  available = ['not-executed']\nsend = ['send-{name}', '{{name}}']\n",
@@ -1026,7 +996,7 @@ kit = "bundle.toml"
     #[test]
     fn retained_profile_lookup_never_uses_current_selection_or_terminal_template() {
         let f = Fixture::new();
-        f.project(
+        f.manifest(
             "schema = 2\n[launcher]\nuse = ['current']\nsend_retries = 9\n\
              [launcher.profiles.current]\nsend = ['wrong-send']\n\
              [launcher.profiles.retained]\nname = 'terminal-{id}'\n\

@@ -13,6 +13,7 @@
 - `--repo PATH` selects the primary checkout’s optional, trusted `.trk/config.toml` over user settings. Inspect the result with `fields --verbose`, `whoami` or `agent check`. Issue previews use the stored checkout, not the current directory.
 - `create` never infers a repository. Use `edit ID --repo PATH` to assign or switch checkouts, or `edit ID --clear-repo` to detach eligible open work. Type, answers and repository can change in one edit without losing history.
 - `list`, `ready`, saved views, text search and epics span the installation. Filter by `--repo PATH` or `repo=none`. Dependencies use exact IDs across checkouts and unassociated work; filtered lists still name blockers outside the results.
+- Herdr can reuse a primary checkout's space without a project database. Upgrade reviews distinguish both filing defaults and use each sampled issue's saved checkout, not the caller's directory.
 
 ## 0.1.0 — 2026-12-11
 
@@ -170,4 +171,4 @@ First public beta. Only a human creates and pushes `v0.1.0`, after the exact ver
 - Config keys, seed prompts, the database schema across versions, and the Herdr mod may change without notice.
 - Finish active sessions and back up `.trk/` before upgrading. Follow the upgrade manual for supported configuration/database starting points and install sources; database migrations are forward-only, and downgrade compatibility is not guaranteed.
 
-See the [upgrade manual](docs/install-upgrade.md) and [human release steps](docs/development.md#releasing-010).
+See the [upgrade manual](docs/install-upgrade.md) and [human release steps](docs/development.md#releasing-trk).

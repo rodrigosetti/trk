@@ -1,4 +1,4 @@
-//! Explicit schema-2 roots and their resolved project catalog.
+//! The installation manifest and optional, explicitly selected checkout overlay.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,7 +47,7 @@ fn effective<T: Clone>(value: &Option<T>) -> T {
 }
 
 impl Schema2 {
-    /// Load the only supported project grammar before opening mutable storage.
+    /// Validate the installation manifest before opening mutable storage.
     pub fn load(config: &ConfigDir) -> Result<Self> {
         let path = config.path.join("config.toml");
         let text = read(&path)?.ok_or_else(|| {
@@ -62,25 +62,11 @@ impl Schema2 {
     /// The installation is mandatory. Only the selected primary checkout can
     /// add another root; a broken link or unreadable file is not inheritance.
     pub fn for_repository(config: &ConfigDir, primary: &Path) -> Result<Self> {
-        let path = primary.join(crate::env::DIR_NAME).join("config.toml");
-        let home = config.path.join("config.toml");
-        if path == home {
+        let Some(project) = Self::overlay(config, primary)? else {
             return Self::load(config);
-        }
-        match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Self::load(config);
-            }
-            Err(error) => {
-                return Err(invalid(format!(
-                    "cannot inspect {}: {error}",
-                    path.display()
-                )));
-            }
-            Ok(_) => {}
-        }
+        };
+        let home = config.path.join("config.toml");
         let user = graph(&home)?;
-        let project = graph(&path)?;
         let catalog = Catalog::for_repository(&user, &project).map_err(invalid)?;
         Ok(Self {
             user: Some(user),
@@ -90,33 +76,38 @@ impl Schema2 {
         })
     }
 
+    pub fn overlay(config: &ConfigDir, primary: &Path) -> Result<Option<ImportGraph<'static>>> {
+        let path = primary.join(crate::env::DIR_NAME).join("config.toml");
+        let home = config.path.join("config.toml");
+        if path == home {
+            return Ok(None);
+        }
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(invalid(format!(
+                    "cannot inspect {}: {error}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+        }
+        graph(&path).map(Some)
+    }
+
     pub fn from_text(config: &ConfigDir, text: &str) -> Result<Self> {
         let path = config.path.join("config.toml");
         Self::validate_version(&path, text)?;
-        let user = if let Some(root) = &config.user_path {
-            let path = root.join("config.toml");
-            match read(&path)? {
-                None => None,
-                Some(text) if Self::user_version(&path, &text)? => Some(graph(&path)?),
-                Some(_) => None,
-            }
-        } else {
-            None
-        };
         let project = ImportGraph::from_text(&std::path::absolute(&path)?, text, &PROVIDER)
             .map_err(invalid)?;
-        let catalog = Catalog::resolve(user.as_ref(), &project).map_err(invalid)?;
+        let catalog = Catalog::resolve(None, &project).map_err(invalid)?;
         Ok(Self {
-            user,
+            user: None,
             project,
             catalog,
-            user_manifest: Some(
-                config
-                    .user_path
-                    .as_ref()
-                    .unwrap_or(&config.path)
-                    .join("config.toml"),
-            ),
+            user_manifest: Some(path),
         })
     }
 
@@ -125,43 +116,18 @@ impl Schema2 {
         match detect_grammar(path, text).map_err(invalid)? {
             Grammar::V2 => Ok(()),
             Grammar::Legacy => Err(invalid(format!(
-                "{}: unsupported unversioned project configuration; schema = 2 is required",
+                "{}: unsupported unversioned configuration; schema = 2 is required",
                 path.display()
             ))
             .with_hint("author and review an explicit schema-2 manifest; legacy configuration is not automatically converted")),
         }
     }
 
-    fn user_version(path: &Path, text: &str) -> Result<bool> {
-        if matches!(
-            detect_grammar(path, text).map_err(invalid)?,
-            Grammar::Legacy
-        ) {
-            let table: toml::Table = toml::from_str(text).map_err(invalid)?;
-            if table.is_empty() {
-                return Ok(false);
-            }
-            return Err(invalid(format!(
-                "{}: unsupported unversioned user configuration; schema = 2 is required",
-                path.display()
-            ))
-            .with_hint("explicitly migrate the user config.toml to schema = 2; legacy resources and launcher profiles are not automatically converted"));
-        }
-        Ok(true)
-    }
-
     /// Refuse unsupported grammar before inspection opens storage, while leaving
     /// supported-but-invalid resource graphs available to upgrade diagnostics.
     pub fn validate_versions(config: &ConfigDir) -> Result<()> {
         let path = config.path.join("config.toml");
-        Self::validate_version(&path, &std::fs::read_to_string(&path)?)?;
-        if let Some(root) = &config.user_path {
-            let path = root.join("config.toml");
-            if let Some(text) = read(&path)? {
-                Self::user_version(&path, &text)?;
-            }
-        }
-        Ok(())
+        Self::validate_version(&path, &std::fs::read_to_string(&path)?)
     }
 
     pub fn compiler(&self) -> Compiler<'_, 'static> {

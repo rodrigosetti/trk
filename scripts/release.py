@@ -51,6 +51,11 @@ def plan(tag):
     changelog = Path("CHANGELOG.md").read_text()
     section = re.search(rf"^## {re.escape(version)}(?:[ —-][^\n]*)?\n(.*?)(?=^## |\Z)",
                         changelog, re.M | re.S)
+    pending = re.search(r"^## Unreleased\n(.*?)(?=^## |\Z)", changelog, re.M | re.S)
+    rehearsal = bool(pending and pending[1].strip())
+    if rehearsal:
+        require(not tag, "promote Unreleased notes and select a new version before tagging")
+        section = pending
     require(section, f"CHANGELOG.md has no section for {version}")
     data = {"version": version, "tag": expected, "commit": commit, "short": short}
     DIST.mkdir(exist_ok=True)
@@ -59,16 +64,19 @@ def plan(tag):
         f"| `{target}` | {info['os_floor']} | {info['libc_floor'] or 'system libc'} |"
         for target, info in TARGETS.items()
     )
+    install_version = "VERSION" if rehearsal else version
     (DIST / "release-notes.md").write_text(
         f"# trk {version}\n\nCommit: `{commit}`\n\n"
+        + ("**Unreleased rehearsal only. Do not install a previous release with this version.**\n\n"
+           if rehearsal else "")
         + section[1].strip()
         + "\n\n## Prebuilt archives\n\n"
-        "Native packaged install/create/list tests passed for both targets before publication.\n\n"
+        "Both native packaged trials are required before publication.\n\n"
         "| Target | Supported OS floor | libc floor |\n| --- | --- | --- |\n"
         + floors
-        + "\n\nGit is required for the scratch-repo trial. Rust, Node.js, an agent harness, "
+        + "\n\nGit is required for checkout work. Git, Rust, Node.js, an agent harness, "
         "and Herdr are not required for tracker-only use.\n\n"
-        "Use the release's `install-release.sh --version " + version + "` for a verified "
+        "Use the release's `install-release.sh --version " + install_version + "` for a verified "
         "per-user binary and skill install, or verify your archive against `SHA256SUMS` before "
         "extracting it manually. For a new tracker, run `trk install` once from any directory. "
         "Keep older project trackers and binaries intact for separate offline migration. "
@@ -112,6 +120,23 @@ def verify_skill_tree(packaged):
                 f"packaged skill differs from source at {name}")
 
 
+def checkout_quick_start(cli, repo, other):
+    fields = cli("fields", "--repo", ".", "--type", "change", cwd=repo)
+    require(fields["fields"] == ["scope", "acceptance_criteria"], fields)
+    leases = cli("create", "Add claim leases", "--repo", ".", "--type", "change", "-p", "P1",
+                 "--field", "scope=Expire crashed agents' claims.",
+                 "--field", "acceptance_criteria=Expired claims become available; live claims stay owned.",
+                 cwd=repo)
+    rollout = cli("create", "Enable leases in production", "--repo", ".", "--type", "change",
+                  "--blocked-by", leases["id"], "--field", "scope=Enable claim leases in production.",
+                  "--field", "acceptance_criteria=Production uses the verified lease policy.", cwd=repo)
+    ready = cli("ready", "--repo", ".", cwd=repo)
+    require([issue["id"] for issue in ready] == [leases["id"]], ready)
+    require(cli("show", leases["id"], cwd=other)["title"] == leases["title"], leases)
+    listed = {issue["id"] for issue in cli("list", cwd=other)}
+    require({leases["id"], rollout["id"]} <= listed, "missing checkout work in global list")
+
+
 def smoke(archive, data):
     # Never run the checkout binary or read project/user configuration.
     with tempfile.TemporaryDirectory(prefix="trk-release-", dir=DIST.resolve()) as temporary:
@@ -126,49 +151,87 @@ def smoke(archive, data):
         require(not skill.is_symlink() and (package_root / "SKILLFILES").read_text() == skill_inventory(),
                 "archive has an invalid skill inventory")
         verify_skill_tree(skill)
-        package_dir = package_root / ".trk-package"
-        package_dir.mkdir()
-        packaged_skill = package_dir / "skill"
-        packaged_skill.symlink_to("../skill", target_is_directory=True)
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("TRK_", "GIT_", "XDG_"))}
         home = root / "home"
         home.mkdir()
-        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-                   XDG_DATA_HOME=str(home / ".local/share"), NO_COLOR="1",
+        # Do not inherit a coordinating session, launcher endpoints or discovery
+        # tools. Prove standalone tracking first, before adding Git or a package.
+        tools = root / "tools"
+        tools.mkdir()
+        env = dict(HOME=str(home), TRK_HOME=str(home / ".trk"), TMPDIR=str(root),
+                   PATH=str(tools), NO_COLOR="1", GIT_CEILING_DIRECTORIES=str(root),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    TRK_ACTOR="agent:release:smoke")
         repo = root / "trial"
         repo.mkdir()
-        run("git", "init", "--quiet", str(repo), env=env)
         actual = run(str(binary), "--version", cwd=repo, env=env)
         expected = f"trk {data['version']} ({data['short']})"
-        run("git", "-C", str(repo), "config", "user.name", "Release Trial", env=env)
-        run("git", "-C", str(repo), "config", "user.email", "release@example.invalid", env=env)
-        run("git", "-C", str(repo), "commit", "--quiet", "--allow-empty", "-m", "Trial", env=env)
         require(actual == expected, f"expected {expected!r}, got {actual!r}")
 
-        def cli(*args):
-            result = json.loads(run(str(binary), "--json", *args, cwd=repo, env=env))
+        def cli(*args, cwd=home):
+            result = json.loads(run(str(binary), "--json", *args, cwd=cwd, env=env))
             require(result["ok"], f"trk {args} failed: {result}")
             return result["data"]
 
         installed = cli("install")
         require(installed["db_created"], "install did not create a database")
         shared_skill = home / ".agents/skills/trk"
+        require(not shared_skill.is_symlink() and cli("whoami")["skill"] == "current",
+                "standalone binary did not materialize its embedded skill")
+        verify_skill_tree(shared_skill)
+        fields = cli("fields")
+        require(fields["type"] == "research" and fields["fields"] == ["question", "scope"], fields)
+        research = cli("create", "Check the filing form", "-p", "P1",
+                       "--field", "question=What do I need to file independent research?",
+                       "--field", "scope=Inspect the default fields in this installation.")
+        ident = research["id"]
+        require(research["repository"] is None and cli("ready")[0]["id"] == ident, research)
+        require(cli("list", "repo=none")[0]["id"] == ident, research)
+        cli("claim", ident)
+        cli("note", ident, "The research form requires question and scope, in that order.")
+        cli("close", ident, "-m", "Checked the default form with trk fields.")
+        require(any(event["op"] == "note" for event in cli("log", ident)), "missing filing note")
+
+        package_dir = package_root / ".trk-package"
+        package_dir.mkdir()
+        packaged_skill = package_dir / "skill"
+        packaged_skill.symlink_to("../skill", target_is_directory=True)
+        require(not cli("install")["db_created"], "reinstall replaced the tracker")
         require(shared_skill.is_symlink() and os.readlink(shared_skill) == str(packaged_skill),
                 "user skill not linked to the stable packaged skill path")
         verify_skill_tree(shared_skill)
         require((home / ".trk/trk.db").is_file(), "missing per-user database")
-        require(set(repo.iterdir()) == {repo / ".git"}, "install modified the checkout")
-        title = "Packaged release trial"
-        created = cli("create", title, "--repo", ".", "--field", "scope=Packaged release trial",
-                      "--field", "acceptance_criteria=Issue appears in list")
-        listed = cli("list")
-        require([(row["id"], row["title"]) for row in listed]
-                == [(created["id"], title)], "created issue not returned by list")
+        (tools / "git").symlink_to(shutil.which("git"))
+        web = root / "web"
+        for checkout in (repo, web):
+            run("git", "init", "--quiet", "-b", "main", str(checkout), env=env)
+            run("git", "-C", str(checkout), "config", "user.name", "Release Trial", env=env)
+            run("git", "-C", str(checkout), "config", "user.email", "release@example.invalid", env=env)
+            run("git", "-C", str(checkout), "commit", "--quiet", "--allow-empty", "-m", "Trial", env=env)
+            issue = cli("create", "Compare embedded databases", "--type", "research",
+                        "--field", "question=Which database meets our latency target?",
+                        "--field", "scope=Compare SQLite and DuckDB on small local datasets.",
+                        cwd=checkout)
+            require(issue["repository"] is None, issue)
+            require(set(checkout.iterdir()) == {checkout / ".git"}, "filing modified the checkout")
+        independent = cli("list", "repo=none")
+        require(len(independent) == 3 and cli("show", ident, cwd=web)["state"] == "closed",
+                "independent issues did not share one installation")
+        require(cli("fields", "--repo", ".", "--verbose", cwd=repo)["type"] == "change",
+                "checkout default is not change")
+        change = cli("create", "Batch writes", "--repo", ".", "--type", "change",
+                     "--field", "scope=Group writes in one transaction.",
+                     "--field", "acceptance_criteria=One failure rolls back the entire batch.", cwd=repo)
+        cli("dep", "add", issue["id"], "--blocks", change["id"], cwd=web)
+        require(cli("list", "--repo", ".", cwd=repo)[0]["id"] == change["id"]
+                and not cli("ready", "--repo", ".", cwd=repo), "filter lost external blocker")
+        require(cli("show", change["id"], cwd=web)["repository"]["primary_root"] == str(repo),
+                "show selected the caller's checkout")
+        checkout_quick_start(cli, web, repo)
+        cli("dashboard", cwd=repo)
+        require(not (repo / ".trk").exists() and not (web / ".trk").exists(),
+                "checkout acquired tracker files")
         exercise_bundle(binary, root, env, Path.cwd().resolve())
-        print(f"PASS {archive.name}: {actual}; scratch install/skill link/create/list")
+        print(f"PASS {archive.name}: {actual}; embedded/package skills, no-tool tracking, two checkouts")
 
 
 def build(target):

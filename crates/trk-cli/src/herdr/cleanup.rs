@@ -81,7 +81,10 @@ fn recorded(
         .canonicalize()
         .map_err(|error| error.to_string())?;
     if !metadata.is_file() || directory != root.join(session) {
-        return Err("Herdr session metadata is not a regular file inside .trk/sessions".into());
+        return Err(format!(
+            "Herdr session metadata is not a regular file inside {}",
+            root.display()
+        ));
     }
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let session: Session = serde_json::from_slice(&bytes)

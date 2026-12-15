@@ -107,8 +107,9 @@ space named with the issue title and rooted in the launch directory. Runs in
 the primary checkout use shared placement: named issue tabs in a matching
 local space, not one selected by focus or display name.
 Herdr uses the first live terminal cwd in tab order and consults
-the creation folder only when no live terminal cwd is available. Space matching
-does not change the run's working directory or select a tracker.
+the creation folder only when no live terminal cwd is available. Git subdirectories
+of the primary tree match even without `.trk/`; a linked worktree does not.
+Space matching does not change the run's working directory or select a tracker.
 Dashboard launches prefer their exact space ID only when its effective project
 and machine match. With no matching space, the first launch creates the project
 space with the issue as its first named tab; later launches reuse it. Multiple

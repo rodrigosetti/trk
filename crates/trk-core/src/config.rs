@@ -1,4 +1,4 @@
-//! Runtime settings projected from the resolved project catalog.
+//! Runtime settings projected from the selected catalog.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -11,8 +11,6 @@ use crate::error::{Code, Error, Result};
 #[derive(Debug, Clone)]
 pub struct ConfigDir {
     pub path: PathBuf,
-    /// Shared configuration and resources, independent of the project database.
-    pub user_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -33,7 +31,7 @@ pub struct UserConfig {
     /// Workers defined by this root. Merely configuring a worker starts nothing.
     #[serde(default)]
     pub workers: BTreeMap<String, Worker>,
-    /// Project-approved names and literal instructions; never inherited from users.
+    /// Tag names and instructions from the effective catalog.
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
 }
@@ -274,19 +272,7 @@ pub fn user_dir() -> Option<PathBuf> {
 
 impl ConfigDir {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self::with_user_dir(path, None)
-    }
-
-    /// Explicit layer selection, also useful for isolated consumers and tests.
-    pub fn with_user_dir(path: impl Into<PathBuf>, user_path: Option<PathBuf>) -> Self {
-        ConfigDir {
-            path: path.into(),
-            user_path,
-        }
-    }
-
-    pub fn exists(&self) -> bool {
-        self.path.join("config.toml").is_file()
+        ConfigDir { path: path.into() }
     }
 }
 

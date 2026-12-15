@@ -931,6 +931,50 @@ fn research(e: &Fixture, cwd: &Path, extra: &[&str]) -> String {
         .to_owned()
 }
 
+#[test]
+fn upgrade_reviews_the_saved_checkout_and_independent_work_from_any_directory() {
+    let e = Fixture::new();
+    let api = e.init("api", "api-main");
+    let web = e.init("web", "web-main");
+    let change = e.create(&api, ".", "Review me", &[]);
+    let independent = research(&e, &web, &[]);
+    for root in [&api, &web] {
+        fs::create_dir(root.join(".trk")).unwrap();
+    }
+    let overlay = api.join(".trk/config.toml");
+    fs::write(&overlay, "schema = 2\n[run]\nbase = 'stable'\n").unwrap();
+    fs::write(web.join(".trk/config.toml"), "invalid = [").unwrap();
+    let review = |cwd: &Path| e.trk(cwd, &["upgrade"])["semantic_migration"].take();
+    let report = review(&web);
+    assert_eq!(report, review(&e.root));
+    assert_eq!(report["default_type"]["new"], "change");
+    assert_eq!(report["default_type_without_repository"]["new"], "research");
+    let plan = |report: &Value, name: &str| {
+        report["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["type"] == name)
+            .unwrap()["new"]
+            .clone()
+    };
+    let saved = plan(&report, "change");
+    assert_eq!(
+        saved["plan"]["issue"]["repository"]["primary_root"],
+        json!(api)
+    );
+    assert_eq!(saved["plan"]["issue"]["id"], change["id"]);
+    assert_eq!(saved["plan"]["base"], "stable");
+    let scratch = plan(&report, "research");
+    assert_eq!(scratch["plan"]["issue"]["id"], independent);
+    assert!(scratch["plan"]["issue"]["repository"].is_null());
+    assert!(scratch["plan"]["workspace"]["worktree"].is_null());
+    fs::write(overlay, "invalid = [").unwrap();
+    let broken = review(&web);
+    assert_eq!(plan(&broken, "change")["status"], "unavailable");
+    assert_eq!(plan(&broken, "research"), scratch);
+}
+
 fn managed_fixture(e: &Fixture, script: &str) {
     fs::write(
         e.root.join("tracker/config.toml"),

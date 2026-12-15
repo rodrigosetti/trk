@@ -54,6 +54,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn("Old notes must not leak.", notes)
                 self.assertIn(data["commit"], notes)
 
+    def test_untagged_rehearsal_does_not_ship_previous_project_notes(self):
+        Path("CHANGELOG.md").write_text(
+            "## Unreleased\n\nPer-user trial.\n\n## 0.1.0 — old\n\nProject trial.\n"
+        )
+        release.plan("")
+        notes = (release.DIST / "release-notes.md").read_text()
+        self.assertIn("Per-user trial.", notes)
+        self.assertNotIn("Project trial.", notes)
+        with self.assertRaisesRegex(ValueError, "Unreleased"):
+            release.plan("v0.1.0")
+
     def test_mismatched_version_and_missing_v_are_rejected_before_build(self):
         for tag in ["v0.2.0", "0.1.0", "v0.1.0-rc.1", "v0.1.0\nmalicious"]:
             with self.subTest(tag=tag):

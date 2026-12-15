@@ -1,6 +1,5 @@
 use super::*;
 use crate::env::Location;
-use trk_core::config::ConfigDir;
 use trk_core::ops::{ClaimOpts, NewIssue};
 use trk_core::waits::{GatePurpose, GateSchedule};
 
@@ -41,7 +40,7 @@ send = ["/usr/bin/true", "{name}", "{text}"]
 "#,
     )
     .unwrap();
-    let env = Env::with_config(
+    let env = Env::at(
         Location {
             root: temp.path().into(),
             home: trk_core::context::TrackerHome::new(dir.clone()),
@@ -55,7 +54,6 @@ send = ["/usr/bin/true", "{name}", "{text}"]
             json: true,
             no_color: true,
         },
-        ConfigDir::with_user_dir(&dir, Some(temp.path().join("user"))),
     )
     .unwrap();
     let mut store = trk_core::Store::install(&env.loc.home.db, env.store_opts().unwrap()).unwrap();

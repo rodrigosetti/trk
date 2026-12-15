@@ -1799,7 +1799,7 @@ fn issue_types_must_be_known_when_set() {
             serde_json::json!(s.opts.known_types)
         );
         let hint = error.hint().unwrap();
-        assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
+        assert!(hint.contains("trk fields") && hint.contains("--repo"));
     }
     let id = s
         .write(HUMAN, false, |c| {
@@ -1840,8 +1840,7 @@ fn issue_types_must_be_known_when_set() {
             error.to_json()["allowed"],
             serde_json::json!(s.opts.known_types)
         );
-        let hint = error.hint().unwrap();
-        assert!(hint.contains("project's .trk/") && hint.contains("user config directory"));
+        assert!(error.hint().unwrap().contains("trk fields"));
     }
     assert_eq!(
         s.read(None, |c| c.issue(&id)).unwrap().issue_type,

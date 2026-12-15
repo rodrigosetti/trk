@@ -46,7 +46,7 @@ impl Drop for Cancellation {
 fn local_id(id: &str) -> Result<()> {
     if id.is_empty() || id.contains(':') {
         return Err(bad_args(
-            "observe requires an exact local issue ID; cross-project observation is unsupported",
+            "observe requires an exact issue ID from this installation, not a path-qualified ID",
         ));
     }
     Ok(())

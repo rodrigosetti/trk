@@ -22,7 +22,7 @@ the complete tracker home before upgrading; do not assume an older binary can op
 migrated by a newer one.
 
 See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) for release changes and the
-[release steps](development.md#releasing-010) for version and tag details.
+[release steps](development.md#releasing-trk) for version and tag details.
 
 ### Installation
 
@@ -125,7 +125,7 @@ cargo install --path crates/trk-cli --locked --force
 ```
 
 Select the intended tag or commit before rebuilding; see the
-[release steps](development.md#releasing-010). Use the original Cargo installation
+[release steps](development.md#releasing-trk). Use the original Cargo installation
 root if you customized it. Do not install an archive over a Cargo-managed binary:
 remove the old channel's binary first if changing channels.
 Source/Cargo binaries installed this way are standalone and use the embedded copy.
@@ -957,9 +957,12 @@ The same preview includes a **schema-2 migration artifact** for reviewing a
 current-version configuration change, not importing a legacy grammar. Review
 candidate TOML, effective defaults, required text fields and proposed plans,
 including instructions, templates, harnesses, tools, workspace, deliverable and
-landing. It samples a representative issue per type or an empty context, not
-every stored association and checkout override. Compare the old binary's saved
-plans too. Unresolved references and possible authority broadening require
+landing. The two filing defaults are reported separately. The representative
+issue for each type uses its saved checkout and current overlay, never the
+invoking directory. Missing or invalid checkout context makes that plan unavailable.
+Types with no saved example use an independent sample, or `/<sample-checkout>`
+for Git-only work. These are not live launch checks. Review other associations
+and compare the old binary's saved plans too. Unresolved references and possible authority broadening require
 explicit review. Imported templates resolve through their declaring manifests.
 
 New schema-2 issues use repeated `--field name=text` answers, discoverable with
@@ -1133,7 +1136,7 @@ does not convert authored issues or custom definitions.
 In the historical self-hosting setup this repository's `.trk/` was existing,
 untracked project state; it was not part of a source upgrade.
 `trk --version` prints the package version and build commit, for example
-`trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
+`trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-trk).
 Running agent sessions keep the binary they started with.
 
 #### Schema 25 copy migration and operator cutover
