@@ -212,6 +212,84 @@ fn fresh_activation_preserves_manual_wait_graph_and_repository_launch_policy() {
     assert!(!marker.exists());
 }
 
+#[test]
+fn mapped_issue_lands_and_collects_only_in_its_imported_checkout() {
+    let (e, config) = standard();
+    let api = project(e.dir.path(), "api", true);
+    let web = project(e.dir.path(), "web", true);
+    let legacy = config.replace(
+        "verify = \"\"",
+        r#"base = "main"
+verify = 'test -f delivered && git rev-parse HEAD > "$HOME/verified"'"#,
+    ) + r#"
+[issues]
+prefix = "app"
+[compute]
+default = "compute.local"
+[compute.profiles.local]
+harness = "harnesses.local"
+[harnesses.local]
+command = "/bin/sh"
+args = ["-ec", '''
+test "$(git branch --show-current)" = "trk/$TRK_ISSUE"
+printf '%s' "$TRK_ISSUE" > delivered
+git add delivered
+git -c user.name=Test -c user.email=t@e.st commit -qm change
+trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land >&2
+''']
+tool_policy = { unrestricted = [] }
+briefing = "arg"
+"#;
+    for repo in [&api, &web] {
+        fs::write(repo.join(".git/info/exclude"), "/.trk/\n").unwrap();
+        fs::write(repo.join(".trk/config.toml"), &legacy).unwrap();
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    }
+    let p = build(&e, &[&api, &web], "review");
+    let verified = e.dir.path().join("home/verified");
+    e.ok(&["import", "activate", &manifest(&e, "review")]);
+    let id = keys(&p, &api)["issue"]["app-4kq"].as_str().unwrap();
+    let other = keys(&p, &web)["issue"]["app-4kq"].as_str().unwrap();
+    let history = e.ok(&["show", other, "--with", "all"]);
+    e.ok(&["reopen", id, "-m", "Deliver a correction"]);
+    e.ok(&[
+        "edit",
+        id,
+        "--field",
+        "scope=Record the mapped ID",
+        "--field",
+        "acceptance_criteria=The delivered file identifies this issue",
+    ]);
+    let run = e.ok(&["run", id, "--foreground"]);
+    assert_eq!(run["exit_code"], 0, "{run}");
+    let tree = Path::new(run["worktree"].as_str().unwrap());
+    let accepted = git(tree, &["rev-parse", "HEAD"]);
+    assert!(!api.join("delivered").exists() && !verified.exists());
+    let pass = e.ok(&["queue", "run", id]);
+    assert_eq!(pass["results"][0]["result"], "passed", "{pass}");
+    assert_eq!(fs::read(verified).unwrap(), accepted);
+    assert_eq!(git(&api, &["rev-parse", "HEAD"]), accepted);
+    assert_eq!(fs::read_to_string(api.join("delivered")).unwrap(), id);
+    let shown = e.ok(&["show", id, "--with", "all"]);
+    assert_eq!(shown["close_reason"], "done");
+    let receipt = &shown["gate_result"]["evidence"]["observation"]["receipt"];
+    assert_eq!(
+        receipt["bindings"]["repository_id"],
+        source(&p, &api)["repository_id"]
+    );
+    let oid = std::str::from_utf8(&accepted).unwrap().trim();
+    for key in ["published_oid", "verified_oid"] {
+        assert_eq!(receipt["evidence"][key]["value"], oid);
+    }
+    e.ok(&["gc", id]);
+    assert!(!tree.exists());
+    assert!(!web.join("delivered").exists());
+    assert_eq!(e.ok(&["show", other, "--with", "all"]), history);
+    let retained = e.ok(&["show", id, "--with", "all"]);
+    assert_eq!(retained["notes"][1]["amends"], retained["notes"][0]["seq"]);
+    assert_eq!(retained["gate_result"], shown["gate_result"]);
+}
+
 // Deliberately repeat *all* identifiers between projects, including the immutable
 // receipt bindings. Different evidence makes cross-wiring observable in `show`.
 fn history(path: &Path, artifact: &str) -> (String, String) {

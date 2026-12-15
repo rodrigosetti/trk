@@ -21,7 +21,8 @@ Config keys, seed prompts, the database schema across versions, and the Herdr mo
 may change without notice.
 
 **Coming from project trackers?** Keep their binaries and data intact. `trk install`
-does not import them. Project histories require a separate offline migration.
+does not import them. Follow the [human cutover runbook](docs/install-upgrade.md#human-cutover-runbook)
+**before** replacing a coordinating executable or enabling new admissions.
 For compatible per-user upgrades, finish sessions, stop workers and the queue,
 and back up the complete tracker home before replacing the executable.
 Review [legacy settings and upgrade steps](docs/install-upgrade.md#upgrading-existing-projects).

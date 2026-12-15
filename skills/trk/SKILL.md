@@ -22,6 +22,15 @@ Pass `--json` for structured commands. Check exit status and keep stdout/stderr 
 
 Use each issue's exact, case-sensitive ID, preserving leading zeroes. For
 example, use `04kq7` for the issue, not `04kq` or its Git branch `trk/04kq7`.
+After a project import, use `trk import lookup OLD_ID --source TOKEN --json`
+with the exact source token from the review, then use the returned `id`.
+Historical text stays unchanged. A legacy selector, mismatched installation
+or checkout-local skill contradicting the binary is a reason to stop and
+consult [installation](references/installation.md), not to install or migrate.
+
+`list` and `ready` span the installation. Use `--repo PATH` to narrow them,
+or `trk list 'repo=none' --json` for independent work. Dependencies and epics
+cross these boundaries. Show, claim, run and wait use the stored association.
 
 ```bash
 trk whoami --json
@@ -50,6 +59,10 @@ repository, even in a managed worktree. Otherwise pass the same explicit
 `--repo PATH` to `trk fields` and `trk create`. Use `--repo .` only when
 you intend the current checkout; from scratch, name the intended checkout.
 Never infer it from the parent, actor, epic or dependency.
+Selecting a repository trusts its primary `.trk/config.toml`, even if ignored,
+including executable verification, launcher and gate settings for future runs.
+Inspect the effective catalog and preview before launching; no approval prompt
+or per-checkout installation protects you.
 Standard defaults: `research` without a selection, `change` with one. Never invent
 missing answers or substitute a different type to get past validation.
 

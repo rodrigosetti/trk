@@ -11,6 +11,19 @@ A changed cwd, edited manifest or renamed checkout cannot redirect that attempt.
 If the context no longer matches, stop assigned work and report the discrepancy;
 do not relocate a worktree, substitute another clone or recreate scratch.
 
+If a selector is rejected or the database changed, do not use a fresh install
+or `repo move` to repair a session. Keep the matching binary and original
+environment. After cutover use `trk import lookup OLD_ID --source TOKEN --json`
+for historical inspection only. Imported claims, sessions, manual waits and
+receipts are not authority to resume an old run, replay a handler or delete
+an old worktree.
+
+An import maintenance marker or interrupted switch requires the operator's
+[rollback procedure](https://rodrigosetti.github.io/trk/install-upgrade.html#interrupted-activation-and-rollback).
+Leave all writers stopped and preserve the journal, hidden originals, SQLite
+companions and review. Never remove the marker. After any new writes preserve
+both histories for reconciliation rather than restoring over the new one.
+
 Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
 For unknown liveness or a missing profile, inspect the retained attempt and repair
 only its independently verified original profile/endpoint. Do not borrow another

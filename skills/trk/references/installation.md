@@ -15,6 +15,32 @@ settings under `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
 `~/.config/trk`. If found, stop for human review, backup and manual conversion;
 there is no automatic inheritance. Check for stale project-local skills.
 
+## Project cutover is human-operated
+
+Finish legacy sessions on their original installation. Do not replace the
+coordinating binary, switch homes mid-session, import live data or operate
+supervision. A test home alone does not isolate shared skills, Git worktrees,
+launcher endpoints or absolute paths. Use disposable homes and independent
+repositories with test harnesses, never a live terminal destination.
+
+Refer the operator to the [cutover runbook](https://rodrigosetti.github.io/trk/install-upgrade.html#human-cutover-runbook).
+Pause worker and manual admissions **before** the last landing; drain the
+old queue and sessions before stopping it. A plan marked `inspection_only`
+cannot qualify for activation. Never clear claims, locks or evidence; after
+normal recovery and backup the operator must plan again. `import apply` builds
+separately; verification is not activation. Keep the exact review, mappings,
+journal, backups and compatible binaries. See [recovery](recovery.md).
+`unsupported_database` can indicate an unrecognized layout even at a familiar
+version, including retained `schema25_*` migration archives. Stop and report
+it. Preserve the entire source; never remove history to fit the importer.
+
+For a compatible **per-user** upgrade, preview with `trk upgrade --json`
+before opening the home with ordinary commands. Review shared and repository
+settings, fields and `run ID --dry-run --full` for each affected context.
+Never substitute `upgrade` or `install` for project import.
+
+## Fresh setup and launcher selection
+
 Fresh built-in installs without an explicit launcher choice prefer an already-running,
 qualified local Rex for the first detected native harness (`omp`, `claude`, `codex`
 or `pi`). Read-only capability probes pin its explicit Unix endpoint; they do not
@@ -53,7 +79,7 @@ Imports expose names; `use` activates a composition.
 `--from FILE.toml` imports its canonical absolute path as `custom` and selects
 `custom.compositions.local`; directory imports are unsupported. Custom-only and
 minimal installs never implicitly activate standard. Minimal writes only schema
-and identity. Finish sessions, stop workers and the queue, and back up the
+and identity. Have the operator drain work, stop automation and back up the
 complete tracker home before upgrades. Only explicit `schema = 2`
 configuration is supported. Unsupported or unversioned configurations refuse
 without writes; `install --force` is rejected. Preserve historical issue content and

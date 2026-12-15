@@ -17,6 +17,10 @@ See the [changelog](https://github.com/rodrigosetti/trk/blob/main/CHANGELOG.md) 
 
 ### Installation
 
+If this machine already runs project trackers, **do not run the replacement
+commands below**. Stage a separate executable and follow the
+[human cutover runbook](#human-cutover-runbook).
+
 The binary, per-user tracker home, shared agent skill, and optional Herdr integration
 are separate. There is no self-updater. Use the same binary channel for upgrades
 and removals, and check `command -v trk` and `trk --version` afterward so another
@@ -319,6 +323,8 @@ original binary, project tracker and its resources together. Do not point
 import commands below. Quiesce all writers and retain consistent SQLite
 backups and complete archives of sources and destination.
 Review old checkout-local skills for stale instructions; setup won't remove them.
+Use the [human cutover runbook](#human-cutover-runbook) for the switch,
+including self-hosted upgrades. The next section explains the plan format.
 
 Both `--dir` and inherited `TRK_DIR` are rejected. Don't strip them from a
 running session to bypass the error. Finish with the matching CLI. For new
@@ -370,32 +376,165 @@ not proposed mappings. Omitting the token on an ambiguous lookup returns the
 candidates. An unchanged previously imported source keeps its recorded keys;
 changed, copied or relocated sources require reconciliation, not a second import.
 
-#### Building and activating an offline import
+#### Human cutover runbook
 
-**Use disposable copies first.** Work from an ordinary human shell, outside
-any agent session. Use one explicit, absolute `TRK_HOME` throughout. Keep
-each old executable available: pass `--legacy-binary /path/to/old/trk`
-to `import plan` once per compatible binary to include it in the archive.
-The importer also archives its own executable. It never installs or runs
-an old binary. Check available disk space on the review and tracker volumes.
+**Human only.** Use a maintenance window and a fresh operator shell, never
+an agent's environment. Stop on any failed command, wrong identity, unexplained
+change or missing evidence. Keep one writer at most. For self-hosting, if
+switching before the documentation follow-up, **pause admissions before the
+qualification issue lands** or a free worker slot may launch the next issue
+with the old binary. Leave the old queue available for that final landing.
 
-1. Stop supervisors, workers, observers and **all** clients of every
-   participating tracker. Disable automation with the original tools. Resolve
-   publication journals, live claims, pending deliveries, recoverable runs and
-   executable waits there. Do not edit locks, leases, receipts or SQL rows.
-   Unowned manual waits can remain; their old sessions cannot be resumed.
-2. Make a **fresh** plan after quiescing. Review the destination, source
-   tokens, preserved and renamed epics, actor identities, policy differences,
-   representative previews and proposed file changes. Reconcile incompatible
-   configurations before proceeding. Applying the exact plan accepts its
-   decisions, not edits to its JSON. Keep every participant offline until
-   smoke checks finish; legacy clients do not understand the new interlock.
+**Self-hosting stop condition:** this importer rejects schema-29 trackers
+with the sealed `schema25_*` history retained by the historical offline
+migration. A matching version number is not sufficient. If `import plan`
+reports `unsupported_database`, keep using the original installation. Do
+not strip archive tables, indexes, triggers or historical waits, restamp
+the database or promote a validation copy. Draining cannot repair a layout
+mismatch. Require a compatible importer, a fresh rehearsal preserving that
+history and a new offline plan before switching.
+
+**1. Pin the tools and rehearse away from production.** Record every source
+root, database, settings location, Git primary, base and head, the destination
+(including any existing work), launch environment, enabled workers, slots,
+queries, destinations and queue options. Save the old `fields --type TYPE`,
+`agent list` and representative `run ID --dry-run --full` JSON, including
+the repository default from bare `fields`. Save `command -v trk`, `trk --version`
+and binary hashes. Keep each old release with its package and skill. Stage the
+reviewed new release in a separate bin directory or build the selected revision
+with `cargo build --release --locked -p trk-cli` and preserve the resulting
+standalone binary separately. For self-hosting confirm the build includes
+the final landed revision. Don't replace the old executable or its skill link.
+
+Use independent Git copies (no linked worktrees or shared Git directories),
+consistent database backups, copied configuration and evidence, a disposable
+`HOME` **and** absolute `TRK_HOME`, and a clean environment without live
+selectors, launcher sockets or credentials. Check absolute paths, imports,
+links and recorded Git identities before using copies. Never launch copied
+profiles against real services. A copy taken during activity is **inspection
+only**, even if its locks appear free. Never edit ownership to admit it.
+Rehearse steps 3–6 with quiescent copies before the live switch. If the
+sources are active, first drain them as in step 2, then take fresh copies.
+A populated destination with bound checkout identities needs an isolated
+environment preserving those identities or an independent populated fixture;
+do not redirect its bindings.
+Do not reuse a rehearsal plan, token or database for the real switch.
+
+From the selected source tree the following disposable harnesses exercise
+the switch without a live supervisor. They use local Git, test agents and
+one-shot queue passes, not authenticated model or terminal services.
 
 ```sh
-review=$HOME/trk-review
+cargo test --locked -p trk-cli --test cli -- import_plan:: import_recovery:: \
+  worker_waiting_until_landing scoped_worker_recovers_expired_attempt
+cargo test --locked -p trk-cli --test repositories -- managed_research_uses_private \
+  queue_lands_each_accepted gc_unassociated_scratch
+```
+
+**2. Freeze admissions, then drain.** Repeat with the matching old executable
+from **each** project root; do the equivalent for an existing destination with
+its matching CLI. Suspend external scheduling, manual launches, ticks and
+service auto-restarts. In these examples `old` and `new` are absolute executable
+paths, `repo` is a primary checkout, `archive` a new private directory outside
+all trackers and checkouts. Use distinct archive names per participant.
+
+```sh
+umask 077
+cd "$repo"
+"$old" whoami --json
+"$old" worker list --json
+"$old" queue status --json
+"$old" worker stop --all --json
+"$old" worker list --json
+"$old" sessions --json
+"$old" list 'state=claimed' --json
+"$old" list 'state=waiting' --json
+"$old" queue schedule --json
+```
+
+Worker stop does not cancel occupied slots or stop gates. Let owners finish,
+hand back unfinished work normally, and exit. Check `show ID --with runs,claims`
+and the actual terminals, including waiting and recoverable sessions. Resolve
+uncertain launches, deliveries, future gates, repairs and interrupted publication
+with the original tools and receipts. A wake or replacement can create more
+work. Recheck after the last landing: no active claims, occupied attempts,
+live or recoverable sessions, executable waits, pending deliveries, operations
+or GC. Only unowned manual waits may remain. Never infer quiescence from
+an idle runner, elapsed lease or empty ready list.
+
+```sh
+"$old" queue stop --json
+"$old" queue status --json
+"$old" worker list --json
+```
+
+Require disabled intent, no runner or supervisor and no remote watcher.
+Close observers, dashboards, integrations and all other clients. Confirm
+no process can still write, including unattended services on other hosts.
+If anything is uncertain, **stop the cutover**, not the evidence trail.
+
+**3. Back up before setup or conversion.** With all participants offline,
+take a consistent SQLite backup of each source and existing destination.
+For example, after creating the private archive directory:
+
+```sh
+"$old" backup "$archive/api.sqlite" --json
+sqlite3 -readonly "$archive/api.sqlite" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+tar -C "$repo" -czf "$archive/api.trk.tar.gz" .trk
+shasum -a 256 "$old" "$new" "$archive/api.sqlite" "$archive/api.trk.tar.gz"
+```
+
+Require just `ok` and no foreign-key rows. Save hashes, absolute paths, Git
+refs and versions with the archives. Back up the entire destination, old
+user configuration, external resources, session directories, worktrees and
+Git metadata, journals, shared skill and links, service definitions and
+compatible binaries separately. Verify a restore on copies. A main DB file
+alone can omit WAL commits; a standalone SQLite backup never takes old
+companions. Do not reopen sources after the final snapshot.
+
+**4. Prepare the destination.** Use a clean human shell without legacy
+selectors or agent identity. Set `export TRK_HOME="$HOME/.trk"` or the chosen
+absolute destination. For an empty home only, follow the [legacy settings
+review](#upgrading-existing-projects), then run `"$new" install --json` once.
+For a compatible populated home inspect `"$new" upgrade --json` first.
+Check `"$new" whoami --json` for the exact home, DB, actor and shared skill.
+Keep checkout verification, base and worker definitions local; explicitly
+reconcile user-only settings, profiles and resources. Selecting a checkout
+trusts its primary `.trk/config.toml` without a prompt, including ignored files.
+
+**5. Plan, build, verify and activate** as below. Keep clients and services
+off through step 6. Roll back on failure; do not restart both sides.
+
+#### Building and activating an offline import
+
+Use the same absolute `new` and `TRK_HOME` throughout. The example uses
+two project roots and one old binary. Repeat `--legacy-binary` for each
+compatible binary. The importer archives but never runs them, and archives
+itself. Check disk space on all affected volumes.
+
+```sh
+review=$HOME/trk-review    # must not exist
 plan=$review/plan.json
-trk import apply \"$plan\" --json
-trk import verify \"$plan\" --json
+"$new" import plan "$repo" "$other_repo" --legacy-binary "$old" --output "$review" --json
+```
+
+Require `status: review`, no blockers, the exact destination and all expected
+sources. Inspect `sources[].configuration.before` and `.after` against
+**old binary** fields and previews captured before shutdown: both plan views
+use the candidate's bundle. Check types, fields, defaults, launchers, compute,
+landing, verification, workers and paths. Inspect file actions and unknown
+resources. Compare mapping coverage, epic renames, actors and translated
+edges. Reconcile differences explicitly. Any change requires a fresh review,
+not editing JSON. An inspection plan or failed build must never be promoted.
+
+In particular the standard `research`, `plan`, `ops` and `trk_config`
+contracts now permit no repository. `trk_config` asks for `requested_change`
+instead of `requested_local_change`; don't rewrite saved answers. A differing
+installation identity (`settings.user`) needs an explicit operator decision.
+
+```sh
+"$new" import apply "$plan" --json
+"$new" import verify "$plan" --json
 ```
 
 `apply` publishes `build/` only after completing a private candidate. It is
@@ -416,26 +555,91 @@ a new review; don't patch a report or swap files. An interrupted build without
 a completed `build/` may be retried with the unchanged plan. Nothing in a
 `.building-*` directory is eligible for activation.
 
+Reconcile totals per source and previous destination: issues by state,
+epics including archives and memberships, all claims and runs, **all** events
+in order (not just the latest notes), amendments, links, waits, deliveries
+and receipts. Require one-to-one source keys, matching authorship, content,
+graph and readiness, intact original evidence and no executable authority.
+Retain `mappings.json`. Only after review and a successful verification:
+
 ```sh
-# Human only, still offline
-trk import activate \"$plan\" --json
-trk list
-trk list --repo ~/Code/api
-trk import lookup app-4kq --source \"$TOKEN\"
-trk show \"$NEW_ID\" --with notes,events --mentions
-trk run \"$RUNNABLE_ID\" --dry-run --full
+"$new" import activate "$plan" --json
 ```
 
-Activation re-verifies under exclusive maintenance, retires the old databases
-and companions **before** publishing the candidate, and applies only reviewed
-configuration conversions. Original files stay on their volumes under hidden
-`.NAME-before-…` names. No Git commit or index change is made. Review the
-checkout diffs and retire obsolete skills/scripts before allowing new work.
-Compare notes, dependencies, readiness, routing and verification for each
-repository and earlier destination work. Do not start old clients again.
-Re-enable automation explicitly only after accepting the migration. For later
-additions use a fresh plan against the populated home, naming only new sources.
-Repeating an activated plan reports `already_imported`, never a sync.
+Activation re-verifies under exclusive maintenance, retires old databases and
+companions **before** publishing the candidate and converts reviewed manifests
+in place. Original files stay on their volumes under hidden `.NAME-before-…`
+names. No Git commit or index change is made.
+
+**6. Smoke-check before enabling writes.** Use the real source token and
+legacy issue from this review. Set `NEW_ID` from lookup and `RUNNABLE_ID`
+to a ready issue. Repeat for each repository and previous destination work.
+
+```sh
+"$new" whoami --json
+"$new" repo list --json
+"$new" list --json
+"$new" list --repo "$repo" --json
+"$new" list 'repo=none' --json
+"$new" ready --repo "$repo" --json
+"$new" epic list --all --json
+"$new" import lookup "$OLD_ID" --source "$TOKEN" --json
+"$new" show "$NEW_ID" --with all --mentions --json
+"$new" log "$NEW_ID" --json
+"$new" fields --json
+"$new" fields --repo "$repo" --verbose --json
+"$new" agent check --repo "$repo" --json
+"$new" run "$RUNNABLE_ID" --dry-run --full --json
+"$new" queue status --json
+"$new" worker list --json
+```
+
+Compare search (`list 'text~term'`), notes, dependencies outside filters,
+readiness, policy, workspace and landing with the review. No automation
+should be enabled. `--print` claims work; do not use it as a preview. If a
+check fails, keep everyone offline and use [rollback](#interrupted-activation-and-rollback).
+
+**7. Accept one writer and restart deliberately.** Record acceptance and
+preserve the review, journals and archives. Review converted Git diffs; keep
+required configuration in place, arrange reviewed commits for tracked changes
+and ensure clean receiving checkouts. Retire old CLI entry points, checkout
+skills shadowing shared guidance, old selectors and stale integrations. Update
+scripts for exact mapped IDs and explicit `--repo PATH` on fields/create,
+including follow-ups. Restore no old supervisor, PID, lock or launch authority.
+
+Use the selected release in **every** shell, launcher and service environment.
+Start from a fresh human terminal with the intended endpoint, credentials,
+absolute home and headless tools. An existing supervisor cannot pick up a new
+PATH. Verify the resolved executable and checksum match `new` before starting:
+
+```sh
+export PATH="$(dirname "$new"):$PATH"
+command -v trk
+trk --version
+trk whoami --json
+trk worker tick "$worker" --repo "$repo" --dry-run --json
+trk queue start --json
+trk queue status --json
+```
+
+Restore reviewed queue options (including `--no-gc` if appropriate) only
+if queue operation is intended. Check for the expected live runner and
+supervisor, not just enabled intent. Verify their process images against
+the selected executable. Confirm worker scope, one-slot occupancy, query
+and first selection; for Rex use the intended live session for first start.
+Then enable **only** reviewed workers, one at a time:
+
+```sh
+trk worker start "$worker" --repo "$repo" --json
+trk worker status "$worker" --repo "$repo" --json
+trk sessions --json
+```
+
+Omit `--repo` for an installation worker; never substitute a global worker
+for a missing local one. Observe the first admission and verified landing
+before resuming other clients and external schedules. For later additions
+plan only new sources against the populated home. An activated plan reports
+`already_imported`, never a sync.
 
 #### Interrupted activation and rollback
 
@@ -445,7 +649,7 @@ in the destination pointing to the exact plan. Ordinary commands refuse to
 proceed. **Never remove the marker or rename SQLite companions by hand.**
 
 ```sh
-trk import rollback \"$plan\" --json     # human only; also retries interrupted restore
+"$new" import rollback "$plan" --json   # human only; also retries interrupted restore
 ```
 
 Before new writes this restores the previous destination and source layouts,
@@ -453,6 +657,10 @@ including WALs and converted manifests. Check each with its matching binary
 before resuming. Restore multiple cutovers newest first. If a path was
 replaced or a configuration edited, preserve both versions and resolve the
 reported conflict before retrying. Start any new attempt with a fresh plan.
+Undo external setup separately: restore archived user configuration, shared
+skill links, exact compatible executables, selectors and service environments.
+Keep the rejected home and review isolated. Check old issue history, graph,
+config and disabled supervision before deliberately restarting old services.
 
 After new writes automatic restoration refuses to overwrite work. The
 installation stays frozen and `post-write.sqlite` preserves the active data.
@@ -460,7 +668,7 @@ Keep it, `build/candidate.sqlite` and the originals. Compare the post-write
 database with the candidate offline and reconcile the delta explicitly; do
 not start a second writer, copy back a stale database or replay receipts.
 If retaining the current installation is the decision, a human can run
-`trk import keep \"$plan\" --json` to end the freeze **without restoring
+`"$new" import keep "$plan" --json` to end the freeze **without restoring
 anything**. This abandons automatic rollback for that cutover. If archives
 or journals are damaged, keep everything stopped and recover into separate
 empty locations using the archived binaries, standalone SQLite backups and
@@ -1095,6 +1303,9 @@ downgrades or resets the database. Install a compatible CLI, inspect `trk show I
 launched identity or impersonate a human to recover an expired claim.
 
 ### Recovery / rollback
+
+For a project import use [journaled rollback](#interrupted-activation-and-rollback)
+instead. The following covers ordinary upgrades of one installation.
 
 Prefer fixing forward with a compatible binary when tracker data must retain
 post-upgrade changes. `newer_database` means the executable is too old, not that

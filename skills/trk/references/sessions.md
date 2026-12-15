@@ -121,15 +121,22 @@ Any failure returns nonzero using the first failure's exit code and includes eve
 outcome in `error.results`; pretty output also lists issue IDs and outcomes.
 Limit one retains the single-session output.
 
-Named workers are `[workers.NAME]` tables in the tracker config with `query = "..."` and
-positive integer `slots`. Queries use the same ready filters and saved views as
-`trk run --query`. Configuration alone starts nothing; `trk worker tick NAME`
+Named workers are `[workers.NAME]` tables with a `query` and positive integer
+`slots`. Installation workers can select globally. For a checkout definition
+pass `--repo PATH` on worker commands, including status, tick and destination;
+selection is limited to that repository even for an unfiltered query. Equal
+names in different scopes do not share slots or launcher destinations.
+Preview `trk worker tick NAME --repo PATH --dry-run --json` in the intended
+scope. Queries use the same ready filters and saved views as `trk run --query`.
+Configuration alone starts nothing; `trk worker tick NAME`
 fills free slots once and never enables the waiting queue or a daemon. Empty or
 full ticks succeed without starting work.
 
 Humans may opt workers into supervision with `trk worker start NAME...` and disable
 new admissions with `trk worker stop NAME...`; both are human-only and idempotent.
 Agents must not invoke them or change identity to bypass that boundary.
+Human `worker stop --all` spans the installation, including removed definitions;
+`--repo PATH` restricts that operation. It does not drain sessions or gates.
 `trk worker list --json` and `trk worker status NAME --json` share read-only worker
 rows with `trk dashboard --json`: configured/paused/enabled intent, observed health,
 query, occupied/total slots, owned issue states (including waiting), current selection,

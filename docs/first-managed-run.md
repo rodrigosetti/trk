@@ -63,21 +63,23 @@ bounded observations of named versions, not a promise that every model, machine,
 permission policy or future harness release will run unattended. OpenCode and
 arbitrary wrappers are not part of this native Rex matrix.
 
-## 2. Review project configuration
+## 2. Review installation and checkout configuration
 
-For a new project, from its primary checkout:
+Initialize a **new user installation** once, from any directory:
 
 ```sh
 trk install --bundle local
 ```
 
-Already tracking here? Review the existing configuration instead of reseeding it.
-Ordinary installation preserves supported configuration and user-selected profile order;
-`--force` is not a migration tool. Unversioned projects are refused without writes:
-explicitly adopt [schema 2](config-schema-2.md), rather than mixing new tables
-into old grammar. Minimal schema-2 projects need explicit launch resources.
+Already installed? Skip setup. For old project databases follow the
+[human cutover runbook](install-upgrade.md#human-cutover-runbook) instead.
+Check `trk whoami --json` for the intended home and shared skill. From the
+intended checkout compare `trk whoami --repo . --json` and
+`trk agent check --repo . --json`. Selection automatically trusts that
+primary checkout's `.trk/config.toml`, even if ignored by Git.
 
-For schema 2, these are the relevant shapes in `.trk/config.toml`. **Edit the
+These are the relevant user settings in `~/.trk/config.toml` (or
+`$TRK_HOME/config.toml`). **Edit the
 existing keys/tables**, retain the rest of your configuration and other launcher
 profiles, and replace the endpoint with the value you inspected above:
 
@@ -103,9 +105,8 @@ On a fresh built-in install, a detected native default harness and no shared
 launcher choice allow discovery of an already-running **local** Rex; setup does
 not start Rex. It re-attests the returned explicit Unix endpoint and checks the
 required API, creation and lifecycle capabilities before putting profile `rex`
-first. Supported legacy profiles remain available. Existing project configs and
-profile order stay unchanged; shared `launcher.use` and profiles are inherited,
-not shadowed by generated seeds. Guided agent setup offers an explicit choice;
+first. Supported legacy profiles remain available. Existing configuration
+and profile order stay unchanged. Guided agent setup offers an explicit choice;
 guided tracking-only setup does not probe launchers. None of these probes proves
 provider authentication, repository trust or harness readiness.
 
@@ -117,17 +118,21 @@ A failed explicit Rex endpoint is an error, **not** permission to use another
 server or silently fall through to tmux/hc. Existing runs keep their recorded
 launcher and pinned endpoint/block even if you change these settings later.
 
-Set `[run] base` to your actual receiving branch and `[run] verify` to a short,
+In the primary checkout's optional `.trk/config.toml`, set `[run] base`
+to your actual receiving branch and `[run] verify` to a short,
 real check of this change, including dependency setup if needed. For the Python
 example below, assuming `main` is the receiving branch and pytest is installed:
 
 ```toml
+schema = 2
+
 [run]
 base = "main"
 verify = "python -m pytest -q tests/test_slug.py"
 ```
 
 Do not replace a project's existing verification policy with this example.
+Review any tracked edits and keep the primary checkout clean before landing.
 The queue integrates the current base into the issue worktree, verifies that
 combined result, and then fast-forwards the guarded primary checkout.
 **An empty `verify` skips verification, not the merge.** The command must be
@@ -141,8 +146,8 @@ existing Python `slugify` helper in `src/app/slug.py` and existing tests in
 not a new demo scaffold. Discover the active type's required fields first:
 
 ```sh
-trk fields --type change --json
-trk create "Trim surrounding whitespace in slugify" --type change \
+trk fields --repo . --type change --json
+trk create "Trim surrounding whitespace in slugify" --repo . --type change \
   --field scope="Update src/app/slug.py so slugify trims surrounding whitespace before its existing normalization; add regression cases in tests/test_slug.py. Preserve other normalization behavior." \
   --field acceptance_criteria="slugify('  Hello World  ') equals slugify('Hello World'); tabs and newlines at the edges behave the same way; existing slug tests still pass." --json
 ```
@@ -186,7 +191,7 @@ acknowledgement or completion. Check the session and tracker state afterward.
 
 For this first run, leave automatic checks off until you inspect the proposed
 landing. Check `trk queue status --json`; if already enabled, stopping it is a
-human decision affecting all waiting issues in this project. Also account for
+human decision affecting all waiting issues in the installation. Also account for
 any manually running watcher. The agent commits its scoped change and submits
 `local-merged` gate with `trk wait --gate local-merged`; it must not close as done
 merely because it has a commit.
@@ -231,8 +236,9 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
 - **Same selection everywhere:** single CLI runs, batches, worker dispatch and
   dashboard starts use the same configured launcher selection. Before enabling
   [workers](sessions.md#named-workers), check their headless environment and
-  preview selection with `trk worker tick NAME --dry-run --json`. A worker
-  preview is not a launcher/authentication test. With Rex selected, the first
+  preview selection with `trk worker tick NAME --dry-run --json`. For a repository
+  worker include `--repo PATH` on every worker command, including the preview.
+  A preview is not a launcher/authentication test. With Rex selected, the first
   human `trk worker start NAME` captures the intended live pane's session in
   the tracker's SQLite `worker_rex_destination` table. Each worker owns its
   destination independently of the shared supervisor; restarts reuse it even

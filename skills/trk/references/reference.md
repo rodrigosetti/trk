@@ -105,6 +105,7 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk list [--repo PATH] [QUERY]`, `trk ready [--repo PATH] [QUERY]` | Global by default; use `repo=none` for unassociated work |
 | `trk show <ID>... [--with notes,events,deps,claims] [--mentions]` | Full issues by exact ID; `--mentions` adds read-only `#ID` and imported `path:ID` metadata. Follow only resolved IDs. |
 | `trk import lookup OLD_ID [--source TOKEN]` | Translate an old ID using the selected installation's import ledger, never a source database. |
+| `trk import plan SOURCE... --output NEW_DIR` | Offline migration review; `inspection_only` blocks cutover. Follow the [operator handoff](installation.md#project-cutover-is-human-operated), never switch live installations from a session. |
 | `trk create [TITLE] [--repo PATH] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | File without a repository unless selected; discover answers with `trk fields` in the same context. |
 | `trk edit <ID> [--repo PATH or --clear-repo] [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Preserve the association unless explicitly changed. Type or field changes require complete destination answers. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
@@ -136,9 +137,9 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk run [ID] --dry-run` | Read-only compact preview receipt; does not retain a claim, write files, or start the agent |
 | `trk run [ID] --print` | Claim, write launch files, and return a compact prepared receipt without starting the agent; not read-only |
 | `trk run [ID] --full` | Preserve the previous full redacted output, including with `--dry-run`, `--print` and batches |
-| `trk worker tick NAME [--dry-run]` | Explicitly fill free slots of a `[workers.NAME]` query/slots definition; preview is read-only; waiting and uncertain owned launches occupy capacity |
-| `trk worker start NAME...`, `trk worker stop NAME...` | Human-only idempotent supervised admission controls, independent of waiting-queue intent; stop preserves active sessions |
-| `trk worker list`, `trk worker status NAME` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
+| `trk worker tick NAME [--repo PATH] [--dry-run]` | Fill free slots once; preview is read-only; waiting and uncertain owned launches occupy capacity |
+| `trk worker start NAME...`, `trk worker stop NAME...` | Human-only admission controls; add `--repo PATH` for checkout workers. `stop --all` without a selector stops admissions across the installation, not sessions or waiting checks. |
+| `trk worker list`, `trk worker status NAME [--repo PATH]` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
 | `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
 | `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |

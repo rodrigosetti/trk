@@ -14,6 +14,10 @@ for the user catalog. Issue previews use the issue's stored association.
 
 ## Standard `trk_config` assignments
 
+Discover fields in the intended scope. The standard contract uses
+`requested_change` and `validation_criteria`; `requested_local_change` is
+historical. Do not edit imported answers to make a launch succeed.
+
 Require both role and workflow authority. Check the issue and the recorded
 target before writing. Only the selected manifest is in scope, not its parent,
 imports, tracker database, runtime files, source or other checkouts. Stop and
