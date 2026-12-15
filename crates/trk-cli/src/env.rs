@@ -381,6 +381,21 @@ impl Location {
 }
 
 impl Env {
+    /// Queue control and wait selection have no invocation checkout. In
+    /// particular an unassociated timer must not even probe Git.
+    pub fn installation(g: &Global) -> Result<Self> {
+        let home = installed_home()?;
+        Self::at(
+            Location {
+                root: home.dir.clone(),
+                home,
+                git: None,
+                project_git: None,
+            },
+            g,
+        )
+    }
+
     pub fn new_with_repository(g: &Global, checkout: &Checkout) -> Result<Self> {
         let mut loc = Location::find(g)?;
         if !loc.installed() {
@@ -609,11 +624,6 @@ impl Env {
         let git = self.loc.git.as_ref()?;
         (git.primary == Path::new(&checkout.primary_root) && checkout.check_metadata().is_ok())
             .then_some(&git.toplevel)
-    }
-
-    pub fn check_timeout(&self) -> Result<std::time::Duration> {
-        let d = parse_duration(&self.user.check.timeout)?;
-        Ok(std::time::Duration::from_secs(d.as_secs().max(1) as u64))
     }
 
     /// `[run] worktrees`: absolute, `~/…`, or relative to TRK_HOME.

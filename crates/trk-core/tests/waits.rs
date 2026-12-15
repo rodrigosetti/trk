@@ -111,6 +111,7 @@ fn relocation_refuses_current_executable_wait_and_preserves_its_snapshot() {
         })
         .unwrap();
     let accepted = store.read(None, |c| c.accepted_wait(&id)).unwrap().unwrap();
+    assert_eq!(accepted.repository.as_ref().unwrap().checkout, original);
     let error = store
         .write(HUMAN, false, |c| {
             c.move_repository(&original.primary_root, &moved)
@@ -134,6 +135,38 @@ fn relocation_refuses_current_executable_wait_and_preserves_its_snapshot() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn landing_rejects_missing_or_mismatched_repository_without_releasing_claim() {
+    let checkout = Checkout {
+        primary_root: "/api".into(),
+        git_common_dir: "/api/.git".into(),
+        git_identity: "api-identity".into(),
+    };
+    for repo in [None, Some(checkout.clone())] {
+        let (_dir, mut store, id, claim) = setup_with_repo(repo);
+        let mut selected = gate(OnPass::Close);
+        selected.obligations["receipt"] = json!({"bindings":["repository_id", "repository"]});
+        selected.context = json!({
+            "repository_id": "another-repository",
+            "repository": checkout.git_common_dir,
+            "primary_worktree": checkout.primary_root,
+            "git_identity": checkout.git_identity,
+        });
+        let error = store
+            .write(AGENT, false, |c| c.wait_gated(&id, "Land", selected))
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidState);
+        assert_eq!(
+            store
+                .read(None, |c| c.active_claim(&id))
+                .unwrap()
+                .unwrap()
+                .id,
+            claim
+        );
+    }
 }
 
 #[test]

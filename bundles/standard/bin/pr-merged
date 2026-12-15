@@ -104,7 +104,7 @@ def unique_object(pairs):
 def bindings(request):
     context, execution = request["context"], request["execution"]
     return {"wait_id": execution["wait_id"], "revision": execution["revision"],
-            **{key: context[key] for key in ("repository", "base", "head")}}
+            **{key: context[key] for key in ("repository_id", "repository", "base", "head")}}
 
 
 def validate(request):
@@ -123,7 +123,7 @@ def validate(request):
         value = provider.get(key)
         if not isinstance(value, str) or not REPOSITORY.fullmatch(value) or any(part in (".", "..") for part in value.split("/")):
             raise ObservationError("Invalid trusted provider repository")
-    for key in ("repository", "base", "head"):
+    for key in ("repository_id", "repository", "base", "head"):
         if not isinstance(context.get(key), str) or not context[key]:
             raise ObservationError("Missing trusted " + key)
     if not isinstance(context.get("head_oid"), str) or not OID.fullmatch(context["head_oid"]):

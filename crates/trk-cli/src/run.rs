@@ -1371,13 +1371,6 @@ impl WaitingSession {
     }
 }
 
-fn waiting_claim(env: &Env, issue: &str) -> Result<Option<Claim>> {
-    env.store()?.read(None, |c| {
-        Ok(c.latest_claim(issue)?
-            .filter(|claim| claim.release_reason.as_deref() == Some("waiting")))
-    })
-}
-
 fn wake_problem(issue: &str, status: WakeStatus, detail: impl Into<String>) -> WakeDisposition {
     WakeDisposition {
         status,
@@ -1600,10 +1593,17 @@ pub(crate) fn mark_closed_issue(env: &Env, issue: &str) -> Result<()> {
 
 /// Best-effort UI update and notification to the session that left an issue waiting.
 ///
-/// The waiting claim is historical by design: waiting ends its claim,
-/// so looking up the active claim could steer a replacement session instead.
-pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) -> Result<()> {
-    let Some(claim) = waiting_claim(env, issue)? else {
+/// A concurrent reopen must not redirect the notification to another session.
+pub fn notify_waiting_session(env: &Env, claim: &Claim, text: &str) -> Result<()> {
+    let issue = &claim.issue_id;
+    let title = env.store()?.read(None, |c| {
+        let current = c.issue(issue)?;
+        Ok(
+            (current.is_closed() && c.latest_claim(issue)?.is_some_and(|c| c.id == claim.id))
+                .then_some(current.title),
+        )
+    })?;
+    let Some(title) = title else {
         return Ok(());
     };
     let Some(name) = claim
@@ -1613,18 +1613,15 @@ pub fn notify_waiting_session(env: &Env, issue: &str, text: &str, closed: bool) 
     else {
         return Ok(());
     };
-    let Some(launcher) = session_launcher(env, &claim)? else {
+    let Some(launcher) = session_launcher(env, claim)? else {
         return Ok(());
     };
     // Renaming is independent of agent liveness and message delivery.
-    if closed {
-        let title = env.store()?.read(None, |c| Ok(c.issue(issue)?.title))?;
-        let _ = launcher.rename(env, &claim, name, &format!("[closed] {title}"));
-    }
+    let _ = launcher.rename(env, claim, name, &format!("[closed] {title}"));
     // Historical unsupported Rex runs never receive terminal input.
     if (!launcher.is_rex() || direct_rex(env, claim.run_id.as_deref())?.is_some())
-        && let Ok(name) = session_terminal(&claim)
-        && let Ok(session) = routed_session(env, &claim, launcher, name)
+        && let Ok(name) = session_terminal(claim)
+        && let Ok(session) = routed_session(env, claim, launcher, name)
     {
         session.send("gate-notification", env.actor()?, text)?;
     }

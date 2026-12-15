@@ -53,6 +53,7 @@ else:
 def request(completion_policy="strict_ancestry"):
     return {"protocol": "gate-v1", "inputs": {"pr": 42},
             "context": {"repository": "/canonical/common.git", "base": "main", "head": HEAD_BRANCH,
+                        "repository_id": "local-checkout",
                         "head_oid": ACCEPTED, "completion_policy": completion_policy,
                         "provider": {"host": "github.com", "repository": "owner/repo", "head_repository": "owner/repo"},
                         "policy": dict(gate.DEFAULT_POLICY)},

@@ -568,11 +568,10 @@ fn pass_locked(
         if executable.changed()? {
             break;
         }
-        let (current, accepted, previous, revision) = store.read(None, |c| {
+        let (current, accepted, revision) = store.read(None, |c| {
             Ok((
                 c.issue(&i.id)?,
                 c.accepted_wait(&i.id)?,
-                c.session_claim(&i.id)?,
                 c.issue_revision(&i.id)?,
             ))
         })?;
@@ -585,6 +584,7 @@ fn pass_locked(
         let trk_core::waits::WaitPayload::Gated { gate: pinned } = &accepted.payload else {
             continue;
         };
+        let previous = accepted.original_claim.as_ref();
         // A pending isolated script grants only a scheduled fresh observation.
         // Explicit IDs and --all must not turn it into an unscheduled replay.
         if pinned.handler.get("executor").is_some()
@@ -646,7 +646,7 @@ fn pass_locked(
         let pass_wake = gate_record.as_ref().is_some_and(|record| {
             matches!(&record.evidence, GateEvidence::Observation { observation }
                 if observation.outcome == GateOutcome::Satisfied)
-        }) && i.waiting_on_pass == OnPass::Wake;
+        }) && pinned.on_pass == OnPass::Wake;
         let failed = gate_record.as_ref().is_some_and(|record| {
             !matches!(&record.evidence, GateEvidence::Observation { observation }
                 if matches!(observation.outcome, GateOutcome::Pending | GateOutcome::Satisfied))
@@ -670,7 +670,7 @@ fn pass_locked(
             };
             None
         } else if pass_wake || failed {
-            match crate::run::waiting_session(env, &i.id, previous.as_ref()) {
+            match crate::run::waiting_session(env, &i.id, previous) {
                 Ok(session) => Some(session),
                 Err(problem) => {
                     wake = problem;
@@ -682,7 +682,7 @@ fn pass_locked(
         };
         let replacement = if env.user.check.start_if_gone
             && wake.status == WakeStatus::GoneTerminal
-            && let Some(previous) = previous.as_ref().filter(|claim| claim.run_id.is_some())
+            && let Some(previous) = previous.filter(|claim| claim.run_id.is_some())
             && let Some(record) = &gate_record
         {
             let request = trk_core::ops::GateReplacement {
@@ -799,7 +799,9 @@ fn pass_locked(
                 "Informational update: the named gate passed for {}. The issue is closed; no further action is required.",
                 i.id
             );
-            let _ = crate::run::notify_waiting_session(env, &i.id, &message, true);
+            if let Some(claim) = previous {
+                let _ = crate::run::notify_waiting_session(env, claim, &message);
+            }
         }
         if result == CheckResult::Skipped {
             wake = WakeDisposition {

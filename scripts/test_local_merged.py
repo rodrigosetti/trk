@@ -38,9 +38,15 @@ class LocalMergedTests(unittest.TestCase):
         self.accepted = self.commit(self.issue, "issue-only", "accepted\n")
         self.operation = self.primary / ".git" / "landing-operation"
         self.marker = self.directory / "verification-count"
+        def identity(path):
+            info = path.stat()
+            return f"{info.st_dev}:{info.st_ino}"
+
         self.request = {
             "protocol": "gate-v1", "inputs": {},
             "context": {"repository": str((self.primary / ".git").resolve()),
+                        "repository_id": "local-checkout", "git_identity": identity(self.primary / ".git"),
+                        "worktree_identity": identity(self.issue),
                         "primary_worktree": str(self.primary), "worktree": str(self.issue),
                         "branch": self.branch, "base": "main", "head": self.branch,
                         "head_oid": self.accepted,
@@ -129,7 +135,7 @@ runpy.run_path(handler, run_name='__main__')
         result = self.present(capability)
         self.assertEqual(result["outcome"], "satisfied", result)
         self.assertEqual(result["receipt"]["attestations"], ["opaque-attempt-reference"])
-        self.assertEqual(set(result["receipt"]["bindings"]), {"wait_id", "revision", "repository", "base", "head"})
+        self.assertEqual(set(result["receipt"]["bindings"]), {"wait_id", "revision", "repository_id", "repository", "base", "head"})
         self.assertEqual(result["receipt"]["evidence"],
                          {key: {"type": "string", "value": value} for key, value in proof.items()})
 
@@ -437,6 +443,19 @@ runpy.run_path(handler, run_name='__main__')
         nested.mkdir()
         self.request["context"]["worktree"] = str(nested)
         self.assert_blocked(self.invoke())
+
+    def test_same_paths_do_not_authorize_another_checkout_or_its_evidence(self):
+        capability = self.invoke()
+        self.assert_landed(capability)
+        self.request["context"]["repository_id"] = "other-checkout"
+        self.assertEqual(self.present(capability)["outcome"], "needs_attention")
+        self.assert_blocked(self.invoke())
+
+    def test_common_directory_replaced_during_verification_blocks_publication(self):
+        common = shlex.quote(str(self.primary / ".git"))
+        self.request["context"]["verify"] = f"mv {common} {common}.saved && cp -R {common}.saved {common}"
+        self.assert_blocked(self.invoke())
+        self.assertEqual(self.oid(self.primary), self.initial)
 
     def test_changed_policy_cannot_reuse_operation_receipt(self):
         self.assert_landed(self.invoke())

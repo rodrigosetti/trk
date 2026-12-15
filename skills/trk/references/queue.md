@@ -43,6 +43,10 @@ budgets. An uncertain launch retains its claim; inspect `trk show ID --with
 notes,runs,claims` and the launcher before attempting another start. Set
 `start_if_gone = false` to reopen rather than replace; human resume is unchanged.
 
+One queue runs gates serially across the installation. Each wait uses its own
+accepted repository, workspace and gate settings, not the checkout where the
+queue starts. Manual waits never execute; unassociated timers need no Git.
+
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing
 local supervisor or watcher (manual adoption adds no supervision). It executes
@@ -53,8 +57,7 @@ local watchers, retaining the shared tracker supervisor while workers are enable
 It reports remote runners rather than signaling remote PIDs. Start/stop are human-only:
 agents must not call them or impersonate
 humans. Concurrent lifecycle operations serialize until the operation returns,
-including supervisor-only startup. Foreground `trk queue run --watch` remains
-available, but do not start it yourself since it never returns.
+including supervisor-only startup. Foreground `trk queue run --watch` is human-only.
 
 Agents may inspect `trk queue status --json`: `enabled`, `set_by`, `set_at`
 describe persisted intent; `status` and nullable `runner` and `supervisor` describe

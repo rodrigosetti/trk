@@ -781,6 +781,47 @@ fn timer_at(f: &Fixture, now: &str, args: &[&str]) -> Value {
 }
 
 #[test]
+fn unassociated_timer_acceptance_and_wake_do_not_consult_git() {
+    let f = timer_fixture();
+    f.write("git", "#!/bin/sh\ntouch \"$TRK_HOME/git-called\"\nexit 1\n");
+    let home = f.dir.path().join(".trk");
+    std::fs::set_permissions(home.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(home.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |now: &str, args: &[&str]| {
+        let output = f
+            .command()
+            .env("PATH", &path)
+            .env("TRK_NOW", now)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"].clone()
+    };
+    run(
+        "2026-12-01T00:00:00Z",
+        &[
+            "wait",
+            &f.id,
+            "--gate",
+            "timer",
+            "--param",
+            "after=\"1s\"",
+            "--reason",
+            "Resume",
+        ],
+    );
+    let pass = run("2026-12-01T00:00:01Z", &["queue", "run", "--no-gc"]);
+    assert_eq!(pass["results"][0]["result"], "pass_woken", "{pass}");
+    assert!(!home.join("git-called").exists());
+}
+
+#[test]
 fn mixed_precision_future_waits_sort_as_instants_in_list_and_schedule() {
     let f = timer_fixture();
     let start = "2026-12-01T00:00:00Z";

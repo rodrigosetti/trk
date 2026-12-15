@@ -639,6 +639,8 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
     let log = e.trk_dir().join("queue.log");
     std::fs::write(&log, "existing log\n").unwrap();
     let log = log.canonicalize().unwrap();
+    let excludes = e.repo().join(".git/info/exclude");
+    let before = std::fs::read(&excludes).unwrap_or_default();
     let started = cleanup.start(&["queue", "start", "--pause", "1s", "--no-gc"]);
     let pid = started["pid"].as_i64().unwrap();
     let supervisor = started["supervisor_pid"].as_i64().unwrap();
@@ -691,13 +693,7 @@ fn lifecycle_detached_start_registers_session_null_stdin_and_append_log() {
             .unwrap()
             .starts_with("existing log\n")
     );
-    let excluded = StdCommand::new("git")
-        .current_dir(e.repo())
-        .args(["ls-files", "--others", "--exclude-standard", ".trk"])
-        .output()
-        .unwrap();
-    assert!(excluded.status.success());
-    assert!(excluded.stdout.is_empty(), "{:?}", excluded.stdout);
+    assert_eq!(std::fs::read(excludes).unwrap_or_default(), before);
     assert_eq!(e.ok(&["queue", "stop"])["stopped"], true);
     let stopped = queue_state(&e, "stopped");
     assert_eq!(stopped["runner"], Value::Null);
@@ -1147,11 +1143,17 @@ fn lifecycle_remote_stop_clears_intent_without_signalling_remote_pid() {
 fn lifecycle_start_and_stop_require_human_without_mutating_intent() {
     let e = Env::new();
     let _cleanup = DetachedQueue::new(&e);
-    for command in ["start", "stop"] {
+    for args in [
+        &["start"][..],
+        &["stop"],
+        &["supervise"],
+        &["run", "--watch", "1s"],
+    ] {
         let output = e
             .cmd()
             .env("TRK_ACTOR", "agent:omp:queue-controller")
-            .args(["--json", "queue", command])
+            .args(["--json", "queue"])
+            .args(args)
             .output()
             .unwrap();
         assert!(!output.status.success());
@@ -1503,7 +1505,7 @@ fn lifecycle_stop_or_disable_during_backoff_cancels_retry_without_failure() {
 }
 
 #[test]
-fn lifecycle_missing_project_ends_supervisor() {
+fn lifecycle_missing_installation_ends_supervisor() {
     for missing in ["root", "dir", "db"] {
         let e = Env::new();
         let cleanup = DetachedQueue::new(&e);

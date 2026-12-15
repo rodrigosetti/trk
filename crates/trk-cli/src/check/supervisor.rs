@@ -1,4 +1,4 @@
-//! One project supervisor; dispatch never shares the serialized condition lock.
+//! One installation supervisor; dispatch never shares the serialized gate lock.
 
 use std::fs::{File, OpenOptions};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -72,7 +72,7 @@ impl Supervisor<'_> {
         let _ = child.wait();
     }
 
-    fn project_exists(&self) -> bool {
+    fn installation_exists(&self) -> bool {
         self.env.loc.home.dir.is_dir() && self.env.loc.home.db.is_file()
     }
 
@@ -88,7 +88,7 @@ impl Drop for Supervisor<'_> {
     fn drop(&mut self) {
         self.stop_child();
         // Do not reopen a removed installation or recreate its runtime files.
-        if self.project_exists()
+        if self.installation_exists()
             && let Err(error) = self
                 .store
                 .write(self.env.actor().unwrap_or(""), false, |c| {
@@ -212,7 +212,7 @@ pub(crate) fn run(env: &Env) -> Result<Out> {
             continue;
         }
         poll_at = Instant::now() + POLL;
-        if !supervisor.project_exists() {
+        if !supervisor.installation_exists() {
             break;
         }
         if Instant::now() >= heartbeat_at {

@@ -160,9 +160,13 @@ fn execute(
     interrupt: &Interrupt,
 ) -> Result<GateEvidence> {
     let Attempt {
-        env, issue, gate, ..
+        env,
+        issue,
+        gate,
+        accepted,
+        ..
     } = *context;
-    if let Err(error) = crate::gates::revalidate(env, &issue.id, gate) {
+    if let Err(error) = crate::gates::revalidate(env, issue, accepted, gate) {
         return Ok(failure(
             RunnerErrorKind::Execution,
             "handler_revoked",
@@ -173,7 +177,7 @@ fn execute(
     // Cleanup is mandatory even when spawn, capture, or request authorization fails.
     lock.finish()?;
     interrupt.check()?;
-    if let Err(error) = crate::gates::revalidate(env, &issue.id, gate) {
+    if let Err(error) = crate::gates::revalidate(env, issue, accepted, gate) {
         return Ok(failure(
             RunnerErrorKind::Execution,
             "handler_changed",
@@ -318,7 +322,7 @@ fn invoke(
         // inherited credentials, tracker authority, home or agent environment.
         command.env_clear().env("PATH", "/usr/bin:/bin");
     } else {
-        command.env("TRK_HOME", &env.loc.home.dir);
+        crate::env::clear_git_context(&mut command).env("TRK_HOME", &env.loc.home.dir);
     }
     interrupt.check()?;
     let authorized = lock.start_checked(
@@ -395,15 +399,14 @@ fn execute_inner(
     interrupt: &Interrupt,
 ) -> std::io::Result<GateEvidence> {
     let Attempt {
-        env,
+        issue,
         accepted,
         gate,
         attempt,
         ..
     } = *context;
-    let deadline = Instant::now()
-        + Duration::from_millis(gate.schedule.timeout_ms)
-            .min(env.check_timeout().map_err(std::io::Error::other)?);
+    // Admission already capped the gate timeout against installation policy.
+    let deadline = Instant::now() + Duration::from_millis(gate.schedule.timeout_ms);
     let mut capabilities = json!({});
     if let Some(executor) = gate.handler.get("executor") {
         let output = match invoke(
@@ -428,9 +431,7 @@ fn execute_inner(
                 ));
             }
         }
-        if let Err(error) =
-            crate::gates::revalidate(env, gate.context["issue"].as_str().unwrap_or(""), gate)
-        {
+        if let Err(error) = crate::gates::revalidate(context.env, issue, accepted, gate) {
             return Ok(failure(
                 RunnerErrorKind::Execution,
                 "handler_revoked",
@@ -456,9 +457,7 @@ fn execute_inner(
         for (capability, broker) in brokers {
             // Revocation is checked immediately before every executor, not just
             // before the whole multi-process attempt.
-            if let Err(error) =
-                crate::gates::revalidate(env, gate.context["issue"].as_str().unwrap_or(""), gate)
-            {
+            if let Err(error) = crate::gates::revalidate(context.env, issue, accepted, gate) {
                 return Ok(failure(
                     RunnerErrorKind::Execution,
                     "handler_revoked",
@@ -580,7 +579,7 @@ pub(super) fn observe(
     if let Some(record) = store.read(None, |c| c.latest_gate_result(&accepted.wait_id))?
         && record.disposition.is_none()
     {
-        if crate::gates::revalidate(env, &issue.id, pinned).is_ok() {
+        if crate::gates::revalidate(env, issue, accepted, pinned).is_ok() {
             return Ok(Some(record));
         }
         let attempt = format!("attempt-{}", uuid::Uuid::new_v4());

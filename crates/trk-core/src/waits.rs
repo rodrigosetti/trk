@@ -18,6 +18,9 @@ pub struct AcceptedWait {
     pub revision: i64,
     pub accepted_at: String,
     pub pending_work: String,
+    /// Immutable association, including the physical Git common directory.
+    #[serde(default)]
+    pub repository: Option<crate::repository::Repository>,
     #[serde(default)]
     pub original_claim: Option<Claim>,
     pub obligations: Value,
@@ -231,26 +234,62 @@ impl Ctx<'_> {
         payload: WaitPayload,
     ) -> Result<AcceptedWait> {
         let issue = self.issue(id)?;
+        let repository = issue
+            .repository_id
+            .as_deref()
+            .map(|id| self.repository(id))
+            .transpose()?;
         let run = original_claim
             .as_ref()
             .and_then(|c| c.run_id.as_deref())
             .map(|id| self.run_record(id))
             .transpose()?;
-        let selected_plan: Option<String> = if let Some(run) = &run {
-            self.conn
-                .query_row(
-                    "SELECT json_extract(payload, '$.launch_plan') FROM event
+        if let WaitPayload::Gated { gate } = &payload {
+            if let Some(run) = &run
+                && (run.repository_id != issue.repository_id
+                    || run.checkout.as_ref() != repository.as_ref().map(|repo| &repo.checkout))
+            {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "waiting run belongs to a different checkout",
+                ));
+            }
+            if gate.obligations["receipt"]["bindings"]
+                .as_array()
+                .is_some_and(|bindings| {
+                    bindings
+                        .iter()
+                        .any(|name| name == "repository" || name == "repository_id")
+                })
+                && repository.as_ref().is_none_or(|repo| {
+                    gate.context["repository_id"] != repo.id
+                        || gate.context["repository"] != repo.checkout.git_common_dir
+                        || gate.context["git_identity"] != repo.checkout.git_identity
+                        || gate.context["primary_worktree"] != repo.checkout.primary_root
+                })
+            {
+                return Err(Error::new(
+                    Code::InvalidState,
+                    "landing requires the issue's recorded repository and checkout",
+                ));
+            }
+        }
+        let selected_plan: Option<String> =
+            if let (WaitPayload::Manual, Some(run)) = (&payload, &run) {
+                self.conn
+                    .query_row(
+                        "SELECT json_extract(payload, '$.launch_plan') FROM event
                  WHERE issue_id = ?1 AND op = 'set' AND
                    coalesce(json_extract(payload, '$.launch_plan.run_id'),
                             json_extract(payload, '$.launch_plan.identity.run_id')) = ?2
                  ORDER BY seq DESC LIMIT 1",
-                    params![id, run.id],
-                    |r| r.get(0),
-                )
-                .optional()?
-        } else {
-            None
-        };
+                        params![id, run.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+            } else {
+                None
+            };
         let selected_plan: Option<Value> = selected_plan
             .map(|plan| serde_json::from_str(&plan))
             .transpose()
@@ -266,6 +305,7 @@ impl Ctx<'_> {
             revision: self.issue_revision(id)?,
             accepted_at: self.now.to_string(),
             pending_work,
+            repository,
             original_claim,
             obligations,
             payload,

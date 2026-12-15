@@ -13,7 +13,7 @@ use trk_core::error::{Code, Error, Result};
 use trk_core::model::ActorId;
 use trk_core::system::{hostname, process_started_before};
 
-use crate::env::{Env, git_exclude};
+use crate::env::Env;
 use crate::render::Out;
 
 pub(super) const MANAGED_PID: &str = "_TRK_QUEUE_MANAGED_PID";
@@ -27,7 +27,7 @@ pub(crate) fn human(env: &Env) -> Result<&str> {
     if !matches!(ActorId::parse(actor)?, ActorId::Human { .. }) {
         return Err(Error::new(
             Code::NotPermitted,
-            "only a human may control the project supervisor lifecycle",
+            "only a human may control the installation supervisor lifecycle",
         )
         .with_hint("ask the human to run `trk queue start/stop` or `trk worker start/stop`"));
     }
@@ -42,6 +42,9 @@ pub(crate) fn run(
     renderer: &crate::render::Renderer,
 ) -> Result<Out> {
     let watching = args.watch.is_some();
+    if watching {
+        human(env)?;
+    }
     let result = super::check(env, args, completed, renderer);
     if watching
         && let Err(error) = &result
@@ -51,21 +54,6 @@ pub(crate) fn run(
         eprintln!("trk queue: could not record runner failure: {recording}");
     }
     result
-}
-
-fn exclude_runtime(env: &Env) -> Result<()> {
-    for name in [
-        "queue.log",
-        "queue-control.lock",
-        "queue-supervisor.lock",
-        "worker-dispatch.lock",
-        "worker-retirement.lock",
-    ] {
-        if let Ok(path) = env.loc.home.dir.join(name).strip_prefix(&env.loc.root) {
-            git_exclude(&env.loc.root, &format!("/{}", path.display()))?;
-        }
-    }
-    Ok(())
 }
 
 // Never unlink this file: concurrent callers must lock the same inode. Rust's
@@ -79,7 +67,6 @@ pub(crate) fn try_control(env: &Env) -> Result<Option<File>> {
 }
 
 fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
-    exclude_runtime(env)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -107,7 +94,6 @@ fn control_lock(env: &Env, nonblocking: bool) -> Result<Option<File>> {
 /// Admissions may overlap; retirement must wait for all dispatch diagnostics.
 /// This is separate from control so human stop never waits for a launcher.
 pub(crate) fn worker_records(env: &Env, shared: bool) -> Result<File> {
-    exclude_runtime(env)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

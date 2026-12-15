@@ -1621,6 +1621,7 @@ impl Ctx<'_> {
             .filter(|claim| {
                 claim.id == request.previous.id
                     && claim.run_id == request.previous.run_id
+                    && claim.authority_generation == request.previous.authority_generation
                     && claim.host.as_deref() == local
                     && claim.terminal == request.previous.terminal
                     && claim
@@ -2746,7 +2747,10 @@ impl Ctx<'_> {
         Ok(self
             .latest_gate_result(&accepted.wait_id)?
             .and_then(|record| {
-                (record.result_id == result_id && record.disposition.is_none())
+                (record.result_id == result_id
+                    && record.disposition.is_none()
+                    && record.accepted.revision == accepted.revision
+                    && record.accepted.repository == accepted.repository)
                     .then_some((accepted, record))
             }))
     }

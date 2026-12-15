@@ -1335,6 +1335,7 @@ trk --json wait "$TRK_ISSUE" --gate timer --param 'after="1m"' --reason Later >&
         );
         assert!(shown["runs"][0]["branch"].is_null());
         let context = &shown["waiting"]["context"];
+        assert_eq!(context["workspace"], result["plan"]["workspace"]["cwd"]);
         assert_eq!(context["run_id"], run);
         for key in ["base", "branch", "worktree", "repository"] {
             assert!(context[key].is_null(), "{context}");
@@ -1906,5 +1907,144 @@ fn gc_unassociated_scratch_keeps_config_archives_and_reused_directories() {
     assert_eq!(
         fs::read_to_string(archive.join("history")).unwrap(),
         "archive"
+    );
+}
+
+#[test]
+fn queue_lands_each_accepted_checkout_with_its_own_base_verification_and_receipt() {
+    let e = Fixture::new();
+    managed_fixture(
+        &e,
+        r#"
+printf '%s' "$TRK_ISSUE" > delivered
+git add delivered
+git -c user.name=Fixture -c user.email=fixture@example.com commit -qm change
+trk --json wait "$TRK_ISSUE" --gate local-merged --reason Land >&2
+"#,
+    );
+    let mut waits = Vec::new();
+    for (name, base) in [("api", "stable"), ("web", "main")] {
+        let repo = e.init(&format!("{name}/shared"), base);
+        fs::create_dir(repo.join(".trk")).unwrap();
+        fs::write(repo.join(".git/info/exclude"), "/.trk/\n").unwrap();
+        fs::write(repo.join("origin"), name).unwrap();
+        e.git(&repo, &["add", "origin"]);
+        e.git(&repo, &["commit", "-qm", "origin"]);
+        let manifest = repo.join(".trk/config.toml");
+        // The nested pass must see the installation lock but never a DB write lock.
+        let verify = format!(
+            r#"test "$(cat origin)" = {name} && TRK_ACTOR=human:fixture@example.com "$TEST_TRK" --json queue run --no-gc > "$HOME/{name}.json""#
+        );
+        fs::write(
+            &manifest,
+            format!("schema = 2\n[run]\nbase = '{base}'\nverify = '{verify}'\n"),
+        )
+        .unwrap();
+        let issue = e.create(&repo, ".", name, &[]);
+        let id = issue["id"].as_str().unwrap();
+        let run = e.trk(&e.root, &["run", id, "--foreground"]);
+        assert_eq!(run["exit_code"], 0, "{run}");
+        let shown = e.trk(&e.root, &["show", id]);
+        assert_eq!(shown["state"], "waiting", "{shown}");
+        waits.push((repo, issue, name, base, shown["waiting"]["wait_id"].clone()));
+        fs::write(
+            manifest,
+            "schema = 2\n[run]\nbase = 'wrong'\nverify = 'exit 75'\n",
+        )
+        .unwrap();
+    }
+    let web = &waits[1].0;
+    let pass = data(
+        e.cli(web)
+            .env("GIT_DIR", web.join(".git"))
+            .env("GIT_WORK_TREE", web)
+            .env("TEST_TRK", env!("CARGO_BIN_EXE_trk"))
+            .args(["queue", "run", "--no-gc"])
+            .output()
+            .unwrap(),
+    );
+    let results = pass["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{pass}");
+    assert!(results.iter().all(|r| r["result"] == "passed"), "{pass}");
+    for (repo, issue, name, base, wait_id) in waits {
+        let id = issue["id"].as_str().unwrap();
+        assert_eq!(fs::read_to_string(repo.join("delivered")).unwrap(), id);
+        let nested: Value =
+            serde_json::from_slice(&fs::read(e.root.join(format!("home/{name}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(nested["data"]["busy"], true, "{nested}");
+        let shown = e.trk(&e.root, &["show", id]);
+        assert_eq!(shown["state"], "closed");
+        let record = &shown["gate_result"];
+        assert_eq!(
+            record["accepted"]["repository"]["id"],
+            issue["repository"]["id"]
+        );
+        let bindings = &record["evidence"]["observation"]["receipt"]["bindings"];
+        assert_eq!(bindings["wait_id"], wait_id);
+        assert_eq!(bindings["repository_id"], issue["repository"]["id"]);
+        assert_eq!(bindings["repository"], json!(repo.join(".git")));
+        assert_eq!(bindings["base"], base);
+    }
+}
+
+#[test]
+fn queue_wakes_only_the_recorded_repository_launcher_and_generation() {
+    let e = Fixture::new();
+    managed_fixture(&e, "exit 0");
+    let api = e.init("api", "main");
+    let web = e.init("web", "main");
+    let mut waits = Vec::new();
+    for (name, repo) in [("api", &api), ("web", &web)] {
+        fs::create_dir(repo.join(".trk")).unwrap();
+        fs::write(
+            repo.join(".trk/config.toml"),
+            format!(
+                r#"schema = 2
+[launcher.profiles.shell]
+start = ["echo", "{name}-terminal"]
+send = ["sh", "-c", 'echo "$1" >> "$HOME/{name}-sent"', "fixture", "{{name}}"]
+exists = ["true"]
+"#
+            ),
+        )
+        .unwrap();
+        let issue = e.create(repo, ".", name, &[]);
+        let id = issue["id"].as_str().unwrap();
+        let run = e.trk(&e.root, &["run", id]);
+        data(
+            e.cli(&e.root)
+                .env("TRK_ACTOR", run["actor"].as_str().unwrap())
+                .env("TRK_RUN_ID", run["run_id"].as_str().unwrap())
+                .env("TRK_AUTHORITY_GENERATION", "1")
+                .args([
+                    "wait",
+                    id,
+                    "--gate",
+                    "timer",
+                    "--param",
+                    "at=\"2026-01-01T00:00:00Z\"",
+                    "--reason",
+                    "Later",
+                ])
+                .output()
+                .unwrap(),
+        );
+        waits.push((id.to_owned(), run));
+    }
+    fs::copy(api.join(".trk/config.toml"), web.join(".trk/config.toml")).unwrap();
+    let pass = e.trk(&web, &["queue", "run", "--no-gc"]);
+    let restored = e.trk(&web, &["show", &waits[0].0]);
+    assert_eq!(restored["claim"]["run_id"], waits[0].1["run_id"], "{pass}");
+    assert_eq!(restored["claim"]["authority_generation"], 2);
+    assert_eq!(
+        fs::read_to_string(e.root.join("home/api-sent")).unwrap(),
+        "api-terminal\n"
+    );
+    assert!(!e.root.join("home/web-sent").exists());
+    assert_eq!(
+        e.trk(&api, &["show", &waits[1].0])["state"],
+        "open",
+        "{pass}"
     );
 }

@@ -16,6 +16,7 @@ pub fn bindings(accepted: &AcceptedWait, gate: &GatedWait, attempt: &str) -> Res
             "revision" => json!(accepted.revision),
             "attempt_id" => json!(attempt),
             "accepted_at" => json!(accepted.accepted_at),
+            "repository_id" => json!(accepted.repository.as_ref().map(|repo| &repo.id)),
             _ => gate.context[name].clone(),
         };
         if value.is_null() {

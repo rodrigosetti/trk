@@ -707,7 +707,7 @@ enum QueueCmd {
         #[arg(long)]
         no_gc: bool,
     },
-    /// Internal project supervisor
+    /// Internal installation supervisor
     #[command(hide = true)]
     Supervise,
     /// Disable the queue and gracefully stop local watchers (human only)
@@ -729,7 +729,7 @@ enum QueueCmd {
         /// Observe every named gate, respecting each gate's replay policy
         #[arg(long)]
         all: bool,
-        /// Keep running; PAUSE bounds idle sleep and sets cleanup cadence (default 30s)
+        /// Keep running (human only); PAUSE bounds idle sleep and cleanup cadence (default 30s)
         #[arg(long, value_name = "PAUSE", num_args = 0..=1)]
         watch: Option<Option<String>>,
         /// Show what would run and be cleaned up, without changing anything

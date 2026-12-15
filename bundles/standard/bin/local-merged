@@ -36,7 +36,7 @@ def facts(ledger=None):
 def bindings(request):
     return {"wait_id": request["execution"]["wait_id"],
             "revision": request["execution"]["revision"],
-            **{key: request["context"][key] for key in ("repository", "base", "head")}}
+            **{key: request["context"][key] for key in ("repository_id", "repository", "base", "head")}}
 
 
 def validate(request):
@@ -47,7 +47,8 @@ def validate(request):
     context, execution = request.get("context"), request.get("execution")
     if not isinstance(context, dict) or not isinstance(execution, dict):
         raise Attention("Missing trusted execution context")
-    for key in ("repository", "primary_worktree", "worktree", "branch", "base", "head", "head_oid", "operation_dir"):
+    for key in ("repository_id", "repository", "git_identity", "worktree_identity",
+                "primary_worktree", "worktree", "branch", "base", "head", "head_oid", "operation_dir"):
         if not isinstance(context.get(key), str) or not context[key]:
             raise Attention("Missing recorded " + key)
     if not isinstance(context.get("verify"), str) or "policy" not in context:
@@ -91,6 +92,15 @@ def ancestor(worktree, old, new):
     if result.returncode not in (0, 1):
         raise Attention("Cannot establish recorded commit ancestry")
     return result.returncode == 0
+
+
+def check_identity(context):
+    # Rust also checks birth time where supported. Compare device and inode
+    # inside the broker, across verification and immediately before publication.
+    for path, identity in (("repository", "git_identity"), ("worktree", "worktree_identity")):
+        current = os.stat(context[path])
+        if context[identity].split(":", 2)[:2] != [str(current.st_dev), str(current.st_ino)]:
+            raise Attention("Recorded " + path + " was replaced")
 
 
 def check_workspace(path, repository, branch):
@@ -190,6 +200,7 @@ def successful(request, ledger):
 
 
 def publish(context, directory, ledger):
+    check_identity(context)
     primary = check_workspace(context["primary_worktree"], context["repository"], context["base"])
     clean(primary)
     old, new = ledger["base_oid"], ledger["verified_oid"]
@@ -210,6 +221,7 @@ def publish(context, directory, ledger):
     clean(primary)
     if oid(primary, "HEAD") != old or oid(primary, "refs/heads/" + context["base"]) != old:
         raise Attention("Base moved before publication; refusing stale verification")
+    check_identity(context)
     git(primary, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only",
         "--no-overwrite-ignore", new)
     check_workspace(primary, context["repository"], context["base"])
@@ -221,6 +233,7 @@ def publish(context, directory, ledger):
 
 
 def reconcile_locked(request, context, directory, identity, ledger):
+    check_identity(context)
     issue = check_workspace(context["worktree"], context["repository"], context["head"])
     if Path(context["worktree"]) == Path(context["primary_worktree"]):
         raise Attention("Landing requires a distinct recorded issue worktree")

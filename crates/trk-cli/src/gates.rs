@@ -40,26 +40,34 @@ pub(crate) fn current(
 ) -> Result<GateDiscovery> {
     let id = issue["id"].as_str().unwrap_or_default();
     let schema = &env.schema2;
-    let (active, _) = schema
-        .catalog
-        .select_type(issue["type"].as_str())
-        .map_err(invalid)?;
+    let default_worktree = issue["repository"]["id"]
+        .as_str()
+        .filter(|_| worktree.is_none())
+        .map(|repo| env.loc.issue_worktree(schema, id, Some(repo)));
+    let workspace = workspace(
+        issue["repository"]["git_common_dir"].as_str(),
+        worktree.or(default_worktree.as_deref()),
+        env.user.run.base.clone(),
+        branch.unwrap_or_default(),
+    );
+    discover_type(env, id, issue["type"].as_str(), &workspace)
+}
+
+fn discover_type(
+    env: &Env,
+    id: &str,
+    issue_type: Option<&str>,
+    workspace: &GateWorkspace,
+) -> Result<GateDiscovery> {
+    let schema = &env.schema2;
+    let (active, _) = schema.catalog.select_type(issue_type).map_err(invalid)?;
     let workflow = &active.route.value.workflow;
     let landing = schema
         .catalog
         .bindings
         .get(&workflow.identity)
         .map(|binding| &binding.value.landing);
-    let default_worktree = issue["repository"]["id"]
-        .as_str()
-        .filter(|_| worktree.is_none())
-        .map(|repo| env.loc.issue_worktree(schema, id, Some(repo)));
-    let workspace = workspace(
-        worktree.or(default_worktree.as_deref()),
-        env.user.run.base.clone(),
-        branch.unwrap_or_default(),
-    );
-    gate_discovery::discover(&schema.catalog, id, workflow, landing, &workspace).map_err(invalid)
+    gate_discovery::discover(&schema.catalog, id, workflow, landing, workspace).map_err(invalid)
 }
 
 pub(crate) fn verification_pin(env: &Env) -> String {
@@ -150,15 +158,7 @@ impl Origin {
     ) -> Result<Option<&'a trk_core::config_v2::effective::EffectiveWorkflow>> {
         let catalog = &env.schema2.catalog;
         if let Some(plan) = &self.plan {
-            Ok(catalog
-                .resources
-                .workflows
-                .iter()
-                .find(|(identity, _)| {
-                    serde_json::to_value(identity).ok().as_ref()
-                        == Some(&plan["workflow"]["reference"]["identity"])
-                })
-                .map(|(_, workflow)| workflow))
+            Ok(recorded_workflow(env, plan))
         } else if self
             .claim
             .as_ref()
@@ -175,6 +175,22 @@ impl Origin {
                 .get(&active.route.value.workflow.identity))
         }
     }
+}
+
+fn recorded_workflow<'a>(
+    env: &'a Env,
+    plan: &Value,
+) -> Option<&'a trk_core::config_v2::effective::EffectiveWorkflow> {
+    env.schema2
+        .catalog
+        .resources
+        .workflows
+        .iter()
+        .find(|(identity, _)| {
+            serde_json::to_value(identity).ok().as_ref()
+                == Some(&plan["workflow"]["reference"]["identity"])
+        })
+        .map(|(_, workflow)| workflow)
 }
 
 fn discover_origin(
@@ -197,6 +213,26 @@ fn discover_origin(
         }
         return current(env, issue, worktree.map(Path::new), Some(&origin.branch));
     };
+    let base = plan["base"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| env.user.run.base.clone());
+    let workspace = workspace(
+        issue["repository"]["git_common_dir"].as_str(),
+        worktree.map(Path::new),
+        base,
+        &origin.branch,
+    );
+    discover_plan(env, id, plan, definition, &workspace)
+}
+
+fn discover_plan(
+    env: &Env,
+    id: &str,
+    plan: &Value,
+    definition: Option<&trk_core::config_v2::effective::EffectiveWorkflow>,
+    workspace: &GateWorkspace,
+) -> Result<GateDiscovery> {
     let schema = &env.schema2;
     let workflow = definition.and_then(|definition| definition.lineage.last());
     let Some(workflow) = workflow else {
@@ -245,12 +281,7 @@ fn discover_origin(
             "The recorded workflow or landing contract changed; select changed policy in a new session",
         ));
     }
-    let base = plan["base"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| env.user.run.base.clone());
-    let workspace = workspace(worktree.map(Path::new), base, &origin.branch);
-    let discovery = gate_discovery::discover(&schema.catalog, id, workflow, landing, &workspace)
+    let discovery = gate_discovery::discover(&schema.catalog, id, workflow, landing, workspace)
         .map_err(invalid)?;
     let current = serde_json::to_value(&discovery)?;
     let recorded_policy = policy(&plan["gates"]["gates"]);
@@ -413,7 +444,21 @@ pub(crate) fn accept(
         .and_then(|plan| plan["base"].as_str())
         .map(str::to_owned)
         .or_else(|| env.user.run.base.clone());
-    let workspace = workspace(worktree, base, &origin.branch);
+    let repository = &issue["repository"];
+    let worktree = worktree.filter(|_| !repository.is_null());
+    let workspace = workspace(
+        repository["git_common_dir"].as_str(),
+        worktree,
+        base,
+        &origin.branch,
+    );
+    if workspace.repository.is_some()
+        && workspace.repository.as_deref() != repository["git_common_dir"].as_str()
+    {
+        return Err(admission_error(
+            "recorded worktree belongs to another repository",
+        ));
+    }
     // Completion requires the recorded workspace, never the discovery fallback.
     let completion = selected.purpose == trk_core::config_v2::gates::GatePurpose::Completion;
     let mut branch_context = json!({});
@@ -438,6 +483,13 @@ pub(crate) fn accept(
             env.loc.project_git.as_ref().ok_or_else(|| {
                 admission_error("branch completion requires a primary Git checkout")
             })?;
+        crate::run::verify_linked_worktree(
+            &primary.primary,
+            recorded,
+            &discovery.issue,
+            &origin.branch,
+        )
+        .map_err(admission_error)?;
         let git = |cwd: &Path, args: &[&str]| -> Result<String> {
             let output = std::process::Command::new("git")
                 .args(args)
@@ -500,7 +552,7 @@ pub(crate) fn accept(
             Value::Null
         };
         branch_context = json!({
-            "primary_worktree": std::fs::canonicalize(&primary.primary)?,
+            "worktree_identity": trk_core::repository::file_identity(recorded)?,
             "worktree": std::fs::canonicalize(recorded)?,
             "head": workspace.branch, "head_oid":head_oid,
             "verify":env.user.run.verify, "provider":provider,
@@ -510,8 +562,13 @@ pub(crate) fn accept(
     let mut context = serde_json::to_value(context)?;
     let trusted = json!({
         "issue": discovery.issue, "workflow": discovery.workflow,
-        "landing": discovery.landing, "repository": workspace.repository,
-        "worktree": worktree.filter(|path| path.is_dir()), "branch": workspace.branch, "base": workspace.base,
+        "landing": discovery.landing, "repository": repository["git_common_dir"],
+        "repository_id": repository["id"], "git_identity": repository["git_identity"],
+        "primary_worktree": repository["primary_root"],
+        "workspace": plan.as_ref().and_then(|plan| plan["workspace"]["cwd"].as_str())
+            .map(Path::new).or(worktree),
+        "worktree": worktree.filter(|path| path.is_dir()),
+        "branch": workspace.branch, "base": workspace.base,
         "run_id": claim.as_ref().and_then(|claim| claim.run_id.as_deref()),
         "definition_fingerprint": selected.definition_fingerprint,
         "deadline": deadline.map(|deadline| deadline.to_string()),
@@ -853,16 +910,76 @@ fn pin_executable(argv: &[String], origin: &BundleId, artifacts: &Path) -> Resul
 
 /// Check current policy and executable bytes on both sides of runner execution.
 /// Never use the queue process's cached configuration as revocation authority.
-pub(crate) fn revalidate(env: &Env, id: &str, gate: &GatedWait) -> Result<()> {
-    let store = trk_core::Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
-    let origin = Origin::read(env, id, &store)?;
-    let fresh = match env.for_issue(&origin.issue)? {
-        Some(selected) => selected,
+pub(crate) fn revalidate(
+    env: &Env,
+    issue: &trk_core::model::Issue,
+    accepted: &trk_core::waits::AcceptedWait,
+    gate: &GatedWait,
+) -> Result<()> {
+    let context = &gate.context;
+    let repo = accepted.repository.as_ref();
+    if context["issue"] != issue.id
+        || issue.repository_id.as_ref() != repo.map(|r| &r.id)
+        || context["repository_id"].as_str() != issue.repository_id.as_deref()
+    {
+        return Err(admission_error(
+            "accepted issue or repository identity changed",
+        ));
+    }
+    let fresh = match repo {
+        Some(repo) => {
+            repo.checkout.check_metadata()?;
+            env.for_repository(&repo.checkout)?
+        }
         None => env.reload()?,
     };
-    // Queue/broker execution already holds SQLite source connections. A raw
-    // file snapshot would release their process-wide locks when its fds close.
-    let discovery = discover_origin(&fresh, &origin, origin.workflow(&fresh)?)?;
+    let workspace = if gate.purpose == trk_core::waits::GatePurpose::Completion {
+        let path = Path::new(
+            context["worktree"]
+                .as_str()
+                .ok_or_else(|| admission_error("missing accepted issue worktree"))?,
+        );
+        let repo = repo.ok_or_else(|| admission_error("missing accepted repository"))?;
+        if context["worktree_identity"] != trk_core::repository::file_identity(path)?
+            || context["repository"] != repo.checkout.git_common_dir
+            || context["primary_worktree"] != repo.checkout.primary_root
+            || context["git_identity"] != repo.checkout.git_identity
+        {
+            return Err(admission_error("accepted landing checkout changed"));
+        }
+        workspace(
+            Some(&repo.checkout.git_common_dir),
+            Some(path),
+            context["base"].as_str().map(str::to_owned),
+            context["head"].as_str().unwrap_or_default(),
+        )
+    } else {
+        GateWorkspace::default()
+    };
+    // Reload the selected catalog only to detect revocation. Never reconstruct
+    // a wait from today's claim, route, worktree defaults or launch history.
+    let plan = &accepted.obligations["selected_plan"];
+    let discovery = if plan.is_null() {
+        discover_type(
+            &fresh,
+            &issue.id,
+            accepted.obligations["issue_type"].as_str(),
+            &workspace,
+        )?
+    } else {
+        discover_plan(
+            &fresh,
+            &issue.id,
+            plan,
+            recorded_workflow(&fresh, plan),
+            &workspace,
+        )?
+    };
+    if context["workflow"] != discovery.workflow
+        || context["landing"].as_str() != discovery.landing.as_deref()
+    {
+        return Err(admission_error("accepted workflow or landing changed"));
+    }
     let selected = discovery.select(&gate.gate).map_err(admission_error)?;
     if selected.definition_fingerprint != gate.definition_fingerprint {
         return Err(admission_error(
@@ -939,11 +1056,12 @@ fn github_repository(url: &str) -> Option<(String, String)> {
 /// Inspect only the actual issue worktree's metadata. Never run Git, handlers,
 /// credential probes, or substitute the primary checkout for a missing worktree.
 fn workspace(
+    expected_common: Option<&str>,
     worktree: Option<&Path>,
     base: Option<String>,
     expected_branch: &str,
 ) -> GateWorkspace {
-    let Some(worktree) = worktree else {
+    let (Some(worktree), Some(expected_common)) = (worktree, expected_common) else {
         return GateWorkspace::default();
     };
     let marker = worktree.join(".git");
@@ -989,7 +1107,9 @@ fn workspace(
     let repository = std::fs::canonicalize(common)
         .ok()
         .map(|path| path.to_string_lossy().into_owned());
-    let issue_worktree = branch.as_deref() == Some(expected_branch);
+    let issue_worktree = branch.as_deref() == Some(expected_branch)
+        && repository.as_deref() == Some(expected_common)
+        && worktree.join(".git").is_file();
     GateWorkspace {
         issue_worktree,
         branch,

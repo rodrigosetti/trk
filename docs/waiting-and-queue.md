@@ -5,6 +5,16 @@ named gate, or `trk wait ID --reason TEXT` for a manual decision. `trk queue`
 defaults to `list`; `queue run` executes due checks, and human-only `queue start`
 launches a detached runner.
 
+One queue serves the entire installation. Gates run one at a time across all
+repositories, so a slow verification delays other due waits. The directory
+where the queue starts does not select a repository. Each wait records its
+issue, claim, workspace, gate, inputs and schedule. For associated work it also
+records the checkout identity. Standard landing receipts bind both the repository
+ID and Git common directory. Changing base or verification settings does not
+retarget an accepted landing. A replaced checkout, revoked handler or changed
+managed launcher cannot redirect execution or wake delivery to another repository.
+Unassociated manual waits and timers require no Git checkout.
+
 A reason-only request accepts an explicit `manual` wait: it has no executing
 handler, due time or result. `queue run --all` excludes it, and an explicit queue
 ID cannot execute it. Manual requests reject `--every` and explicit `--on-pass`
@@ -187,9 +197,10 @@ execution; changed or revoked handlers cannot supply a usable observation.
 All handlers use the same `gate-v1` JSON stdin/stdout protocol. The request separates
 literal `inputs`, trusted `context` and runner-owned `execution` metadata (issue,
 wait/revision, attempt, start time, definition fingerprint, timeout and output limits).
-Accepted repository, worktree, branch and base are supplied in `context`, not
-promised `TRK_DIR`/`TRK_BASE` shell exports. Ordinary trusted handlers inherit the
-runner environment except `TRK_ACTOR`, `TRK_RUN_ID` and
+The accepted `repository_id`, Git common directory (`repository`), `workspace`,
+`worktree`, branch and base are supplied in `context`, not promised
+`TRK_DIR`/`TRK_BASE` shell exports. Ordinary trusted handlers inherit the runner
+environment except Git checkout overrides, `TRK_ACTOR`, `TRK_RUN_ID` and
 `TRK_AUTHORITY_GENERATION`; this is not a sandbox. Isolated script execution has
 the separate environment boundary described below.
 
@@ -603,29 +614,29 @@ skips and their reasons are shown once per issue per run, rather than on every w
 ### Detached queue lifecycle
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` to enable the
-project queue and launch a detached supervisor with a `queue run --watch` child.
+installation queue and launch a detached supervisor with a `queue run --watch` child.
 Pause defaults to `30s`; `--no-gc` disables that runner's automatic cleanup. Start
 normally returns after watcher registration, but can succeed with only a live
 supervisor during startup or retry; success does not guarantee a ready runner
 or completed conditions. It adopts an existing live local supervisor or watcher
 instead of launching a duplicate. Concurrent start/stop operations serialize
-through `.trk/queue-control.lock`, held until the operation returns, including
+through `$TRK_HOME/queue-control.lock`, held until the operation returns, including
 supervisor-only startup. The runner starts a new session with null stdin and
-appends stdout/stderr to `.trk/queue.log`; no spare terminal is required.
+appends stdout/stderr to `$TRK_HOME/queue.log`; no spare terminal is required.
 Adoption keeps that watcher's existing pause, cleanup options and output destination;
 it cannot redirect an already running foreground watcher into the queue log or
 add supervision to it.
 
 `trk queue stop` disables waiting-queue intent and stops verified local watchers,
-cancelling queue retries. The project supervisor stays alive if workers are enabled;
+cancelling queue retries. The installation supervisor stays alive if workers are enabled;
 their admissions continue, but disabled waiting checks never run implicitly.
 It reports remote runners rather than signaling remote PIDs; a remote watcher that
 has observed enablement exits when it next observes disabled intent at a safe boundary.
 Stop does not bypass the queue lock or stale-lock recovery. Start never authorizes
 worker launches. Both lifecycle controls are human-only.
 
-Manual one-shot runs remain available regardless of intent. A manually launched
-watcher while the flag is off is **unmanaged** and continues running. Once it
+Manual one-shot runs remain available regardless of intent. Only humans can start
+a foreground watcher. A watcher started with the flag off is **unmanaged**. Once it
 observes enabled intent (including adoption by start), it becomes managed and
 exits at a disabled boundary; idle polling can observe this without another pass.
 The detached supervisor restarts unexpected child exits after 10 seconds, doubling
@@ -677,7 +688,7 @@ Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 optionally following new output. The log is truncated in place when over 1 MiB
 at start, watch-pass boundaries, idle polls and heartbeats. Output can temporarily
 exceed that threshold between checks. Re-exec preserves runner identity and the open log's inode and
-redirection. Queue logs and control files are local, Git-excluded runtime state.
+redirection. Queue logs and control files live in the installation, not a checkout.
 
 ### Inspecting the schedule
 

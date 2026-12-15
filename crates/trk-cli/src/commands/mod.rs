@@ -145,7 +145,12 @@ pub(super) fn dispatch(
         | Cmd::Agent { repo, .. } => repo.as_deref().map(Checkout::discover).transpose()?,
         _ => None,
     };
-    let env = if readonly {
+    let env = if matches!(
+        cmd,
+        Cmd::Queue { .. } | Cmd::Wait { .. } | Cmd::Gates { .. }
+    ) {
+        Env::installation(g)?
+    } else if readonly {
         Env::new_readonly(g)?
     } else if let Some(checkout) = &checkout {
         Env::new_with_repository(g, checkout)?

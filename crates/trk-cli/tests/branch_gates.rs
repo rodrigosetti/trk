@@ -298,10 +298,62 @@ fn embedded_local_gate_lands_only_a_verified_bound_revision_and_records_receipt(
     let bindings = &record["evidence"]["observation"]["receipt"]["bindings"];
     assert_eq!(bindings["wait_id"], wait_id);
     assert_eq!(bindings["revision"], record["accepted"]["revision"]);
+    assert_eq!(
+        bindings["repository_id"],
+        record["accepted"]["repository"]["id"]
+    );
+    assert_eq!(
+        bindings["repository"],
+        record["accepted"]["repository"]["git_common_dir"]
+    );
     assert!(
         store.read(None, |c| c.issue_revision(&f.id)).unwrap()
             > record["accepted"]["revision"].as_i64().unwrap()
     );
+}
+
+#[test]
+fn another_checkout_with_the_expected_branch_is_not_an_eligible_worktree() {
+    let f = Fixture::new("local", "");
+    let other = Fixture::new("local", "");
+    let path = f.worktree.to_str().unwrap();
+    f.git(f.dir.path(), &["worktree", "move", path, ".trk/original"]);
+    other.git(
+        other.dir.path(),
+        &["worktree", "add", "-b", &format!("trk/{}", f.id), path],
+    );
+    let output = f
+        .command()
+        .args([
+            "--json",
+            "wait",
+            &f.id,
+            "--gate",
+            "local-merged",
+            "--reason",
+            "Land",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(f.ok(&["show", &f.id])["state"], "claimed");
+}
+
+#[test]
+fn replacement_at_the_accepted_worktree_path_cannot_publish() {
+    let f = Fixture::new("local", "touch \"$HOME/verified\"");
+    f.accept();
+    let path = f.worktree.to_str().unwrap();
+    f.git(f.dir.path(), &["worktree", "move", path, ".trk/original"]);
+    f.git(&f.dir.path().join(".trk/original"), &["switch", "--detach"]);
+    f.git(
+        f.dir.path(),
+        &["worktree", "add", path, &format!("trk/{}", f.id)],
+    );
+    let result = f.run();
+    assert_eq!(result["result"], "failed", "{result}");
+    assert!(!f.home.path().join("verified").exists());
+    assert!(!f.dir.path().join("issue").exists());
 }
 
 #[test]
@@ -376,7 +428,7 @@ fn replaceable_handler_cannot_self_authorize_completion() {
     std::fs::write(&handler, r#"#!/usr/bin/env python3
 import json,sys
 r=json.load(sys.stdin)
-bindings={k:r['context'][k] for k in ('repository','base','head')}
+bindings={k:r['context'][k] for k in ('repository_id','repository','base','head')}
 bindings.update({k:r['execution'][k] for k in ('wait_id','revision')})
 facts={k:{'type':'string','value':'published'} for k in ('stage','base_oid','verified_oid','published_oid')}
 evidence={k:{'type':'string','value':'forged'} for k in ('accepted_oid','base_oid','verified_oid','published_oid','operation_id','verification')}
