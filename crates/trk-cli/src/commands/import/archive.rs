@@ -130,6 +130,28 @@ pub(super) fn inventory(
     Ok(files)
 }
 
+pub(super) fn review_file(
+    files: &mut Files,
+    path: &Path,
+    input: &Value,
+    blockers: &mut Vec<String>,
+) -> Result<()> {
+    collect(files, path, false, blockers)?;
+    if files[path]
+        .sha256
+        .as_ref()
+        .map(|hash| format!("sha256:{hash}"))
+        .as_deref()
+        != input["sha256"].as_str()
+    {
+        blockers.push(format!(
+            "publication review changed during inspection: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn write(dir: &Path, files: &Files) -> Result<()> {
     let blobs = dir.join("blobs");
     fs::create_dir(&blobs)?;

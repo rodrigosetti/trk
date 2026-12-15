@@ -53,7 +53,10 @@ impl Plan {
             .map(|p| serde_json::from_value(p["database"].clone()))
             .collect::<serde_json::Result<Vec<PathBuf>>>()?;
         let binaries: Vec<PathBuf> = serde_json::from_value(self.data["legacy_binaries"].clone())?;
-        let review = inspect(&sources, &self.dir, &binaries, capture, false)
+        let publication = self.data["publication_review"]["path"]
+            .as_str()
+            .map(Path::new);
+        let review = inspect(&sources, &self.dir, &binaries, publication, capture, false)
             .map_err(|e| invalid(format!("cannot reproduce reviewed inputs: {e}")))?;
         if review.report != self.data {
             return Err(

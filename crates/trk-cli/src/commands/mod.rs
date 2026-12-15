@@ -77,7 +77,13 @@ pub(super) fn dispatch(
                 sources,
                 output,
                 legacy_binary,
-            } => import::plan(sources, output, legacy_binary),
+                publication_review,
+            } => import::plan(
+                sources,
+                output,
+                legacy_binary,
+                publication_review.as_deref(),
+            ),
             ImportCmd::Lookup { old_id, source } => {
                 let store = crate::env::read_installation()?;
                 let issue =

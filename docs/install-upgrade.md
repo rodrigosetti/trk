@@ -376,6 +376,44 @@ not proposed mappings. Omitting the token on an ambiguous lookup returns the
 candidates. An unchanged previously imported source keeps its recorded keys;
 changed, copied or relocated sources require reconciliation, not a second import.
 
+##### Reviewing terminal legacy publication failures
+
+In an offline window, leave the original journals and database untouched. Use
+ordinary queue recovery with the old tools for current waits, not this review.
+The review covers only three dispositions for historical verified-local waits:
+
+- `pre_journal_stop`: a dirty-primary result and a lock-only directory, with a
+  later independently acknowledged delivery.
+- `superseded_failure`: a verified publishing journal stopped after a checkout
+  change, with incident and repair notes and a later independent delivery.
+- `abandoned_failure`: a verified publishing journal stopped by the pre-ref
+  `read-tree` failure, with checkout inspection notes and explicit abandonment.
+
+Start with the exact source token from an ordinary plan. Put a private JSON
+file outside the trackers with `format: 1` and an `entries` array. Each entry
+specifies `source`, full `wait_id`, `disposition`, `reviewer` and `reason`.
+Include `later_wait_id` for either delivery case, and `effect_notes` (original
+event sequence numbers) for publishing failures. In `reason`, record how you
+confirmed the pinned broker's failure boundary and that no checkout effect or
+ref update is unresolved. Notes alone do not qualify an attempt. If there is
+any uncertainty, leave it blocked.
+
+Run `import plan` with `--publication-review FILE` into a new directory. With
+`evidence_sha256` absent, the plan stays `inspection_only`. Inspect each
+`sources[].files.evidence[].terminal_review`: compare the exact source/repo,
+wait, attempt, result and disposition, pin, directory and journal, Git state,
+notes and any later receipt with the preserved originals. After independent
+review, copy that entry's `evidence_sha256` into the review **file**, not
+`plan.json`, and plan again in another new directory with the same option.
+Only an exact match archives the attempt as a terminal failure. It neither
+claims the old wait landed nor invents a receipt.
+
+Keep the input file, original checkout, base reflog, pin bytes and operation
+tree available through apply, verify and activate. They are rechecked at each
+boundary. The build archives the review file, operation tree and source database
+as evidence. Unexpected files, ownership, missing bindings or drift leave the
+operation blocked; unrelated blockers still prevent import.
+
 #### Human cutover runbook
 
 **Human only.** Use a maintenance window and a fresh operator shell, never

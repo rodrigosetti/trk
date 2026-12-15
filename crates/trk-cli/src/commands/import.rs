@@ -4,6 +4,7 @@ mod archive;
 mod candidate;
 mod config;
 mod journal;
+mod publication_review;
 mod runtime;
 
 pub(super) use candidate::run;
@@ -146,6 +147,7 @@ impl Project {
         output: &Path,
         capture: &mut Capture,
         blockers: &mut Vec<String>,
+        publications: &mut publication_review::Entries,
     ) -> Result<Self> {
         let snapshot = capture.inspect(&input.database, &input.token, output)?;
         let inventory = Inventory::inspect(&snapshot.conn)?;
@@ -192,7 +194,13 @@ impl Project {
         let files = if input.archive {
             Value::Null
         } else {
-            runtime::inventory(&root.join(DIR_NAME), &snapshot.conn, &mut problems)?
+            runtime::inventory(
+                &root.join(DIR_NAME),
+                &snapshot.conn,
+                checkout.as_ref(),
+                publications,
+                &mut problems,
+            )?
         };
         let source_inputs = digest(&json!([configuration["source"], files, checkout]))?;
         let report = json!({
@@ -245,13 +253,34 @@ fn save(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn plan(sources: &[PathBuf], output: &Path, binaries: &[PathBuf]) -> Result<Out> {
+pub(super) fn plan(
+    sources: &[PathBuf],
+    output: &Path,
+    binaries: &[PathBuf],
+    publication_review: Option<&Path>,
+) -> Result<Out> {
     let output = std::path::absolute(output)?;
     let name = output
         .file_name()
         .ok_or_else(|| bad_args("--output requires a new review directory"))?;
     let output = output.parent().unwrap().canonicalize()?.join(name);
-    let Review { report, .. } = inspect(sources, &output, binaries, &mut Capture::default(), true)?;
+    let publication_review = publication_review
+        .map(|path| -> Result<_> {
+            let path = std::path::absolute(path)?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| bad_args("select a publication review file"))?;
+            Ok(path.parent().unwrap().canonicalize()?.join(name))
+        })
+        .transpose()?;
+    let Review { report, .. } = inspect(
+        sources,
+        &output,
+        binaries,
+        publication_review.as_deref(),
+        &mut Capture::default(),
+        true,
+    )?;
     let plan_path = output.join("plan.json");
     save(&output.join("mappings.json"), &report["mappings"])?;
     save(&plan_path, &report)?;
@@ -279,6 +308,7 @@ fn inspect(
     sources: &[PathBuf],
     output: &Path,
     binaries: &[PathBuf],
+    publication_review: Option<&Path>,
     capture: &mut Capture,
     create: bool,
 ) -> Result<Review> {
@@ -286,6 +316,7 @@ fn inspect(
     let destination = home.db.canonicalize()?;
     let mut inputs = BTreeMap::new();
     let mut blockers = Vec::new();
+    let (publication_input, mut publications) = publication_review::load(publication_review)?;
     if destination != home.db {
         blockers.push("destination database must not be a symlink".to_owned());
     }
@@ -336,7 +367,7 @@ fn inspect(
         "home":home.dir, "database":destination, "identity":dest_identity, "version":dest.version, "fingerprint":dest.fingerprint,
         "contains_work": (["issue","event","epic","import_source"].iter().any(|key| inventory.counts[*key]>0)),
         "inventory":inventory,"configuration":config::destination(&home.dir,&dest.conn,&mut blockers),
-        "files":runtime::inventory(&home.dir,&dest.conn,&mut blockers)?,
+        "files":runtime::inventory(&home.dir,&dest.conn,None,&mut Default::default(),&mut blockers)?,
     });
     dest_report["input_fingerprint"] = digest(&dest_report)?.into();
     let mut projects = Vec::new();
@@ -348,7 +379,21 @@ fn inspect(
     }
     for (token, input) in inputs {
         let path = input.database.clone();
-        match Project::inspect(input, &home.dir, output, capture, &mut blockers) {
+        let mut entries = publications.remove(&token).unwrap_or_default();
+        let inspected = Project::inspect(
+            input,
+            &home.dir,
+            output,
+            capture,
+            &mut blockers,
+            &mut entries,
+        );
+        for wait in entries.keys() {
+            blockers.push(format!(
+                "{token}: publication review does not name an unresolved operation: {wait}"
+            ));
+        }
+        match inspected {
             Ok(project) => {
                 if let Some(repo) = &project.checkout
                     && let Some(other) = checkouts.insert(repo.git_identity.clone(), token.clone())
@@ -374,6 +419,13 @@ fn inspect(
                 ));
                 reports.push(json!({"token":token,"database":path,"status":"unsupported","error":error.to_json()}));
             }
+        }
+    }
+    for (token, entries) in publications {
+        for wait in entries.keys() {
+            blockers.push(format!(
+                "{token}: publication review does not match a selected source: {wait}"
+            ));
         }
     }
     let mut translation = translate(
@@ -402,14 +454,17 @@ fn inspect(
         .iter()
         .map(|p| p.canonicalize())
         .collect::<std::io::Result<Vec<_>>>()?;
-    let files = archive::inventory(&dest_report, &reports, &binaries, &mut blockers)?;
+    let mut files = archive::inventory(&dest_report, &reports, &binaries, &mut blockers)?;
+    if let Some(path) = publication_review {
+        archive::review_file(&mut files, path, &publication_input, &mut blockers)?;
+    }
     let status = if blockers.is_empty() {
         "review"
     } else {
         "inspection_only"
     };
     let archive_digest = digest(&serde_json::to_value(&files)?)?;
-    let report = json!({
+    let mut report = json!({
         "format":1,"status":status,"destination":dest_report,"sources":reports,
         "legacy_binaries": binaries, "archive_digest":archive_digest,
         "blockers":blockers,"decisions":translation.decisions,"dependencies":translation.dependencies,
@@ -420,6 +475,9 @@ fn inspect(
                    "Preserve original event and receipt bytes; never replay handlers or restore process ownership, locks or enabled automation",
                    "Review configuration changes in place; retire only runtime databases after verified human cutover"],
     });
+    if publication_review.is_some() {
+        report["publication_review"] = publication_input;
+    }
     Ok(Review {
         report,
         destination: dest,

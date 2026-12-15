@@ -8,6 +8,8 @@ use trk_core::provenance::ImportMapping;
 
 #[path = "import_plan/apply.rs"]
 mod apply;
+#[path = "import_plan/publication.rs"]
+mod publication;
 
 fn project(root: &Path, name: &str, git: bool) -> PathBuf {
     project_with_schema(

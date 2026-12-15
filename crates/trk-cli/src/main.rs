@@ -684,6 +684,9 @@ enum ImportCmd {
         /// Also archive this compatible old executable (repeat for distinct versions)
         #[arg(long, value_name = "FILE")]
         legacy_binary: Vec<PathBuf>,
+        /// Review exact terminal legacy publication failures (not a skip flag)
+        #[arg(long, value_name = "FILE")]
+        publication_review: Option<PathBuf>,
     },
     /// Archive reviewed inputs and build an isolated candidate
     Apply { plan: PathBuf },
