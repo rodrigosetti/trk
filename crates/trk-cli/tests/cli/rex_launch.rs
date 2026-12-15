@@ -333,11 +333,24 @@ while True:
     }
 
     fn save_state(&self, state: &Value) {
-        std::fs::write(
-            self.e.dir.path().join("state"),
-            serde_json::to_vec(state).unwrap(),
-        )
-        .unwrap();
+        let root = self.e.dir.path();
+        let pending = root.join("state.rust.tmp");
+        std::fs::write(&pending, serde_json::to_vec(state).unwrap()).unwrap();
+        std::fs::rename(pending, root.join("state")).unwrap();
+    }
+
+    fn update_state(&self, update: impl FnOnce(&mut Value)) {
+        // Share rex_server.py's writer lock across the whole read-modify-write
+        // so a concurrent dashboard probe cannot undo this update or lose a call.
+        let lock = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.e.dir.path().join("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut state = self.state();
+        update(&mut state);
+        self.save_state(&state);
     }
 
     fn requests(&self, method: &str) -> Vec<Value> {
@@ -878,9 +891,7 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
         (json!({"records": "invalid"}), None),
         (json!("invalid"), None),
     ] {
-        let mut state = rex.state();
-        state["blocks"][0]["program_status"] = report.clone();
-        rex.save_state(&state);
+        rex.update_state(|state| state["blocks"][0]["program_status"] = report.clone());
         let runs = rex.ok(&["runs", &id]);
         assert_eq!(runs[0]["harness_activity"].as_str(), expected, "{report}");
         assert!(runs[0]["harness_ready"].is_null());
@@ -901,9 +912,7 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
             &expected.map_or_else(|| "unverified".into(), |state| format!("omp({state})")),
         );
     }
-    let mut state = rex.state();
-    state["unsupported_program_status"] = true.into();
-    rex.save_state(&state);
+    rex.update_state(|state| state["unsupported_program_status"] = true.into());
     assert!(rex.ok(&["runs", &id])[0]["harness_activity"].is_null());
     assert_eq!(rex.history(&id), before);
     assert_eq!(rex.terminal_inputs(), inputs);
@@ -922,10 +931,11 @@ fn rex_root_activity_refreshes_without_changing_readiness_authority_or_history()
     drop(terminal);
     let actor = before["runs"][0]["actor"].as_str().unwrap();
     rex.actor_ok(actor, &["release", &id]);
-    let mut state = rex.state();
-    state["unsupported_program_status"] = false.into();
-    state["blocks"][0]["program_status"] = json!({"records": [{"app": "omp", "state": "working"}]});
-    rex.save_state(&state);
+    rex.update_state(|state| {
+        state["unsupported_program_status"] = false.into();
+        state["blocks"][0]["program_status"] =
+            json!({"records": [{"app": "omp", "state": "working"}]});
+    });
     let historical = rex.ok(&["runs", &id]);
     assert!(!historical[0]["ended_at"].is_null(), "{historical}");
     assert!(historical[0]["harness_activity"].is_null(), "{historical}");

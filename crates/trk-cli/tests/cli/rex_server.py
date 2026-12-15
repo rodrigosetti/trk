@@ -20,7 +20,10 @@ def mutate(fn):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads((root / 'state').read_text()) if (root / 'state').exists() else {'calls': [], 'sessions': [], 'windows': [], 'blocks': [], 'requests': [], 'closed_blocks': []}
         result = fn(state)
-        (root / 'state').write_text(json.dumps(state))
+        # Dashboard and test readers do not take the writer lock.
+        pending = root / 'state.python.tmp'
+        pending.write_text(json.dumps(state))
+        pending.replace(root / 'state')
         return result
 
 def ident(kind):
