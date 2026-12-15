@@ -211,6 +211,17 @@ esac
         self.claim_with_branch(id, path, terminal, host, branch);
     }
 
+    fn session_dir(&self, id: &str) -> PathBuf {
+        // Match the launcher's resolved installation root even when the
+        // system temporary directory is an alias (e.g. /var on macOS).
+        self.e
+            .trk_dir()
+            .canonicalize()
+            .unwrap()
+            .join("sessions")
+            .join(id)
+    }
+
     fn claim_with_branch(
         &self,
         id: &str,
@@ -220,7 +231,7 @@ esac
         branch: Option<String>,
     ) {
         let session = uuid::Uuid::new_v4();
-        let directory = self.e.trk_dir().join("sessions").join(session.to_string());
+        let directory = self.session_dir(&session.to_string());
         if branch.is_some() {
             std::fs::create_dir_all(&directory).unwrap();
         }
@@ -256,7 +267,7 @@ esac
 
     fn session_claim(&self, id: &str, session: &str, host: &str) -> PathBuf {
         let actor = format!("agent:omp:{session}");
-        let path = self.e.trk_dir().join("sessions").join(session);
+        let path = self.session_dir(session);
         std::fs::create_dir_all(&path).unwrap();
         self.store_at("2026-11-20T10:00:00Z")
             .write(&actor, false, |context| {
@@ -275,7 +286,7 @@ esac
             })
             .unwrap();
         std::fs::write(path.join("mcp.json"), "secret").unwrap();
-        path.canonicalize().unwrap()
+        path
     }
 
     fn herdr_session_claim(
@@ -288,7 +299,7 @@ esac
     ) -> PathBuf {
         let session = uuid::Uuid::new_v4().to_string();
         let actor = format!("agent:omp:{session}");
-        let path = self.e.trk_dir().join("sessions").join(&session);
+        let path = self.session_dir(&session);
         std::fs::create_dir_all(&path).unwrap();
         self.store_at("2026-11-20T10:00:00Z")
             .write(&actor, false, |context| {

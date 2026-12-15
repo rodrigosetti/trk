@@ -291,6 +291,36 @@ pub(crate) fn close_session(
     .in_space(id))
 }
 
+// A pre-run claim can identify a dedicated space for labeling, but is
+// never, by itself, authority to close that space.
+fn dedicated_for_label(env: &Env, claim: &Claim) -> bool {
+    if claim.run_id.is_some() {
+        return historical_dedicated(env, claim);
+    }
+    let Some(path) = claim.worktree.as_deref().map(Path::new) else {
+        return false;
+    };
+    if !path.is_absolute() || !path.join(".git").is_file() {
+        return false;
+    }
+    let Ok(Some(repo)) = env.store().and_then(|store| {
+        store.read(None, |c| {
+            c.issue(&claim.issue_id)?
+                .repository_id
+                .as_deref()
+                .map(|id| c.repository(id))
+                .transpose()
+        })
+    }) else {
+        return false;
+    };
+    path.canonicalize().is_ok_and(|root| {
+        root != Path::new(&repo.checkout.primary_root)
+            && trk_core::repository::Checkout::discover(&root)
+                .is_ok_and(|found| found == repo.checkout)
+    })
+}
+
 pub(crate) fn mark_closed(env: &Env, claim: &Claim) -> std::result::Result<(), String> {
     let Some(terminal) = claim.terminal.as_deref() else {
         return Ok(());
@@ -302,7 +332,7 @@ pub(crate) fn mark_closed(env: &Env, claim: &Claim) -> std::result::Result<(), S
     };
     space_id(&location, recorded.as_ref())?;
     let shared = recorded.as_ref().map_or_else(
-        || !historical_dedicated(env, claim),
+        || !dedicated_for_label(env, claim),
         |session| session.shared,
     );
     let (target, operation) = if shared {
