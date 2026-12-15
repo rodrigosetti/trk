@@ -1619,19 +1619,12 @@ impl Ctx<'_> {
         let previous = self
             .session_claim(id)?
             .filter(|claim| {
-                claim.id == request.previous.id
-                    && claim.run_id == request.previous.run_id
-                    && claim.authority_generation == request.previous.authority_generation
+                claim.matches_waiting_session(request.previous)
                     && claim.host.as_deref() == local
-                    && claim.terminal == request.previous.terminal
                     && claim
                         .terminal
                         .as_deref()
                         .is_some_and(|terminal| !terminal.trim().is_empty())
-                    && claim.launcher == request.previous.launcher
-                    && claim.worktree == request.previous.worktree
-                    && claim.released_at.is_some()
-                    && claim.release_reason.as_deref() == Some("waiting")
             })
             .ok_or_else(refused)?;
         if accepted.wait_id != request.wait_id
@@ -1639,7 +1632,7 @@ impl Ctx<'_> {
             || accepted
                 .original_claim
                 .as_ref()
-                .is_none_or(|claim| claim.id != previous.id)
+                .is_none_or(|claim| !previous.matches_waiting_session(claim))
             || opts.on_behalf_of.as_deref() != Some(QUEUE_WAKE_ACTOR)
             || opts.force
         {
@@ -2859,9 +2852,7 @@ impl Ctx<'_> {
                     && accepted
                         .original_claim
                         .as_ref()
-                        .is_some_and(|c| c.id == claim)
-                    && previous.release_reason.as_deref() == Some("waiting")
-                    && previous.released_at.is_some()
+                        .is_some_and(|c| previous.matches_waiting_session(c))
             }),
             None => None,
         };

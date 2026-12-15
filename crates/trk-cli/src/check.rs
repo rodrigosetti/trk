@@ -670,7 +670,8 @@ fn pass_locked(
             };
             None
         } else if pass_wake || failed {
-            match crate::run::waiting_session(env, &i.id, previous) {
+            let recorded = store.read(None, |c| c.session_claim(&i.id))?;
+            match crate::run::waiting_session(env, &i.id, previous, recorded.as_ref()) {
                 Ok(session) => Some(session),
                 Err(problem) => {
                     wake = problem;

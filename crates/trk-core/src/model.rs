@@ -256,6 +256,24 @@ pub struct Claim {
     pub release_reason: Option<String>,
 }
 
+impl Claim {
+    /// The accepted claim predates release. Its route and authority must still
+    /// match the durable claim that ended for this wait.
+    pub fn matches_waiting_session(&self, accepted: &Self) -> bool {
+        self.released_at.is_some()
+            && self.release_reason.as_deref() == Some("waiting")
+            && self.id == accepted.id
+            && self.issue_id == accepted.issue_id
+            && self.actor == accepted.actor
+            && self.run_id == accepted.run_id
+            && self.authority_generation == accepted.authority_generation
+            && self.host == accepted.host
+            && self.terminal == accepted.terminal
+            && self.launcher == accepted.launcher
+            && self.worktree == accepted.worktree
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
     pub seq: i64,

@@ -271,6 +271,7 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
         ("unknown-host", None),
         ("remote-host", None),
         ("blank-terminal", None),
+        ("redirected-terminal", Some(true)),
     ] {
         let ui = WaitingUi::new();
         if mode.starts_with("template-") {
@@ -313,13 +314,25 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
                 _ => "",
             },
         );
-        if matches!(mode, "unknown-host" | "remote-host" | "blank-terminal") {
+        if matches!(
+            mode,
+            "unknown-host" | "remote-host" | "blank-terminal" | "redirected-terminal"
+        ) {
             let store = trk_core::Store::open(
                 &ui.e.trk_dir().join("trk.db"),
                 trk_core::StoreOpts::default(),
             )
             .unwrap();
-            if mode == "blank-terminal" {
+            if mode == "redirected-terminal" {
+                // Another live local terminal cannot inherit the accepted wake.
+                store
+                    .conn()
+                    .execute(
+                        "UPDATE claim SET terminal = 'new-session' WHERE issue_id = ?1",
+                        [&waiting],
+                    )
+                    .unwrap();
+            } else if mode == "blank-terminal" {
                 store
                     .conn()
                     .execute("UPDATE claim SET terminal = ' '", [])
@@ -389,17 +402,24 @@ fn recorded_launcher_presence_controls_wakes_and_reap() {
             _ => "",
         };
         let result = ui.check(&waiting, failure);
+        let woken = live == Some(true) && mode != "redirected-terminal";
         assert_eq!(
             result["result"],
-            if live == Some(true) {
-                "woken"
-            } else {
-                "failed"
-            },
+            if woken { "woken" } else { "failed" },
             "{mode}: {result}"
         );
+        let expected = match mode {
+            "unknown-host" => Some("unknown_host"),
+            "remote-host" => Some("nonlocal_host"),
+            "blank-terminal" => Some("missing_terminal"),
+            "redirected-terminal" => Some("stale"),
+            _ => None,
+        };
+        if let Some(status) = expected {
+            assert_eq!(result["wake"]["status"], status, "{mode}: {result}");
+        }
         let issue = ui.e.ok(&["show", &waiting, "--with", "notes,claims"]);
-        if live == Some(true) {
+        if woken {
             assert_eq!(issue["state"], "claimed", "{mode}: {issue}");
             let claims = issue["claims"].as_array().unwrap();
             assert_eq!(claims[0]["actor"], claims[1]["actor"]);
