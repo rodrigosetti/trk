@@ -53,6 +53,7 @@ impl Inventory {
                 "SELECT id FROM worker_attempt WHERE phase <> 'ended'",
             ),
             ("queue lock", "SELECT CAST(pid AS TEXT) FROM check_lock"),
+            ("GC reservation", "SELECT issue_id FROM gc_reservation"),
             (
                 "queue observer",
                 "SELECT CAST(pid AS TEXT) FROM check_watch",
@@ -79,7 +80,21 @@ impl Inventory {
             ),
             (
                 "interrupted gate attempt",
-                "SELECT json_extract(payload,'$.gate_attempt.attempt_id') FROM event WHERE op='note' AND json_type(payload,'$.gate_attempt') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM gate_result WHERE attempt_id=json_extract(payload,'$.gate_attempt.attempt_id'))",
+                "SELECT coalesce(json_extract(payload,'$.gate_attempt.attempt_id'),CAST(seq AS TEXT))
+                 FROM event e WHERE op='note' AND json_type(payload,'$.gate_attempt') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM gate_result g JOIN accepted_wait w USING(wait_id)
+                     WHERE g.attempt_id=json_extract(e.payload,'$.gate_attempt.attempt_id')
+                       AND g.wait_id=json_extract(e.payload,'$.gate_attempt.wait_id')
+                       AND w.issue_id=e.issue_id)",
+            ),
+            (
+                "interrupted gate replacement",
+                "WITH dispositions AS (
+                   SELECT json_extract(payload,'$.gate_disposition.result_id') AS result_id,
+                          json_extract(payload,'$.gate_disposition.disposition') AS status,
+                          row_number() OVER (PARTITION BY json_extract(payload,'$.gate_disposition.result_id') ORDER BY seq DESC) AS n
+                   FROM event WHERE op='note' AND json_type(payload,'$.gate_disposition')='object'
+                 ) SELECT result_id FROM dispositions WHERE n=1 AND status='replacement_reserved'",
             ),
             (
                 "claim/state mismatch",
@@ -90,12 +105,65 @@ impl Inventory {
                 "SELECT r.id FROM run r JOIN claim c ON c.id=r.current_claim WHERE c.issue_id<>r.issue_id OR c.actor<>r.actor OR c.run_id IS NOT r.id OR c.authority_generation IS NOT r.authority_generation OR (r.phase IN ('reserved','launching','started')) <> (c.released_at IS NULL)",
             ),
             (
+                "conflicting actor harness in run history",
+                "SELECT r.id FROM run r JOIN actor a ON a.id=r.actor
+                 WHERE r.harness IS NOT NULL AND a.harness IS NOT r.harness",
+            ),
+            (
+                "claim/run lineage mismatch",
+                "SELECT CAST(c.id AS TEXT) FROM claim c LEFT JOIN run r ON r.id=c.run_id
+                 WHERE (c.run_id IS NULL) <> (c.authority_generation IS NULL)
+                    OR (c.run_id IS NOT NULL AND (c.issue_id IS NOT r.issue_id OR c.actor IS NOT r.actor
+                       OR c.authority_generation NOT BETWEEN 1 AND r.authority_generation
+                       OR (c.authority_generation=r.authority_generation AND c.id<>r.current_claim)))",
+            ),
+            (
+                "worker/claim lineage mismatch",
+                "SELECT w.id FROM worker_attempt w JOIN claim c ON w.claim=c.id
+                 WHERE w.issue<>c.issue_id OR w.actor<>c.actor OR w.run_id IS NOT c.run_id",
+            ),
+            (
+                "wait/claim lineage mismatch",
+                "SELECT w.wait_id FROM accepted_wait w JOIN claim c ON c.id=w.original_claim
+                 WHERE w.issue_id<>c.issue_id",
+            ),
+            (
                 "missing wait evidence",
                 "SELECT id FROM issue WHERE state='waiting' AND NOT EXISTS (SELECT 1 FROM accepted_wait WHERE issue_id=issue.id)",
             ),
             (
                 "pending executable wait",
-                "SELECT i.id || ' ' || w.wait_id FROM issue i JOIN accepted_wait w ON w.issue_id=i.id WHERE i.state='waiting' AND w.revision=(SELECT max(revision) FROM accepted_wait WHERE issue_id=i.id) AND (json_extract(w.snapshot,'$.kind') IS NOT 'manual' OR i.next_check_at IS NOT NULL)",
+                "SELECT i.id || ' ' || w.wait_id FROM issue i JOIN accepted_wait w ON w.issue_id=i.id WHERE i.state='waiting' AND w.revision=(SELECT max(revision) FROM accepted_wait WHERE issue_id=i.id) AND (json_extract(w.snapshot,'$.kind') IS NOT 'manual' OR i.next_check_at IS NOT NULL OR i.check_interval IS NOT NULL)",
+            ),
+            (
+                "unknown execution metadata in wait",
+                "SELECT w.wait_id FROM accepted_wait w WHERE json_type(w.snapshot,'$.legacy_record') IS NOT NULL
+                 OR (json_extract(w.snapshot,'$.kind')='manual' AND EXISTS (
+                   SELECT 1 FROM json_each(w.snapshot)
+                   WHERE key NOT IN ('wait_id','revision','accepted_at','pending_work','repository',
+                                     'original_claim','obligations','kind')))",
+            ),
+            (
+                "event/claim lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN claim c ON c.id=json_extract(e.payload,'$.claim')
+                 WHERE c.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.run_id') IS NOT NULL
+                   AND json_extract(e.payload,'$.run_id') IS NOT c.run_id)",
+            ),
+            (
+                "event/wait lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN accepted_wait w ON w.wait_id=json_extract(e.payload,'$.wait_id')
+                 WHERE w.issue_id IS NOT e.issue_id",
+            ),
+            (
+                "event/result lineage mismatch",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 JOIN gate_result g ON g.result_id=coalesce(json_extract(e.payload,'$.result_id'),
+                      json_extract(e.payload,'$.gate_disposition.result_id'))
+                 JOIN accepted_wait w ON w.wait_id=g.wait_id
+                 WHERE w.issue_id IS NOT e.issue_id OR (json_extract(e.payload,'$.wait_id') IS NOT NULL
+                   AND json_extract(e.payload,'$.wait_id') IS NOT w.wait_id)",
             ),
             (
                 "invalid note amendment",
@@ -103,7 +171,15 @@ impl Inventory {
             ),
             (
                 "invalid delivery evidence",
-                "SELECT CAST(event_id AS TEXT) FROM wait_delivery d JOIN event e ON d.event_id=e.seq JOIN claim c ON c.id=d.claim_id WHERE e.issue_id IS NOT c.issue_id OR json_extract(d.cause,'$.kind') IS NULL OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result') OR d.status NOT IN ('delivered','failed')",
+                "SELECT CAST(event_id AS TEXT) FROM wait_delivery d JOIN event e ON d.event_id=e.seq
+                 JOIN claim c ON c.id=d.claim_id WHERE e.issue_id IS NOT c.issue_id OR e.op<>'note'
+                   OR json_extract(d.cause,'$.kind') IS NULL
+                   OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result')
+                   OR d.status NOT IN ('delivered','failed')
+                   OR json_extract(e.payload,'$.wait_delivery.claim') IS NOT d.claim_id
+                   OR json_extract(e.payload,'$.wait_delivery.status') IS NOT d.status
+                   OR json_extract(e.payload,'$.wait_delivery.detail') IS NOT d.detail
+                   OR json_extract(e.payload,'$.wait_delivery.cause') IS NOT json(d.cause)",
             ),
         ] {
             for key in strings(db, sql)? {
@@ -115,7 +191,7 @@ impl Inventory {
                 blockers.push(format!("legacy executable wait: {key}"));
             }
         }
-        validate_history(db, &mut blockers)?;
+        validate_history(db, counts.contains_key("import_mapping"), &mut blockers)?;
         let mut launcher_bindings = strings(db, "SELECT 'rex:' || owner_run FROM rex_binding")?;
         if counts.contains_key("worker_rex_destination") {
             launcher_bindings.extend(strings(
@@ -143,7 +219,7 @@ impl Inventory {
     }
 }
 
-fn validate_history(db: &Connection, blockers: &mut Vec<String>) -> Result<()> {
+fn validate_history(db: &Connection, installation: bool, blockers: &mut Vec<String>) -> Result<()> {
     let mut stmt = db.prepare("SELECT id,content,tags FROM issue ORDER BY id")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -157,24 +233,56 @@ fn validate_history(db: &Connection, blockers: &mut Vec<String>) -> Result<()> {
             ));
         }
     }
-    let mut stmt =
-        db.prepare("SELECT wait_id,revision,snapshot FROM accepted_wait ORDER BY wait_id")?;
+    // Relational identifiers change on collision, immutable evidence never
+    // does. Validate against the exact old keys from the same source ledger.
+    let waits = if installation {
+        "SELECT coalesce(m.old_key,w.wait_id),
+                CASE WHEN m.old_key IS NULL THEN w.revision ELSE CAST(v.old_key AS INTEGER) END,
+                w.snapshot,
+                m.old_key IS NULL OR (m.original IS CAST(w.snapshot AS BLOB)
+                  AND m.source_token IS i.source_token AND v.old_key IS NOT NULL)
+         FROM accepted_wait w
+         LEFT JOIN import_mapping m ON m.entity_kind='accepted_wait' AND m.destination_key=w.wait_id
+         LEFT JOIN import_mapping i ON i.issue_id=w.issue_id
+         LEFT JOIN import_mapping v ON v.source_token=m.source_token AND v.entity_kind='wait_revision'
+           AND v.old_key=CAST(json_extract(w.snapshot,'$.revision') AS TEXT)
+           AND v.destination_key=CAST(w.revision AS TEXT)
+         ORDER BY w.wait_id"
+    } else {
+        "SELECT wait_id,revision,snapshot,1 FROM accepted_wait ORDER BY wait_id"
+    };
+    let mut stmt = db.prepare(waits)?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
-        let revision: i64 = row.get(1)?;
-        if !serde_json::from_str::<AcceptedWait>(&row.get::<_, String>(2)?).is_ok_and(|w| {
-            w.wait_id == key
-                && w.revision == revision
-                && match w.payload {
-                    WaitPayload::Manual => true,
-                    WaitPayload::Gated { gate } => gate.validate().is_ok(),
-                }
-        }) {
+        let revision: Option<i64> = row.get(1)?;
+        if !row.get::<_, bool>(3)?
+            || !serde_json::from_str::<AcceptedWait>(&row.get::<_, String>(2)?).is_ok_and(|w| {
+                w.wait_id == key
+                    && Some(w.revision) == revision
+                    && match w.payload {
+                        WaitPayload::Manual => true,
+                        WaitPayload::Gated { gate } => gate.validate().is_ok(),
+                    }
+            })
+        {
             blockers.push(format!("unknown or inconsistent accepted wait: {key}"));
         }
     }
-    let mut stmt = db.prepare("SELECT g.result_id,g.wait_id,g.attempt_id,g.snapshot,w.snapshot FROM gate_result g JOIN accepted_wait w USING(wait_id) ORDER BY g.result_id")?;
+    let results = if installation {
+        "SELECT coalesce(m.old_key,g.result_id),coalesce(a.old_key,g.wait_id),
+                coalesce(t.old_key,g.attempt_id),g.snapshot,w.snapshot,
+                m.source_token IS a.source_token AND m.source_token IS t.source_token
+                   AND (m.old_key IS NULL OR m.original IS CAST(g.snapshot AS BLOB))
+         FROM gate_result g JOIN accepted_wait w USING(wait_id)
+         LEFT JOIN import_mapping m ON m.entity_kind='gate_result' AND m.destination_key=g.result_id
+         LEFT JOIN import_mapping a ON a.entity_kind='accepted_wait' AND a.destination_key=g.wait_id
+         LEFT JOIN import_mapping t ON t.entity_kind='gate_attempt' AND t.destination_key=g.attempt_id
+         ORDER BY g.result_id"
+    } else {
+        "SELECT g.result_id,g.wait_id,g.attempt_id,g.snapshot,w.snapshot,1 FROM gate_result g JOIN accepted_wait w USING(wait_id) ORDER BY g.result_id"
+    };
+    let mut stmt = db.prepare(results)?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
@@ -208,7 +316,7 @@ fn validate_history(db: &Connection, blockers: &mut Vec<String>) -> Result<()> {
                     }
             },
         );
-        if !valid {
+        if !valid || !row.get::<_, bool>(5)? {
             blockers.push(format!(
                 "invalid gate evidence or completion receipt: {key}"
             ));

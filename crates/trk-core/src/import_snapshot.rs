@@ -36,6 +36,7 @@ pub fn inspect(
     path: &Path,
     project: bool,
     review: &Path,
+    backup: Option<&Path>,
     copy: impl FnOnce(&Path, &Path) -> Result<()>,
 ) -> Result<Snapshot> {
     let scratch = tempfile::tempdir_in(review)?;
@@ -60,6 +61,11 @@ pub fn inspect(
     let fingerprint = fingerprint(&conn, &database)?;
     let mut blockers = Vec::new();
     validate_rows(&conn, &mut blockers)?;
+    // Save the admitted committed image at its *original* schema version.
+    // Only SQLite's private WAL-aware copy is ever opened, never the source.
+    if let Some(path) = backup {
+        conn.backup("main", path, rusqlite::backup::NO_PROGRESS)?;
+    }
     if project && version < PROJECT_LATEST {
         if version == PROJECT_BASE {
             let (unsupported, live): (bool, bool) =
@@ -248,7 +254,7 @@ mod tests {
     fn inspect_fixture(path: &Path, project: bool) -> Result<Snapshot> {
         let review = path.parent().unwrap().join("review");
         std::fs::create_dir_all(&review)?;
-        inspect(path, project, &review, |from, to| {
+        inspect(path, project, &review, None, |from, to| {
             std::fs::copy(from, to)?;
             Ok(())
         })

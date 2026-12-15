@@ -1,7 +1,10 @@
-//! Read-only planning over admitted, private SQLite snapshots. A key is never
+//! Offline import over admitted, private SQLite snapshots. A key is never
 //! looked up outside its source namespace, including when there is only one hit.
+mod candidate;
 mod graph;
 mod inventory;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::ops::{ID_ALPHABET, MIN_ID_LEN};
 use crate::repository::Checkout;
 use crate::{Code, Error, Result};
+pub use candidate::{apply, verify};
 use graph::Graph;
 pub use inventory::Inventory;
 
@@ -94,7 +98,7 @@ const TEXT_KEYS: &[(&str, &str)] = &[
     ),
     (
         "run_host",
-        "SELECT instance_id FROM run_host ORDER BY instance_id",
+        "SELECT instance_id FROM run_host UNION SELECT instance_id FROM run_inbox WHERE instance_id IS NOT NULL ORDER BY instance_id",
     ),
 ];
 const INTEGER_KEYS: &[(&str, &str)] = &[("claim", "id"), ("event", "seq"), ("check_run", "seq")];
@@ -104,6 +108,7 @@ struct Allocator {
     used: BTreeMap<&'static str, BTreeSet<String>>,
     high: BTreeMap<&'static str, i64>,
     actors: BTreeMap<String, String>,
+    sessions: BTreeMap<String, String>,
     repositories: BTreeMap<String, Checkout>,
 }
 
@@ -132,6 +137,7 @@ impl Allocator {
             a.high.insert(kind, high);
         }
         a.actors = actors(db)?;
+        a.sessions = sessions(db)?;
         a.repositories = db
             .prepare("SELECT id, primary_root,git_common_dir,git_identity FROM repository")?
             .query_map([], |r| {
@@ -184,8 +190,33 @@ impl Allocator {
             }
             keys.insert(kind.into(), map);
         }
+        // A revision usually points at the accepting lifecycle event. Earlier
+        // snapshots also admit standalone revisions without an event. Keep
+        // their order below every future native event instead of inventing
+        // history or letting a stale gate win a later wait.
+        let revisions = strings(
+            db,
+            "SELECT CAST(revision AS TEXT) FROM accepted_wait GROUP BY revision ORDER BY revision",
+        )?;
+        let linked = revisions.iter().all(|key| keys["event"].contains_key(key));
+        let count = revisions.len() as i64;
+        for (index, old) in revisions.into_iter().enumerate() {
+            let new = if linked {
+                keys["event"][&old].clone()
+            } else {
+                (index as i64 - count).to_string()
+            };
+            keys.entry("wait_revision".into())
+                .or_default()
+                .insert(old, new);
+        }
+        // Historical rename endpoints are still referenced in append-only
+        // events, even if no current epic has the old name.
         let epics = self.used.get_mut("epic").unwrap();
-        for old in strings(db, "SELECT name FROM epic ORDER BY name")? {
+        for old in strings(
+            db,
+            "SELECT name FROM epic UNION SELECT json_extract(payload,'$.from') FROM event WHERE op='epic_rename' AND json_type(payload,'$.from')='text' ORDER BY name",
+        )? {
             let mut new = old.clone();
             for n in 2.. {
                 if epics.insert(new.clone()) {
@@ -214,6 +245,17 @@ impl Allocator {
             keys.entry("actor".into())
                 .or_default()
                 .insert(id.clone(), id);
+        }
+        for (actor, metadata) in sessions(db)? {
+            if let Some(previous) = self.sessions.get(&actor) {
+                if previous != &metadata {
+                    plan.blockers.push(format!(
+                        "{token}: conflicting actor session metadata in run history: {actor}"
+                    ));
+                }
+            } else {
+                self.sessions.insert(actor, metadata);
+            }
         }
         for name in strings(db, "SELECT name FROM harness")? {
             keys.entry("harness".into())
@@ -275,6 +317,23 @@ impl Allocator {
 fn actors(db: &Connection) -> Result<BTreeMap<String, String>> {
     Ok(db
         .prepare("SELECT id,json_array(kind,harness,on_behalf_of,json(meta)) FROM actor")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+// Agent identities include the harness session. Compare durable session
+// identities across namespaces, not project-local branches or run keys.
+fn sessions(db: &Connection) -> Result<BTreeMap<String, String>> {
+    Ok(db
+        .prepare(
+            "SELECT actor,json_group_array(identity ORDER BY identity) FROM (
+           SELECT DISTINCT r.actor,json_array(r.harness,r.host,r.launcher,r.terminal,c.agent,
+             x.host_id,x.session_id,x.window_id,x.block_id,o.conversation,o.instance) AS identity
+           FROM run r JOIN actor a ON a.id=r.actor JOIN claim c ON c.id=r.current_claim
+           LEFT JOIN rex_run x ON x.run_id=r.id LEFT JOIN omp_run o ON o.run_id=r.id
+           WHERE a.kind='agent'
+         ) GROUP BY actor",
+        )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?)
 }

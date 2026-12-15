@@ -19,6 +19,37 @@ pub(super) fn digest(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
+pub(super) fn resources(report: &Value) -> impl Iterator<Item = &Value> {
+    report["resources"].as_array().into_iter().flatten()
+}
+
+// Embedded files are pinned by the reviewed graph and archived binary. Return
+// just the real files, including transitive imports outside either tracker.
+pub(super) fn files<'a>(
+    reports: impl IntoIterator<Item = &'a Value>,
+    blockers: &mut Vec<String>,
+) -> Value {
+    let mut files = BTreeMap::new();
+    for report in reports {
+        let manifests = report["graph"].as_array().into_iter().flatten();
+        for asset in manifests.chain(resources(report)) {
+            let path = asset["source"].as_str().expect("inventoried source");
+            if !Path::new(path).is_absolute() {
+                continue;
+            }
+            let hash = asset["sha256"].as_str().expect("inventoried hash");
+            if let Some(previous) = files.insert(path, hash)
+                && previous != hash
+            {
+                blockers.push(format!(
+                    "{path}: configuration changed during inspection; refresh the plan"
+                ));
+            }
+        }
+    }
+    json!(files)
+}
+
 pub(super) fn owner(id: &BundleId) -> String {
     match id {
         BundleId::File(file) => file.display().to_string(),
@@ -30,15 +61,13 @@ pub(super) fn owner(id: &BundleId) -> String {
     }
 }
 
-pub(super) fn asset_path(id: &AssetIdentity) -> String {
+pub(super) fn asset_path(id: &AssetIdentity) -> Option<String> {
     match id {
-        AssetIdentity::File(file) => file.display().to_string(),
+        AssetIdentity::File(file) => file.to_str().map(str::to_owned),
         AssetIdentity::Embedded {
             bundle: BundleId::Builtin { identifier, .. },
             path,
-        } => {
-            format!("{identifier}/{}", path.display())
-        }
+        } => Some(format!("{identifier}/{}", path.display())),
         AssetIdentity::Embedded {
             bundle: BundleId::File(_),
             ..
@@ -135,6 +164,16 @@ pub(super) fn load(
     }
     match Graph::from_text(path, &text, &BuiltinResources) {
         Ok(graph) => {
+            if graph
+                .bundles()
+                .any(|(id, _)| matches!(id, BundleId::File(file) if file.to_str().is_none()))
+            {
+                blockers.push(format!(
+                    "{}: manifest and import paths must be UTF-8 for archival",
+                    path.display()
+                ));
+                return None;
+            }
             report["status"] = json!("available");
             Some(graph)
         }
@@ -168,7 +207,7 @@ fn executable(graph: &Graph, id: &BundleId, argv: &[String]) -> Option<(String, 
         file
     } else {
         let asset = graph.read_asset(id, spelling, &[]).ok()?;
-        return Some((asset_path(&asset.identity), digest(asset.text.as_bytes())));
+        return Some((asset_path(&asset.identity)?, digest(asset.text.as_bytes())));
     };
     let meta = file.metadata().ok()?;
     if !meta.is_file() {
@@ -217,8 +256,11 @@ pub(super) fn inspect(graph: &Graph, report: &mut Value, blockers: &mut Vec<Stri
                 continue;
             };
             match graph.read_asset(id, path, &["prompts",name.as_str(),"path"]) {
-                Ok(asset) => resources.push(json!({"kind":"prompt", "owner":source, "name":name,
-                    "source":asset_path(&asset.identity), "sha256":digest(asset.text.as_bytes())})),
+                Ok(asset) => match asset_path(&asset.identity) {
+                    Some(path) => resources.push(json!({"kind":"prompt", "owner":source, "name":name,
+                        "source":path, "sha256":digest(asset.text.as_bytes())})),
+                    None => blockers.push(format!("{source}: prompt paths must be UTF-8 for archival")),
+                },
                 Err(_) => blockers.push(format!("{source}: restore missing or unsafe prompt file {path:?} for prompts.{} relative to this manifest",name.as_str())),
             }
         }

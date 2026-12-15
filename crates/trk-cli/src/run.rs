@@ -297,10 +297,12 @@ pub(crate) fn issue_branch_binding(
     run: Option<&str>,
 ) -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
-    // Older managed runs keep their original branch, independent of ID format.
+    // Preserve native branch bindings. Imported names are historical evidence,
+    // never authority to adopt a checkout or select a landing target.
     Ok(c.conn
         .query_row(
             "SELECT branch FROM run WHERE issue_id = ?1 AND branch IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM import_mapping m WHERE m.run_id=run.id)
          AND (?2 IS NULL OR id = ?2) ORDER BY created_at DESC, rowid DESC LIMIT 1",
             rusqlite::params![id, run],
             |row| row.get(0),

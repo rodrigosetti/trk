@@ -99,6 +99,9 @@ mod issue_contracts;
 #[path = "cli/import_plan.rs"]
 mod import_plan;
 
+#[path = "cli/import_recovery.rs"]
+mod import_recovery;
+
 #[path = "cli/check_execution.rs"]
 mod check_execution;
 

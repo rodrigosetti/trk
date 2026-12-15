@@ -647,6 +647,7 @@ impl<'a> Ctx<'a> {
 
 pub(crate) const SESSION_CLAIM_FILTER: &str = "(c.released_at IS NULL OR (
         i.state = 'waiting' AND c.release_reason = 'waiting'
+        AND NOT EXISTS (SELECT 1 FROM import_mapping m WHERE m.claim_id = c.id)
         AND c.id = (SELECT max(latest.id) FROM claim latest WHERE latest.issue_id = c.issue_id)
     ))";
 

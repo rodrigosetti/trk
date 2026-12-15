@@ -9,20 +9,20 @@ use crate::{Result, mentions::historical_references};
 
 #[derive(Serialize)]
 pub struct Edge {
-    source: String,
-    src: String,
-    dst: String,
-    blocker: Option<String>,
-    blocked: Option<String>,
+    pub(super) source: String,
+    pub(super) src: String,
+    pub(super) dst: String,
+    pub(super) blocker: Option<String>,
+    pub(super) blocked: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Reference {
-    source: String,
-    event: String,
-    field: &'static str,
-    old_key: String,
-    destination_key: Option<String>,
+    pub(super) source: String,
+    pub(super) event: String,
+    pub(super) field: &'static str,
+    pub(super) old_key: String,
+    pub(super) destination_key: Option<String>,
 }
 
 /// Only compare to explicit roots and the destination ledger. A mention may
@@ -128,6 +128,14 @@ impl Graph {
             }
             references(s, plan, &roots)?;
         }
+        if !self.acyclic() {
+            plan.blockers
+                .push("blocker cycle in combined dependency graph".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn acyclic(&mut self) -> bool {
         // Kahn's algorithm includes the populated destination, not merely each
         // source in isolation. Do not recurse on user-controlled graph depth.
         let mut ready: Vec<_> = self
@@ -145,12 +153,24 @@ impl Graph {
                 }
             }
         }
-        if !self.outgoing.is_empty() {
-            plan.blockers
-                .push("blocker cycle in combined dependency graph".into());
-        }
-        Ok(())
+        self.outgoing.is_empty()
     }
+}
+
+// The same cause is recorded at restoration, delivery and disposition. The
+// revision is the sequence of the last lifecycle event, not a wall clock.
+macro_rules! cause {
+    ($prefix:literal) => {
+        [
+            (concat!($prefix, "/event"), "event"),
+            (concat!($prefix, "/event_id"), "event"),
+            (concat!($prefix, "/wait_revision"), "event"),
+            (concat!($prefix, "/pass_wake_authorization"), "event"),
+            (concat!($prefix, "/wait_id"), "accepted_wait"),
+            (concat!($prefix, "/result_id"), "gate_result"),
+            (concat!($prefix, "/previous_run"), "run"),
+        ]
+    };
 }
 
 fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<()> {
@@ -166,10 +186,61 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                 .push(format!("{}: unknown structured event {seq}", s.token));
             continue;
         }
+        if payload.get("repository_id").is_some_and(|v| !v.is_null())
+            || payload["changes"].get("repository_id").is_some()
+            || payload.as_object().unwrap().iter().any(|(field, value)| {
+                (value.is_object() || value.is_array())
+                    && !matches!(
+                        field.as_str(),
+                        "changes"
+                            | "content"
+                            | "tags"
+                            | "launch_plan"
+                            | "run_resources"
+                            | "queue"
+                            | "worker"
+                            | "worker_rex_destination"
+                            | "queue_unlock"
+                            | "wake"
+                            | "resume"
+                            | "gate_attempt"
+                            | "gate_disposition"
+                            | "wait_delivery"
+                            | "pass_wake_authorized"
+                            | "pass_wake_authorization_consumed"
+                            | "restoration_cause"
+                            | "pass_woken"
+                            | "cause"
+                    )
+            })
+        {
+            plan.blockers
+                .push(format!("{}: unknown structured event {seq}", s.token));
+        }
+        for value in [
+            &payload["restoration_cause"],
+            &payload["wait_delivery"]["cause"],
+            &payload["pass_wake_authorization_consumed"]["cause"],
+            &payload["cause"],
+        ] {
+            if !value.is_null()
+                && !matches!(
+                    value["kind"].as_str(),
+                    Some("chat_reply" | "human_resume" | "gate_result")
+                )
+            {
+                plan.blockers.push(format!(
+                    "{}: unknown restoration cause in event {seq}",
+                    s.token
+                ));
+            }
+        }
         let fields: &[(&str, &str)] = match op.as_str() {
             "create" => &[("followup_of", "issue")],
             "dep_add" | "dep_rm" => &[("blocker", "issue"), ("blocked", "issue")],
             "note" => &[("amends", "event")],
+            "epic_create" | "epic_archive" => &[("name", "epic")],
+            "epic_rename" => &[("from", "epic"), ("to", "epic")],
             _ => &[],
         };
         // Only known structured fields. Never replace numbers or strings in
@@ -178,6 +249,18 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             ("claim", "claim"),
             ("previous_claim", "claim"),
             ("resumed_from", "claim"),
+            ("replaced_from", "claim"),
+            ("pass_wake_authorization", "event"),
+            ("run", "run"),
+            ("worker_attempt", "worker_attempt"),
+            ("run_resources/run_id", "run"),
+            ("launch_plan/run_id", "run"),
+            ("launch_plan/identity/run_id", "run"),
+            ("launch_plan/issue/id", "issue"),
+            ("launch_plan/issue/claim/run_id", "run"),
+            ("epic", "epic"),
+            ("changes/epic/from", "epic"),
+            ("changes/epic/to", "epic"),
             ("run_id", "run"),
             ("previous_run", "run"),
             ("wait_id", "accepted_wait"),
@@ -185,14 +268,38 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             ("wait_delivery/claim", "claim"),
             ("gate_attempt/attempt_id", "gate_attempt"),
             ("gate_attempt/wait_id", "accepted_wait"),
-            ("restoration_cause/event", "event"),
-            ("restoration_cause/wait_id", "accepted_wait"),
-            ("restoration_cause/result_id", "gate_result"),
-            ("wait_delivery/cause/event", "event"),
-            ("wait_delivery/cause/wait_id", "accepted_wait"),
-            ("wait_delivery/cause/result_id", "gate_result"),
+            ("gate_disposition/result_id", "gate_result"),
+            ("gate_disposition/claim", "claim"),
+            ("resume/claim", "claim"),
+            ("resume/previous_claim", "claim"),
+            ("resume/previous_run", "run"),
+            ("resume/wait_id", "accepted_wait"),
+            ("resume/wait_revision", "event"),
+            ("pass_wake_authorized/previous_claim", "claim"),
+            ("pass_wake_authorized/wait_id", "accepted_wait"),
+            ("pass_wake_authorized/wait_revision", "event"),
+            ("pass_wake_authorized/resume_event", "event"),
+            (
+                "pass_wake_authorization_consumed/authorization_event",
+                "event",
+            ),
+            ("pass_wake_authorization_consumed/claim", "claim"),
+            ("pass_wake_authorization_consumed/previous_claim", "claim"),
         ];
-        for &(field, kind) in fields.iter().chain(&lineage) {
+        let causes = [
+            cause!("restoration_cause"),
+            cause!("wait_delivery/cause"),
+            cause!("pass_woken"),
+            cause!("pass_wake_authorization_consumed/cause"),
+            cause!("cause"),
+        ];
+        let wake = payload["wake"].is_object().then_some(("revision", "event"));
+        for &(field, kind) in fields
+            .iter()
+            .chain(&lineage)
+            .chain(causes.iter().flatten())
+            .chain(&wake)
+        {
             let value = field.split('/').fold(&payload, |v, part| &v[part]);
             if value.is_null() && !matches!(field, "blocker" | "blocked") {
                 continue;
@@ -203,11 +310,24 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                 .unwrap_or_else(|| value.to_string());
             let destination_key = match kind {
                 "issue" if value.is_string() => resolve(plan, roots, s, &old_key),
+                "event" if value.is_i64() && field.ends_with("/wait_revision") => {
+                    let keys = &plan.mappings[s.token];
+                    keys.get("wait_revision")
+                        .and_then(|m| m.get(&old_key))
+                        .or_else(|| keys["event"].get(&old_key))
+                        .cloned()
+                }
                 "event" | "claim" if value.is_i64() => {
                     plan.mappings[s.token][kind].get(&old_key).cloned()
                 }
-                "run" | "accepted_wait" | "gate_attempt" | "gate_result" if value.is_string() => {
-                    plan.mappings[s.token][kind].get(&old_key).cloned()
+                "run" | "accepted_wait" | "gate_attempt" | "gate_result" | "worker_attempt"
+                | "epic"
+                    if value.is_string() =>
+                {
+                    plan.mappings[s.token]
+                        .get(kind)
+                        .and_then(|keys| keys.get(&old_key))
+                        .cloned()
                 }
                 _ => None,
             };

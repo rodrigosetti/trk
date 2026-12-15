@@ -1,7 +1,13 @@
-//! Explicit inventory only. Do not enter Env/Store, discover projects from the
-//! invocation directory, or consult a launcher to determine whether work is live.
+//! Reconstruct the review from the exact inputs at every offline boundary.
+//! Never open an input through Store or probe a launcher for liveness.
+mod archive;
+mod candidate;
 mod config;
+mod journal;
 mod runtime;
+
+pub(super) use candidate::run;
+pub(crate) use journal::guard;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -10,15 +16,61 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use trk_core::Result;
 use trk_core::error::bad_args;
-use trk_core::import_plan::{Inventory, Source, translate};
+use trk_core::import_plan::{Inventory, Source, Translation, translate};
 use trk_core::import_snapshot::{self, Snapshot};
 use trk_core::repository::Checkout;
+use trk_core::{Code, Error, Result};
 
 use super::show_snapshot;
 use crate::env::{DB_NAME, DIR_NAME, installed_home};
 use crate::render::Out;
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(Code::InvalidState, message)
+}
+
+#[derive(Default)]
+struct Capture {
+    backup: Option<PathBuf>,
+    exclusive: bool,
+    locks: Vec<show_snapshot::Exclusive>,
+    originals: BTreeMap<PathBuf, String>,
+}
+
+impl Capture {
+    fn inspect(&mut self, path: &Path, name: &str, output: &Path) -> Result<Snapshot> {
+        let backup = self
+            .backup
+            .as_ref()
+            .map(|dir| dir.join(format!("{name}.sqlite")));
+        import_snapshot::inspect(
+            path,
+            name != "destination",
+            output,
+            backup.as_deref(),
+            |from, to| {
+                if self.exclusive {
+                    let lock = show_snapshot::Exclusive::acquire(from)?;
+                    lock.copy_to(from, to)?;
+                    self.locks.push(lock);
+                    self.originals.insert(from.to_owned(), archive::hash(to)?);
+                    Ok(())
+                } else {
+                    show_snapshot::copy(from, to)
+                }
+            },
+        )
+    }
+}
+
+struct Review {
+    report: Value,
+    destination: Snapshot,
+    projects: Vec<Project>,
+    translation: Translation,
+    files: archive::Files,
+}
 
 struct Input {
     database: PathBuf,
@@ -92,10 +144,10 @@ impl Project {
         input: Input,
         home: &Path,
         output: &Path,
+        capture: &mut Capture,
         blockers: &mut Vec<String>,
     ) -> Result<Self> {
-        let snapshot =
-            import_snapshot::inspect(&input.database, true, output, show_snapshot::copy)?;
+        let snapshot = capture.inspect(&input.database, &input.token, output)?;
         let inventory = Inventory::inspect(&snapshot.conn)?;
         let mut problems = Vec::new();
         let root = &input.root;
@@ -193,22 +245,59 @@ fn save(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn plan(sources: &[PathBuf], output: &Path) -> Result<Out> {
-    let home = installed_home()?;
-    let destination = home.db.canonicalize()?;
-    let mut inputs = BTreeMap::new();
-    let mut blockers = Vec::new();
+pub(super) fn plan(sources: &[PathBuf], output: &Path, binaries: &[PathBuf]) -> Result<Out> {
     let output = std::path::absolute(output)?;
     let name = output
         .file_name()
         .ok_or_else(|| bad_args("--output requires a new review directory"))?;
     let output = output.parent().unwrap().canonicalize()?.join(name);
+    let Review { report, .. } = inspect(sources, &output, binaries, &mut Capture::default(), true)?;
+    let plan_path = output.join("plan.json");
+    save(&output.join("mappings.json"), &report["mappings"])?;
+    save(&plan_path, &report)?;
+    let mut summary = format!(
+        "Import {}: {}\nReview {}",
+        report["status"].as_str().unwrap(),
+        report["destination"]["database"].as_str().unwrap(),
+        plan_path.display()
+    );
+    for source in report["sources"].as_array().unwrap() {
+        summary.push_str(&format!(
+            "\n{}: {} ({})",
+            source["token"].as_str().unwrap(),
+            source["database"].as_str().unwrap(),
+            source["status"].as_str().unwrap()
+        ));
+    }
+    for problem in report["blockers"].as_array().unwrap() {
+        summary.push_str(&format!("\nBlocked: {}", problem.as_str().unwrap()));
+    }
+    Ok(Out::Text(summary, report))
+}
+
+fn inspect(
+    sources: &[PathBuf],
+    output: &Path,
+    binaries: &[PathBuf],
+    capture: &mut Capture,
+    create: bool,
+) -> Result<Review> {
+    let home = installed_home()?;
+    let destination = home.db.canonicalize()?;
+    let mut inputs = BTreeMap::new();
+    let mut blockers = Vec::new();
+    if destination != home.db {
+        blockers.push("destination database must not be a symlink".to_owned());
+    }
     let mut protected = vec![home.dir.clone(), destination.parent().unwrap().to_owned()];
     let dest_identity = identity(&destination)?;
     for path in sources {
         let input = Input::project(path)?;
         if input.token == dest_identity {
             return Err(bad_args("the destination cannot also be an import source"));
+        }
+        if !input.archive && input.database != input.root.join(DIR_NAME).join(DB_NAME) {
+            blockers.push("project database must not be a symlink".to_owned());
         }
         protected.push(input.database.parent().unwrap().to_owned());
         if !input.archive {
@@ -227,24 +316,26 @@ pub(super) fn plan(sources: &[PathBuf], output: &Path) -> Result<Out> {
             "choose a new UTF-8 review directory outside all tracker directories",
         ));
     }
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&output)
-        .map_err(|e| {
-            bad_args(format!(
-                "--output must be a new directory: {}: {e}",
-                output.display()
-            ))
-        })?;
-    let dest = import_snapshot::inspect(&destination, false, &output, show_snapshot::copy)?;
+    if create {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(output)
+            .map_err(|e| {
+                bad_args(format!(
+                    "--output must be a new directory: {}: {e}",
+                    output.display()
+                ))
+            })?;
+    }
+    let dest = capture.inspect(&destination, "destination", output)?;
     let inventory = Inventory::inspect(&dest.conn)?;
     for problem in dest.blockers.iter().chain(&inventory.blockers) {
         blockers.push(format!("destination: {problem}"));
     }
     let mut dest_report = json!({
-        "home":home.dir, "database":destination, "version":dest.version, "fingerprint":dest.fingerprint,
+        "home":home.dir, "database":destination, "identity":dest_identity, "version":dest.version, "fingerprint":dest.fingerprint,
         "contains_work": (["issue","event","epic","import_source"].iter().any(|key| inventory.counts[*key]>0)),
-        "inventory":inventory,"configuration":config::destination(&home.dir,&mut blockers),
+        "inventory":inventory,"configuration":config::destination(&home.dir,&dest.conn,&mut blockers),
         "files":runtime::inventory(&home.dir,&dest.conn,&mut blockers)?,
     });
     dest_report["input_fingerprint"] = digest(&dest_report)?.into();
@@ -257,7 +348,7 @@ pub(super) fn plan(sources: &[PathBuf], output: &Path) -> Result<Out> {
     }
     for (token, input) in inputs {
         let path = input.database.clone();
-        match Project::inspect(input, &home.dir, &output, &mut blockers) {
+        match Project::inspect(input, &home.dir, output, capture, &mut blockers) {
             Ok(project) => {
                 if let Some(repo) = &project.checkout
                     && let Some(other) = checkouts.insert(repo.git_identity.clone(), token.clone())
@@ -290,42 +381,37 @@ pub(super) fn plan(sources: &[PathBuf], output: &Path) -> Result<Out> {
         &projects.iter().map(Project::source).collect::<Vec<_>>(),
     )?;
     blockers.append(&mut translation.blockers);
-    for project in projects {
-        let mut report = project.report;
-        let token = project.input.token;
+    for project in &mut projects {
+        let mut report = std::mem::take(&mut project.report);
+        let token = &project.input.token;
+        config::check_epics(
+            &report["configuration"],
+            &json!(translation.mappings[token].get("epic")),
+            &mut blockers,
+        );
         report["input_fingerprint"] = digest(&report)?.into();
-        report["status"] = translation.status[&token].into();
+        report["status"] = translation.status[token].into();
         report["repository_id"] = json!(
-            translation.mappings[&token]
+            translation.mappings[token]
                 .get("repository")
                 .and_then(|m| m.values().next())
         );
         reports.push(report);
     }
+    let binaries = binaries
+        .iter()
+        .map(|p| p.canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let files = archive::inventory(&dest_report, &reports, &binaries, &mut blockers)?;
     let status = if blockers.is_empty() {
         "review"
     } else {
         "inspection_only"
     };
-    let plan_path = output.join("plan.json");
-    let mut summary = format!(
-        "Import {status}: {}\nReview {}",
-        destination.display(),
-        plan_path.display()
-    );
-    for source in &reports {
-        summary.push_str(&format!(
-            "\n{}: {} ({})",
-            source["token"].as_str().unwrap(),
-            source["database"].as_str().unwrap(),
-            source["status"].as_str().unwrap()
-        ));
-    }
-    for problem in &blockers {
-        summary.push_str(&format!("\nBlocked: {problem}"));
-    }
+    let archive_digest = digest(&serde_json::to_value(&files)?)?;
     let report = json!({
         "format":1,"status":status,"destination":dest_report,"sources":reports,
+        "legacy_binaries": binaries, "archive_digest":archive_digest,
         "blockers":blockers,"decisions":translation.decisions,"dependencies":translation.dependencies,
         "references":translation.references,"mappings":translation.mappings,
         "ambiguous_issues":translation.ambiguous_issues,
@@ -334,7 +420,11 @@ pub(super) fn plan(sources: &[PathBuf], output: &Path) -> Result<Out> {
                    "Preserve original event and receipt bytes; never replay handlers or restore process ownership, locks or enabled automation",
                    "Review configuration changes in place; retire only runtime databases after verified human cutover"],
     });
-    save(&output.join("mappings.json"), &report["mappings"])?;
-    save(&plan_path, &report)?;
-    Ok(Out::Text(summary, report))
+    Ok(Review {
+        report,
+        destination: dest,
+        projects,
+        translation,
+        files,
+    })
 }

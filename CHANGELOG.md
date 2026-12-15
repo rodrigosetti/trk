@@ -3,7 +3,7 @@
 ## Unreleased
 
 - New SQLite installations use version 30 with optional repository associations and pinned run history. Project databases through version 29 require separate offline import; opening or reinstalling no longer upgrades them in place. Keep the matching project binary and backups.
-- `trk import plan SOURCE... --output DIR` reviews explicit project trackers against the selected installation and exports deterministic historical key mappings without changing either side. It does not apply or activate an import.
+- `trk import plan SOURCE... --output DIR`, `apply` and `verify` prepare an offline migration with historical ID lookup, full archives and an isolated candidate. Human-only `activate` retires old databases before cutover. `rollback` restores interrupted or unwritten imports and freezes rather than discarding new work.
 - Both standard compositions default to research without a repository and change with one. Research, planning, operations and tracker configuration can use session scratch. `trk_config` now asks for `requested_change` and `validation_criteria`; user settings are never committed.
 - `--repo PATH` selects the primary checkout’s optional, trusted `.trk/config.toml` over user settings. Inspect the result with `fields --verbose`, `whoami` or `agent check`. Issue previews use the stored checkout, not the current directory.
 - `create` never infers a repository. Use `edit ID --repo PATH` to assign or switch checkouts, or `edit ID --clear-repo` to detach eligible open work. Type, answers and repository can change in one edit without losing history.

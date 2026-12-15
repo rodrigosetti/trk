@@ -315,9 +315,9 @@ silently rebound to a new policy.
 **Project trackers require offline import, not a binary upgrade.** Keep each
 original binary, project tracker and its resources together. Do not point
 `TRK_HOME` at a project database, copy it into a new home or replace its CLI.
-`trk install` does not find or import projects. Planning is available separately;
-it does **not** apply or activate a migration. Quiesce all writers and retain
-consistent SQLite backups and complete archives of sources and destination.
+`trk install` does not find or import projects. Use the separate offline
+import commands below. Quiesce all writers and retain consistent SQLite
+backups and complete archives of sources and destination.
 Review old checkout-local skills for stale instructions; setup won't remove them.
 
 Both `--dir` and inherited `TRK_DIR` are rejected. Don't strip them from a
@@ -369,6 +369,103 @@ mentions are resolved relative to their original source; text stays unchanged.
 not proposed mappings. Omitting the token on an ambiguous lookup returns the
 candidates. An unchanged previously imported source keeps its recorded keys;
 changed, copied or relocated sources require reconciliation, not a second import.
+
+#### Building and activating an offline import
+
+**Use disposable copies first.** Work from an ordinary human shell, outside
+any agent session. Use one explicit, absolute `TRK_HOME` throughout. Keep
+each old executable available: pass `--legacy-binary /path/to/old/trk`
+to `import plan` once per compatible binary to include it in the archive.
+The importer also archives its own executable. It never installs or runs
+an old binary. Check available disk space on the review and tracker volumes.
+
+1. Stop supervisors, workers, observers and **all** clients of every
+   participating tracker. Disable automation with the original tools. Resolve
+   publication journals, live claims, pending deliveries, recoverable runs and
+   executable waits there. Do not edit locks, leases, receipts or SQL rows.
+   Unowned manual waits can remain; their old sessions cannot be resumed.
+2. Make a **fresh** plan after quiescing. Review the destination, source
+   tokens, preserved and renamed epics, actor identities, policy differences,
+   representative previews and proposed file changes. Reconcile incompatible
+   configurations before proceeding. Applying the exact plan accepts its
+   decisions, not edits to its JSON. Keep every participant offline until
+   smoke checks finish; legacy clients do not understand the new interlock.
+
+```sh
+review=$HOME/trk-review
+plan=$review/plan.json
+trk import apply \"$plan\" --json
+trk import verify \"$plan\" --json
+```
+
+`apply` publishes `build/` only after completing a private candidate. It is
+not a tracker home. `destination.sqlite` and `<token>.sqlite` are standalone
+SQLite backups **before** forward migrations, including committed WAL data.
+`files.json` maps absolute original paths to modes, symlink targets or SHA-256
+keys under `blobs/`. This includes runtime evidence and configuration resources;
+links are recorded, not followed as directory trees. Archive externally managed
+worktrees, symlink targets and detached database resources separately. Keep the
+review directory private, intact and at its original path. Copy it to safe
+storage. Check staged `<token>.toml` against the corresponding original.
+Handlers, profiles and prompts remain anchored at their declaring files.
+
+`verify` rechecks the reviewed inputs, archived files, candidate integrity,
+graph, history, mappings, authority, search and catalog previews. Inspect
+`verified.json` and `build/report.json`. A changed input or artifact requires
+a new review; don't patch a report or swap files. An interrupted build without
+a completed `build/` may be retried with the unchanged plan. Nothing in a
+`.building-*` directory is eligible for activation.
+
+```sh
+# Human only, still offline
+trk import activate \"$plan\" --json
+trk list
+trk list --repo ~/Code/api
+trk import lookup app-4kq --source \"$TOKEN\"
+trk show \"$NEW_ID\" --with notes,events --mentions
+trk run \"$RUNNABLE_ID\" --dry-run --full
+```
+
+Activation re-verifies under exclusive maintenance, retires the old databases
+and companions **before** publishing the candidate, and applies only reviewed
+configuration conversions. Original files stay on their volumes under hidden
+`.NAME-before-…` names. No Git commit or index change is made. Review the
+checkout diffs and retire obsolete skills/scripts before allowing new work.
+Compare notes, dependencies, readiness, routing and verification for each
+repository and earlier destination work. Do not start old clients again.
+Re-enable automation explicitly only after accepting the migration. For later
+additions use a fresh plan against the populated home, naming only new sources.
+Repeating an activated plan reports `already_imported`, never a sync.
+
+#### Interrupted activation and rollback
+
+Stop all clients. Preserve `journal.json`, the review directory and **all**
+hidden originals. An interrupted cutover leaves `.import-maintenance.json`
+in the destination pointing to the exact plan. Ordinary commands refuse to
+proceed. **Never remove the marker or rename SQLite companions by hand.**
+
+```sh
+trk import rollback \"$plan\" --json     # human only; also retries interrupted restore
+```
+
+Before new writes this restores the previous destination and source layouts,
+including WALs and converted manifests. Check each with its matching binary
+before resuming. Restore multiple cutovers newest first. If a path was
+replaced or a configuration edited, preserve both versions and resolve the
+reported conflict before retrying. Start any new attempt with a fresh plan.
+
+After new writes automatic restoration refuses to overwrite work. The
+installation stays frozen and `post-write.sqlite` preserves the active data.
+Keep it, `build/candidate.sqlite` and the originals. Compare the post-write
+database with the candidate offline and reconcile the delta explicitly; do
+not start a second writer, copy back a stale database or replay receipts.
+If retaining the current installation is the decision, a human can run
+`trk import keep \"$plan\" --json` to end the freeze **without restoring
+anything**. This abandons automatic rollback for that cutover. If archives
+or journals are damaged, keep everything stopped and recover into separate
+empty locations using the archived binaries, standalone SQLite backups and
+`files.json` (restore modes and reviewed links, never stale process locks or
+WAL files alongside standalone backups). Validate before choosing one writer.
 
 #### Upgrading the per-user installation
 

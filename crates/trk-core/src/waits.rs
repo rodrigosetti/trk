@@ -478,6 +478,16 @@ impl Ctx<'_> {
                 "invalid wait delivery status",
             ));
         }
+        if self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM import_mapping WHERE claim_id=?1)",
+            [claim],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::new(
+                Code::InvalidState,
+                "imported deliveries are historical",
+            ));
+        }
         let cause = self
             .restoration_cause(id, claim)?
             .ok_or_else(|| Error::new(Code::InvalidState, "claim has no restoration cause"))?;

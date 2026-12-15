@@ -125,6 +125,30 @@ pub(crate) fn copy(source: &Path, destination: &Path) -> Result<()> {
     SourceGuard::acquire(source, true)?.copy_to(source, destination)
 }
 
+/// Offline cutover must keep SQLite clients out until the last rename is
+/// durable. Do not open and close *any* other descriptor for the original
+/// database while this guard is held (POSIX locks are process-wide).
+pub(super) struct Exclusive(File);
+
+impl Exclusive {
+    pub(super) fn acquire(path: &Path) -> Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        lock(&file, LOCK_START, LOCK_LEN, true, path)?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn copy_to(&self, path: &Path, target: &Path) -> Result<()> {
+        io::copy(&mut &self.0, &mut File::create_new(target)?)?;
+        for suffix in ["-wal", "-journal"] {
+            let companion = sidecar(path, suffix);
+            if companion.try_exists()? {
+                std::fs::copy(companion, sidecar(target, suffix))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn read_only_uri(source: &Path, parameter: &str) -> String {
     let bytes = source.as_os_str().as_encoded_bytes();
     let mut uri = String::with_capacity(bytes.len() + parameter.len() + 6);

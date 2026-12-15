@@ -217,7 +217,7 @@ pub fn git_exclude(dir: &Path, pattern: &str) -> Result<()> {
 mod git_exclude_tests;
 
 /// A home is an explicit installation, not any directory containing SQLite.
-fn tracker_home() -> Result<TrackerHome> {
+pub(crate) fn tracker_home() -> Result<TrackerHome> {
     let path = match std::env::var_os("TRK_HOME") {
         Some(path) if path.is_empty() => {
             return Err(trk_core::error::bad_args("TRK_HOME cannot be empty"));

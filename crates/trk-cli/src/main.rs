@@ -122,7 +122,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// Plan an offline project import or translate historical issue IDs
+    /// Migrate offline project trackers or translate historical issue IDs
     Import {
         #[command(subcommand)]
         cmd: ImportCmd,
@@ -681,7 +681,20 @@ enum ImportCmd {
         /// New private review directory outside the trackers
         #[arg(long, value_name = "DIR")]
         output: PathBuf,
+        /// Also archive this compatible old executable (repeat for distinct versions)
+        #[arg(long, value_name = "FILE")]
+        legacy_binary: Vec<PathBuf>,
     },
+    /// Archive reviewed inputs and build an isolated candidate
+    Apply { plan: PathBuf },
+    /// Compare the candidate and all inputs with the reviewed plan
+    Verify { plan: PathBuf },
+    /// Retire source databases and switch to a verified candidate (human only)
+    Activate { plan: PathBuf },
+    /// Restore an interrupted or unwritten cutover; freeze on new writes (human only)
+    Rollback { plan: PathBuf },
+    /// Keep the frozen installation instead of discarding new writes (human only)
+    Keep { plan: PathBuf },
     /// Translate an exact old issue ID without opening the source tracker
     Lookup {
         #[arg(value_name = "OLD_ID", allow_hyphen_values = true)]
@@ -966,6 +979,10 @@ fn main() {
         r.error(&error);
         std::process::exit(error.exit_code());
     }
+    let _maintenance = commands::import::guard(&cli.cmd).unwrap_or_else(|error| {
+        r.error(&error);
+        std::process::exit(error.exit_code());
+    });
     // Graph output is always raw SVG, independent of global JSON/TTY defaults.
     // Its diagnostics must never contaminate stdout or a redirected image.
     if let Cmd::Graph(args) = cli.cmd {

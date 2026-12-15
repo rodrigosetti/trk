@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use trk_agent::plan::{CompileInput, Overrides, SessionContext};
+use trk_agent::plan::{CompileInput, Overrides, RunPlan, SessionContext};
 use trk_core::config_v2::catalog::Catalog;
 use trk_core::config_v2::effective::{EffectiveIssueType, Field};
 use trk_core::config_v2::effective_settings::EffectiveSettings;
@@ -41,7 +41,16 @@ fn settings(s: &EffectiveSettings, root: &Path, blockers: &mut Vec<String>) -> V
         })
         .collect();
     for name in s.launcher.use_profiles.iter().flatten() {
-        if !s.launcher.profiles.contains_key(name) {
+        if let Some(profile) = s.launcher.profiles.get(name) {
+            if profile.driver.is_none() && profile.start.as_ref().is_none_or(|argv| argv.is_empty())
+            {
+                blockers.push(format!(
+                    "{}: restore a nonempty start argv for launcher profile {}",
+                    root.display(),
+                    name.as_str()
+                ));
+            }
+        } else {
             blockers.push(format!(
                 "{}: restore missing launcher profile {} selected by launcher.use",
                 root.display(),
@@ -97,12 +106,48 @@ fn sample(name: &str, definition: &EffectiveIssueType) -> Value {
     })
 }
 
+// Source locations can move when removing a prefix or a machine section. The
+// gate definition fingerprint excludes those spans but pins the defining
+// identities and policy. A script executor is a separate project authorization.
+fn launch(plan: &RunPlan, templates: Vec<Value>) -> Value {
+    let gates: Vec<_> = plan
+        .gates
+        .gates
+        .iter()
+        .map(|gate| {
+            let execution = gate.execution.as_ref().map(|binding| {
+                fingerprint(&(
+                    &binding.context,
+                    &binding.workflow,
+                    &binding.profile,
+                    &binding.origin.bundle,
+                ))
+            });
+            json!({
+                "reference":gate.reference, "aliases":gate.aliases,
+                "definition":gate.definition_fingerprint, "availability":gate.availability,
+                "execution_sha256":execution,
+            })
+        })
+        .collect();
+    json!({
+        "status":"available", "workspace":plan.workspace, "base":plan.base,
+        "compute":reference(&plan.compute.reference), "harness":reference(&plan.harness.reference),
+        "model_sha256":fingerprint(&(&plan.model, plan.reasoning)), "templates":templates,
+        "instructions_sha256":digest(plan.instructions.as_bytes()),
+        "briefing_sha256":digest(plan.briefing.as_bytes()), "tools_sha256":fingerprint(&plan.tools),
+        "integrations_sha256":fingerprint(&plan.integrations), "gates":gates,
+        "execution_sha256":fingerprint(&plan.execution),
+        "launchers":plan.launchers.iter().map(|launcher| &launcher.name).collect::<Vec<_>>()
+    })
+}
+
 pub(super) fn effective(
     user: Option<Graph>,
     project: Graph,
     home: &Path,
     checkout: Option<&Path>,
-    legacy: bool,
+    prospective_worktrees: Option<&str>,
     inventory: &mut Value,
     blockers: &mut Vec<String>,
 ) -> Value {
@@ -111,13 +156,20 @@ pub(super) fn effective(
         Some(user) => Catalog::for_repository(user, &project),
         None => Catalog::resolve(None, &project),
     };
-    let catalog = match catalog {
+    let mut catalog = match catalog {
         Ok(catalog) => catalog,
         Err(error) => {
             problem(Path::new(&root), &error, blockers);
             return Value::Null;
         }
     };
+    let settings = settings(&catalog.settings, Path::new(&root), blockers);
+    // Both sides run with the same prospective installation/session paths.
+    // Capture the original worktree setting above before projecting this one
+    // intentional relocation. Never replace path substrings in rendered data.
+    if let Some(worktrees) = prospective_worktrees {
+        catalog.settings.run.worktrees = Some(worktrees.to_owned());
+    }
     let schema = Schema2 {
         user,
         project,
@@ -133,19 +185,14 @@ pub(super) fn effective(
             toplevel: primary.to_owned(),
         }),
     };
-    let paths = loc.run_paths(
-        &schema,
-        "0a2cd",
-        (!legacy).then_some("<repo-id>"),
-        "import-preview",
-    );
+    let paths = loc.run_paths(&schema, "0a2cd", Some("<repo-id>"), "import-preview");
     let catalog = &schema.catalog;
-    let settings = settings(&catalog.settings, Path::new(&root), blockers);
     let compiler = schema.compiler();
     let trk_env = BTreeMap::from([("TRK_HOME".into(), home.to_string_lossy().into_owned())]);
     let binary = std::env::current_exe();
     let mut types = BTreeMap::new();
     let mut includes = BTreeSet::new();
+    let mut sample_compute = true;
     for (name, active) in &catalog.types {
         let route = &active.route.value;
         let definition = &catalog.resources.types[&active.selection.value.identity];
@@ -167,32 +214,64 @@ pub(super) fn effective(
             "preview":{"status":"incompatible_context"}
         });
         if policy.allows(checkout.is_some()) {
-            let issue = sample(name, definition);
-            let plan = binary.as_ref().ok().and_then(|binary| {
-                compiler
-                    .compile(CompileInput {
-                        issue: &issue,
-                        epics: &[],
-                        note: None,
-                        overrides: Overrides::default(),
-                        session: SessionContext {
-                            paths: &paths,
-                            base: catalog.settings.run.base.as_deref().unwrap_or("main"),
-                            actor: "agent:preview:import",
-                            terminal: "import-preview",
-                            trk_bin: binary,
-                            trk_env: &trk_env,
-                            gate_discovery: None,
-                        },
-                    })
-                    .ok()
-            });
-            if let Some(plan) = plan {
+            let mut issue = sample(name, definition);
+            // Every type and route gets a full plan. Also exercise each
+            // explicitly selected difficulty binding on a representative type.
+            let variants = [
+                (None, true),
+                (
+                    Some("small"),
+                    sample_compute && catalog.compute.small.is_some(),
+                ),
+                (
+                    Some("standard"),
+                    sample_compute && catalog.compute.standard.is_some(),
+                ),
+                (
+                    Some("hard"),
+                    sample_compute && catalog.compute.hard.is_some(),
+                ),
+            ];
+            sample_compute = false;
+            for (difficulty, selected) in variants {
+                if !selected {
+                    continue;
+                }
+                issue["difficulty"] = json!(difficulty);
+                let plan = binary.as_ref().ok().and_then(|binary| {
+                    compiler
+                        .compile(CompileInput {
+                            issue: &issue,
+                            epics: &[],
+                            note: None,
+                            overrides: Overrides::default(),
+                            session: SessionContext {
+                                paths: &paths,
+                                base: catalog.settings.run.base.as_deref().unwrap_or("main"),
+                                actor: "agent:preview:import",
+                                terminal: "import-preview",
+                                trk_bin: binary,
+                                trk_env: &trk_env,
+                                gate_discovery: None,
+                            },
+                        })
+                        .ok()
+                });
+                let Some(plan) = plan else {
+                    info["preview"] = json!({"status":"unavailable"});
+                    blockers.push(format!("{root}: cannot compile a dry-run for type {name} ({} compute); check prompt includes, templates, launcher profiles and agent bindings before conversion", difficulty.unwrap_or("default")));
+                    break;
+                };
                 let mut templates = Vec::new();
                 for fragment in &plan.fragments {
                     for (i, source) in fragment.sources.iter().enumerate() {
                         let Some(id) = &source.identity else { continue };
-                        let path = asset_path(id);
+                        let Some(path) = asset_path(id) else {
+                            blockers.push(format!(
+                                "{root}: prompt include paths must be UTF-8 for archival"
+                            ));
+                            continue;
+                        };
                         templates.push(json!({"source":path,"name":source.name}));
                         // The first entry is the already inventoried prompt or an
                         // inline manifest. Later entries are private includes.
@@ -214,16 +293,10 @@ pub(super) fn effective(
                         }
                     }
                 }
-                info["preview"] = json!({
-                    "status":"available", "workspace":plan.workspace, "compute":reference(&plan.compute.reference),
-                    "harness":reference(&plan.harness.reference), "templates":templates,
-                    "instructions_sha256":digest(plan.instructions.as_bytes()), "tools_sha256":fingerprint(&plan.tools),
-                    "integrations_sha256":fingerprint(&plan.integrations),
-                    "launchers":plan.launchers.iter().map(|launcher| &launcher.name).collect::<Vec<_>>()
-                });
-            } else {
-                info["preview"] = json!({"status":"unavailable"});
-                blockers.push(format!("{root}: cannot compile a dry-run for type {name}; check prompt includes, templates, launcher profiles and agent bindings before conversion"));
+                match difficulty {
+                    None => info["preview"] = launch(&plan, templates),
+                    Some(level) => info["by_difficulty"][level] = launch(&plan, templates),
+                }
             }
         }
         types.insert(name, info);
@@ -236,6 +309,6 @@ pub(super) fn effective(
         "compute":{"default":selection(&compute.default),"small":selection(&compute.small),
             "standard":selection(&compute.standard),"hard":selection(&compute.hard)},
         "types":types,"settings":settings,
-        "preview_scope":"Synthetic named answers, default compute and main if base is not configured; no Git lookup, handlers or availability probes"
+        "preview_scope":"Synthetic named answers for every compatible type plus representative difficulty bindings, using prospective installation paths and main if base is not configured; no Git lookup, handlers or availability probes"
     })
 }

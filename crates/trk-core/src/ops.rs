@@ -1233,6 +1233,19 @@ impl Ctx<'_> {
         let mut issue = self.issue(&id)?;
         let claim = self.active_claim(&id)?;
         self.agent_gate(&id, &claim)?;
+        // An imported wait has evidence, not a session. Replacing it in place
+        // would let a new executable gate inherit the historical claim/worktree.
+        if issue.state == State::Waiting
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM import_mapping WHERE entity_kind='accepted_wait'
+             AND destination_key=(SELECT wait_id FROM accepted_wait WHERE issue_id=?1
+                                  ORDER BY revision DESC LIMIT 1))",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(self.invalid_state(&issue, "imported waits are historical; reopen and claim the issue before submitting a new wait"));
+        }
         let original_claim = claim.clone().or(self.latest_claim(&id)?);
         let reason = opts
             .reason
@@ -1825,7 +1838,7 @@ impl Ctx<'_> {
             ));
         }
         let previous = self
-            .latest_claim(&id)?
+            .session_claim(&id)?
             .filter(|c| {
                 c.actor == self.actor_str()
                     && c.release_reason.as_deref() == Some("waiting")
@@ -2734,7 +2747,9 @@ impl Ctx<'_> {
         let Some(accepted) = self.accepted_wait(id)? else {
             return Ok(None);
         };
-        if self.active_claim(id)?.is_some() {
+        if !matches!(accepted.payload, crate::waits::WaitPayload::Gated { .. })
+            || self.active_claim(id)?.is_some()
+        {
             return Ok(None);
         }
         Ok(self

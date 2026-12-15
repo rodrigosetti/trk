@@ -2,33 +2,36 @@
 //! or an ambient legacy user directory. Only a reviewed overlay may follow work
 //! to a primary checkout; unassociated issues use the installation alone.
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
 use toml_edit::DocumentMut;
 use trk_core::config_v2::resources::BuiltinResources;
+use trk_core::error::bad_args;
 
+mod destination;
 mod inventory;
 mod preview;
+mod queries;
+#[cfg(test)]
+mod tests;
 
 use inventory::{Graph, digest, inspect, load, problem};
 use preview::effective;
 
-pub(super) fn destination(home: &Path, blockers: &mut Vec<String>) -> Value {
-    let path = home.join("config.toml");
-    let mut report = Value::Null;
-    if let Some(graph) = load(&path, false, &mut report, blockers) {
-        inspect(&graph, &mut report, blockers);
-        let catalog = effective(None, graph, home, None, false, &mut report, blockers);
-        report["effective"] = catalog;
-    } else if report["status"] == "absent" {
-        blockers.push(format!(
-            "{}: restore the installation manifest before import",
-            path.display()
-        ));
-    }
-    report
+pub(super) fn destination(
+    home: &Path,
+    db: &rusqlite::Connection,
+    blockers: &mut Vec<String>,
+) -> Value {
+    destination::review(home, db, blockers).unwrap_or_else(|error| {
+        blockers.push(format!("cannot verify destination catalogs: {error}"));
+        Value::Null
+    })
 }
+
+const INSTALLATION_ONLY: [&str; 6] = ["user", "claims", "wait", "queue", "capacity", "skill"];
 
 // Validate the entire legacy graph before this step. Removing a machine section
 // must never turn an unknown setting or malformed declaration into valid TOML.
@@ -37,13 +40,11 @@ fn overlay(
     graph: &Graph,
     target: &mut Value,
     blockers: &mut Vec<String>,
-) -> Option<Graph> {
-    let mut doc = graph
-        .source(&graph.root)
-        .parse::<DocumentMut>()
-        .expect("validated TOML");
+) -> Option<(Graph, Option<String>)> {
+    let source = graph.source(&graph.root);
+    let mut doc = source.parse::<DocumentMut>().expect("validated TOML");
     let mut remove = Vec::new();
-    for section in ["user", "claims", "wait", "queue", "capacity", "skill"] {
+    for section in INSTALLATION_ONLY {
         if doc.remove(section).is_some() {
             remove.push(section);
         }
@@ -53,10 +54,13 @@ fn overlay(
     {
         remove.push("run.worktrees");
     }
-    let text = doc.to_string();
+    // Do not reserialize an unchanged overlay (in particular, preserve CRLF).
+    let converted = (!remove.is_empty()).then(|| doc.to_string());
+    let text = converted.as_deref().unwrap_or(source);
     *target = json!({"path":path, "sha256":digest(text.as_bytes()), "installation_only":remove,
         "resources":[], "status":"proposed"});
-    Graph::from_text(path, &text, &BuiltinResources)
+    Graph::from_text(path, text, &BuiltinResources)
+        .map(|graph| (graph, converted))
         .map_err(|error| problem(path, &error, blockers))
         .ok()
 }
@@ -80,7 +84,13 @@ fn differences(before: &Value, after: &Value) -> Vec<String> {
             .flat_map(|object| object.keys())
             .collect();
         for key in keys {
-            if before[group][key] != after[group][key] {
+            if group == "settings" && key == "run" {
+                for setting in ["base", "verify", "worktrees"] {
+                    if before[group][key][setting] != after[group][key][setting] {
+                        changes.push(format!("settings.run.{setting}"));
+                    }
+                }
+            } else if before[group][key] != after[group][key] {
                 changes.push(format!("{group}.{key}"));
             }
         }
@@ -105,6 +115,10 @@ fn active_decisions(
             )
         } else if !associated && old["repository"] == "required" {
             Some("requires a repository; map to an actual checkout or review a type conversion")
+        } else if !associated && old["workspace"] == "tracker_configuration" {
+            Some(
+                "project configuration work would target the user installation; reconcile its authority explicitly before import",
+            )
         } else if new.is_null() {
             Some(
                 "missing destination route; restore or explicitly convert the project-specific catalog",
@@ -120,21 +134,9 @@ fn active_decisions(
         } else if old["preview"]["status"] != "available" || new["preview"]["status"] != "available"
         {
             Some("the representative dry-run failed; repair the catalog and refresh the plan")
-        } else if [
-            "definition",
-            "fields",
-            "repository",
-            "agent",
-            "workflow",
-            "landing",
-            "workspace",
-            "deliverable",
-        ]
-        .iter()
-        .any(|key| old[*key] != new[*key])
-        {
+        } else if old != new {
             Some(
-                "the project-specific type, route or landing changed; reconcile it explicitly rather than substituting another catalog",
+                "the project-specific type, route, landing or launch behavior changed; reconcile it explicitly rather than substituting another catalog",
             )
         } else {
             None
@@ -155,6 +157,18 @@ pub(super) fn review(
     active_types: &BTreeSet<String>,
     blockers: &mut Vec<String>,
 ) -> Value {
+    proposal(home, project, checkout, active_types, blockers).0
+}
+
+// Derive the bytes and the reviewed report together. Neither a staged file nor
+// a path/patch supplied by the plan is an input to configuration resolution.
+fn proposal(
+    home: &Path,
+    project: &Path,
+    checkout: Option<&Path>,
+    active_types: &BTreeSet<String>,
+    blockers: &mut Vec<String>,
+) -> (Value, Option<String>) {
     let dir = project.join(crate::env::DIR_NAME);
     let path = dir.join("config.toml");
     let mut source = Value::Null;
@@ -165,6 +179,9 @@ pub(super) fn review(
     ];
     if let Some(graph) = &old {
         inspect(graph, &mut source, blockers);
+        if checkout.is_some() || !active_types.is_empty() {
+            source["selectors"] = queries::inspect(graph, &path, checkout.is_some(), blockers);
+        }
         if source["remove"].is_array() {
             actions.push("Remove issues.prefix from the proposed manifest; retain old identifiers only in import history.");
         }
@@ -174,13 +191,28 @@ pub(super) fn review(
         );
     }
     let mut target = json!({"status":"inherit", "path":home.join("config.toml"), "resources":[]});
+    let mut converted = None;
     let repository = match checkout {
         Some(primary) if primary == project => {
             if old.is_some() {
                 actions.push("Keep explicit repository overrides and relative imports in place. Remove installation-only sections in a review copy; stage tracked changes for review, never auto-commit.");
             }
-            old.as_ref()
-                .and_then(|graph| overlay(&path, graph, &mut target, blockers))
+            old.as_ref().and_then(|graph| {
+                let (overlay, text) = overlay(&path, graph, &mut target, blockers)?;
+                if target["sha256"] != source["sha256"] {
+                    if Path::new(&inventory::owner(&graph.root)) != path
+                        || !path.symlink_metadata().is_ok_and(|m| m.nlink() == 1)
+                    {
+                        blockers.push(format!(
+                            "{}: reconcile the linked or shared manifest before staging a conversion",
+                            path.display()
+                        ));
+                    }
+                    // Prefix removal happens during strict legacy parsing.
+                    converted = Some(text.unwrap_or_else(|| graph.source(&graph.root).to_owned()));
+                }
+                Some(overlay)
+            })
         }
         Some(primary) => {
             actions.push("Compare the project catalog with the primary checkout; reconcile overrides and working subdirectory before moving any configuration.");
@@ -196,17 +228,6 @@ pub(super) fn review(
             None
         }
     };
-    let before = old.map_or(Value::Null, |graph| {
-        effective(
-            None,
-            graph,
-            &dir,
-            checkout.map(|_| project),
-            true,
-            &mut source,
-            blockers,
-        )
-    });
     let mut installation = Value::Null;
     let user = load(
         &home.join("config.toml"),
@@ -214,13 +235,21 @@ pub(super) fn review(
         &mut installation,
         blockers,
     );
+    if let Some(user) = &user {
+        inspect(user, &mut installation, blockers);
+    } else if installation["status"] == "absent" {
+        blockers.push(format!(
+            "{}: restore the installation manifest before import",
+            home.join("config.toml").display()
+        ));
+    }
     let after = match (user, repository) {
         (Some(user), Some(graph)) => effective(
             Some(user),
             graph,
             home,
             checkout,
-            false,
+            None,
             &mut target,
             blockers,
         ),
@@ -229,15 +258,43 @@ pub(super) fn review(
                 && !(checkout == Some(project) && source["status"] == "invalid")
                 && target["status"] != "proposed" =>
         {
-            effective(None, user, home, checkout, false, &mut target, blockers)
+            effective(None, user, home, checkout, None, &mut target, blockers)
         }
         _ => Value::Null,
     };
+    let before = old.map_or(Value::Null, |graph| {
+        effective(
+            None,
+            graph,
+            home,
+            checkout.map(|_| project),
+            after["settings"]["run"]["worktrees"].as_str(),
+            &mut source,
+            blockers,
+        )
+    });
+    if converted.is_some()
+        && (installation["graph"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                [&installation, &target, &source]
+                    .into_iter()
+                    .flat_map(inventory::resources),
+            ))
+        .any(|asset| asset["source"].as_str().map(Path::new) == Some(path.as_path()))
+    {
+        blockers.push(format!(
+            "{}: this manifest is also an import, prompt or executable resource; separate it before conversion",
+            path.display()
+        ));
+    }
     let active = active_decisions(active_types, &before, &after, checkout.is_some(), blockers);
     let mut common = Vec::new();
     let mut conflicts = Vec::new();
     if before.is_object() && after.is_object() {
-        for key in ["user", "claims", "wait", "queue", "capacity", "skill"] {
+        for key in INSTALLATION_ONLY {
             if before["settings"][key] == after["settings"][key] {
                 common.push(key);
             } else {
@@ -245,13 +302,99 @@ pub(super) fn review(
             }
         }
     }
-    if !conflicts.is_empty() {
-        blockers.push(format!("{}: conflicting installation-only settings ({}); reconcile them explicitly without promoting a project's settings globally", path.display(), conflicts.join(", ")));
+    let changes = differences(&before, &after);
+    // A closed-only non-Git archive has no operational catalog to convert.
+    if before.is_object() && after.is_object() && (checkout.is_some() || !active_types.is_empty()) {
+        if !conflicts.is_empty() {
+            blockers.push(format!("{}: conflicting installation-only settings ({}); reconcile them explicitly without promoting a project's settings globally", path.display(), conflicts.join(", ")));
+        }
+        let drift: Vec<_> = changes
+            .iter()
+            .filter(|key| {
+                *key != "settings.run.worktrees"
+                    && !key
+                        .strip_prefix("settings.")
+                        .is_some_and(|s| INSTALLATION_ONLY.contains(&s))
+            })
+            .map(String::as_str)
+            .collect();
+        if !drift.is_empty() {
+            blockers.push(format!(
+                "{}: effective configuration or dry-run behavior would change ({}); reconcile explicit overrides and refresh the plan",
+                path.display(), drift.join(", ")
+            ));
+        }
     }
-    json!({
+    let files = inventory::files([&source, &installation, &target], blockers);
+    let report = json!({
         "source":source, "target":target, "before":before, "after":after,
-        "differences":differences(&before,&after), "active_types":active,
+        "files":files, "differences":changes, "active_types":active,
         "consolidation_candidates":common, "installation_conflicts":conflicts, "actions":actions,
         "scope":"Explicit legacy project only; compare separately archived legacy user settings before accepting inherited defaults."
-    })
+    });
+    (report, converted)
+}
+
+/// Recompile from the original declaring paths. A new prompt, include, profile
+/// or executable can invalidate a conversion even if the root bytes still match.
+pub(super) fn conversion(
+    home: &Path,
+    root: &Path,
+    configuration: &Value,
+) -> trk_core::Result<Option<String>> {
+    if configuration == &json!({"status":"detached database; no project catalog"}) {
+        return Ok(None);
+    }
+    let checkout = configuration["after"]["checkout"].as_str().map(Path::new);
+    if checkout.is_some_and(|primary| primary != root) {
+        return Err(bad_args(
+            "reconcile the nested project with its primary checkout before conversion",
+        ));
+    }
+    let active = configuration["active_types"]
+        .as_object()
+        .ok_or_else(|| bad_args("missing configuration review; refresh the import plan"))?
+        .keys()
+        .cloned()
+        .collect();
+    let mut blockers = Vec::new();
+    let (reviewed, converted) = proposal(home, root, checkout, &active, &mut blockers);
+    if let Some(reason) = blockers.first() {
+        return Err(bad_args(reason.to_owned()));
+    }
+    if &reviewed != configuration {
+        return Err(bad_args(format!(
+            "{}: configuration or dry-run changed; refresh the import plan",
+            root.display()
+        )));
+    }
+    Ok(converted)
+}
+
+/// Epic renames are known only after the whole batch has reserved its keys.
+pub(super) fn check_epics(configuration: &Value, mapping: &Value, blockers: &mut Vec<String>) {
+    let selectors = &configuration["source"]["selectors"];
+    let Some(epics) = selectors["epic_sha256"].as_array() else {
+        return;
+    };
+    let pattern = selectors["epic_pattern"] == true;
+    if epics.is_empty() && !pattern {
+        return;
+    }
+    let selected = |key: &str| {
+        let hash = digest(key.as_bytes());
+        epics
+            .iter()
+            .any(|entry| entry.as_str() == Some(hash.as_str()))
+    };
+    for (old, value) in mapping.as_object().into_iter().flatten() {
+        let new = value.as_str().expect("translated epic name");
+        if old != new && (pattern || selected(old) || selected(new)) {
+            blockers.push(format!(
+                "{}: a saved view or worker may select a renamed epic; reconcile its query with the reviewed mapping",
+                configuration["source"]["path"]
+            ));
+            break;
+        }
+    }
 }

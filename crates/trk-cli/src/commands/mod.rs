@@ -6,7 +6,7 @@ mod epic;
 mod fields;
 mod herdr;
 mod history;
-mod import;
+pub(crate) mod import;
 mod install;
 mod list;
 mod observe;
@@ -71,19 +71,25 @@ pub(super) fn dispatch(
     if matches!(cmd, Cmd::Install { .. }) {
         return install::run(g, cmd);
     }
-    if let Cmd::Import {
-        cmd: ImportCmd::Plan { sources, output },
-    } = &cmd
-    {
-        return import::plan(sources, output);
-    }
-    if let Cmd::Import {
-        cmd: ImportCmd::Lookup { old_id, source },
-    } = &cmd
-    {
-        let store = crate::env::read_installation()?;
-        let issue = store.read(None, |c| c.lookup_imported_issue(old_id, source.as_deref()))?;
-        return Ok(Out::Text(issue.id.clone(), serde_json::to_value(issue)?));
+    if let Cmd::Import { cmd } = &cmd {
+        return match cmd {
+            ImportCmd::Plan {
+                sources,
+                output,
+                legacy_binary,
+            } => import::plan(sources, output, legacy_binary),
+            ImportCmd::Lookup { old_id, source } => {
+                let store = crate::env::read_installation()?;
+                let issue =
+                    store.read(None, |c| c.lookup_imported_issue(old_id, source.as_deref()))?;
+                Ok(Out::Text(issue.id.clone(), serde_json::to_value(issue)?))
+            }
+            ImportCmd::Apply { plan }
+            | ImportCmd::Verify { plan }
+            | ImportCmd::Activate { plan }
+            | ImportCmd::Rollback { plan }
+            | ImportCmd::Keep { plan } => import::run(g, cmd, plan),
+        };
     }
     if let Cmd::Upgrade {
         bundle,

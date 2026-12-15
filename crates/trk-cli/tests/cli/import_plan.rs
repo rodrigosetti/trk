@@ -6,6 +6,9 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use trk_core::provenance::ImportMapping;
 
+#[path = "import_plan/apply.rs"]
+mod apply;
+
 fn project(root: &Path, name: &str, git: bool) -> PathBuf {
     let path = root.join(name);
     let dir = path.join(".trk");
