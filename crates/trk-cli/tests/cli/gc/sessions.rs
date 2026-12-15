@@ -247,12 +247,19 @@ fn gc_skips_imported_runs_and_uuid_shaped_manual_actors() {
                 .unwrap();
         } else {
             std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("herdr-session.json"),
+                r#"{"terminal":"term-target","space":"target","shared":false}"#,
+            )
+            .unwrap();
             store
                 .write(&format!("agent:omp:{session}"), false, |c| {
                     c.claim(
                         &id,
                         trk_core::ops::ClaimOpts {
                             host: Some(fixture.host.clone()),
+                            launcher: Some("herdr".into()),
+                            terminal: Some("term-target".into()),
                             ..Default::default()
                         },
                     )
@@ -263,6 +270,10 @@ fn gc_skips_imported_runs_and_uuid_shaped_manual_actors() {
         let history = fixture.e.ok(&["show", &id, "--with", "runs,claims,notes"]);
         let result = fixture.run(&["gc", &id]);
         gc_status(gc_issue(&result, &id), "session_dir", "skipped");
+        if !imported {
+            gc_status(gc_issue(&result, &id), "session", "skipped");
+            assert!(fixture.closed_spaces().is_empty());
+        }
         assert!(path.is_dir());
         assert_eq!(
             fixture.e.ok(&["show", &id, "--with", "runs,claims,notes"]),

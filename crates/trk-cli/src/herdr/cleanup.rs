@@ -36,7 +36,16 @@ pub(crate) fn record_session(
         .map_err(|error| format!("cannot record Herdr session: {error}"))
 }
 
-fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, String> {
+enum SessionUse {
+    Label,
+    Cleanup,
+}
+
+fn recorded(
+    env: &Env,
+    claim: &Claim,
+    purpose: SessionUse,
+) -> std::result::Result<Option<Session>, String> {
     let Some((harness, session)) = claim
         .actor
         .strip_prefix("agent:")
@@ -44,12 +53,15 @@ fn recorded(env: &Env, claim: &Claim) -> std::result::Result<Option<Session>, St
     else {
         return Ok(None);
     };
-    if harness.is_empty()
-        || uuid::Uuid::parse_str(session).is_err()
-        || claim.run_id.as_deref() != Some(session)
-    {
-        // Historical/manual actors need not name a trk run session directory.
+    if harness.is_empty() || uuid::Uuid::parse_str(session).is_err() {
         return Ok(None);
+    }
+    // Pre-run metadata can distinguish a shared tab from a dedicated
+    // space for labeling. Only a matching run may authorize cleanup.
+    match claim.run_id.as_deref() {
+        Some(id) if id == session => {}
+        None if matches!(purpose, SessionUse::Label) => {}
+        _ => return Ok(None),
     }
     let directory = env.loc.home.sessions_dir().join(session);
     let path = directory.join("herdr-session.json");
@@ -158,7 +170,7 @@ pub(crate) fn close_session(
     let Some(terminal) = claim.terminal.as_deref() else {
         return Ok(Resource::new("skipped", "claim has no terminal"));
     };
-    let recorded = match recorded(env, claim) {
+    let recorded = match recorded(env, claim, SessionUse::Cleanup) {
         Ok(recorded) => recorded,
         Err(reason) => return Ok(Resource::new("skipped", reason)),
     };
@@ -325,7 +337,7 @@ pub(crate) fn mark_closed(env: &Env, claim: &Claim) -> std::result::Result<(), S
     let Some(terminal) = claim.terminal.as_deref() else {
         return Ok(());
     };
-    let recorded = recorded(env, claim)?;
+    let recorded = recorded(env, claim, SessionUse::Label)?;
     let ui = json_command("herdr-app", &["ls"])?;
     let Some(location) = location(&ui, terminal)? else {
         return Ok(());
