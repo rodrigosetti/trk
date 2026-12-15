@@ -1,4 +1,6 @@
 # Complete, file-free authoring graph. No imports or implicit legacy resources.
+# Git-only user catalog: file with --repo PATH. Omission of the type's repository
+# policy means required; project_root is the selected primary checkout.
 # The harness executable/model are deployment choices, not parser checks.
 schema = 2
 
@@ -26,22 +28,25 @@ integrations = {}
 [workflows.notes]
 workspace = "project_root"
 deliverable = "notes"
-guidance = ["prompts.evidence"]
 
 [compute]
 default = "compute.normal"
 
 [compute.profiles.normal]
 harness = "harnesses.codex"
-model = "gpt-5"
+model = "gpt-6.2-sol"
 reasoning = "medium"
 
 [harnesses.codex]
 command = "codex"
-args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
+args = [
+  "--add-dir", "{{ trk_env.TRK_HOME }}",
+  "-c", "shell_environment_policy.set={{ trk_authority | toml }}",
+  "{tool_policy_args}", "{model_args}", "{reasoning_args}", "--", "{{ briefing }}",
+]
 model_args = ["--model", "{{ model }}"]
 reasoning_args = { medium = ["-c", 'model_reasoning_effort="medium"'] }
-models = { "gpt-5" = ["medium"] }
+models = { "gpt-6.2-sol" = ["medium"] }
 tool_policy = { unrestricted = [] }
 integrations = []
 briefing = "arg"

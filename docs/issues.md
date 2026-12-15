@@ -1,23 +1,31 @@
 # trk
 
-A local issue tracker and agent launcher in one Rust binary. The SQLite database lives in the
-user's tracker home; humans and agents use the same CLI and share the trk skill. `trk run [ID]`
-starts an agent session through a named launcher profile (Rex, Herdr, `hc`, or tmux).
-See [Design and state machine](design.md) for the model.
+trk is a local issue tracker and agent launcher in one Rust binary. Humans and
+agents share one installation: `~/.trk` by default, or the directory selected by
+`TRK_HOME`. Its `trk.db` holds one issue graph across all your checkouts and
+work without a repository. Changing directories never switches databases.
+`trk run [ID]` starts an agent session through a named launcher profile (Rex,
+Herdr, `hc`, or tmux). See [Design and state machine](design.md) for the model.
 
-An issue has a title, named text answers (or a legacy description), notes, a priority, an optional difficulty, a required type (selected by the effective configuration default unless explicitly supplied), an optional epic, a blocker mode (`all` by default), and one of four states:
+An issue has a title, named text answers (or a legacy description), a required
+type, a priority, an optional difficulty, notes, tags, an optional epic, at most
+one repository, a blocker mode (`all` by default) and one of four states:
 
 ```
 open → claimed → closed
-                → waiting → closed   its condition passed with on_pass close, or a human closed it
-                          → claimed  condition wake, human CLI resume, or eligible same-session chat resume
-                          → open     no live session, wake delivery failed, or a human reopened it
+               → open               release, reap or lease expiry
+               → waiting → closed   completion gate passed with evidence, or a human closed it
+                         → claimed  gate wake, human CLI resume or eligible same-session chat resume
+                         → open     continuation unavailable, delivery failed or a human reopened it
+closed → open                       reopen
 ```
 
 A turn ends by closing the issue, releasing it back to **open** for another session,
-or leaving it **waiting**: the work is done once something outside the session happens
-(a merge, a review, a decision). Choose a manual wait for a human decision or an
-eligible named gate. `trk queue run` executes due gates; manual waits never execute.
+or leaving it **waiting** for a merge, review, decision or other prerequisite.
+Waiting ends the claim, not necessarily the session. Choose a manual wait for
+a human decision or an eligible named gate. One installation-wide queue runs
+due gates serially using each wait's accepted context; manual waits never
+execute. See [waiting and queue](waiting-and-queue.md).
 
 The standard `local` and `github` compositions select `change` with a repository
 and `research` without one. Override these with `[issues] default_type` and
@@ -28,26 +36,66 @@ does not establish a global catalog default.
 
 ## Quick start
 
-Replace `04kq7` below with the ID returned by the first `trk create`.
+After [installing the executable](install-upgrade.md), initialize a fresh
+tracker once. This human walkthrough needs neither Git nor an agent launcher.
+If you have old project databases, use the [offline import procedure](install-upgrade.md#planning-an-offline-import)
+instead of pointing `TRK_HOME` at them. `trk install` does not import them.
 
 ```sh
-trk install                                # once, from any directory
+trk install
+trk whoami --json
+```
 
-trk create "Add claim leases" -p P1 --repo ~/src/orch \
-  --field scope="Expire crashed agents' claims." \
-  --field acceptance_criteria="Expired claims become available; live claims stay owned."
-trk create "Enable leases in prod" --repo ~/src/orch --blocked-by 04kq7 \
-  --field scope="Enable claim leases in production." \
-  --field acceptance_criteria="Production uses the verified lease policy."
-trk ready                                   # open, with the issue's blocker mode satisfied
-trk claim 04kq7                          # open → claimed
-trk note 04kq7 "Lease expiry is processed at the start of every write"
-trk close 04kq7 -m "Merged in 9f2c1e0"   # or leave it waiting, below
+Check `data.home` and `data.actor`. If the actor is null, set `email` under
+`[user]` in the tracker home's `config.toml` to your own email before writing.
+Agents use their own agent identity, not the configured human fallback.
+
+Start with independent research. In a standard installation, omitting `--repo`
+selects `research` even inside Git:
+
+```sh
+trk create "Check the filing form" -p P1 \
+  --field question="What do I need to file independent research?" \
+  --field scope="Inspect the default fields in this installation."
+trk list 'repo=none'
+trk ready
+```
+
+Replace `04kq7` below with the **whole ID** printed by `create`, including any
+leading zeroes. Claim the issue, inspect the form, then record what you found
+and close it. The note below assumes the standard fields.
+
+```sh
+trk claim 04kq7
+trk fields
+trk note 04kq7 "The research form requires question and scope, in that order."
+trk close 04kq7 -m "Checked the default form with trk fields."
 trk log 04kq7
 ```
 
-Managed agents are optional. For prerequisites and the qualified path from a first
-tracked run through local landing, see [your first managed run](first-managed-run.md).
+For a change, select a Git checkout you trust. From inside it, `--repo .`
+uses the primary checkout's optional `.trk/config.toml` automatically, with
+no registration. These examples assume the standard `change` contract.
+Replace `8md2x` with the ID of the first change:
+
+```sh
+trk fields --repo . --type change
+trk create "Add claim leases" --repo . --type change -p P1 \
+  --field scope="Expire crashed agents' claims." \
+  --field acceptance_criteria="Expired claims become available; live claims stay owned."
+trk create "Enable leases in production" --repo . --type change --blocked-by 8md2x \
+  --field scope="Enable claim leases in production." \
+  --field acceptance_criteria="Production uses the verified lease policy."
+trk ready --repo .         # the second change must wait for the first
+trk show 8md2x             # works from any directory
+trk list                   # includes the research and both changes
+```
+
+Managed agents are optional. A standard independent research run uses private
+session scratch space; a change runs in an isolated worktree of its saved
+checkout. Inspect the latter with `trk run 8md2x --dry-run --full --json`.
+For prerequisites and the path through local landing, see
+[your first managed run](first-managed-run.md).
 
 Add `--run` to a valid `trk create` command to create an issue and
 immediately launch its agent, equivalent to `trk run <new-ID>` with default routing
@@ -73,16 +121,18 @@ Herdr launch errors include `run_id` and `launch_outcome` (`not_launched` or
 reconciling ownership. Do not blindly retry, reopen a claimed issue, or have a completed
 managed session reacquire its old authority.
 
-Every command takes `--json` (or `--format pretty|json|jsonl`). Scripts should always pass `--json`;
-JSON output is the versioned API (`schema_version: 12`), and errors use the same envelope with a
-stable `code`, a `hint`, and exit codes 1–5.
+For structured results, pass `--json` (or `--format pretty|json|jsonl` to choose
+a format). The [JSON API](json.md) uses `schema_version: 12`; command errors
+include a stable `code`, an optional `hint`, and exit codes 1–5. Parser errors,
+help, SVG graphs, raw queue logs and watch progress are not JSON envelopes.
 
 `trk show ID` is concise by default in both pretty and JSON output. Use
 `trk show ID --verbose --json` for detailed content origins, routing provenance
 and frozen launch plans. Ordinary routing decisions remain in the default view;
 `--with events` still returns the unchanged event timeline.
-`--with runs` selects durable run and claim history, as do `--with claims` and
-`--with all`. `trk runs ID` also reports run history, including runtime status.
+`--with` defaults to `deps,notes`; `--with runs` selects durable run and claim
+history, as do `--with claims` and `--with all`. Use `--with notes,runs` for
+notes alongside both histories. `trk runs ID` also reports runtime status.
 
 Pretty output colors priorities consistently (P0 red, P1 yellow, P2 cyan, P3 dim) and states
 (open green, claimed yellow, waiting cyan, closed dim green). Full issue details (`trk show` and
@@ -103,12 +153,23 @@ shows the type's `repository` policy even when you cannot file it here:
 and `forbidden` needs the selector omitted. Use the same selector for discovery
 and creation to get the right defaults and answer names.
 
-Use `trk create --repo PATH` to associate an issue with a checkout. No `repo add`
-or checkout setup is required. Relative paths start at the directory where you
-invoke trk. You can select a subdirectory, a symlink or a linked worktree; trk
-records the primary checkout. Nested Git repositories, submodules and separate
+Use `trk create --repo PATH` to associate an issue with a checkout. No
+registration, initialization or approval step is needed. Relative paths start
+where you invoke trk. You can select a subdirectory, a symlink or a linked
+worktree; trk records the primary checkout. Nested Git repositories, submodules and separate
 clones have distinct IDs, even if their names or origin URLs match. Missing paths,
 files, non-Git directories and bare repositories cannot be associated.
+
+**Select only checkouts you trust.** For filing, discovery and later runs,
+trk automatically trusts the primary checkout's `.trk/config.toml`, tracked
+or ignored. It can supply executable verification, launcher and gate commands.
+Discovery and previews do not run those commands. If the file is absent,
+the user catalog applies. If it is invalid, operations needing that catalog
+fail rather than silently falling back. Unassociated work ignores it.
+
+`show`, `claim`, `run`, `wait`, `resume` and `close` take the issue ID, not a
+repository override. A follow-up is a new issue: pass `--repo PATH` again
+if it belongs to a checkout. `--worktree` on a claim does not attach one.
 
 In a terminal, omit the title to open `$VISUAL` or `$EDITOR`:
 
@@ -116,7 +177,7 @@ In a terminal, omit the title to open `$VISUAL` or `$EDITOR`:
 trk create                         # No repository, even inside a checkout
 trk create --repo .                # explicitly choose this checkout
 trk create --repo ~/src/api        # choose another checkout
-trk edit 04kq7                     # use this issue's saved association
+trk edit 8md2x                     # use this issue's saved association
 ```
 
 The editor shows **No repository** or a label and the full primary path. Check
@@ -132,10 +193,11 @@ switch repositories. If validation fails, the editor reopens with the error
 and your draft; remove any answers the new type no longer accepts.
 
 `trk fields --repo PATH` discovers filing fields without adding to the inventory.
-`trk list --repo PATH` and `trk ready --repo PATH` show only that checkout's
-issues, without changing how cross-repository blockers are evaluated. An unused
-checkout returns an empty list. Previews and failed filing attempts do not add
-inventory records.
+`trk list` and `trk ready` show matching work across the installation.
+`--repo PATH` filters those rows to one checkout, while `repo=none` selects
+unassociated work. Neither changes how cross-repository blockers are evaluated.
+An unused checkout returns an empty list. Previews and failed filing attempts
+do not add inventory records.
 
 `trk whoami --json` reports the tracker directory as `data.home`. It reports
 `data.repository: null` unless you pass `--repo PATH`, even inside Git. An
@@ -155,9 +217,9 @@ or required fields change, supply the complete target answers in the same edit:
 
 ```sh
 trk fields --type research
-trk edit 04kq7 --clear-repo --type research \
+trk edit 8md2x --clear-repo --type research -t "Choose a lease duration" \
   --field question="Which lease duration fits?" --field scope="Compare observed claim lifetimes."
-trk edit 04kq7 --repo ../api               # keep compatible research answers
+trk edit 8md2x --repo ../api               # keep compatible research answers
 ```
 
 Use `--dry-run` to preview without saving. A failed edit changes nothing.
@@ -201,11 +263,12 @@ Routine discovery returns the type, repository policy and ordered field names,
 independent of inheritance depth. Use `trk fields --repo . --type bug --verbose --json` for full catalog
 provenance and lineage (or `--verbose --format pretty` for readable diagnostics).
 
-Edits replace the complete answer set. To change type, provide the new type and
-all its answers in the same command; invalid input leaves the whole issue unchanged:
+Supplying `--field` on edit replaces the complete answer set. To change type,
+provide the new type and all its answers in the same command. For example,
+to reclassify an issue already associated with a checkout as a standard bug:
 
 ```sh
-trk edit 04kq7 --type bug \
+trk edit 9xaj2 --type bug \
   --field how_to_reproduce="An expired session hangs at login." \
   --field testing_criteria="An expired session returns to login immediately."
 ```
@@ -213,16 +276,21 @@ trk edit 04kq7 --type bug \
 `trk show` displays answers under their saved filing-time labels, in filing order,
 even if the type definition later changes. Existing historical issues retain
 their descriptions on reads and unrelated edits; passing a complete `--field`
-set explicitly converts one to named answers. Unversioned project configuration
-is not supported.
+set explicitly converts one to named answers. Invalid input leaves the whole
+issue unchanged. Both user and repository configuration require `schema = 2`.
 
 ## Issue IDs
 
 Issue IDs are exact, case-sensitive strings: `04kq7` matches neither `4kq7`
-nor `04KQ7`. New IDs are prefix-free; repository association is separate from
-identity. `trk show ID` looks up only the supplied string in the selected
-installation, without consulting import mappings. A legacy spelling still works
-if it is the stored ID, including before migration to a new installation.
+nor `04KQ7`. New IDs are prefix-free, normally five random lowercase base32
+characters, sometimes longer after collisions. Keep even an all-digit ID
+such as `00001` as a string. Supply the complete ID without a repository name
+or `#`. `trk/04kq7` is a Git branch name, not an issue ID.
+Moving an issue or relocating a checkout does not change the ID.
+
+`trk show ID` looks up only the supplied string in the selected installation,
+without consulting import mappings. A legacy spelling works only if it is the
+exact stored ID. Offline import assigns **fresh IDs** to imported issues.
 
 The `install --prefix` option is gone. Remove the obsolete `prefix` key from
 `[issues]` when [upgrading a compatible home](install-upgrade.md); this does not
@@ -237,10 +305,11 @@ the selected installation, not historical mappings.
 ## Historical issue references
 
 `trk show path:ID` no longer opens another tracker. It returns `bad_args` and
-points to `trk import lookup OLD_ID --source TOKEN`. For example:
+points to `trk import lookup OLD_ID --source TOKEN`. For example, substitute
+the token shown for the source in your activated import's `plan.json`:
 
 ```sh
-trk import lookup app-4kq --source api --json
+trk import lookup app-4kq --source src-0123456789abcdef01234567 --json
 ```
 
 Lookup reads the immutable import ledger of the selected installation, not the
@@ -293,10 +362,10 @@ editor includes `difficulty = ""`; an empty value or removing the key clears it.
 `trk show` labels absent difficulty as `unset`; issue JSON uses a string or null.
 Creation and changes (including clearing) are attributed in `trk log`.
 Difficulty does not change priority, ready ordering, authority or a live session.
-In schema-2 projects it selects compute at launch: both standard compositions map
-small to light, standard to normal and hard to deep. Unset uses normal without
-storing an estimate. Project bindings may replace those selections. Preview and
-retained launch history distinguish an absent estimate from explicit standard.
+At launch, both standard compositions map small to light, standard to normal
+and hard to deep. Unset uses normal without storing an estimate. The effective
+catalog can override those selections. Previews and retained launch history
+distinguish an absent estimate from explicit standard.
 Later estimate/config edits affect only later runs.
 
 ## Blockers
@@ -335,18 +404,25 @@ One done blocker and one abandoned blocker satisfy `any`, but not `all`; all
 abandoned blockers leave either mode blocked. `trk show` explains the mode even
 when there are no blockers and labels abandoned edges as not satisfied.
 
-Dashboard `blocks N` counts outgoing blocker edges, not issues guaranteed to become
-ready on completion. Other incoming blockers, the target's mode and its state still
-govern readiness. JSON retains `derived.unblocks_higher_priority` for outgoing
+Dashboard `blocks N` counts outgoing edges to nonclosed issues, not issues
+guaranteed to become ready on completion. Other incoming blockers, the target's
+mode and its state still govern readiness. JSON retains `derived.unblocks_higher_priority` for outgoing
 edges to non-closed higher-priority issues. `derived.progress.closed` is a done
 count, excluding abandoned blockers; its historical key is unchanged.
+
+For a short, read-only check, `trk observe 8md2x --timeout 30s` waits for that
+exact issue to close as done. It adds no edge, creates no durable wait and
+does not release a claim. `--observer ID` identifies the observing issue
+(inferred for a managed run); observing itself or a dependent is rejected.
+An abandoned target or timeout is not success. See [JSON results](json.md).
 
 ## Epics
 
 Epics are installation-wide, curated groups. One epic can span several checkouts
 and unassociated work. An issue belongs to at most one epic.
 Create one explicitly before assigning it. Names start with a lowercase letter and contain
-only lowercase letters, digits and hyphens. Any actor may create an epic.
+only lowercase letters, digits and hyphens. Any actor may create an epic;
+agents should do so only on explicit human request.
 
 | Command | Purpose |
 | --- | --- |
@@ -355,7 +431,7 @@ only lowercase letters, digits and hyphens. Any actor may create an epic.
 | `trk epic list [--all] [--repo PATH] [QUERY]` | Active epics and member counts; `--all` includes archived epics |
 | `trk epic rename <old> <new>` | Rename and cascade every existing issue reference |
 | `trk epic archive <name>` | Hide from the default listing and reject assignments; retain existing members |
-| `trk create TITLE --epic <name>` | Assign an existing active epic at creation |
+| `--epic <name>` on `trk create` | Assign an existing active epic alongside the type's required answers |
 | `trk edit <ID> --epic <name>` | Assign or change the epic |
 | `trk edit <ID> --clear-epic` | Remove the epic |
 
@@ -383,8 +459,10 @@ Assigning or clearing membership records an issue `set` event.
 
 ## Tags
 
-Project-approved tag names and instruction text are listed by `trk tag list`.
-Assign several with `trk create TITLE --tag NAME --tag OTHER`.
+`trk tag list` shows the user catalog's tag names and instruction text. Creation
+and additions validate names in the selected issue context; a checkout with
+its own manifest supplies its own tag definitions. Add `--tag NAME --tag OTHER`
+to a complete `trk create` command to assign several.
 Edit membership with repeatable `trk edit ID --add-tag NAME --remove-tag OTHER`,
 or remove every membership with `trk edit ID --clear-tags`. Clear cannot be
 combined with add/remove. Assignments are atomic and duplicate-free; unknown

@@ -189,7 +189,7 @@ impl JsonSchema for SchemaVersion {
     }
 }
 
-/// Both project/user configuration and imported bundle manifests use this grammar.
+/// User configuration, optional repository overrides and imported bundles share this grammar.
 /// Imports expose names; only `use` activates a composition. Missing fields are
 /// omissions, not effective defaults. A resolver supplies defaults and inheritance.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -216,7 +216,8 @@ pub struct Manifest {
     pub landings: BTreeMap<Name, Landing>,
     #[serde(default)]
     pub gates: BTreeMap<Name, Gate>,
-    /// Project-root grants only; imported and user entries never authorize execution.
+    /// Grants come only from the selected root (repository manifest if present,
+    /// otherwise user manifest), never from imports or a lower layer.
     #[serde(default)]
     pub gate_execution: BTreeMap<GateRef, gate_execution::GateExecution>,
     #[serde(default)]
@@ -252,7 +253,8 @@ pub struct Manifest {
     /// Workers belong to their defining root; imported workers are inert.
     #[serde(default)]
     pub workers: BTreeMap<Name, settings::Worker>,
-    /// Only the project root contributes tags; descriptions are literal text.
+    /// Literal instructions from the selected root only: repository manifest
+    /// if present, otherwise user manifest. Tags do not merge across roots.
     #[serde(default, deserialize_with = "crate::config::deserialize_tags")]
     pub tags: BTreeMap<String, String>,
 }

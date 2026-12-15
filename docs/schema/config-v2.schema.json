@@ -2,7 +2,7 @@
   "$id": "https://rodrigosetti.github.io/trk/schema/config-v2.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manifest",
-  "description": "Both project/user configuration and imported bundle manifests use this grammar.\nImports expose names; only `use` activates a composition. Missing fields are\nomissions, not effective defaults. A resolver supplies defaults and inheritance.",
+  "description": "User configuration, optional repository overrides and imported bundles share this grammar.\nImports expose names; only `use` activates a composition. Missing fields are\nomissions, not effective defaults. A resolver supplies defaults and inheritance.",
   "type": "object",
   "properties": {
     "schema": {
@@ -113,7 +113,7 @@
       "default": {}
     },
     "gate_execution": {
-      "description": "Project-root grants only; imported and user entries never authorize execution.",
+      "description": "Grants come only from the selected root (repository manifest if present,\notherwise user manifest), never from imports or a lower layer.",
       "type": "object",
       "additionalProperties": false,
       "patternProperties": {
@@ -227,7 +227,7 @@
       "default": {}
     },
     "tags": {
-      "description": "Only the project root contributes tags; descriptions are literal text.",
+      "description": "Literal instructions from the selected root only: repository manifest\nif present, otherwise user manifest. Tags do not merge across roots.",
       "type": "object",
       "additionalProperties": {
         "type": "string"

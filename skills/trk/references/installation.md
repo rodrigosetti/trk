@@ -2,48 +2,61 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
-`not_installed` means the selected user home (`TRK_HOME`, default `~/.trk`)
-isn't initialized. Ask before running `trk install` once from any directory.
-It creates the database and standalone configuration there and sets up the
-shared skill under `HOME`, not in the checkout. No Git or launcher is required.
-Use an absolute home across directory changes; managed runs propagate it.
+Install the executable separately. `not_installed` means the selected user
+installation (`TRK_HOME`, default `~/.trk`) isn't initialized. Ask before
+running `trk install` once from any directory. It creates `trk.db` and
+`config.toml` there and sets up the shared skill under `HOME`, not in the
+checkout. No Git, registration, service or launcher is required. Use an absolute
+home across directory changes; managed runs propagate it. A checkout's optional
+`.trk/config.toml` is [configuration](configuration.md), never another database.
 
 Never bypass a legacy `TRK_DIR` or `--dir` refusal, reseed a partial home or
 point the new CLI at project databases. Preserve the matching binaries and
 complete trackers for separate offline import. Fresh setup checks for legacy
 settings under `$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise
 `~/.config/trk`. If found, stop for human review, backup and manual conversion;
-there is no automatic inheritance. Check for stale project-local skills.
+there is no automatic inheritance. Have the operator archive the old configuration
+outside the effective legacy path, initialize a clean home and merge only reviewed
+schema-2 settings, rebasing relative paths. Check for stale project-local skills
+that shadow the shared one. Do not overwrite them or change Git excludes.
 
 ## Project cutover is human-operated
 
 Finish legacy sessions on their original installation. Do not replace the
 coordinating binary, switch homes mid-session, import live data or operate
-supervision. A test home alone does not isolate shared skills, Git worktrees,
-launcher endpoints or absolute paths. Use disposable homes and independent
-repositories with test harnesses, never a live terminal destination.
+supervision. A test `TRK_HOME` alone does not isolate shared skills, Git
+worktrees, launcher endpoints or absolute paths. Rehearse with a disposable
+`HOME` **and** absolute `TRK_HOME`, independent Git copies and test harnesses,
+never a live terminal destination.
 
 Refer the operator to the [cutover runbook](https://rodrigosetti.github.io/trk/install-upgrade.html#human-cutover-runbook).
 Pause worker and manual admissions **before** the last landing; drain the
 old queue and sessions before stopping it. A plan marked `inspection_only`
 cannot qualify for activation. Never clear claims, locks or evidence; after
-normal recovery and backup the operator must plan again. `import apply` builds
-separately; verification is not activation. Keep the exact review, mappings,
-journal, backups and compatible binaries. See [recovery](recovery.md).
+normal recovery and backup the operator must plan again. Review all explicit
+sources, configuration changes, old/new IDs, epic renames and graph mappings.
+`import apply` builds separately; `import verify` is not activation. Only a
+human may `import activate`, `import rollback` or `import keep` using the exact
+reviewed plan. Keep the review, mappings, journal, backups and compatible
+binaries. See [recovery](recovery.md).
 Sealed `schema25_*` offline migration history in project versions 28–29 is
 archival only. Validation copies are not import sources. On `unsupported_database`
 stop and report it; never remove history or seals to fit the importer.
 
 For a compatible **per-user** upgrade, preview with `trk upgrade --json`
-before opening the home with ordinary commands. Review shared and repository
-settings, fields and `run ID --dry-run --full` for each affected context.
+before opening the home with ordinary commands. Review database readiness and
+configuration separately. Preserve the entire installation and old binary;
+`trk backup PATH` makes a database copy only. A semantic `upgrade --apply`
+requires the saved review and explicit `--accept` of its artifact hash. Do not
+automatically execute suggested commands. Check shared and affected repository
+settings, fields, agent checks and `run ID --dry-run --full` in each context.
 Never substitute `upgrade` or `install` for project import.
 
 ## Fresh setup and launcher selection
 
 Fresh built-in installs without an explicit launcher choice prefer an already-running,
-qualified local Rex for the first detected native harness (`omp`, `claude`, `codex`
-or `pi`). Read-only capability probes pin its explicit Unix endpoint; they do not
+qualified local Rex if the first detected harness is native (`omp`, `claude`,
+`codex` or `pi`). Read-only capability probes pin its explicit Unix endpoint; they do not
 install/start Rex or establish provider authentication, trust or harness readiness.
 Rex is preferred, not required by either standard composition. Herdr, `hc`, tmux
 and custom profiles remain supported alternatives. Set `[launcher] use = ["tmux"]`
@@ -65,8 +78,8 @@ See the optional [first managed run](https://rodrigosetti.github.io/trk/first-ma
 for authentication, headless PATH/endpoint, qualified versions and local landing.
 
 New `trk install` selects the `local` composition of `builtin:standard@1`
-implicitly; `--bundle github` selects its GitHub PR composition and requires
-authenticated `gh`. `--list-bundles` lists compositions without writes.
+implicitly; `--bundle github` selects its GitHub PR composition. GitHub delivery
+requires authenticated `gh`. `--list-bundles` lists compositions without writes.
 Removed `--preset` and `--list-presets` have no aliases; use the bundle flags.
 Normal installs write user settings plus `schema = 2`,
 `use = "std.compositions.local"` (or `.github`) and `[imports]`

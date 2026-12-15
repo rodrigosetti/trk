@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Initialize once with `trk install` from any directory. `~/.trk` (or `TRK_HOME`) owns the database, settings and runtime files. Shared agent guidance defaults to `~/.agents/skills/trk`. No upward discovery, `TRK_DIR`, `--dir` or checkout registration.
+- Issue IDs are exact strings such as `04kq7`; retain leading zeroes. Use `#04kq7` in notes, `04kq7` on the CLI, `trk/04kq7` for a new issue branch. Translate old IDs with `trk import lookup OLD_ID --source TOKEN`, never by stripping a prefix.
+- Terminal and Herdr dashboards show independent and repository work together. Creating starts with **No repository** regardless of filters. JSON schema 12 reports issue identity separately from the nullable repository.
+- One human-controlled queue serializes checks across checkouts. Repository workers stay scoped to their checkout. Recovery and cleanup use recorded identities, not the current directory. Follow the [human cutover and rollback procedure](docs/install-upgrade.md#human-cutover-runbook) before replacing a coordinating binary.
 - New SQLite installations use version 30 with optional repository associations and pinned run history. Project databases through version 29 require separate offline import; opening or reinstalling no longer upgrades them in place. Keep the matching project binary and backups.
 - `trk import plan SOURCE... --output DIR`, `apply` and `verify` prepare an offline migration with historical ID lookup, full archives and an isolated candidate. Human-only `activate` retires old databases before cutover. `rollback` restores interrupted or unwritten imports and freezes rather than discarding new work.
 - Offline import recognizes sealed schema-25 history in version 28–29 projects, including archived watcher evidence. Retired waits remain non-executable; validation copies are rejected.

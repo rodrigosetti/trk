@@ -104,6 +104,31 @@ workspace = "tracker_configuration""#,
 }
 
 #[test]
+fn custom_examples_distinguish_checkout_only_and_independent_filing() {
+    use trk_core::config_v2::{catalog::Catalog, graph::ImportGraph};
+
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/config-v2");
+    for (file, independent) in [("custom.toml", false), ("standard-custom.toml", true)] {
+        let graph = ImportGraph::load(&examples.join(file), &()).unwrap();
+        let catalog = Catalog::resolve(None, &graph).unwrap();
+        for has_repository in [false, true] {
+            let selected = catalog.select_for_filing(None, has_repository);
+            if !has_repository && !independent {
+                assert!(
+                    selected.is_err(),
+                    "{file} must not default to checkout work"
+                );
+                let explicit = catalog.select_for_filing(Some("investigation"), false);
+                assert!(explicit.is_err());
+            } else {
+                let (active, _) = selected.unwrap();
+                assert_eq!(active.selection.value.identity.name, "investigation");
+            }
+        }
+    }
+}
+
+#[test]
 fn mode_detection_does_not_resolve_imports_or_modify_legacy_configuration() {
     let text = "[issues]\ndefault_type = 'feature'\n[harness.custom]\ncommand = 'custom'\n";
     assert_eq!(
@@ -151,6 +176,7 @@ fn strict_keys_shapes_kinds_and_enums_are_rejected_by_both_contracts() {
         "unknown = 1",
         "use = 'std.agents.writer'",
         "use = ['std.compositions.local']",
+        "[issues]\nprefix = 'demo'",
         "[issues]\ndefault_typo = 'bug'",
         "[issues]\ndefault_type = 2",
         "[queue]\nmax_wakes = -1",

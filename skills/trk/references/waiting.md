@@ -5,10 +5,10 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 ## Blocking observation
 
 Use `trk observe TARGET --timeout 20m --json` to block the current CLI process
-until another local issue closes as `done`, without model polling or a shell
+until another issue in this installation closes as `done`, without model polling or a shell
 watcher. The timeout is required: a positive integer with unit `ms`, `s`, `m`,
 `h`, `d` or `w`, not bare seconds. `TARGET` and optional `--observer ID`
-require exact, case-sensitive local IDs,
+require exact, case-sensitive IDs across repositories and independent work,
 and `:` qualifications are unsupported (`bad_args`, exit 2). The canonical
 tracker database path and file identity stay pinned; removal/replacement errors
 do not silently switch trackers.
@@ -52,6 +52,13 @@ if ended, expired or replaced, stop rather than reclaiming or writing.
 
 Use `wait` instead of `close` when your part is finished but the issue is not done until something else happens. It ends your claim.
 
+Use the issue's exact ID from any directory. The stored association selects
+the catalog; there is no `--repo` override. Discovery does not run handlers.
+Inspect `waiting.context` on a gated wait: the accepted workspace, repository,
+branch, base and verification settings are not reselected from the queue's cwd.
+An independent timer binds its workspace without inventing a checkout. Branch
+landing requires the actual repository and issue worktree.
+
 ```bash
 trk gates --issue <ID> --json
 # Use the selected landing policy, not both:
@@ -65,14 +72,18 @@ Only `manual` and `gated` waits exist. Manual waits have no executing handler,
 schedule or result. `queue run --all` excludes them; an explicit ID cannot run them.
 They reject gate-only options.
 Discover the selected workflow's eligible gates before submitting typed
-`--param NAME=JSON` values. Project-defined gates use the same catalog and
-`gate-v1` executable contract as standard gates; do not author raw shell waits.
+`--param NAME=JSON` values. Custom gates in user or repository configuration
+use the same catalog and `gate-v1` executable contract as standard gates;
+do not author raw shell waits. Only when an eligible gate explicitly requests
+an isolated script and your role permits it, supply `--script-file FILE` for
+its single script input (immutable UTF-8, at most 16 KiB).
 An imported definition alone is not activation. Unknown inputs, wrong types,
 revoked handlers and unavailable required capabilities refuse rather than fall back.
 
 Use only the accepted JSON `context` for repository, worktree, branch and base
-when applicable. Never infer them from scratch, the tracker home or shell variables. Ordinary handlers
-inherit the runner environment except managed actor/run/authority variables;
+when applicable. Never infer them from scratch, the tracker home or shell
+variables. Ordinary handlers inherit the runner environment with the installation
+`TRK_HOME` pinned and managed actor/run/authority and Git context stripped;
 this is not isolation. Isolated script transports and result handlers instead
 receive only a fixed system PATH, with operator-bound context kept separate from
 the credential-free guest.
@@ -118,7 +129,7 @@ publication. Choose a repeat-safe command within the gate's timeout.
 repository/base. The standard gate defaults to trusted `completion_policy =
 "pr_level"`: the human merge decision accepts the final contents even after a
 rebase or force-push. A rewrite could drop the fix; CI does not prove it remains.
-Projects can opt into `strict_ancestry`, requiring an identical or descendant
+The gate's owner can opt into `strict_ancestry`, requiring an identical or descendant
 head (a descendant revert can still remove the fix). This gate-level setting
 inherits without replacing the handler and is never a `--param` input.
 Both modes require authenticated merge evidence and attempt-bound receipts,
@@ -171,8 +182,9 @@ endpoint/block; legacy launchers require their pinned `send`. The `resumed`
 outcome reports `delivered: true`, meaning launcher delivery only, not harness
 acknowledgement or completion. Historical pi-host sessions cannot resume through
 the removed runtime and never fall back to terminal input.
-`trk inbox ID --json` inspects retained historical message state and provenance;
-queued, acknowledged and completed remain distinct historical facts.
+`trk runs ID --json` exposes historical message state and provenance in each
+attempt's `delivery.inbox`; queued, acknowledged and completed remain distinct
+historical facts.
 
 Only the human can add `--start-if-gone`. The original still resumes normally
 if live. Only confirmed local absence permits a new tracked run under ordinary

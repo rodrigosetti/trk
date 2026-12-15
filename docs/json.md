@@ -9,6 +9,8 @@ view of the same command result, not a separate query.
 This chapter covers ordinary CLI command results, not every invocation with
 `--json`. These paths do not produce the success envelope:
 
+- `trk graph` writes raw SVG to stdout, or writes the image to `-o PATH`
+  with empty stdout. Graph rendering diagnostics go to stderr.
 - `trk queue run --watch` prints human-readable progress lines as conditions
   finish, even with a JSON format selected. Use a single `trk queue run --json`
   pass for machine-readable results, or `trk dashboard --json` for bounded,
@@ -28,19 +30,19 @@ An ordinary successful `--json` command writes one JSON document to stdout:
   "ok": true,
   "schema_version": 12,
   "data": [
-    {"id": "04kq7", "state": "open", "type": "change"}
+    {"id": "00001", "state": "open", "type": "research", "repository": null}
   ]
 }
 ```
 
 This example could be produced by
-`trk list --fields id,state,type --json`. The current output schema version is
+`trk list 'repo=none' --fields id,state,type,repository --json`. The current output schema version is
 **12**, as defined by the checked-in `trk_core::SCHEMA_VERSION` used by the renderer,
 independent of the installed binary's version or SQLite migration version. Within
 an output schema version, keys are only added; removing or
 renaming keys requires a version bump. Version 3 replaced the old issue `agent`
-field with required `type`; version 4 removed issue `project` and `repo` because a
-database contains one project. Version 5 simplifies note objects to the fields
+field with required `type`; version 4 removed issue `project` and `repo` under
+the former one-project-per-database model. Version 5 simplifies note objects to the fields
 listed below. Version 6 renames waiting and queue fields; see the
 [migration reference](#schema-6-migration). Version 7 makes `show` concise by
 default; use `trk show ID --verbose --json` for the previous detailed issue
@@ -54,28 +56,37 @@ results; `--full` preserves its previous full output shapes. Stored launch-plan
 snapshots are unchanged. Version 11 removes `prefix` from installation receipts
 and `whoami` data and drops the `ambiguous_id` error: only exact, case-sensitive
 issue IDs resolve. Version 12 uses `whoami.data.home` in place of `dir` and
-`user_dir`, exposes repository context separately from issue IDs, and replaces
+`user_dir`, removes `whoami.data.root`, exposes repository context separately from issue IDs, and replaces
 qualified `show` with explicit [import lookup](issues.md#historical-issue-references).
 The public envelope version is independent of database schema and configuration
 grammar versions.
-The [machine-readable schema](schema/cli-v12.schema.json) covers the envelope
-and defines the issue identity, checkout, `whoami`, import lookup and mention
-shapes.
+The [machine-readable schema](schema/cli-v12.schema.json) validates the envelope.
+Use its named `$defs` separately for command data: for example, `issue` for a
+full issue's identity and association, `dashboard` for a snapshot, `whoami`
+for installation context and `fields` for a filing contract. Projections can
+omit keys and do not necessarily match a full object.
 See the [upgrade boundary](waiting-and-queue.md#upgrade-boundary).
-`fields` returns `type`, `repository` (`required`, `optional` or `forbidden`)
-and ordered `fields`. `trk fields --type TYPE --verbose --json` adds `origin`,
-including `origin.repository.value`, `compatibility_default` and ordered
-`origins` (empty for the compatibility default). Explicit discovery does not
-require the type to be fileable in this context. `whoami` reports the selected
-`default_type` and `default_type_without_repository` (null if unavailable).
-Verbose `fields`, `whoami` and `agent check` expose `context.repository_root`
+
+`fields` returns `type`, `repository` (a **policy string**: `required`, `optional`
+or `forbidden`) and ordered `fields`. `trk fields --type TYPE --verbose --json`
+adds `origin`, including `origin.repository.value`, `compatibility_default` and
+ordered `origins` (empty for the compatibility default of `required`). Explicit
+discovery does not require the type to be fileable in this context.
+`whoami` reports the selected `default_type` (empty string if unavailable)
+and `default_type_without_repository` (null if unavailable).
+Verbose `fields`, ordinary `whoami` and `agent check` expose `context.repository_root`
 (null for the user context), `manifests` in precedence order, `composition`,
 `default_type`, `selected` route/workspace/landing and `settings` source chains.
-Pass `--repo PATH` to inspect a checkout without associating an issue.
+Pass `--repo PATH` to inspect a checkout without associating an issue. This
+selects the primary checkout's automatically trusted `.trk/config.toml` when
+present. No registration or trust prompt is involved.
 Consumers should tolerate additional keys, test `ok`, and handle optional fields
 rather than infer success from the data shape.
 
+
 Treat issue IDs as exact, case-sensitive strings, preserving leading zeroes.
+New IDs have no prefix and can be longer than five characters. Do not parse a
+checkout name from an ID or send the `#` used for [prose mentions](#prose-mention-metadata).
 The `repository` field on full issue objects and `dashboard.data.issues` rows
 is null for unassociated issues; otherwise it contains `id`, `primary_root`,
 `git_common_dir`, `git_identity`, and nullable `label` and `unavailable_since`.
@@ -84,24 +95,27 @@ Treat `id` and `git_identity` as opaque strings. Inventory reads report stored
 metadata, not a live filesystem probe. Relocation preserves `id`; it does not
 change old issue events, runs or accepted waits.
 
-`trk whoami --json` reports the tracker home in `data.home`. Its
-`data.repository` is null without `--repo`, even when invoked inside Git.
+`trk whoami --json` reports the absolute tracker home in `data.home`
+(`~/.trk` by default, or `TRK_HOME`). `data.db` is the installation's database
+path. `data.repository` is null without `--repo`, even when invoked inside Git.
 `trk whoami --repo PATH --json` returns the selected checkout in the same
-object shape, but its `id` is null if the checkout is not recorded.
+object shape, but its `id` is null if the checkout is not recorded. This is
+distinct from an issue with `repository: null`.
 
-`create` without `--repo PATH` files unassociated work. `edit` preserves the
+`create` without `--repo PATH` files unassociated work. For associated work
+the `create` event includes `payload.repository_id`. `edit` preserves the
 association unless given `--repo PATH` or `--clear-repo`. A change produces
 one attributed `set` event: `payload.changes.repository_id` contains `from`
 and `to` (opaque IDs or null) and `origin` for the destination type. Type and
 answer changes appear in the same event. Use `fields --verbose` in the target
 context to inspect that contract before editing.
 
-Per-project queue enablement adds `queue` to `whoami`, `queue list` and
-`dashboard` within schema **6**. It removes or renames no fields, so no JSON
-schema bump is needed; `queue_running` and `queue_runner` remain unchanged.
+`repo move` records a separate installation-wide `set` event with null
+`issue_id`; `payload.repository_move` contains `id`, `from` and `to`. Each
+endpoint records `primary_root`, `git_common_dir` and `git_identity`.
 
 `whoami` and `install` also expose `install_source`. Its `status` is `unknown`
-when `.trk/install-source.json` is missing, `available` with a `source`, or
+when `install-source.json` is missing from the tracker home, `available` with a `source`, or
 `unavailable` with a nullable `source` and a diagnostic `reason`.
 Source objects have `kind: "bundle"` with `name: "builtin:standard@1"` and
 `composition: "local"` or `"github"`; `kind: "manifest"` with an absolute `path`
@@ -117,19 +131,24 @@ The type of `data` depends on the command:
 
 | Command/result | JSON `data` |
 | --- | --- |
+| `install` (ordinary setup) | `home`, `dir` (same path), `db`, `db_created`, file lists `written`, `kept` and `differ`, nullable `detected`, `install_source`, `skill` and `warnings`. Use `home` for both `install` and `whoami`. |
+| `whoami [--repo PATH]` | Installation, actor (possibly null), checkout or null, catalog context, issue counts and queue state. Counts and queue are installation-wide even with a selector. |
+| `create`, `edit`, `claim`, `release`, `close`, `wait`, `reopen` | One issue object. A filing preview does not reserve IDs. `create --run` returns a run receipt instead; if launch fails, `error.issue` identifies the saved issue. |
+| `note ID` | `{seq}` identifying the new note event. |
 | `list`, `ready` | Installation-wide issue array, or projected objects with `--fields`. `--repo PATH` and `repo=none` restrict rows, not `deps` or `derived.blocked_by`. Empty results are `[]`. |
 | `repo list` | Array of recorded checkout objects ordered by `primary_root`, including checkouts that are no longer present on disk. |
 | `repo move OLD_PATH NEW_PATH` | Updated checkout object with the original repository ID. |
 | `show <ID>` | One issue object from the selected installation. No import mapping is consulted. `path:ID` returns `bad_args` with a `trk import lookup OLD_ID --source TOKEN` hint. |
 | `show <ID> <ID>...` | Array of issue objects. |
-| `import plan SOURCE... --output DIR` | Same object as `DIR/plan.json`: `format`, `status` (`review` or `inspection_only`), `destination`, `sources`, `blockers`, `decisions`, `actions`, `dependencies`, `references`, `ambiguous_issues` (old ID to candidate tokens), `mappings`. Inspect `status` even on success. `DIR/mappings.json` is the `mappings` object keyed by source token, entity kind and exact old string key. See [offline planning](install-upgrade.md#planning-an-offline-import). |
+| `import plan SOURCE... --output DIR` | Same object as `DIR/plan.json`: `format`, `status` (`review` or `inspection_only`), `destination`, `sources`, `legacy_binaries`, `archive_digest`, optional `publication_review`, `blockers`, `decisions`, `actions`, `dependencies`, `references`, `ambiguous_issues` (old ID to candidate tokens), `mappings`. Inspect `status` even on success. `DIR/mappings.json` is the `mappings` object keyed by source token, entity kind and exact old string key. See [offline planning](install-upgrade.md#planning-an-offline-import). |
 | `import apply PLAN`, `import verify PLAN`, `import activate PLAN`, `import rollback PLAN`, `import keep PLAN` | `status` (`applied`, `verified`, `activated`, `already_imported`, `rolled_back` or `kept`), absolute `plan`, `destination` home, `build` and `mappings` paths. Apply builds a private candidate only. Activation and recovery are human-only. Rollback after writes returns `invalid_state` with `backup` and leaves maintenance in effect. See [recovery](install-upgrade.md#interrupted-activation-and-rollback). |
 | `import lookup OLD_ID [--source TOKEN]` | One `{source, old_id, id}` object, all strings, from the immutable import ledger in the selected installation. |
 | `fields [--repo PATH] [--type TYPE] [--verbose]` | Selected `type`, `repository` policy and ordered required `fields` (possibly `[]`); `--verbose` adds catalog `origin` and `context`. |
-| `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all project events including epic and queue-setting changes with null `issue_id`. |
+| `log [ID]` | Array of timeline events, including notes, in sequence order; without ID, all installation events including epic, checkout relocation and queue-setting changes with null `issue_id`. |
+| `observe ID --timeout DURATION [--observer ID]` | Read-only observation: `issue`, `tracker` (database path), `revision`, `close_reason: "done"` and `observed_at`. `invalid_state` with `error.outcome` distinguishes `abandoned`, `timeout`, `cancelled` and `tracker_changed`. |
 | `epic create`, `epic edit`, `epic rename`, `epic archive` | Epic object: `name`, `description`, `created_by`, `created_at`, `archived_at`, `issue_count` (members in all states). |
 | `epic list [--all] [--repo PATH] [QUERY]` | Array of epic objects; active by default. With a member filter, only matching epics appear and `issue_count` counts matching members. |
-| `tag list` | Array of `{name, description}` objects in stable name order, with literal description text. An empty catalog is `[]`. |
+| `tag list` | Array of `{name, description}` objects from the user catalog in stable name order, with literal description text. An empty catalog is `[]`. |
 | `queue` / `queue list` | Object with waiting `issues`, `queue`, legacy `queue_runner`, and nullable `lock`. |
 | `queue schedule` | Object with `at`, `runner`, `running`, `queued`, `scheduled`, and `stalled`; see below. |
 | `queue run` (one pass) | Object with `busy`, `results`, and optional `holder` or `gc`; see below. |
@@ -139,18 +158,18 @@ The type of `data` depends on the command:
 | `worker list` | Object with `workers` (the WorkerStatus array described below) and independent `queue` state. Empty results have `workers: []`. |
 | `worker status NAME` | One WorkerStatus object plus `queue`; an entirely unknown name returns `not_found`. |
 | `run [ID]`, including `--dry-run` and `--print` | Compact receipt by default; `--full` returns the previous full redacted output. Batches wrap each result as described below. |
+| `sessions` | Array of active or waiting agent sessions, with `issue` (ID), claim fields, state, liveness, `claim_authority` and nullable managed-run `diagnostics`. |
 | `runs <ID>` | Array of flattened durable run records plus independent `terminal_presence`, `harness_ready`, `claim_authority`, `waiting`, `delivery`, and `recovery` diagnostics; see below. |
 | `attach <ID> [--run <full-run-id>]` | Attach result including `run_id` for a managed run and the selected `terminal`. Explicit run IDs must belong to the issue; attach does not restore authority or deliver input. |
 | Other commands | The command's typed object/array. Even commands silent in pretty mode can return JSON data. |
 | Native Rex `send` | Launcher delivery only, as for legacy terminal launchers. An explicit paste and Enter target the pinned endpoint/block. No harness conversation identity, acknowledgement or completion is implied. |
 | Human `resume` | `outcome` is `resumed` for original-session restoration (`delivered: true` means launcher delivery only) or `replacement_started` for a fresh tracked launch with the instructions in its starting briefing. See [Human-authorized resume](waiting-and-queue.md#human-authorized-resume). |
-| `inbox ID` | Read-only `{issue, run_id, messages}` history. Each row retains IDs, generation, source, actor, text, state, timestamps and reason; a staged row can have a null grant. |
-| `dashboard` | Snapshot with open `issues`, counts, activity, runner status, and recent `condition_runs`; see below. |
+| `dashboard [--repo PATH]` | Snapshot with nonclosed `issues`, `repositories`, `repository_filter`, counts, activity, workers, runner status and recent `condition_runs`; see below. |
 
 An import source token is an exact, opaque label from an import report, not a
 filesystem path or checkout basename. Without `--source`, lookup succeeds only
 when exactly one mapping matches. Multiple matches return `ambiguous_reference`
-(exit 2) with `error.candidates`, an array of `{source, old_id, id}` objects.
+(exit 2) with `error.old_id` and `error.candidates`, an array of `{source, old_id, id}` objects.
 No match returns `not_found` (exit 3), without falling back to canonical issue
 lookup or opening another database.
 
@@ -177,8 +196,10 @@ source. A mention never creates an edge, backlink or artifact link.
 Native OMP, Claude, Codex and pi on Rex and legacy launchers use terminal
 delivery, without inbox receipts. Historical pi-host runs, messages and receipts
 remain readable, but the removed runtime cannot launch, restore or accept input.
-Historical sessions retain their recorded delivery path and are never redirected
-to terminal delivery.
+Inspect them under `trk runs ID --json` → `data[].delivery.inbox`. Each row
+retains message and run IDs, generation, source, actor, text, state, timestamps
+and reason; a staged row can have a null `grant`. Historical sessions retain
+their recorded delivery path and are never redirected to terminal delivery.
 
 `--fields` changes object keys as well as pretty table columns. Saved views can
 also supply fields. For example, `--fields id,claimed-by,ready` emits exactly
@@ -246,14 +267,14 @@ string), its nullable `repository`, `run_id` (null in previews), `actor`, `agent
 `routing` (`type`, `workflow`, `landing`, `compute`), `model`, `reasoning`,
 the `workspace` summary and `base`, `worktree`, `session_dir`, `terminal`, `launcher`,
 `status`, `warnings` and `briefing_delivery`. Status is `preview`, `prepared`,
-`started` or `exited`; started results also retain `briefing_sent`, placement
+`started` or `exited`; `exited` adds a nullable `exit_code`. Started results retain `briefing_sent`, placement
 details and a `diagnostics.command` pointing to `trk log ID --json`.
 `briefing_delivery` is `not_started` for preview/preparation; started results use
 `harness_invocation` for argument/file delivery, `launcher_delivered` for a
 successful terminal send, or `not_delivered`. These report launch/delivery only,
 not harness acknowledgement or completion. Prompt text, provenance, `execution`
 and `plan` are omitted. Compact previews also include `manifests`; full plans
-include `issue.repository` and `provenance.manifests`.
+include `issue.repository`, `identity.home` and `provenance.manifests`.
 In version 12 a plan for a stored issue retains the full issue repository object;
 use `issue.repository.primary_root` instead of `issue.repository.root`.
 An agent preview without an issue can use a synthetic checkout object with
@@ -261,7 +282,7 @@ An agent preview without an issue can use a synthetic checkout object with
 
 `--full` preserves the previous full output shape: the redacted plan is the
 top-level `data` for previews and `--print`, and the `plan` field for started
-results. It does not change preparation, launch or persisted snapshots.
+and exited results. It does not change preparation, launch or persisted snapshots.
 With `--limit N` above one, `data.results` contains ordered
 `{issue, status, data}` successes or `{issue, status: "failed", error}` failures;
 each success uses the same compact/full choice. A failed batch returns all
@@ -275,18 +296,22 @@ identity and lifecycle evidence; it is not a recompilation of historical plans.
 and `session_dir` when a launch plan was recorded. These paths describe the
 original attempt, not the checkout or directory used to inspect it.
 
-Started launches also persist a separate `launch_delivery` timeline event with
-`run_id`, redacted `launcher_output`, `warnings` and `briefing_sent`, so compact
+Started launches also persist a separate `set` event with
+`payload.launch_delivery` containing `run_id`, redacted `launcher_output`,
+`warnings` and `briefing_sent`, so compact
 output does not discard launcher diagnostics.
 
 ### Durable run diagnostics
 
 `runs ID` returns all retained managed attempts for that issue, not only live
-sessions. Each row includes the durable run fields directly (`id`, actor, routing,
-workspace, launcher/terminal bindings, authority generation and outcome), rather
-than nesting the record under another key. These records survive restart and
-launcher outages. `show ID --with runs` remains the stored, runtime-independent
-history.
+sessions. Each row includes the durable run fields directly (`id` is the run
+ID, `issue_id` is the exact issue ID, plus actor, harness, worktree, branch,
+launcher/terminal bindings, authority generation and outcome). When recorded,
+`repository_id` and `checkout` identify the **original** association. `checkout`
+contains `primary_root`, `git_common_dir` and `git_identity`. Both keys are
+omitted for runs without a recorded checkout, unlike the nullable `repository`
+in a compact receipt. These records survive restart and launcher outages.
+`show ID --with runs` remains the stored, runtime-independent history.
 
 The added read-time fields are independent:
 
@@ -318,7 +343,7 @@ success envelope:
   `at`, `op` and `payload`; notes are events with `op: "note"` and their text in
   `payload.body`.
 - Other results: one line containing the command's whole `data` value. In
-  particular, `show A B --format jsonl` emits **one array**, not one issue per line.
+  particular, `show 04kq7 8md2x --format jsonl` emits **one array**, not one issue per line.
 
 JSONL success values have no `ok` or `schema_version` wrapper. On failure the
 renderer instead writes the same **pretty-printed, potentially multiline error
@@ -337,9 +362,10 @@ trk show 04kq7 --json | jq '.data.derived'
 issue activity and check history to that checkout. `repository_filter` is the
 selected primary root or null. `repositories` is the full recorded inventory,
 even for checkouts with no open work. Queue state, workers and epic totals stay
-global. Repeat the selector when polling. The selector, inventory and complete
-dependency edges all affect the token, including changes outside the visible
-rows. An unregistered checkout matches nothing and is not registered by a read.
+global, including queue-setting events in `activity`. Repeat the selector
+when polling. The selector, inventory and displayed dependency edges all
+affect the token, including changes outside the visible rows. An unused
+checkout matches no issues and is not added to the inventory by a read.
 
 Every `trk dashboard --json` snapshot includes `data.etag`, an opaque, stable
 hash of the snapshot. Compare it as a string; do not parse it. Only these paths
@@ -350,6 +376,7 @@ are excluded from the hash:
 - `data.queue_runner.heartbeat_at`
 - `data.queue.runner.heartbeat_at` (the same runner, also exposed under `queue`)
 - `data.queue.supervisor.heartbeat_at`
+- `data.workers[].supervisor.heartbeat_at`
 
 All other snapshot fields participate, including runner and supervisor presence
 and liveness. Heartbeat-only updates do not change the token, but a stale runner
@@ -396,15 +423,16 @@ The normal issue representation contains:
 | Fields | Meaning |
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | Authored identity and content; priorities are `P0`–`P3`, and type is required. |
+| `repository` | Stored checkout object or null. Its opaque `id` is a repository ID, not the issue ID. |
 | `content` | Tagged original content: `{"kind":"legacy_description","text":"..."}` for legacy issues, or `{"kind":"fields","fields":["name", "..."],"answers":{"name":"original text"}}` for named answers. `fields` is the filing-time order; `show --verbose` also includes `origin`, the catalog's field-list provenance. Empty lists and historical names survive later type changes/removal. `description` remains unchanged for legacy issues and is empty for fields content. |
 | `epic` | Optional curated epic name or null. Unknown or archived assignments return `invalid_field` with active epic names in `error.allowed`; assignment never creates one. |
 | `tags` | Sorted, duplicate-free tag-name array; old and untagged issues return `[]`. Removed definitions remain visible on existing members. |
 | `difficulty` | Optional authored estimate: `"small"`, `"standard"`, `"hard"` or null. Never inferred or backfilled; independent of priority and ready ordering. Create events include the input; edits and clears record attributed `set` events with `changes.difficulty.from` and `.to` (null for absence). |
 | `blocker_mode` | Incoming blocker policy: `"all"` (default) requires every blocker to finish as done; `"any"` requires one. No blockers satisfies either mode. |
 | `state`, `close_reason` | State is `open`, `claimed`, `waiting` or `closed`; close reason is `done`, `abandoned` or null. |
-| `waiting` | Null unless waiting. Otherwise a durable accepted snapshot with required `kind` (`"manual"` or `"gated"`), `wait_id`, lifecycle `revision`, `accepted_at`, `pending_work`, `original_claim` and bound `obligations`. See [accepted waits](#accepted-waits). |
+| `waiting` | Null unless waiting. Otherwise a durable accepted snapshot with `kind` (`"manual"` or `"gated"`), `wait_id`, lifecycle `revision`, `accepted_at`, `pending_work`, nullable `repository`, `original_claim` and bound `obligations`. See [accepted waits](#accepted-waits). |
 | `claim` | Active claim or null. Contains `actor`, `on_behalf_of`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`, and optional pinned `launcher` and immediate restoration `cause`. A waiting session's ended claim is not an active claim. |
-| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, title, state, close_reason, priority, epic}`; `close_reason` is `done`, `abandoned` or null, and `epic` is the other issue's epic name or null. List/ready and ordinary show include blocker relationships. |
+| `deps` | When requested, `blocked_by` and `blocks` arrays of `{id, repository, title, state, close_reason, priority, epic}`; `repository` and `epic` are the other issue's checkout object and epic name (each nullable). `close_reason` is `done`, `abandoned` or null. List/ready and ordinary show include blocker relationships. |
 | `derived` | Computed read-time state: `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, and `unblocks_higher_priority` (outgoing edges to non-closed higher-priority issues, with `id` and `priority`; not a promise of downstream readiness). When blockers exist, also `progress: {total, closed}`: `total` counts all incoming blockers; the historical key `closed` is a done count, excluding abandoned blockers. |
 | `created_by`, `created_at`, `updated_at`, `closed_at` | Authorship and timestamps; `closed_at` is null before closure. |
 
@@ -412,8 +440,10 @@ Additional fields depend on context:
 
 - `links` appears only when nonempty; each entry has `url` and an optional `label`.
 - `wake_count` appears when positive and the issue is waiting or claimed.
-- `show --with notes,events,deps,claims,runs` selects extra sections (`--with all`
-  selects all). Notes have `seq`, `actor`, `at`, `body`, `amends`.
+- `show ID` defaults to `--with deps,notes`. `--with` replaces that selection,
+  always retaining dependencies; `--with all` selects notes, events, dependencies
+  and both histories. Notes have `seq`, `actor`, `at`, `body`, `amends` and
+  optionally `wake`.
   Events use the timeline shape above. Historical claims add `released_at` and
   `release_reason` to the claim shape.
   Selecting `claims`, `runs` or `all` includes both claim history and `runs`, the
@@ -425,10 +455,11 @@ Additional fields depend on context:
   Inbox receipts do not promise exactly-once effects. Queued work can be revoked
   before consumption; acknowledged but unsettled work is uncertain and is not
   automatically replayed after restore or replacement.
-- `show` adds `routing` for a known issue type, including useful scalar routing
-  decisions and the resolved worktree policy. Detailed source and provenance
-  fields require `--verbose`. Use `trk show --with notes,deps,claims` for
-  additional issue context.
+- `show` adds `routing` when the current issue type and catalog are available.
+  The concise form contains `type` and `route` with `agent` and `workflow`
+  names. `--verbose` includes selection and route provenance. A missing
+  checkout or invalid repository catalog does not substitute a user route.
+  Use `trk run ID --dry-run --full --json` to inspect a prospective workspace.
 - `show` adds `launches` when schema-2 run plans have been recorded. Default
   entries contain `claim`, `at`, `actor`, `status`, `agent`, `model` and `run_id`
   when recorded. `trk show ID --verbose --json` instead retains the previous
@@ -442,8 +473,9 @@ Additional fields depend on context:
   `--with events` is unchanged: the timeline retains the same snapshot in
   `payload.launch_plan`.
 
-Timestamps are RFC 3339 UTC with second precision, such as
-`2026-11-21T18:02:11Z`; relative times are a pretty-output presentation only.
+Issue timestamps are RFC 3339 UTC with second precision, such as
+`2026-11-21T18:02:11Z`; operational timestamps such as heartbeats can include
+fractional seconds. Relative times are a pretty-output presentation only.
 Derived fields are not stored. See [sessions](sessions.md) for claim metadata and
 [waiting and queue](waiting-and-queue.md) for waiting state.
 
@@ -456,7 +488,9 @@ JSON schema **6**.
 
 `dashboard --json` includes `blocker_mode` and `epic` (name or null) on each issue,
 and `repository`, `close_reason` and `epic` on every `blocked_by` / `blocks` edge, referring to the other issue.
-The snapshot remains ordered by group, priority, then age; core does not bucket by epic.
+`blocked_by` includes all direct prerequisites; `blocks` includes only nonclosed
+dependents. Both can include issues outside the checkout filter. The snapshot
+remains ordered by group, priority, then age; core does not bucket by epic.
 `epic_totals` maps epic names with members to their total issue counts across every
 state, including closed issues and archived epics. Unassigned issues are excluded.
 Every dashboard issue also includes its sorted `tags` array. The snapshot's top-level
@@ -481,9 +515,11 @@ reconstruct acceptance from current configuration or query a provider.
   attempt, runner timestamps, accepted snapshot and sanitized observation or
   classified runner error. Older facts are never relabeled as a fresh observation.
 
-`original_claim` records the original claim/session identity (or null when no
-historical claim exists); it is not active authority. Replacing a wait creates a
-new ID/revision and preserves the old acceptance record.
+`repository` is the checkout snapshot at acceptance or null, not a live probe
+or a reference to the directory that starts the queue. `original_claim` records
+the original claim/session identity (or null when no historical claim exists);
+it is not active authority. Replacing a wait creates a new ID/revision and
+preserves the old acceptance record.
 
 Named-gate `waiting.result` and optional issue-level `gate_result` use a
 `GateResultRecord`, not the queue pass's `result` string:
@@ -557,10 +593,13 @@ Only the live queue lock holder's current condition is reported. Expired watcher
 dead/reused local PIDs and unverified remote one-shot locks never establish a
 running condition; reads do not remove their stored rows.
 
-### Project queue enablement
+<a id="project-queue-enablement"></a>
+
+### Installation queue enablement
 
 `whoami`, `queue list` (including bare `queue`) and `dashboard` expose the same
-`queue` object:
+installation-wide `queue` object. Schema 6 added it without removing
+`queue_running` or `queue_runner`:
 
 ```json
 {
@@ -574,7 +613,7 @@ running condition; reads do not remove their stored rows.
 }
 ```
 
-`enabled` is persisted once per project database, defaulting to false.
+`enabled` is persisted once per installation, defaulting to false.
 `set_by` is the human actor ID and `set_at` the RFC 3339 UTC timestamp of the last
 change; both are null until the first change. Repeating the current value
 preserves attribution and creates no event. Reads need no actor; core writes
@@ -602,12 +641,13 @@ for startup, retry and failure-history semantics.
 
 A stale lock alone does not imply `working`. Human-only `queue start` enables
 intent and launches or adopts a runner/supervisor; `queue stop` disables intent
-and stops verified local watchers, retaining the project supervisor while any worker is enabled. Manual one-shot
+and stops verified local watchers, retaining the shared supervisor while any
+worker is enabled. Manual one-shot
 `queue run` remains available regardless of enablement. A manual watcher started
 while disabled remains unmanaged until it observes enabled intent; after that,
 it exits when it observes disabled intent at a safe boundary, including idle polling.
 
-Every actual change appends a project-wide `set` event with null `issue_id`,
+Every actual change appends an installation-wide `set` event with null `issue_id`,
 the human `actor`, timestamp `at`, and payload
 `{"queue":{"from":false,"to":true}}` (or the reverse). `log` and dashboard
 `activity` include these events; pretty timelines describe who enabled or
@@ -635,7 +675,7 @@ wait object or null; `queued`, `scheduled`, and `stalled` are arrays of those
 objects. Manual waits are excluded.
 
 Each object contains `issue` (issue ID), `title` and the flattened
-[accepted-wait](#accepted-waits) payload for its `kind`, plus live schedule fields:
+[accepted-wait](#accepted-waits) payload, including `repository`, plus live schedule fields:
 `next_run_at`, `due`, `phase`, `queue_position`, `eta_at`, `started_at` and
 `estimated_duration_ms`. Gates retain their accepted identity, typed inputs,
 display schema and optional exact `result`, including last-check evidence.
@@ -721,8 +761,10 @@ invalid explicit issue/condition request still use the error protocol below.
 ### Recorded executions
 
 `trk dashboard --json` includes `condition_runs`, a persisted journal separate from
-append-only issue activity. It contains the latest 100 completed executions across
-the project, ordered by descending `seq`, including retries and skipped/stale runs.
+append-only issue activity. It retains the latest 100 completed executions across
+the installation, ordered by descending `seq`, including retries and skipped/stale
+runs. `--repo PATH` shows matching entries from that shared history, not 100
+entries per checkout.
 Every entry has `seq`, `issue_id`, `result`, `at` (completion timestamp, RFC 3339 UTC),
 `duration_ms` (command execution time), `exit` (nullable compatibility value),
 `timed_out`, `output` (bounded observation summary or runner-error diagnostic),
@@ -749,8 +791,9 @@ Condition results may also include `wake`; recorded executions always expose nul
 `missing_terminal`, `unknown_host`, `nonlocal_host`, `gone_terminal`,
 `launcher_unavailable`, `send_unavailable`, `liveness_unknown`, `wake_cap_exhausted`,
 `delivery_failed`, `replacement_started`, `replacement_failed`, and `stale`.
-`queued` is durable inbox intent, never acknowledgement or completion. Inspect
-`inbox ID` for later consumption and settlement; the restored claim still expires.
+Historical `queued` records durable inbox intent, never acknowledgement or
+completion. Inspect `trk runs ID --json` → `data[].delivery.inbox` for later
+consumption and settlement; a restored claim can still expire.
 Dashboard issues expose nullable `wake` from the latest diagnostic applicable to
 their lifecycle revision. Non-stale attempted wakes also append a structured note
 with `payload.wake`, a human-readable body, and `payload.revision`; stale outcomes
@@ -793,8 +836,9 @@ Argument-parser errors occur before the renderer exists: unknown options,
 missing required CLI arguments and invalid option values use the parser's
 stderr text and exit 2, with empty stdout even with `--json`. For example,
 `trk resume 04kq7 -m "continue" --json` uses the removed `-m` option and
-produces a usage diagnostic, not an `ok: false` envelope; pass the message as a
-positional argument instead. Help/version output is also not a JSON envelope.
+produces a usage diagnostic, not an `ok: false` envelope. A human can instead
+use `trk resume 04kq7 --message "continue" --json` or give the message as a
+positional argument. Help/version output is also not a JSON envelope.
 
 Keep these parser failures distinct from domain errors after parsing, such as
 `bad_args` or `not_found`, which still use the stdout error envelope above.

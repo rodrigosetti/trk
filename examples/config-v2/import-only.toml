@@ -1,5 +1,5 @@
 # Importing exposes public names; it does not activate a composition or routes.
-# This is a valid authoring document, not a complete runnable configuration.
+# Alone this is not runnable. As a repository override it keeps the user composition.
 schema = 2
 
 [imports]

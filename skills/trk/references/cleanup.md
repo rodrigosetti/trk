@@ -4,9 +4,14 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 
 ## Clean up closed issues
 
+Without IDs, `trk gc` considers eligible issues across the whole installation,
+including independent work and other repositories. The caller's checkout and
+dashboard filters never limit collection. Preview the exact selection first.
+
 ```bash
 trk gc --dry-run --json                   # preview closed-as-done resources
-trk gc <ID> --json                        # collect one closed issue's resources
+trk gc <ID> --dry-run --json              # inspect one issue's recorded resources
+trk gc <ID> --json                        # collect that issue's resources
 trk gc --older-than 7d --abandoned --json # also include abandoned issues older than a week
 ```
 
@@ -29,12 +34,17 @@ spelling, aliases and today's launcher defaults are not evidence. Preview recove
 `trk gc <ID> --legacy-hc --dry-run --json`; never bypass skipped safety checks.
 
 GC uses the installation's recorded local runs, not your cwd or today's defaults.
-The original `sessions/<run-id>/` directory can be collected even for unassociated
-scratch; actor text or a UUID alone is not ownership. Replaced or symlinked paths,
+Inspect `trk runs ID --json` for the original workspace, session directory and
+checkout identity. Neither a primary-checkout cwd nor a manual claim grants
+ownership of a Git worktree. The original `TRK_HOME/sessions/<run-id>/`
+directory can be collected even for independent scratch; actor text or a UUID
+alone is not ownership. Replaced or symlinked paths,
 current directories, live attempts and uncertain owners are skipped. Internal symlinks
 are removed without following targets. Missing, moved or mismatched primary checkouts
-are not retargeted. Git must confirm the recorded linked worktree and branch. No forced
-removal or pruning; branch deletion uses `-d` only after worktrees are removed or absent.
+are not retargeted. The repository ID, primary path and physical Git common
+directory must agree. Git must confirm the recorded linked worktree and branch.
+No forced removal or pruning; branch deletion requires matching reflog identity
+and uses `-d` only after worktrees are removed or absent.
 GC retains imported history, archives, user settings and gate evidence. A `gate_artifacts`
 skip is informational; it does not block completion of disposable-resource cleanup.
 

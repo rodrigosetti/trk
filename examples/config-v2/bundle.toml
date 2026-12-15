@@ -1,4 +1,5 @@
-# A bundle uses the same grammar as a project. No `use`: export, do not activate.
+# Import this bundle as team and select use = "team.compositions.review".
+# No `use` here: export, do not activate. This composition requires --repo PATH.
 schema = 2
 
 [imports]
@@ -48,8 +49,13 @@ extends = "prompts.evidence"
 append_guidance = ["prompts.risks", "prompts.summary"]
 
 [types.base]
+repository = "required"
 fields = ["revision", "scope"]
-guidance = ["prompts.evidence"]
+guidance = ["prompts.review_scope", "prompts.evidence"]
+
+[prompts.review_scope]
+source = "inline"
+text = "Inspect the specified revision without editing or approving it. Record findings and limitations in trk notes."
 
 [types.review]
 extends = "types.base"
@@ -72,19 +78,14 @@ workspace = "project_root"
 deliverable = "notes"
 
 [landings.local]
-kind = "local_merge"
+extends = "std.landings.local_merge"
 # Exported for branch workflows; never bound to the notes workflow.
 
 [harnesses.review]
-command = "codex"
-args = ["exec", "{model_args}", "{reasoning_args}", "{builtin_tools_args}", "{{ briefing }}"]
-model_args = ["--model", "{{ model }}"]
-tool_policy = { unrestricted = [] }
-integrations = []
-briefing = "arg"
+extends = "std.harnesses.codex"
 
 [compute.profiles.normal]
-extends = "std.compute.normal"
+extends = "std.compute.normal_codex"
 harness = "harnesses.review"
 
 [compositions.base]

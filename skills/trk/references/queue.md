@@ -4,7 +4,16 @@ Read only for this task. The [common safeguards](../SKILL.md) still apply; this 
 
 ## Run the waiting queue
 
+One queue runs gates serially across the installation. Starting in a checkout
+does **not** restrict a pass to that repository. Each wait uses its own accepted
+repository (or none), workspace, handler and gate settings. A slow check can
+delay other repositories. Manual waits never execute; independent timers need
+no Git. A real pass can publish changes, wake or replace sessions, close issues
+and clean up resources. Check authorization and scope first.
+
 ```bash
+trk queue list --json             # manual and gated waits
+trk queue schedule --json         # read-only, including future and stalled checks
 trk queue run --json              # run due named gates, one at a time
 trk queue run <ID> --json         # select one named gate; isolated retry schedules still apply
 trk queue run --all --json        # include not-yet-due gates, except isolated script retries
@@ -12,8 +21,9 @@ trk queue run --dry-run --json    # preview gates and eligible cleanup without c
 trk queue run --no-gc --json      # run gates without automatic cleanup
 ```
 
-Queue dispositions describe lifecycle and delivery, separately from the exact
-gate result's observation or runner-error evidence:
+Dry runs report `would_run` with the gate and any preview problem, not a gate
+observation. In a real pass inspect `data.results[].result` for each lifecycle
+and delivery outcome separately from the gate's observation or runner error:
 
 | Result | Outcome |
 | --- | --- |
@@ -33,8 +43,11 @@ diagnostic in `output`, not combined stdout/stderr. Compatibility `exit` values
 are pending `75`, needs attention `1`, satisfied `0`, runner error `null`; these
 are not process exits or substitutes for structured evidence. An actual nonzero
 handler exit, including 75, is a runner error. Historical journal entries remain
-unchanged. Only one `trk queue run` runs at a time (`"busy": true` means another
-is running), so conditions that merge never race.
+unchanged. Only one pass owns the queue at a time. `"busy": true` means the
+pass could not acquire ownership; inspect `holder` and any already completed
+results. The holder may be another pass, GC or restoration. For a stale
+holder, ask a human to check the runner and gate process group on the recorded
+host before using `trk queue unlock`. Never remove locks manually.
 
 `[queue] start_if_gone` defaults to `true`, including when omitted. It applies
 to repair and continuation wakes only when the tracked local original is
@@ -43,9 +56,9 @@ budgets. An uncertain launch retains its claim; inspect `trk show ID --with
 notes,runs,claims` and the launcher before attempting another start. Set
 `start_if_gone = false` to reopen rather than replace; human resume is unchanged.
 
-One queue runs gates serially across the installation. Each wait uses its own
-accepted repository, workspace and gate settings, not the checkout where the
-queue starts. Manual waits never execute; unassociated timers need no Git.
+`[queue]` settings belong to the user installation, not repository overlays.
+One-shot passes do not enable the watcher. Only a human may revive a down
+queue, including with `trk dashboard --revive-queue`.
 
 Humans can use `trk queue start [--pause DURATION] [--no-gc]` (default pause `30s`)
 to enable the queue and launch a supervised detached watcher, or adopt an existing
@@ -86,7 +99,8 @@ Remote managed watchers likewise stop at a disabled boundary. Re-exec retains
 runner identity and log redirection. `trk queue log [-n N|--lines N] [-f|--follow]`
 shows the last 20 lines by default; following is long-running. The tracker home's `queue.log`
 is truncated in place above 1 MiB at start, watch-pass boundaries, idle polls and
-heartbeats, not a hard per-write cap. Log/control files are Git-excluded runtime state.
+heartbeats, not a hard per-write cap. Log and control files belong to the
+installation, not a working tree.
 
 Non-ID passes also clean up all eligible closed-as-done issues, including manual closes,
 under the same queue lock and safety rules as `trk gc`. Abandoned issues are excluded.

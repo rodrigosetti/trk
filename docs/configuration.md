@@ -15,7 +15,12 @@ usability of obsolete configuration. They never silently substitute a workflow.
 
 The installation is `~/.trk/` or the directory selected by `TRK_HOME`. It owns
 `trk.db`, `config.toml`, session files, worktrees, checks, backups and queue state.
-There is no upward search. Running from a Git checkout is not a selector.
+There is no upward search. Running from a Git checkout is not a selector:
+`trk create` files independent work there too. Pass `--repo PATH` for each
+associated issue, including follow-ups. `trk edit ID` keeps the association;
+use `--repo PATH` to request a move or `--clear-repo` to detach eligible work.
+Issues share one dependency graph. Use the exact ID as text (`0a2cd`, not
+`a2cd`); there is no configurable issue prefix or repository namespace.
 
 Settings resolve **built-in defaults → user manifest → optional repository
 manifest**. Select a checkout with `--repo .` or `--repo PATH` when filing
@@ -34,19 +39,25 @@ verify = "cargo test"
 ```
 
 Selecting a checkout **trusts its configuration**, tracked or ignored, without
-registration or a prompt. Review executable settings as you would build
-scripts. Inspect without running configured commands:
+registration or a prompt. Later launches and automation for associated issues
+trust it too. Review executable settings as you would build scripts. Inspect
+the resolved manifests, type, route, workspace and landing without running
+configured commands:
 
 ```sh
 trk whoami                         # user catalog only
+trk fields --verbose               # independent default, even inside Git
+trk agent check                    # user catalog and compatible plans
 trk whoami --repo ../api
 trk fields --repo ../api --verbose
 trk agent check --repo ../api
 trk run ID --dry-run --full        # stored checkout, if any
 ```
 
-Keep identity, leases, chat-resume policy, queue settings, installation capacity,
-skill paths and `[run] worktrees` in the user manifest. Repository roots may
+In the user manifest, set `[user] email` for the human identity and
+`[claims] agent_lease` for ordinary agent leases (default `"30m"`). These,
+chat-resume policy, queue settings, installation capacity, skill paths and
+`[run] worktrees` are installation-only. Repository manifests may
 override base, verification, type defaults, routes, bindings, compute and
 launcher choices. Ordinary keys inherit independently; arrays replace, named
 views inherit unspecified keys and same-name launcher profiles replace whole
@@ -64,7 +75,14 @@ fails with `config_invalid`, not fallback to the next profile. Keep original
 profile names and definitions for retained attempts; missing provenance or liveness
 does not authorize borrowing another profile. See [launcher profiles](launchers.md)
 for optional operations, driver behavior and recovery.
-Omitted skill settings use `.agents/skills/trk` without links.
+
+`[skill] path` defaults to `.agents/skills/trk` with no `links`. Relative
+skill paths are under the user's **home directory**, not the tracker or
+checkout. An empty path disables skill installation. In contrast, relative
+`[run] worktrees` paths are under **`TRK_HOME`**. The default layout is
+`worktrees/<repository-id>/<issue-id>`; a custom root holds `<issue-id>`
+directly. Absolute paths and `~/…` also work for `worktrees`.
+
 `[issues] default_type` selects the type with a checkout; use
 `default_type_without_repository` for the no-checkout context. If omitted,
 the latter reuses the former only if the type allows filing without a checkout.
@@ -72,14 +90,16 @@ Otherwise select a type explicitly. `trk fields`, CLI and editor creation, and
 `trk whoami` use the same context default. See [type policies and workspace
 compatibility](config-schema-2.md#effective-catalog-and-layered-activation).
 Agents, types, prompts and workflows resolve through explicit manifests and imports.
-Includes are bundle-local, not searched project-first or in the user directory.
-Managed launches preserve the installation with `TRK_HOME`.
+Includes are bundle-local, not searched across manifests. Managed launches
+retain an absolute `TRK_HOME`, actor and run identity even after changing directories.
 
 Issue creation and explicit type edits accept active catalog type names.
 Removing a definition does not invalidate historical issue content; inspect
-required answers with `trk fields --type TYPE --json`.
+required answers with `trk fields --type TYPE --json`, adding `--repo PATH`
+for the intended checkout. A type can require, allow or forbid a repository;
+inspecting its policy does not make it eligible in the current context.
 
-In schema-2 projects, interactive `trk create` and `trk edit` use one labeled
+Interactive `trk create` and `trk edit` use one labeled
 `[[fields]]` section per required field, in type order. Write multiline answers
 inside each section's triple-quoted `text` value (TOML escaping applies). Saving
 with missing or blank answers reopens the editor with the field names; no partial
@@ -105,11 +125,12 @@ Directory seeds are refused; supply an explicit bundle manifest.
 base = "develop"
 ```
 
-When `base` is omitted, trk checks `origin/HEAD`, then the primary checkout's
-current branch, then falls back to `main`. An explicit `base` takes precedence.
+For repository work, when `base` is omitted, trk checks `origin/HEAD`, then
+the primary checkout's current branch, then falls back to `main`. An explicit
+`base` takes precedence. Independent work has no base, branch or verification command.
 Gate handlers receive the accepted base in JSON `context.base`,
-not a synthesized `TRK_BASE` environment variable; instruction and briefing prompt
-templates can use `{{ base }}`.
+not a synthesized `TRK_BASE` environment variable. Guard `{{ base }}` in prompt
+templates with `{% if issue.repository %}` for types that allow either context.
 
 Landing is bound by the selected composition and workflow, not a filename recipe.
 `--bundle local` selects verified local integration; `--bundle github` selects PR
@@ -119,13 +140,20 @@ GitHub delivery requires installed, authenticated `gh`.
 Define custom workflows and landings in an explicit manifest; see the
 [schema-2 reference](config-schema-2.md).
 
-Trusted gate context also records issue/workflow, repository, worktree, branch
-and run identity separately from typed inputs. Ordinary handlers inherit the
-runner environment except managed actor/run/authority variables; no shell-condition
-`TRK_DIR` export is promised. Isolated script transports and result handlers instead
-receive only `PATH=/usr/bin:/bin`, not tracker, home or credential variables.
+Trusted gate context records issue/workflow, workspace, repository, worktree,
+branch and run identity separately from typed inputs. Ordinary handlers receive
+the runner environment with `TRK_HOME` set to the installation, but without
+managed actor/run/authority variables or Git overrides. Isolated script transports
+and result handlers receive only `PATH=/usr/bin:/bin`, not tracker, home or
+credential variables.
 The operator must separately enforce the credential-free guest boundary; see
 [waiting and queue](waiting-and-queue.md#opt-in-isolated-production-observations).
+
+`[queue]` controls one serialized queue for the whole installation, not a
+watcher per repository. `trk list`, `trk sessions` and `trk queue schedule`
+span associated and independent work. Use `trk list --repo PATH` to filter
+by checkout or `trk list repo=none` for independent issues. Filters do not
+remove other issues from blocker evaluation.
 
 | Queue setting | Default, also when omitted | Meaning |
 | --- | --- | --- |
@@ -138,7 +166,10 @@ The operator must separately enforce the credential-free guest boundary; see
 
 ### Project-approved tags
 
-Define the catalog in the schema-2 project's `.trk/config.toml`:
+Define `[tags]` in the user manifest for independent work and for checkouts
+without a manifest. If a checkout has its own `.trk/config.toml`, that file
+alone supplies its tag catalog, even if it only overrides another setting.
+Tags are not combined across manifests or taken from imported bundles.
 
 ```toml
 [tags]
@@ -152,33 +183,34 @@ Capture visual evidence after the final change.
 Names must start with an ASCII lowercase letter and contain only lowercase
 letters, digits, and single hyphens separating nonempty segments. Descriptions
 must be nonblank strings; multiline text and surrounding whitespace are preserved.
-These examples are project conventions, not built-in behavior.
+These examples are author-defined conventions, not built-in behavior.
 
-`trk tag list` shows names and descriptions in stable name order; add `--json`
+`trk tag list` shows the **user** catalog in stable name order; add `--json`
 for an array of `{ "name": "...", "description": "..." }` objects.
-An omitted `[tags]` table means an empty catalog (`[]` in JSON).
-Only project definitions count: user settings and imported bundles cannot add
-effective tags. Listing never evaluates descriptions as templates or commands,
+An omitted `[tags]` means an empty catalog (`[]` in JSON). Inspect checkout
+definitions in the primary manifest; `trk whoami --repo PATH --json` reports
+setting origins. Listing never evaluates descriptions as templates or commands,
 assigns tags to issues, or applies their instructions implicitly.
 
-Assign tags with `trk create --tag NAME` or `trk edit ID --add-tag NAME`.
+Assign tags with `trk create --tag NAME` (also pass `--repo PATH` for
+associated work) or `trk edit ID --add-tag NAME`.
 Session briefings append a **Tag instructions** section containing only assigned
 names and their literal descriptions, in name order. Agent preview, `run --dry-run --full`
-and actual launches share this rendering. Definitions are resolved from project
-config for each launch; edits affect the next launch, not an existing session.
+and actual launches share this rendering. Definitions are resolved for the
+issue's stored context at each launch; edits do not retune an existing session.
 A missing assigned definition prevents launch before claiming or preparing work:
 restore its `[tags]` entry or remove the assignment with `trk edit ID --remove-tag NAME`.
 Untagged briefings are unchanged.
 
-Tags supplement type and project guidance; they do not grant permissions or
-override the selected workflow or delivery policy. For example, a project might
+Tags supplement type and repository guidance; they do not grant permissions or
+override the selected workflow or delivery policy. For example, a repository might
 define `auto-merge` to request auto-merge on an **already authorized GitHub delivery
 path**. That tag grants no new merge permission and cannot replace local landing
 or another selected delivery path.
 
 ### Named workers
 
-Define installation workers in `TRK_HOME/config.toml` for global ready queries.
+Define installation workers in the user manifest for global ready queries.
 Define checkout workers in the primary `.trk/config.toml` for work associated
 with that repository only. Use `--repo PATH` on worker commands to select the
 latter. Neither scope inherits worker definitions from the other or from imports.
@@ -198,19 +230,20 @@ query = "tag=visual-proof"
 slots = 1
 ```
 
-Both fields are required. `query` accepts ready-work filters and `@saved-view`
-references; saved-view ordering and limits apply. `slots` must be a positive
-integer and bounds this worker's outstanding attempts across explicit ticks and
-opted-in supervision, including waiting sessions. Adding the table does not launch
-work or change worker or queue enablement. Humans enable continuous admission with
+Each worker requires `query` and `slots`. The query accepts ready-work filters
+and `@saved-view` references; saved-view ordering and limits apply. A positive
+`slots` value caps outstanding attempts across explicit ticks and opted-in
+supervision, including waiting sessions. Adding a table does not launch work
+or change worker or queue enablement. Humans enable continuous admission with
 `trk worker start backend` and stop new admissions with `trk worker stop backend`.
 Use `trk worker stop --all` to disable all enabled workers, including
 workers whose definitions were removed, without stopping sessions or waiting checks.
 See [named workers](sessions.md#named-workers) for previews, durable occupancy,
 supervision and interrupted-launch recovery.
 
-The visual worker uses the shared [project-approved tag](#project-approved-tags)
-`visual-proof` above, including its briefing instructions. Assign it with
+The visual worker selects stored `visual-proof` membership. Define the
+[tag](#project-approved-tags) in each applicable catalog; its instructions
+come from the issue's context, not the worker's. Assign it with
 `trk edit ID --add-tag visual-proof`. Tags and `@saved-view` selectors are shared
 with `trk ready` and `trk run --query`; there is no worker-specific `tags` field.
 Preview with `trk ready 'tag=visual-proof'`,
@@ -245,10 +278,11 @@ Select compute through `[compute] default` and difficulty bindings, using explic
 harness resources rather than `[harness] prefer` or directory profiles.
 See [standard compute](standard-compute.md) for supported adapters, model/reasoning
 overrides and capability checks. Custom policies must retain shell execution for
-the trk CLI and writes to the selected `TRK_DIR`, even outside the worktree.
-Harness tool policies are not filesystem sandboxes.
+the trk CLI and access to the selected `TRK_HOME`, including writes outside the
+worktree. Harness tool policies are not filesystem sandboxes.
 
-To override the model while retaining the standard OMP adapter:
+To change the model for **unset difficulty** while retaining the standard OMP adapter,
+set the following in the user or repository manifest:
 
 ```toml
 [compute.profiles.project]
@@ -259,7 +293,9 @@ model = "openai-codex/gpt-6.3-astra"
 default = "compute.project"
 ```
 
-This example assumes `[imports] std = "builtin:standard@1"` is already declared.
+This fragment assumes `[imports] std = "builtin:standard@1"` in the **same**
+manifest. Update an existing `[compute]` rather than declaring it twice.
+Explicit `small`, `standard` and `hard` mappings still take precedence.
 
 Use `trk agent preview AGENT --issue ID --json` to inspect compiled instructions
 and briefing, and `trk run ID --dry-run --full --json` for the selected plan without
@@ -268,21 +304,18 @@ compact receipt. `--print` instead claims and prepares without launching.
 Keep the original named launcher profiles for retained attempts.
 
 `[wait] chat_resume = true` is the default, including when `[wait]` is omitted.
-Set `chat_resume = false` under `[wait]` in `.trk/config.toml` to require human
+Set `chat_resume = false` under `[wait]` in the user manifest to require human
 CLI resume instead of allowing the waiting agent to report an actual human chat
 reply. This applies only to conditionless waits; condition waits always refuse CLI chat
 resume, preserving the automatic `[queue] max_wakes` defense. Restoring the
 original claim through either path preserves `wake_count`. See
 [waiting and queue](waiting-and-queue.md#same-session-chat-resume).
 
-
-There is no cross-project view: `trk list`, `trk sessions` and `trk queue run --watch` act on the
-project of the working directory, so each project needs its own `trk queue run --watch`.
-
-
 ### Migration: waiting settings
 
-The old `[check]` table is rejected with `config_invalid` and a migration hint;
-there is no fallback. Move `interval`, `timeout`, `max_wakes`, `gc`, and `gc_grace`
-to `[queue]`, move `verify` to `[run]`, and remove `[check]` entirely.
-Do not copy `verify` into `[queue]`.
+The old `[check]` table is rejected with `config_invalid`; there is no
+fallback. When adapting legacy settings, move `interval`, `timeout`, `max_wakes`,
+`gc`, and `gc_grace` to `[queue]` in the user manifest. Move `verify` to
+`[run]` in the relevant user or checkout manifest, not `[queue]`, and remove
+`[check]` entirely. For old project databases, follow the separate
+[offline import and human cutover](install-upgrade.md#upgrading-existing-projects).

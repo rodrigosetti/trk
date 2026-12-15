@@ -4,9 +4,10 @@
 is the distributable schema-2 submanifest. It exports resources; importing it does
 not activate a composition. The packaged `builtin:standard@1` API re-exports these
 resources; both local/GitHub compositions share the difficulty bindings below.
-Project configuration explicitly declares `schema = 2`; the shared compiler
-selects these resources for preview and launch. New built-in installs select
-compute for the first detected harness. Supported launcher backends remain available.
+The user manifest (`~/.trk/config.toml`, or `config.toml` in `TRK_HOME`) and
+optional primary checkout `.trk/config.toml` each require `schema = 2`.
+The shared compiler uses the issue's stored association, not the current
+directory. No repository is needed to select compute or run independent work.
 
 ## Sizing and concrete bindings
 
@@ -18,6 +19,14 @@ ordinary work, `deep` for complex reasoning/investigation. The declared default 
 estimate is inferred or stored. Priority, tags, roles, tools and landing do not
 participate. Light is not an operator role or permission downgrade; deep grants
 no extra authority. Operational authorization requirements remain unchanged.
+
+On a fresh, non-guided built-in install, trk sets `[compute] default` in
+the user manifest for the first detected harness: OMP, Claude Code, Codex,
+OpenCode, then Pi. OpenCode gets a model-only `compute.installed` profile.
+Without a detected harness the composition default remains. This changes
+**only the default**, not the explicit difficulty bindings: even `standard`
+can select a different harness from an unset estimate after an override.
+Choose a launcher separately; see [launcher profiles](launchers.md).
 
 | Adapter | Exported profiles (light / normal / deep) | Models (light / normal / deep) | Reasoning translation |
 | --- | --- | --- | --- |
@@ -47,7 +56,7 @@ No adapter downloads models or changes credentials.
 ## Overrides and capability checks
 
 A compute override changes neither agent instructions/tools/integrations nor
-workflow/landing. For example, a project importing this file as `cpu` can explicitly
+workflow/landing. For example, a manifest importing this file as `cpu` can explicitly
 select `cpu.compute.normal_codex`. A custom profile can extend a public profile and
 replace its harness/model/reasoning. Changing harness does not translate model IDs:
 an OMP-to-Codex override must also select Codex's unqualified model spelling.
@@ -63,14 +72,31 @@ reasoning or broaden tools to make a binding pass. To support another model,
 explicitly extend the adapter and replace the whole `models` map with a verified
 matrix; merely overriding `--model` does not certify reasoning compatibility.
 
-Project `[compute.by_difficulty]` entries replace only the named mappings;
-`[compute] default` replaces the selection for an absent estimate (or an unmapped
-estimate). For example, with `std = "builtin:standard@1"` imported:
+User and then repository `[compute.by_difficulty]` entries replace only the
+named mappings. `[compute] default` replaces the selection for an absent or
+unmapped estimate. For example, to use Codex for every tier in one checkout,
+keep the user composition and put this in the primary checkout's optional
+`.trk/config.toml`. Declare `std` here even if the user manifest imports it.
 
 ```toml
+schema = 2
+
+[imports]
+std = "builtin:standard@1"
+
+[compute]
+default = "std.compute.normal_codex"
+
 [compute.by_difficulty]
+small = "std.compute.light_codex"
+standard = "std.compute.normal_codex"
 hard = "std.compute.deep_codex"
 ```
+
+To change only `hard`, omit the `[compute]` default and the other two
+difficulty entries. Run `trk agent check --repo PATH` for the checkout and
+`trk agent check` for the user catalog. Choosing a checkout trusts its
+configuration without registration; neither check runs configured commands.
 
 `trk run ID --dry-run --full`, issue-specific `trk agent preview`, and `trk agent check`
 use the same compiler as launch. Plans expose `difficulty` (null when absent),
@@ -96,22 +122,25 @@ All adapters declare stdio integrations only. HTTP fails rather than disappearin
 Templates receive the existing structured `mcp_servers` list and render once:
 
 - OMP: session plugin `.mcp.json` via `--plugin-dir`; user config remains available.
-- Claude: `--mcp-config`, explicit built-in approvals and `dontAsk`; MCP tools are
-  not pre-approved. In the verified version `dontAsk` also skips workspace trust:
-  use only trusted repositories. The briefing follows `--`.
+- Claude: `--mcp-config`, managed environment via `--settings`, explicit built-in
+  approvals and `dontAsk`; MCP tools are not pre-approved. In the verified version
+  `dontAsk` also skips workspace trust: use only trusted repositories.
+  The briefing follows `--`.
 - Codex: repeated `-c mcp_servers.<name>.<field>=<TOML>` overrides; adds only
-  the tracker directory (`TRK_HOME`, or `TRK_DIR` for project launches)
-  as a writable directory with `--add-dir`, without bypassing sandbox or
-  approval policy. Briefing follows `--`.
+  the installation (`TRK_HOME`) as an extra writable directory with `--add-dir`.
+  It sets the managed environment via `shell_environment_policy.set` without
+  bypassing sandbox or approval policy. Briefing follows `--`.
 - OpenCode: `OPENCODE_CONFIG_CONTENT` with local MCP entries; briefing is sent by
   the selected launcher's send operation, not passed as a positional project path.
 - Pi: a session-local `--extension` registers configured MCP servers through
   `registerMcpServer`. Merely writing a session `mcp.json` does not load it. This
   preserves the user's config/auth directory instead of setting `PI_CODING_AGENT_DIR`.
 
-The existing launcher sends/retries, tracker environment/attribution, supervisor,
-briefing/instructions files and CLI skill remain the delivery mechanism. These
-resources contain no merge/PR policy; branch delivery remains workflow-owned.
+Preserve the managed `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID` through shell
+and directory changes. The actual working directory may be a primary checkout,
+issue worktree or per-session scratch. The launcher, supervisor, briefing and
+instruction files and shared CLI skill handle delivery. Compute resources
+contain no merge/PR policy; branch delivery remains workflow-owned.
 
 ## Assigned-issue UI in OMP
 
@@ -124,7 +153,8 @@ MCP file template, and is embedded in the trk binary. No user-global OMP setting
 are modified. Custom harness definitions and other harnesses are not rewritten.
 The UI requires interactive OMP; verified with 19.4.9.
 
-To opt out, define a named profile that omits only the UI extension flag:
+To opt out, define a named profile in a manifest importing the standard bundle
+as `std`. Omit only the UI extension flag:
 
 ```toml
 [harnesses.omp-no-issue-ui]
@@ -136,7 +166,7 @@ Select it with `trk run ID --harness harnesses.omp-no-issue-ui --json`, or bind 
 custom compute profile to it for a persistent choice. Keep the plugin directory
 and inherited `files`: existing MCP registration is independent of this UI.
 OMP's `--no-extensions` does not disable an explicitly loaded `--extension`;
-omit the adapter's UI flag instead. Existing projects using the standard bundle
+omit the adapter's UI flag instead. Installations using the standard bundle
 get this default with the updated trk binary; independently authored/vendored
 harness definitions remain their owner's responsibility.
 
@@ -155,8 +185,9 @@ open `/trk` and copy the full displayed URL into a browser or appropriate app.
 Lookups run at startup, conversation switches, after an agent turn, and on `/trk`;
 there is no polling. Links added after launch appear on the next refresh.
 Only `trk show ID --json` (with `--mentions` for details) is executed, using
-the inherited tracker environment. No assigned `TRK_ISSUE` means no
-widget, command registration or lookup. A failed/timed-out lookup clears old
+the pinned trk executable and managed identity. IDs are exact strings, including
+leading zeros. No assigned `TRK_ISSUE` means no widget, command registration
+or lookup. A failed/timed-out lookup clears old
 state and links but retains the assigned ID; `/trk` reports the failure.
 Noninteractive sessions do not query the tracker or write UI.
 

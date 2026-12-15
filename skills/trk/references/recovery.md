@@ -2,11 +2,13 @@
 
 Read only for this task. The [common safeguards](../SKILL.md) still apply; this reference grants no additional authority.
 
-First run `trk whoami --json` and `trk show <ID> --with runs,claims --json`
-in the original managed environment. Match the exact run, actor, current
-claim and generation. Compare the recorded checkout (or none), workspace,
-branch if any and launcher with `trk show <ID> --verbose --json` and the actual
-session. A fresh preview describes a new attempt, not the one being recovered.
+First run `trk whoami --json` and `trk show <ID> --with notes,runs,claims --json`
+in the original managed environment. Match `home`, `db`, the exact run,
+actor, current claim and generation. Bare `whoami` reports the user catalog;
+use the issue and run records for the assigned repository or none. Compare
+the recorded checkout, workspace, branch if any and launcher with
+`trk show <ID> --verbose --json` and the actual session. A fresh preview
+describes a new attempt, not the one being recovered.
 A changed cwd, edited manifest or renamed checkout cannot redirect that attempt.
 If the context no longer matches, stop assigned work and report the discrepancy;
 do not relocate a worktree, substitute another clone or recreate scratch.
@@ -21,17 +23,29 @@ an old worktree.
 An import maintenance marker or interrupted switch requires the operator's
 [rollback procedure](https://rodrigosetti.github.io/trk/install-upgrade.html#interrupted-activation-and-rollback).
 Leave all writers stopped and preserve the journal, hidden originals, SQLite
-companions and review. Never remove the marker. After any new writes preserve
-both histories for reconciliation rather than restoring over the new one.
+companions and review. Never remove the marker. Only a human may use
+`trk import rollback PLAN` to restore an interrupted or unwritten switch.
+After new writes preserve both histories for reconciliation rather than
+restoring over the new one. Human `trk import keep PLAN` lifts a freeze
+without restoring anything and abandons automatic rollback for that cutover.
 
-Session liveness requires a known claim host matching this machine and a nonblank terminal. Herdr discovers exact terminals. Other named profiles can configure optional `exists` argv using `{name}`, for example `exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero means gone, and command errors or a missing/empty operation mean unknown. Unknown sessions are not automatically woken, CLI-resumed or reaped; failed conditions reopen instead. Automatic wakes and CLI resume require the claim's named profile and its `send`; CLI chat resume performs neither liveness probing nor delivery.
+Terminal recovery needs the recorded local host and terminal. Rex uses the
+pinned server and block; Herdr discovers exact terminals. Other named profiles
+can configure optional `exists` argv using `{name}`, for example
+`exists = ["tmux", "has-session", "-t", "{name}"]`: exit 0 means live, nonzero
+means gone, and command errors or a missing/empty operation mean unknown.
+Unknown liveness never permits automatic wake, CLI-authorized delivery,
+replacement or reaping. Failure checks reopen instead. Wakes and human
+CLI resume require the pinned delivery route; eligible manual chat reports
+perform neither liveness probing nor delivery.
 For unknown liveness or a missing profile, inspect the retained attempt and repair
 only its independently verified original profile/endpoint. Do not borrow another
 profile's operations, guess a launcher from the address, or treat unknown as gone.
 Preserve work and reconcile uncertain resources before asking the human to use
 the normal reopen/relaunch path; do not create a duplicate or remove unrelated
 resources. Inspect history with `trk show <ID> --with runs,claims --json`,
-`trk log` or `trk inbox` without requiring the old launcher to be online.
+`trk log ID --json` or `trk runs ID --json` (including `delivery.inbox`)
+without requiring the old launcher to be online.
 
 For an eligible gate wake, the queue may already have reserved or started a
 replacement (`[queue] start_if_gone`, default `true`). Read the exact gate
@@ -44,9 +58,9 @@ claiming, inspect the current issue and run before retrying: it may be open or a
 launch may still be pending. Resolve pending or uncertain launches before starting
 another session.
 
-Session liveness comes from the recorded terminal. `trk reap` leaves unknown
-sessions alone. Terminal liveness does not prevent normal claim lease expiry;
-use `trk renew <ID> --json` when a long-running task needs its lease extended.
+`trk reap` acts installation-wide, leaving waiting, unknown and pending launches
+alone. Terminal liveness does not prevent normal claim lease expiry. For an
+ordinary lease, use `trk renew <ID> --json` before expiry when needed.
 
 Managed sessions renew automatically. After confirmed lease expiry, the same live
 supervisor attempts recovery on its next renewal tick, without an agent command,

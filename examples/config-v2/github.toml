@@ -1,4 +1,5 @@
-# The composition changes branch delivery, not agent instructions.
+# Optional primary checkout .trk/config.toml: select GitHub branch delivery
+# for this repository only. Declare std here even if the user manifest imports it.
 schema = 2
 use = "std.compositions.github"
 

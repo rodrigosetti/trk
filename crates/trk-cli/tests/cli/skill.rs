@@ -314,7 +314,7 @@ fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
         );
     }
     // Invoking version A against B's contents diagnoses the mismatch without
-    // reverting the package link or re-copying version A into the project.
+    // reverting the package link or re-copying version A into the user's skill directory.
     assert_eq!(a.cli(&e, &["whoami"])["skill"], "package-outdated");
     assert_eq!(
         a.cli(&e, &["install"])["skill"]["state"],
@@ -328,23 +328,51 @@ fn packaged_skill_migrates_exact_copy_and_follows_package_switch() {
 
 #[test]
 fn packaged_skill_and_alias_are_shared_without_copying_into_managed_worktrees() {
-    let e = Env::new();
+    let e = Env::with_install(false);
     let package = Package::new(&e, "bin");
     let path = "custom/skills/trk";
     let alias = ".claude/skills/trk";
     configure(&e, path, &[alias]);
     package.cli(&e, &["install"]);
-    let id = e.create(&["Worktree skill", "--type", "change"]);
-    let spec = package.cli(&e, &["run", &id, "--print", "--full"]);
-    let cwd = Path::new(spec["workspace"]["cwd"].as_str().unwrap());
-    assert_ne!(cwd, e.repo().canonicalize().unwrap());
+    let change = e.create(&[
+        "Worktree skill",
+        "--type",
+        "change",
+        "--field",
+        "scope=Use the shared skill",
+        "--field",
+        "acceptance_criteria=No working tree copy",
+    ]);
+    // File from inside the same Git checkout, deliberately omitting --repo.
+    let research = e.ok(&[
+        "create",
+        "Scratch skill",
+        "--type",
+        "research",
+        "--field",
+        "question=Where is the skill?",
+        "--field",
+        "scope=Independent sessions",
+    ]);
+    for id in [change.as_str(), research["id"].as_str().unwrap()] {
+        let spec = package.cli(&e, &["run", id, "--print", "--full"]);
+        let cwd = Path::new(spec["workspace"]["cwd"].as_str().unwrap());
+        assert!(cwd.is_dir());
+        assert_ne!(cwd, e.repo().canonicalize().unwrap());
+        if id == change {
+            assert_eq!(spec["workspace"]["cwd"], spec["workspace"]["worktree"]);
+        } else {
+            assert!(spec["issue"]["repository"].is_null());
+            assert_eq!(spec["workspace"]["cwd"], spec["identity"]["session_dir"]);
+        }
+        assert!(!cwd.join(path).exists());
+        assert!(!cwd.join(alias).exists());
+        assert!(!cwd.join(".agents/skills/trk").exists());
+    }
     let home = e.dir.path().join("home").canonicalize().unwrap();
     assert_eq!(fs::read_link(home.join(path)).unwrap(), package.skill);
     assert_eq!(fs::read_link(home.join(alias)).unwrap(), home.join(path));
     assert_local_markdown_links(&home.join(alias));
-    assert!(!cwd.join(path).exists());
-    assert!(!cwd.join(alias).exists());
-    assert!(!cwd.join(".agents/skills/trk").exists());
     assert!(!e.repo().join(path).exists());
 }
 

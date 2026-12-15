@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>trk — real dashboard tour</title>
+  <title>trk dashboard — one tracker, independent and Git work</title>
   <link rel="stylesheet" href="asciinema-player.css">
   <style>
     body { margin: 24px auto; max-width: 1100px; padding: 0 16px; font: 16px/1.5 system-ui, sans-serif; color: #d9e1e8; background: #10151c; }
@@ -14,17 +14,17 @@
   </style>
 </head>
 <body>
-  <h1>trk dashboard: Harbor</h1>
-  <p>Real terminal output in a fictional, isolated Git project. No agent harness is launched.
-    Human-only controls are shown, never activated. <a href="../../dashboard-tour.md">Feature index and reproduction</a>.</p>
+  <h1>Harbor: one issue graph</h1>
+  <p>Independent research blocks a change in a Git checkout. Follow both through the terminal
+    dashboard and an isolated local landing. Real CLI output, fictional data; no agent harness or supervisor.</p>
   <div id="player" aria-label="Playable dashboard recording"></div>
   <ol id="chapters" aria-label="Tour chapters"></ol>
   <p><a href="tour.cast" download>Download asciicast</a> · <a href="preview.gif">Short GIF preview</a> ·
-    Serve this directory over HTTP; no upload or external assets required.</p>
+    Serve over HTTP. No upload or external assets required.</p>
   <script src="asciinema-player.min.js"></script>
   <script>
     const player = AsciinemaPlayer.create('tour.cast', document.getElementById('player'), {
-      fit: 'width', fontSize: '15px', theme: 'asciinema', idleTimeLimit: 5,
+      fit: 'width', fontSize: '15px', theme: 'asciinema',
       terminalFontFamily: 'Menlo, Consolas, monospace', preload: true
     });
     fetch('chapters.json').then(response => {

@@ -1,5 +1,14 @@
 ## Install and upgrade
 
+Choose the path that matches your data **before replacing any executable**:
+
+- **New user:** [install the binary](#installation), then [initialize once](#initialize-one-tracker).
+- **Project trackers:** keep the working binaries and data intact. A human
+  [imports offline](#human-cutover-runbook) or [starts fresh without importing](#starting-fresh-without-importing).
+- **Existing per-user home:** [back up and preview the upgrade](#upgrading-the-per-user-installation).
+- **Recovery:** use the [import journal](#interrupted-activation-and-rollback)
+  for a cutover or the [full backup](#recovery--rollback) for an ordinary upgrade.
+
 ### Beta compatibility
 
 trk is beta. The JSON envelope, identified by `schema_version`, and its error codes
@@ -30,14 +39,22 @@ copy on `PATH` does not hide the replacement.
 
 Download from [GitHub Releases](https://github.com/rodrigosetti/trk/releases).
 Published archives support arm64 macOS 15+ and x86-64 Linux with glibc 2.35+
-(Ubuntu 22.04+); other systems need a source build. Projects can live outside Git;
-Rust, Herdr, and an agent harness are not needed just to track issues.
+(Ubuntu 22.04+); other systems need a source build. Git, Rust, Herdr and an
+agent harness are not needed just to track issues with a prebuilt binary.
+
+Choose a release that explicitly supports the **per-user tracker**. Earlier
+project releases (including `v0.1.0`) use different storage and commands.
+Check the release notes and build commit, not just the version number.
+If no such archive is available, [build the reviewed source](#source--cargo-installation).
+For either download example set the shell variable `version` to the selected
+release number **without** `v` and use a new, empty download directory.
 
 The release's shell installer detects the platform and requires an explicit version
 (with or without `v`), including for a reinstall or update. Inspect it first:
 
 ```sh
-version=0.1.0
+set -eu
+: "${version:?Set version to the reviewed per-user release number}"
 url="https://github.com/rodrigosetti/trk/releases/download/v$version"
 curl --fail --location "$url/install-release.sh" -o install-release.sh
 less install-release.sh
@@ -66,14 +83,14 @@ directory. A standalone executable uses the embedded skill, not package upgrades
 
 ```sh
 set -eu
-version=0.1.0
+: "${version:?Set version to the reviewed per-user release number}"
 target=aarch64-apple-darwin
 # Linux x86-64: target=x86_64-unknown-linux-gnu
 archive="trk-$version-$target.tar.gz"
 url="https://github.com/rodrigosetti/trk/releases/download/v$version"
 curl --fail --location --remote-name "$url/$archive"
 curl --fail --location --remote-name "$url/SHA256SUMS"
-grep "  ${archive}$" SHA256SUMS > selected.sha256
+awk -v name="$archive" '$2 == name { print }' SHA256SUMS > selected.sha256
 shasum -a 256 --check selected.sha256
 # Linux alternative: sha256sum --check selected.sha256
 tar -xzf "$archive"
@@ -100,8 +117,8 @@ From a checkout of the desired revision:
 
 This builds a release binary with locked dependencies and installs the `trk-cli`
 package's `trk` binary to `$CARGO_HOME/bin/trk` when `CARGO_HOME` is set, otherwise
-`~/.cargo/bin/trk`. Put that directory on `PATH`. It also refreshes Herdr mods
-**if already installed**. To replace only the binary, without that refresh, use:
+`~/.cargo/bin/trk`. Put that directory on `PATH`. It does **not** initialize
+the tracker or refresh Herdr. The equivalent direct Cargo install is:
 
 ```sh
 cargo install --path crates/trk-cli --locked --force
@@ -122,40 +139,70 @@ are left untouched; update their source separately. Personal layouts are preserv
 
 #### Initialize one tracker
 
-For a **new** installation, run this once from any directory, including outside Git:
+For a **new** installation, use a human shell with an absolute `HOME`.
+The default tracker home is `~/.trk`. To choose another one, set
+`export TRK_HOME="$HOME/trk-sandbox"` **before** setup. Use a new or empty
+directory, not a checkout's `.trk` or the path to a database file.
+Run this once from any directory, including outside Git:
 
 ```sh
 trk install
 trk whoami --json
 ```
 
-This creates `~/.trk/config.toml` and `~/.trk/trk.db` and sets up the
-[shared agent skill](#refreshing-stale-generated-guidance). It does not edit the
-checkout. All checkouts use the same database. Ordinary reads neither search for
-a project database nor initialize a missing tracker (`not_installed`).
-Setup uses global Git email, not checkout identity; set `[user] email` yourself
-if needed. It leaves `[run] base` unset for detection at runtime.
+This creates `config.toml`, `trk.db` and the `home-version` layout marker
+in the selected home and sets up the [shared agent skill](#refreshing-stale-generated-guidance).
+Check `data.home`, `data.db`, `data.actor` and `data.skill`. Setup uses the
+global Git email, not the checkout's identity. If the actor is missing, edit
+the existing `[user]` section of `config.toml` to set `email` to your address,
+then check again before filing. Setup leaves `[run] base` unset for runtime
+detection. No checkout changes, database discovery or repository registration
+are needed. Ordinary reads do not initialize a missing tracker (`not_installed`).
 
-To use a separate tracker, `export TRK_HOME="$HOME/trk-sandbox"` **before**
-initialization. Use a nonempty path; relative paths resolve against the invoking
-directory, so use an absolute path across shells and directory changes. Managed
-processes retain the resolved absolute home. Config, database, sessions, default
-worktrees, checks and receipts, backups and queue files belong to that home.
-Paths below shown under `~/.trk/` refer to this selected home instead. The
-skill remains under `HOME`; isolate `HOME` too for fully separate test setups.
+Use a nonempty, absolute `TRK_HOME` across shells, services and directory
+changes. A relative value resolves against each invocation's working directory;
+managed processes retain the resolved absolute home. Paths shown here under
+`~/.trk/` refer to the selected home instead. It owns configuration, the
+database, sessions, default worktrees, checks, receipts, backups and queue
+files. The shared skill remains under `HOME`; isolate `HOME` too for tests.
 
 Repeat setup preserves a complete installation. It refuses partial or
 unrecognized nonempty homes; inspect and back them up rather than clearing
 them. There is no `install --force` reseed. If you have project databases,
 old selectors or legacy user settings, [review migration first](#upgrading-existing-projects).
 
+With the default standard catalog, try a real question:
+
+```sh
+trk fields --json
+trk create "Compare embedded databases" \
+  --field question="Which database meets our latency target?" \
+  --field scope="Compare SQLite and DuckDB on small local datasets." --json
+trk list 'repo=none' --json
+```
+
+Omitting `--repo` files independent work **even inside Git**. The default
+here is `research`. Use the complete, prefix-free `data.id` as a string:
+if it is `04kq7`, run `trk show 04kq7`, not `trk show 4kq7`. Keep leading
+zeros and never add a checkout name. Use `#04kq7` for a mention in prose.
+
+To file against Git, review the primary checkout's optional `.trk/config.toml`
+and its imports **before selecting it**. Selection automatically trusts them,
+even if ignored by Git; there is no approval prompt. From that checkout,
+`trk fields --repo . --json` shows the repository default (normally `change`).
+Pass `--repo .` or `--repo PATH` again on `trk create`, including follow-ups.
+Linked worktrees use the primary checkout; another clone is distinct.
+`trk list` and `trk ready` span the installation. `--repo PATH` on those
+commands filters the view, not the [one dependency graph](issues.md).
+An issue command such as `trk run ID` uses the stored association from anywhere.
+
 Tracking only requires no launcher or authenticated harness. When you choose to
 add agent execution, follow [Your first managed run](first-managed-run.md) for
 the qualified local Rex/native harness path, human onboarding and an inspected,
 verified local landing. This is optional; installation alone starts no agent.
 
-Choose a composition of `builtin:standard@1` for a new installation (`--bundle` selects
-the composition, not a separate bundle):
+The following are **alternatives** to plain setup, not steps to run in order.
+`--bundle` selects a composition of `builtin:standard@1`, not a separate bundle:
 
 ```sh
 trk install --list-bundles              # local and github; no writes
@@ -199,19 +246,21 @@ other grammar versions are unsupported, including with `--minimal`. Convert
 configuration deliberately before using this binary; setup never imports or
 converts unsupported configuration.
 
-Both compositions activate eleven types: `change`, `feature`, `bug`,
-`refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
-and `trk_config`. The first seven route to `implementer` with the repository-change
-workflow. Research and plan use researcher and planner with notes delivery;
-ops uses operator with service-operation delivery; `trk_config` targets the user
-or repository manifest. The default is `research` without a repository and
-`change` with one. Only repository changes receive local/PR landing.
+Both compositions activate eleven types. `change`, `feature`, `bug`,
+`refactor`, `optimization`, `performance` and `cleanup` require a repository
+and route to `implementer` with the repository-change workflow. Only these
+get local/PR landing. `research` and `plan` use researcher and planner with
+notes delivery; `ops` uses operator with service-operation delivery;
+`trk_config` targets the user or repository manifest. Those four permit
+independent work, with a private session workspace instead of a Git branch.
+The default is `research` without a repository and `change` with one.
 `review` and `reviewer` are public building blocks, not automatically activated.
 See [the standard catalog](config-schema-2.md#packaged-standard-compositions).
 
 `local` needs no review or approval: `[run] verify` is its verification
-command, and an empty value skips verification, not the merge. Set it explicitly for
-your project. `github` requires GitHub CLI (`gh`) installed and authenticated;
+command, and an empty value skips verification, not the merge. Set a
+checkout-specific check in that primary checkout's `.trk/config.toml`.
+`github` requires GitHub CLI (`gh`) installed and authenticated;
 installation warns when `gh` is missing. Authenticate with `gh auth login` before use.
 
 `--from FILE.toml` imports the file's canonical absolute path under `custom` and
@@ -280,8 +329,10 @@ and revisit agent setup later. For a new agent setup, trk detects installed harn
 and available launchers; choose a detected harness and a launcher, or foreground
 execution without a launcher. If no supported harness is installed, setup stops
 without writing files. Choose local landing or GitHub PR landing, then enter an
-optional verification command. It is saved, not executed during setup. An empty
-verification command skips verification, **not the local merge**.
+optional verification command. It is saved in the **user** configuration, not
+executed during setup. Only enter a command appropriate across repositories;
+put checkout-specific commands in the corresponding primary checkout instead.
+An empty effective command skips verification, **not the local merge**.
 
 Before applying anything, trk previews the target files and shared agent skill.
 The final `Apply setup? [y/N]` defaults to no and
@@ -289,8 +340,9 @@ requires `y` or `yes`. Enter `q` at any question to cancel; EOF also cancels.
 Cancellation writes nothing. On reruns, existing configuration bytes and custom
 resources are preserved rather than rewritten; after choosing the mode, setup
 skips the new-configuration questions and goes to preview and confirmation.
-Successful setup ends with one `Next:` command to create an issue
-(`trk create ...`).
+Successful setup suggests a `trk create` command. Replace the sample text
+with real answers. For a launch preview, pass the returned ID explicitly:
+bare `trk run --dry-run` can select unrelated ready work.
 
 Choosing an agent and launcher is setup, not proof of an unattended lifecycle.
 Complete the [first managed run](first-managed-run.md) before enabling workers
@@ -301,13 +353,13 @@ not probe launchers.
 
 ### PR gate default migration
 
-The updated standard `pr-merged` gate defaults to `completion_policy = "pr_level"`.
+The standard `pr-merged` gate defaults to `completion_policy = "pr_level"`.
 Newly selected and accepted contracts trust the human merge decision for the exact
-bound PR, including a rebased or force-pushed final head. Projects requiring
+bound PR, including a rebased or force-pushed final head. Repositories requiring
 revision continuity must plan the migration before upgrading: with the updated
 binary, configure `strict_ancestry` on a derived standard gate and select its
-landing before launching new sessions or accepting new waits. The old binary
-does not support the new key. No custom executable or broker is needed.
+landing before launching new sessions or accepting new waits. Binaries predating
+this policy do not support the key. No custom executable or broker is needed.
 Review the [policy configuration](config-schema-2.md#pr-completion-policy)
 and [existing-wait migration](waiting-and-queue.md#pr-completion-policy-and-existing-waits).
 Previously accepted waits keep their pinned contract; live sessions are not
@@ -315,6 +367,8 @@ silently rebound to a new policy.
 
 
 ### Upgrading existing projects
+
+Already using a per-user home? Skip to [ordinary upgrades](#upgrading-the-per-user-installation).
 
 **Project trackers require offline import, not a binary upgrade.** Keep each
 original binary, project tracker and its resources together. Do not point
@@ -324,39 +378,70 @@ import commands below. Quiesce all writers and retain consistent SQLite
 backups and complete archives of sources and destination.
 Review old checkout-local skills for stale instructions; setup won't remove them.
 Use the [human cutover runbook](#human-cutover-runbook) for the switch,
-including self-hosted upgrades. The next section explains the plan format.
+including self-hosted upgrades. See [offline planning](#planning-an-offline-import)
+for the plan format.
 
 Both `--dir` and inherited `TRK_DIR` are rejected. Don't strip them from a
 running session to bypass the error. Finish with the matching CLI. For new
 shells and scripts, remove old selectors after reviewing the destination and
 use `TRK_HOME` only for a per-user installation.
 
-Fresh setup checks the old effective user settings location: `$TRK_USER_DIR`,
-otherwise `$XDG_CONFIG_HOME/trk`, otherwise `~/.config/trk`. If it reports
-legacy configuration, stop and inventory the reported files, imports, prompts
-and handlers. Back them up with their relative paths. Review which settings
-belong across checkouts, especially launcher profiles, verification and worker
-policy. After retiring the legacy setup, move the old configuration aside,
-initialize an empty home, and manually transfer reviewed settings into its
-`config.toml`, preserving resource references. Nothing is inherited or converted
-automatically. Compare effective fields and dry-run plans before launching.
+Setup checks for `config.toml` in the old effective user directory:
+`$TRK_USER_DIR`, otherwise `$XDG_CONFIG_HOME/trk`, otherwise `~/.config/trk`.
+Finding it blocks fresh setup and warns on a repeat. Inventory the reported
+sections, imports, prompts and handlers; preserve the whole directory and
+relative paths. **Do not move settings used by a live project.** After draining
+and backing up every dependent installation, archive the old config outside
+the effective legacy path. Initialize the empty destination, then merge only
+reviewed schema-2 settings into its `config.toml`. Rebase relative references
+to preserve their targets. Neither setup nor import inherits those settings.
+Compare effective fields, agent checks and dry-run plans before launching.
+
+#### Starting fresh without importing
+
+If you deliberately want an empty tracker, first follow
+[steps 1–3 of the human runbook](#human-cutover-runbook) for the installations
+you are retiring. Keep their archives, compatible tools and history offline.
+Use a separate empty home and the [new setup procedure](#initialize-one-tracker);
+do not reset, delete or point at an existing database. If the default home is
+occupied, select a different absolute `TRK_HOME`. Repeating `install` does not
+clear a tracker.
+
+Review legacy settings and shadowing skills as above. Before selecting any
+old checkout, inspect its configuration and resources: an old project manifest
+is not necessarily a valid or safe repository overlay. Preserve the originals
+and reconcile unsupported or installation-only keys before use. Starting fresh
+creates **no** historical ID mappings and transfers no claims, waits or worker
+authority. Do not run both trackers for the same work. To bring history over
+later, plan an offline import into the now-populated destination.
 
 #### Planning an offline import
 
-From a new shell with the per-user CLI and an installed destination:
+From a new human shell with the staged per-user CLI and an installed destination
+(the example assumes the default home and the staged executable first on `PATH`):
 
 ```sh
-TRK_HOME="$HOME/.trk" trk import plan ~/Code/api ~/Code/web --output ~/trk-review --json
+export TRK_HOME="$HOME/.trk"
+trk import plan ~/Code/api ~/Code/web --output ~/trk-review --json
 ```
 
 Supply each project root, `.trk` directory or `trk.db` explicitly. No home
-search is performed. A detached database outside `.trk` is archival input,
+search is performed. A configuration-only `.trk` is **not** an import source.
+A detached database outside `.trk` is archival input,
 not evidence of a checkout. The review directory must be new, outside tracker
 directories, with an existing parent. Keep it private: the report contains
 paths, settings and historical identifiers. Project SQLite versions 26–29 are
 checked against the project layouts. Forward migrations run on private copies
 only, including committed WAL data. Unsupported storage and TOML are separate
 findings; keep the matching binary, never edit a version marker.
+
+Check `destination.contains_work` and each source's `association`. A normal
+Git source retains its checkout association for all issues, including research.
+Non-Git work has no repository and does not inherit the old project catalog.
+Missing checkouts with operational work, nested trackers, shared checkouts or
+incompatible active types require reconciliation before a new plan. Never
+substitute a clone with the same name or remote, fabricate a checkout, or
+turn a branch obligation into notes. Closed history needs no new filing answers.
 
 Read `plan.json`. `inspection_only` means one or more blockers remain, even
 though the inspection succeeded. Resolve live claims, sessions, supervisors,
@@ -367,14 +452,17 @@ resource changes; do not archive an entire `.trk` as disposable runtime state.
 No handler runs or automation is enabled. Repeat in a new directory after
 quiescing or changing **any** input. `review` is not permission to cut over.
 
-`mappings.json` indexes exact string keys by source token and entity kind:
+Each newly imported issue receives a fresh prefix-free ID. Identical legacy
+IDs in different projects can map to different issues. `mappings.json`
+indexes exact string keys by source token and entity kind, for example:
 `jq --arg token "$TOKEN" '.[$token].issue["app-4kq"]' ~/trk-review/mappings.json`.
 Never strip a prefix or infer a token from a folder name. Paths in historical
 mentions are resolved relative to their original source; text stays unchanged.
 `trk import lookup app-4kq --source "$TOKEN"` reads **recorded imports only**,
-not proposed mappings. Omitting the token on an ambiguous lookup returns the
-candidates. An unchanged previously imported source keeps its recorded keys;
-changed, copied or relocated sources require reconciliation, not a second import.
+not proposed mappings. Omitting the token on an ambiguous lookup fails with
+the candidates. Use the returned ID, not the old ID or `path:ID`, for all
+ordinary commands. An unchanged previously imported source keeps its recorded
+keys; changed, copied or relocated sources require reconciliation, not a second import.
 
 ##### Reviewing terminal legacy publication failures
 
@@ -418,10 +506,10 @@ operation blocked; unrelated blockers still prevent import.
 
 **Human only.** Use a maintenance window and a fresh operator shell, never
 an agent's environment. Stop on any failed command, wrong identity, unexplained
-change or missing evidence. Keep one writer at most. For self-hosting, if
-switching before the documentation follow-up, **pause admissions before the
-qualification issue lands** or a free worker slot may launch the next issue
-with the old binary. Leave the old queue available for that final landing.
+change or missing evidence. Never operate both trackers for the same work.
+For self-hosting, **pause admissions before the final old-tool landing**:
+otherwise a newly free slot may launch another issue with the old binary.
+Leave the old queue available to complete that landing before draining it.
 
 **Self-hosting:** project versions 28–29 can include the sealed `schema25_*`
 history from the offline migration, with or without the paired watcher archive.
@@ -460,8 +548,9 @@ do not redirect its bindings.
 Do not reuse a rehearsal plan, token or database for the real switch.
 
 From the selected source tree the following disposable harnesses exercise
-the switch without a live supervisor. They use local Git, test agents and
-one-shot queue passes, not authenticated model or terminal services.
+the switch without touching a production supervisor. They use local Git,
+test agents and isolated queue and session processes, not authenticated
+model or terminal services.
 
 ```sh
 cargo test --locked -p trk-cli --test cli -- import_plan:: import_recovery:: \
@@ -471,11 +560,15 @@ cargo test --locked -p trk-cli --test repositories -- managed_research_uses_priv
 ```
 
 **2. Freeze admissions, then drain.** Repeat with the matching old executable
-from **each** project root; do the equivalent for an existing destination with
-its matching CLI. Suspend external scheduling, manual launches, ticks and
-service auto-restarts. In these examples `old` and `new` are absolute executable
-paths, `repo` is a primary checkout, `archive` a new private directory outside
-all trackers and checkouts. Use distinct archive names per participant.
+and settings from **each** project root; do the equivalent for an existing
+destination with its matching CLI. Suspend external scheduling, manual launches,
+ticks and service auto-restarts. In these examples `old` and `new` are absolute
+paths to the two executables, `repo` is a primary checkout and `archive` is a new
+private directory outside all trackers and checkouts. Use distinct archive
+names per participant. Adapt the old commands to the supported options of that
+exact version. Check the reported database and human identity **before** stopping
+anything. On a per-user destination, unscoped `worker stop --all` stops admissions
+across the installation, including repository workers.
 
 ```sh
 umask 077
@@ -483,6 +576,11 @@ cd "$repo"
 "$old" whoami --json
 "$old" worker list --json
 "$old" queue status --json
+```
+
+If those are the intended participants, stop new admissions:
+
+```sh
 "$old" worker stop --all --json
 "$old" worker list --json
 "$old" sessions --json
@@ -514,7 +612,8 @@ If anything is uncertain, **stop the cutover**, not the evidence trail.
 
 **3. Back up before setup or conversion.** With all participants offline,
 take a consistent SQLite backup of each source and existing destination.
-For example, after creating the private archive directory:
+For example, in the old project shell after creating the private archive
+directory, for an installation at `$repo/.trk`:
 
 ```sh
 "$old" backup "$archive/api.sqlite" --json
@@ -523,9 +622,10 @@ tar -C "$repo" -czf "$archive/api.trk.tar.gz" .trk
 shasum -a 256 "$old" "$new" "$archive/api.sqlite" "$archive/api.trk.tar.gz"
 ```
 
-Require just `ok` and no foreign-key rows. Save hashes, absolute paths, Git
-refs and versions with the archives. Back up the entire destination, old
-user configuration, external resources, session directories, worktrees and
+Require just `ok` and no foreign-key rows from SQLite. For a custom source
+directory archive its actual path, not the example `.trk`. Save hashes,
+absolute paths, Git refs and versions with the archives. Back up the entire
+destination, old user configuration, external resources, session directories, worktrees and
 Git metadata, journals, shared skill and links, service definitions and
 compatible binaries separately. Verify a restore on copies. A main DB file
 alone can omit WAL commits; a standalone SQLite backup never takes old
@@ -536,13 +636,16 @@ selectors or agent identity. Set `export TRK_HOME="$HOME/.trk"` or the chosen
 absolute destination. For an empty home only, follow the [legacy settings
 review](#upgrading-existing-projects), then run `"$new" install --json` once.
 For a compatible populated home inspect `"$new" upgrade --json` first.
-Check `"$new" whoami --json` for the exact home, DB, actor and shared skill.
-Keep checkout verification, base and worker definitions local; explicitly
-reconcile user-only settings, profiles and resources. Selecting a checkout
-trusts its primary `.trk/config.toml` without a prompt, including ignored files.
+Check `"$new" whoami --json` for the exact home, DB, human actor and shared
+skill. Keep checkout verification, base and repository workers local.
+Reconcile user-only settings, profiles and resources explicitly. Selecting a
+checkout trusts its primary `.trk/config.toml` without a prompt, including
+ignored files. Do not select an unconverted project as a new runtime overlay.
 
-**5. Plan, build, verify and activate** as below. Keep clients and services
-off through step 6. Roll back on failure; do not restart both sides.
+**5. Plan, build, verify and activate** as below. Keep other clients and
+services off through step 6. A failed plan, build or verification leaves the
+originals in place. Do not activate partial output. If activation began, use
+[journaled recovery](#interrupted-activation-and-rollback); never restart both sides.
 
 #### Building and activating an offline import
 
@@ -552,7 +655,7 @@ compatible binary. The importer archives but never runs them, and archives
 itself. Check disk space on all affected volumes.
 
 ```sh
-review=$HOME/trk-review    # must not exist
+review=$HOME/trk-cutover-review    # new, not an earlier inspection or rehearsal
 plan=$review/plan.json
 "$new" import plan "$repo" "$other_repo" --legacy-binary "$old" --output "$review" --json
 ```
@@ -566,9 +669,13 @@ resources. Compare mapping coverage, epic renames, actors and translated
 edges. Reconcile differences explicitly. Any change requires a fresh review,
 not editing JSON. An inspection plan or failed build must never be promoted.
 
-In particular the standard `research`, `plan`, `ops` and `trk_config`
-contracts now permit no repository. `trk_config` asks for `requested_change`
-instead of `requested_local_change`; don't rewrite saved answers. A differing
+The plan proposes removing the legacy `[issues] prefix` and installation-only
+`user`, `claims`, `wait`, `queue`, `capacity`, `skill` and `run.worktrees`
+settings from Git overlays. Review `configuration.installation_conflicts`
+and `configuration.differences`; do not promote one project's settings to all
+checkouts. The standard `research`, `plan`, `ops` and `trk_config` contracts
+now permit no repository. `trk_config` asks for `requested_change` instead
+of `requested_local_change`; don't rewrite saved answers. A differing
 installation identity (`settings.user`) needs an explicit operator decision.
 
 ```sh
@@ -608,11 +715,14 @@ Retain `mappings.json`. Only after review and a successful verification:
 Activation re-verifies under exclusive maintenance, retires old databases and
 companions **before** publishing the candidate and converts reviewed manifests
 in place. Original files stay on their volumes under hidden `.NAME-before-…`
-names. No Git commit or index change is made.
+names. No Git commit or index change is made. Preserve these originals and
+the completed journal; do not stage private files or commit the whole `.trk/`.
 
 **6. Smoke-check before enabling writes.** Use the real source token and
-legacy issue from this review. Set `NEW_ID` from lookup and `RUNNABLE_ID`
-to a ready issue. Repeat for each repository and previous destination work.
+legacy issue from this review. Set `NEW_ID` to the exact string in lookup's
+`data.id` and `RUNNABLE_ID` to an eligible ready issue, if one exists. Repeat
+the relevant checks for each repository, independent work and existing
+destination work. Omit a preview if there is no such issue; don't create one.
 
 ```sh
 "$new" whoami --json
@@ -626,46 +736,59 @@ to a ready issue. Repeat for each repository and previous destination work.
 "$new" show "$NEW_ID" --with all --mentions --json
 "$new" log "$NEW_ID" --json
 "$new" fields --json
+"$new" agent check --json
+"$new" whoami --repo "$repo" --json
 "$new" fields --repo "$repo" --verbose --json
 "$new" agent check --repo "$repo" --json
 "$new" run "$RUNNABLE_ID" --dry-run --full --json
 "$new" queue status --json
 "$new" worker list --json
+"$new" worker list --repo "$repo" --json
 ```
 
 Compare search (`list 'text~term'`), notes, dependencies outside filters,
-readiness, policy, workspace and landing with the review. No automation
-should be enabled. `--print` claims work; do not use it as a preview. If a
-check fails, keep everyone offline and use [rollback](#interrupted-activation-and-rollback).
+readiness, policy, workspace and landing with the review. Check that manual
+waits remain unowned, historical receipts confer no authority, and no
+automation is enabled. `--print` claims work; do not use it as a preview.
+If a check fails, keep everyone offline and use [rollback](#interrupted-activation-and-rollback).
 
 **7. Accept one writer and restart deliberately.** Record acceptance and
 preserve the review, journals and archives. Review converted Git diffs; keep
 required configuration in place, arrange reviewed commits for tracked changes
 and ensure clean receiving checkouts. Retire old CLI entry points, checkout
 skills shadowing shared guidance, old selectors and stale integrations. Update
-scripts for exact mapped IDs and explicit `--repo PATH` on fields/create,
-including follow-ups. Restore no old supervisor, PID, lock or launch authority.
+scripts for exact mapped IDs and explicit `--repo PATH` on repository fields
+and creation, including follow-ups. Omit it for independent work. Restore no
+old supervisor, PID, lock or launch authority.
 
 Use the selected release in **every** shell, launcher and service environment.
 Start from a fresh human terminal with the intended endpoint, credentials,
 absolute home and headless tools. An existing supervisor cannot pick up a new
-PATH. Verify the resolved executable and checksum match `new` before starting:
+PATH. Verify the resolved executable and checksum match `new` before starting.
+Here `new` names the executable `trk`, and `worker` names a reviewed repository
+worker; skip worker commands if you don't use workers:
 
 ```sh
 export PATH="$(dirname "$new"):$PATH"
 command -v trk
+shasum -a 256 "$(command -v trk)" "$new"
 trk --version
 trk whoami --json
 trk worker tick "$worker" --repo "$repo" --dry-run --json
+```
+
+Only if queue operation is intended, restore the reviewed options (including
+`--no-gc` if appropriate). Starting it can execute gates across the installation:
+
+```sh
 trk queue start --json
 trk queue status --json
 ```
 
-Restore reviewed queue options (including `--no-gc` if appropriate) only
-if queue operation is intended. Check for the expected live runner and
-supervisor, not just enabled intent. Verify their process images against
-the selected executable. Confirm worker scope, one-slot occupancy, query
-and first selection; for Rex use the intended live session for first start.
+Check for the expected live runner and supervisor, not just enabled intent.
+Verify their process images against the selected executable. Confirm worker
+scope, slot count, occupancy, query and first selection; for Rex use the
+intended live session for first start.
 Then enable **only** reviewed workers, one at a time:
 
 ```sh
@@ -682,17 +805,21 @@ plan only new sources against the populated home. An activated plan reports
 
 #### Interrupted activation and rollback
 
-Stop all clients. Preserve `journal.json`, the review directory and **all**
-hidden originals. An interrupted cutover leaves `.import-maintenance.json`
-in the destination pointing to the exact plan. Ordinary commands refuse to
-proceed. **Never remove the marker or rename SQLite companions by hand.**
+Keep services disabled. If work resumed after activation, first drain the
+current installation normally and back it up, including any new work and
+external resources. Stop all clients. Preserve `journal.json`, the review
+directory and **all** hidden originals. Once maintenance starts,
+`.import-maintenance.json` in the destination points to the exact plan and
+ordinary commands refuse to proceed. **Never remove the marker or rename
+SQLite companions by hand.** Use the original `new`, `TRK_HOME` and plan:
 
 ```sh
 "$new" import rollback "$plan" --json   # human only; also retries interrupted restore
 ```
 
-Before new writes this restores the previous destination and source layouts,
-including WALs and converted manifests. Check each with its matching binary
+Require `status: rolled_back`. Before new writes this restores the previous
+destination and source layouts, including WALs and converted manifests.
+Check each with its matching binary
 before resuming. Restore multiple cutovers newest first. If a path was
 replaced or a configuration edited, preserve both versions and resolve the
 reported conflict before retrying. Start any new attempt with a fresh plan.
@@ -701,26 +828,79 @@ skill links, exact compatible executables, selectors and service environments.
 Keep the rejected home and review isolated. Check old issue history, graph,
 config and disabled supervision before deliberately restarting old services.
 
-After new writes automatic restoration refuses to overwrite work. The
-installation stays frozen and `post-write.sqlite` preserves the active data.
-Keep it, `build/candidate.sqlite` and the originals. Compare the post-write
+If rollback detects new writes on an intact, quiescent installation, it
+refuses to overwrite work and reports `invalid_state`. The installation
+stays frozen and `post-write.sqlite` in the review directory preserves the
+active data. Keep it, `build/candidate.sqlite` and the originals. Compare the post-write
 database with the candidate offline and reconcile the delta explicitly; do
 not start a second writer, copy back a stale database or replay receipts.
 If retaining the current installation is the decision, a human can run
 `"$new" import keep "$plan" --json` to end the freeze **without restoring
-anything**. This abandons automatic rollback for that cutover. If archives
-or journals are damaged, keep everything stopped and recover into separate
-empty locations using the archived binaries, standalone SQLite backups and
+anything**. This requires the unchanged frozen database and backup and
+abandons automatic rollback for that cutover. Other refusals (busy clients,
+damaged originals, an intervening import) do not imply a freeze or a backup.
+If archives or journals are damaged, keep everything stopped and recover
+into separate empty locations using the archived binaries, standalone SQLite backups and
 `files.json` (restore modes and reviewed links, never stale process locks or
 WAL files alongside standalone backups). Validate before choosing one writer.
 
-#### Upgrading the per-user installation
+### Upgrading the per-user installation
 
-The following upgrade steps apply only to a **compatible per-user home**.
+These steps apply only to a **compatible per-user home**. They do not
+combine trackers or translate project IDs. Use the [human runbook](#human-cutover-runbook)
+for project databases. The [storage baseline](#supported-sqlite-baseline)
+and schema-2 configuration must both be supported.
 
-If an existing schema-2 configuration sets `[issues] prefix`, remove that key
-from the tracker settings. This does not rename existing issues; keep using
-their exact stored IDs.
+#### Stop and back up
+
+1. In a human shell, use the **old binary** to confirm the installation
+   (`trk whoami --json`), record its absolute home, executable, version, queue
+   options, workers and launcher settings. Save representative `fields`,
+   `agent check` and issue dry-run output for comparison, including each trusted
+   `--repo PATH` context. Subcommands for existing issues use the ID alone.
+2. Suspend scheduled starts and stop new admissions (`trk worker stop --all`).
+   Inspect `trk worker list`, `trk sessions` and `trk queue schedule`. Finish
+   active sessions and preserve uncommitted work and handoffs. Resolve uncertain
+   launches, deliveries and publication before proceeding. Stop any legacy trk
+   MCP servers. Replacing a binary does not replace running processes.
+3. Run `trk queue stop`, then `trk queue status --json`. Wait until no runner,
+   supervisor or condition is active. Stop remote watchers on their hosts and
+   any manual one-shot runs too; disabled intent alone is not proof that all
+   writers have stopped. Close dashboard observers and other clients. Older
+   versions without `queue stop` require stopping foreground watchers manually.
+4. Back up the **entire home** and matching executable or release package.
+   Use a new private directory outside the tracker. For example, after shutdown,
+   with the old `trk` on `PATH` and `tracker` set to the verified absolute home:
+
+   ```sh
+   set -eu
+   umask 077
+   : "${tracker:?Set tracker to the absolute home from whoami}"
+   archive=$(mktemp -d "$HOME/trk-before-upgrade.XXXXXXXX")
+   backup="$archive/home.tar.gz"
+   trk --version > "$archive/version"
+   cp -p "$(command -v trk)" "$archive/trk"
+   trk backup "$archive/tracker.sqlite" --json
+   tar -C "$(dirname "$tracker")" -czf "$backup" "$(basename "$tracker")"
+   tar -tzf "$backup"
+   shasum -a 256 "$archive/trk" "$archive/tracker.sqlite" "$backup"
+   ```
+
+   Record the paths and hashes. Keep the original release package and shared
+   skill links as well as the executable. Include `home-version`, configuration,
+   agents, types, prompts, sessions, worktrees, logs and all SQLite companions;
+   `trk backup` alone is database-only. Separately preserve checkout manifests,
+   imported resources, Git metadata, external worktrees and uncommitted work,
+   custom skill files, service configuration and optional Herdr settings.
+   Verify a restore on isolated copies. Keep clients stopped.
+5. Stage the reviewed binary separately from the old executable and package.
+   Use a new release `--bin-dir`, or build the reviewed source with
+   `cargo build --release --locked -p trk-cli` and keep the resulting `trk`
+   in a separate directory. Do not run `./install.sh` over the old version yet.
+   In the following commands use that exact new `trk`; verify `command -v trk`,
+   `trk --version` and the build commit. Keep the same absolute `TRK_HOME`.
+
+#### Preview and optional configuration changes
 
 Inspect the installation **before opening it with ordinary commands**:
 
@@ -771,40 +951,45 @@ files. Unsupported configuration remains unsupported. JSON includes
 from database readiness.
 An available-source report supplies an install command as an argument array, not
 an instruction to execute automatically. Review configuration errors before applying.
-Finish sessions, stop writers, retain the old binary, back up the entire tracker
-directory and restart processes as described below; preview does none of these.
+The preview neither stops writers nor replaces the [full backup](#stop-and-back-up).
 
 The same preview includes a **schema-2 migration artifact** for reviewing a
 current-version configuration change, not importing a legacy grammar. Review
 candidate TOML, effective defaults, required text fields and proposed plans,
 including instructions, templates, harnesses, tools, workspace, deliverable and
-landing. Unresolved references and possible authority broadening require explicit
-review. Imported templates resolve through their declaring manifests.
+landing. It samples a representative issue per type or an empty context, not
+every stored association and checkout override. Compare the old binary's saved
+plans too. Unresolved references and possible authority broadening require
+explicit review. Imported templates resolve through their declaring manifests.
 
 New schema-2 issues use repeated `--field name=text` answers, discoverable with
-`trk fields`; default selection has the same requirements as explicit selection.
+`trk fields` or `trk fields --repo PATH` for a checkout. Default selection
+has the same requirements as explicit selection.
 Configuration review does not convert issue content or invent named answers.
 Historical issues need not satisfy new filing fields merely to be read or worked.
 
-`semantic_migration.artifact_version` remains `1`; `apply.supported` indicates
-semantic apply support. Config, graph and template source identities, database snapshot,
-candidate input and binary identities bind the report to its inputs.
+`semantic_migration.artifact_version` remains `1`. `apply.supported` reports
+database admission, **not** approval or a guarantee of semantic apply. Config,
+graph and template source identities, database snapshot, candidate input and
+binary identities bind the report to its inputs.
 
 For custom mappings or edits, supply `--candidate FILE`: a **complete proposed TOML
 configuration**, not a patch. It is rendered with `~/.trk/config.toml` as its anchor,
 not the candidate file's directory. Preview the candidate, edit it if necessary,
 then **rerun preview after every edit before approving**. Candidate diagnostics or
 unavailable proposed per-type plans prevent apply.
-`--minimal` selects no bundle and does not implicitly activate
-standard; unknown provenance also never acquires implicit standard.
-Choose an explicit bundle or manifest when that activation is intended.
+Source flags control comparison, not which composition the candidate activates.
+Without `--candidate`, the proposed TOML is the existing config. `--minimal`
+does not implicitly activate standard; unknown provenance requires an explicit
+source for apply. Change imports and `use` in the candidate if switching.
 
-Save the **whole JSON envelope** from preview, review every displayed type,
-workflow and authority change, then apply that exact report:
+For an **optional configuration change**, save the **whole JSON envelope**
+in a private file outside the home. Review every displayed type, workflow
+and authority change before applying that exact report:
 
 ```sh
 trk upgrade --bundle local --candidate /path/to/proposed.toml --json > review.json
-# Read review.json and copy semantic_migration.identities.artifact_sha256.
+# Read review.json and copy data.semantic_migration.identities.artifact_sha256.
 trk upgrade --apply review.json --accept SHA256
 ```
 
@@ -814,7 +999,7 @@ Custom files remain untouched. Reviewing a schema-2 configuration change does
 not authorize cleanup of retained resources or change fallback lookup rules.
 
 Apply infers the selected source and candidate path from the saved artifact;
-source flags (`--bundle`, `--from`, `--minimal`) cannot accompany `--apply`.
+source flags (`--bundle`, `--from`, `--minimal`) and `--candidate` cannot accompany `--apply`.
 It refuses missing or incorrect acceptance, tampered reports and stale inputs.
 If any reviewed input changes, generate and review a fresh preview rather than
 reusing the old approval hash.
@@ -829,34 +1014,11 @@ matches the candidate. Reapplying the same artifact also succeeds while that
 candidate remains installed. Do not overwrite subsequent config edits to force
 recovery; preview and review the current state instead.
 
-1. Using the **old binary**, finish active sessions, preserve uncommitted work and
-   handoffs, and stop any legacy trk MCP servers. Inspect `trk sessions`.
-   Replacing a binary does not replace running processes.
-2. As the human operator, stop workers, run `trk queue stop`, then `trk queue status --json`.
-   Wait until no runner, supervisor, or condition is active. Stop remote watchers
-   on their hosts and any manual one-shot runs too; disabled intent alone is not
-   proof that all writers have stopped. Close dashboard observers while replacing
-   or restoring state. Older versions without `queue stop` require stopping their
-   foreground watchers manually. Do not launch new commands during the copy.
-3. Back up the **entire tracker home**, not just `trk.db`, to a location
-   outside it. Retain the exact old binary and record `trk --version` alongside
-   the backup. For example, after all writers have stopped:
+#### Finish the upgrade
 
-   ```sh
-   tracker="$HOME/.trk"   # substitute the actual absolute home if overridden
-   backup=/safe/path/trk-before-upgrade.tar.gz
-   tar -C "$(dirname "$tracker")" -czf "$backup" "$(basename "$tracker")"
-   cp "$(command -v trk)" /safe/path/trk-before-upgrade
-   trk --version > /safe/path/trk-before-upgrade.version
-   tar -tzf "$backup"                 # inspect the archive before proceeding
-   ```
-
-   Include config, agents, types, prompts, session files, worktrees, logs, and any
-   SQLite WAL/SHM files present; do not omit them with a database-only copy.
-   Back up external source/uncommitted work, manifests, custom skill files and
-   optional Herdr settings separately.
-4. Replace the binary using its [installation channel](#installation). Confirm
-   `command -v trk` and `trk --version` before opening the tracker.
+Put the reviewed release in its intended location, using the same channel
+as before. Confirm `command -v trk` and `trk --version`. If you moved or
+rebuilt the executable, generate a fresh preview; never reuse stale approval.
 
 **Before reinstalling or running ordinary commands**, ensure the tracker
 configuration explicitly uses `schema = 2` and its current keys.
@@ -867,18 +1029,21 @@ requirement, and database migration does not convert configuration.
 
 Run `trk install` once to refresh shared guidance. It preserves existing
 configuration, custom data and resources. It does not switch compositions,
-import databases or refresh Herdr. Plan any configuration/type conversion
-explicitly.
+import databases or refresh Herdr. Refresh [optional Herdr mods](#optional-herdr-refresh)
+separately. Check `trk whoami --json`, `trk fields --json` and
+`trk agent check --json`, then repeat with `--repo PATH` for each trusted
+checkout. Compare with the saved outputs, including defaults and launcher order.
 
 Before restarting automation, check a mixed-launcher installation deliberately:
 
 - Compare `launcher.use` and profile definitions with the backup.
   Keep named Rex, tmux, hc, Herdr and custom profiles used by retained attempts;
   selecting a new default must not replace or rename them.
-- Inspect `trk show ID --with runs,claims --json` and `trk log ID --json` for
-  representative active, waiting, ended and replacement attempts. Retained history
-  is inspectable offline, including historical pi-host inbox records through
-  `trk inbox ID --json`; inspection does not restore those sessions.
+- Inspect `trk show ID --with runs,claims --json`, `trk runs ID --json`
+  and `trk log ID --json` for representative active, waiting, ended and
+  replacement attempts. Historical pi-host runs remain readable; preserve
+  their archived inbox records. Inspection does not restore those sessions
+  or permit terminal delivery to them.
 - Verify the original launcher name, recorded address, host and available run
   evidence before probing or delivering. Today's launcher order, a terminal label
   or installation source is not proof of an old attempt's launcher. Missing
@@ -891,9 +1056,11 @@ Before restarting automation, check a mixed-launcher installation deliberately:
   the normal reopen/relaunch path. Do not reseed, force migration or delete
   unrelated settings/resources to make a compatibility check pass.
 
-Check an existing issue with `trk show ID`, review configuration drift, then restart
-harness sessions with the new CLI and migrated profiles below. As the human,
-restart the queue with `trk queue start` only when ready for conditions to run.
+Check an existing issue with `trk show ID` and review configuration drift.
+Restart harness sessions with the new CLI only after checking the shared
+skill and retained profiles. The human can restart the queue with
+`trk queue start` when ready for conditions to run, and separately preview
+and enable the intended workers. Neither action implies the other.
 
 #### Supported SQLite baseline
 
@@ -908,10 +1075,14 @@ through 29 require an explicit offline import into a separate installation.
 does not offer an in-place migration. Preserve the original binary, complete
 tracker directory and backups. Never edit SQLite header values to bypass admission.
 
-#### Historical project upgrades only
+### Historical project upgrades only
 
-The following migration and backup behavior describes compatible project
-binaries, not conversion to the per-user format.
+**Historical reference begins here.** This section and the schema-25
+procedure below describe compatible **project binaries only**, not the
+per-user CLI or a shortcut to SQLite 30. Use the [human cutover runbook](#human-cutover-runbook)
+to import eligible project databases. The old selectors, local paths and
+operator examples below apply only to those historical versions.
+
 The project 26 → 27 migration removes `issue.waiting_check`, `issue.last_check_exit` and
 `legacy_wait_result`. It refuses a database containing any populated legacy check
 or exit value, any legacy result row, or an accepted wait with a `legacy_shell` or
@@ -959,8 +1130,8 @@ account for old resources and their consumers. Installation does not rename issu
 types, satisfy old review obligations or remove blocker relationships. Reseeding
 does not convert authored issues or custom definitions.
 
-This repository's own `.trk/` is existing, untracked project state; do not edit
-it as part of a source upgrade.
+In the historical self-hosting setup this repository's `.trk/` was existing,
+untracked project state; it was not part of a source upgrade.
 `trk --version` prints the package version and build commit, for example
 `trk 0.1.0 (<commit>)`; see [release steps](development.md#releasing-010).
 Running agent sessions keep the binary they started with.
@@ -1028,11 +1199,12 @@ python3 "$checkout/scripts/migrate_schema25.py" \
 cat "$validation/report.json"
 ```
 
-For this project's installation, the compatibility CLI is
+For that historical installation, the compatibility CLI was
 `/Users/rodrigosetti/Code/trk/.trk/bin/trk`; the installed global dashboard binary
-is `/Users/rodrigosetti/.cargo/bin/trk`, build **ddcb784124**. Use that explicit
-absolute global path for dashboard verification, not `trk` resolved through
-`PATH` and not the compatibility binary. Record the actual installed version;
+was `/Users/rodrigosetti/.cargo/bin/trk`, build **ddcb784124**. Those paths are
+not current installation instructions. Use the matching historical global
+binary's explicit absolute path for dashboard verification, not `trk` resolved
+through `PATH` and not the compatibility binary. Record the actual installed version;
 a build mismatch requires review before proceeding.
 
 Until cutover, **all source issue lifecycle commands use the compatibility
@@ -1208,6 +1380,9 @@ the old archive: retain both states and reconcile those changes, or fix forward
 with a compatible binary, before authorizing rollback. A database-only backup
 does not restore configuration, resources or session files.
 
+**End of historical project procedures.** The remaining sections refer to the
+per-user CLI and the selected `TRK_HOME` (default `~/.trk`).
+
 ### Migrating agent sessions to the shared CLI skill
 
 trk no longer ships an MCP server, tool executor or issue-scoped tool allowlist.
@@ -1254,6 +1429,11 @@ instead. Do not copy a newer skill onto an older binary.
 
 Review stale custom instructions as well as the generated copy:
 
+- Remove project selection from scripts and prompts. Preserve managed
+  `TRK_HOME`, actor, run and authority generation. Never derive the tracker
+  from Git or the issue ID. Pass `--repo PATH` deliberately when discovering
+  repository fields and creating associated work. Replace old issue arguments
+  with exact strings from `trk import lookup`; keep historical text intact.
 - Replace obsolete `wait --condition` / `-c` shell checks with an eligible named
   gate discovered through `trk gates --issue ID --json` and its input definitions,
   or a manual `trk wait ID --reason "decision needed" --json` for a human
@@ -1266,9 +1446,9 @@ Review stale custom instructions as well as the generated copy:
   manifest discovery are unsupported; retain custom resources and declare them
   explicitly rather than assuming a directory import converts them.
 
-Then inspect `trk agent check --json`, agent previews and issue dry-runs before
-restarting automation. Refreshing guidance does not restore a claim, change a
-workflow's authority or satisfy its landing gate.
+Then inspect `trk agent check --json`, `trk agent check --repo PATH --json`,
+agent previews and issue dry-runs before restarting automation. Refreshing
+guidance does not restore a claim, change authority or satisfy a landing gate.
 
 #### Reviewing retained custom instructions
 
@@ -1354,17 +1534,23 @@ Recovery is an explicit operator action; trk never restores a snapshot, deletes
 legacy state or destructively rebuilds the tracker automatically.
 
 To return to a pre-upgrade state, use the **matching old binary and full backup
-together**. Restoring discards subsequent tracker changes from the active copy;
-preserve that copy for inspection first.
+together**. If any writes occurred after the backup, stop clients, preserve a
+fresh backup and reconcile the changes before switching. Never overwrite new
+work with the earlier archive.
 
-1. Finish sessions and stop all queue/MCP/dashboard processes as above, using the
-   compatible current binary. Do not restore over live SQLite connections.
+1. Stop admissions, finish sessions and stop all workers, queue, MCP and
+   dashboard processes [as above](#stop-and-back-up), using the compatible
+   current binary. Do not restore over live SQLite connections.
 2. Keep the upgraded directory intact and extract the full pre-upgrade backup at
    the **original tracker path**:
 
    ```sh
-   tracker="$HOME/.trk"   # same absolute home used for backup
-   backup=/safe/path/trk-before-upgrade.tar.gz
+   set -eu
+   : "${tracker:?Set tracker to the original absolute home}"
+   : "${backup:?Set backup to the verified full home archive}"
+   test -d "$tracker" && test ! -L "$tracker" || exit 1
+   test ! -e "$tracker.after-upgrade"
+   test ! -L "$tracker.after-upgrade"
    mv "$tracker" "$tracker.after-upgrade"
    tar -C "$(dirname "$tracker")" -xzf "$backup"
    ```
@@ -1372,21 +1558,24 @@ preserve that copy for inspection first.
    Choose an unused preservation path. Do not overlay the backup onto the migrated
    directory or leave migrated WAL/SHM files beside a restored database.
    Session/worktree paths can be absolute; this is recovery in place, not relocation.
-3. Restore the retained release package to the same bin directory (or restore
-   the matching standalone binary). Check its version, then use that executable
-   to run `trk show ID` and inspect the restored config before resuming.
-   Do not open the restored database with the newer binary: that migrates it again.
-4. Restore separately backed-up shared settings/Herdr resources if they changed.
-   Refresh installed Herdr mods from the matching binary if needed. Restart only
-   compatible harness sessions (and legacy MCP servers if required by the old
-   binary); review old claims, waiting conditions and worktrees before the human
-   starts the queue.
+3. Restore separately backed-up configuration, shared guidance, links and
+   Herdr resources if changed. Restore the retained release package to the
+   same bin directory (or the matching standalone executable). Confirm the
+   version, then use that executable with the original `TRK_HOME` to inspect
+   `trk whoami --json`, `trk show ID` and the restored configuration.
+   Keep incompatible binaries away from the restored home.
+4. Refresh installed Herdr mods from the matching binary if needed. Restart
+   only compatible harness sessions (and legacy MCP servers if required by the
+   old binary). Review old claims, waiting conditions, worktrees and worker
+   destinations before the human restarts the queue or worker admissions.
 
-If only an automatic migration snapshot is available, it can recover database
-contents, **not configuration or session files**. Preserve the current directory,
-stop all processes, and restore the snapshot as `trk.db` without the migrated
-database's WAL/SHM companions. Use the binary that matches that snapshot and inspect
-configuration compatibility manually. Do not treat this as full tracker recovery.
+If only a standalone `trk backup` or migration snapshot is available, it can
+recover database contents, **not configuration, installation markers or
+session files**. Preserve the current directory and stop all processes.
+Recover into an isolated copy of the matching installation using the snapshot
+as `trk.db` without any WAL/SHM/journal companions. Inspect configuration and
+resource compatibility with the matching binary. Do not fabricate a layout
+marker, promote a project database or treat this as full tracker recovery.
 
 ### Uninstall
 

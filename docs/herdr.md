@@ -1,4 +1,4 @@
-## Herdr panel
+# Herdr panel
 
 In the [Herdr](https://herdr.dev) app, the dashboard is also a native panel: a Herdr mod (from
 [`herdr/mods/trk/`](https://github.com/rodrigosetti/trk/blob/main/herdr/mods/trk/main.js), embedded in the binary). It reads
@@ -7,6 +7,9 @@ itself, so both behave the same. Herdr labels the mod and new dashboard tabs `tr
 **Global issues** shows your tracker on the space's machine. It includes work in every
 checkout and work with no repository, even outside Git. The panel consumes the
 [CLI's JSON contract](json.md).
+The space picks a machine, not an issue namespace. Use the exact displayed ID
+(including any leading zeroes) on that machine. See the [terminal tour](dashboard-tour.md)
+for the same graph without Herdr.
 
 ```sh
 trk herdr open                   # your dashboard as a tab in this Herdr space
@@ -55,6 +58,9 @@ Six workers are shown per page; **Previous workers / Next workers** or `j`/`k`, 
 browse the fleet. Paused, no ready match, full, service down, failed dispatch and uncertain
 launches have distinct text labels. Waiting-to-land sessions retain their occupied slots.
 Click an occupied slot, or select it with `[`/`]` and press `Enter`, to reveal its issue.
+These are installation workers. To inspect checkout-defined workers, use
+`trk worker --repo PATH list` in a terminal. An issue filter does not change
+worker scope. Only humans may start or stop workers or queue supervision.
 
 **Start worker** (`s`) and **Pause new starts** (`x`) require confirmation and run the
 worker lifecycle commands for the selected worker only. Pausing does not cancel sessions
@@ -96,7 +102,7 @@ if queue intent has never been set; use Start to enable it explicitly.
 
 ### Dashboard controls
 
-Each issue row and detail header shows a colored type badge, including `code-change`.
+Each issue row and detail header shows a colored type badge, such as `change`.
 Built-in types use consistent theme colors; custom types get a stable color from their name.
 The type text stays readable in the theme's foreground color, with a full-name tooltip.
 Issue IDs, types and repositories use shared, left-aligned columns across all issue groups.
@@ -167,6 +173,8 @@ The path comes from the space's first live terminal in tab order or, failing tha
 its creation folder. It can be a checkout subdirectory or linked worktree; trk
 validates the path and records the primary checkout. **No repository** switches
 back. Both **Create** and **Open full editor…** use that choice.
+There is no registration or trust prompt: selecting a checkout trusts its primary
+`.trk/config.toml`, including executable instructions for later runs and gates.
 
 **New** and **Edit** offer multi-tag selection from the tracker catalog; the panel
 does not maintain tag definitions. **Save tags** applies additions/removals and
@@ -222,8 +230,8 @@ trk herdr uninstall              # remove mods and unedited layout; preserve per
   can end the underlying terminal even while the virtual dashboard is shown. Herdr has no
   command-veto API; this layout does not change those native command semantics.
   Switch back to `main` before uninstalling.
-- `./install.sh` and `trk install` refresh installed mods and migrate their layout; neither
-  installs into a Herdr setup without trk. All three mod folders are machine-owned, while symlinked
+- Refresh existing integrations explicitly with `trk herdr install --if-installed`.
+  Neither `./install.sh` nor `trk install` is a mod upgrade. All three mod folders are machine-owned, while symlinked
   development copies are left alone. Legacy edited layouts are backed up before replacement;
   edits to the current `trk` layout survive later installs and refreshes. A machine snapshot
   under `backups/trk-layouts/installed.json` distinguishes installed files from personal edits.

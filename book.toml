@@ -1,6 +1,6 @@
 [book]
 title = "trk manual"
-description = "A local issue tracker and coding-agent launcher: installation, workflows, and reference."
+description = "One local issue graph per user: track independent work, connect Git checkouts and launch agents."
 authors = ["Rodrigo Setti"]
 language = "en"
 src = "docs"

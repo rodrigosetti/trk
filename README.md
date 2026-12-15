@@ -1,16 +1,18 @@
 # trk
- 
+
 [![Quick start](https://img.shields.io/badge/try_trk-quick_start-087E8B)](#quick-start)
 [![CI on main](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rodrigosetti/trk/actions/workflows/ci.yml?query=branch%3Amain)
 [![MIT license](https://img.shields.io/badge/license-MIT-555555)](LICENSE)
 
-A local issue tracker and coding-agent launcher in one Rust binary. One per-user tracker
-in `~/.trk/` serves every checkout. Humans and agents use the same CLI. Managed and unmanaged agents share the trk skill. `trk run` claims
-an issue and starts an agent session through a configured available launcher, preparing
-a Git worktree when the issue type requests one and Git is available. Named waiting gates
-form a serialized queue that can verify and land the work; manual waits never execute.
+Track independent research and changes across Git checkouts in **one local
+SQLite database**. `trk` is a Rust CLI for people and coding agents. No server,
+repository registration or agent harness is needed to file work.
 
-[![A real trk dashboard tour in a fictional Harbor project](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
+An issue can belong to one checkout or none. Both kinds share a dependency
+graph, a dashboard and a serialized waiting queue. `trk run` can claim ready
+work and launch an agent in the workspace its workflow requires.
+
+[![Dashboard tour: independent work and a Harbor checkout](docs/media/dashboard/preview.gif)](docs/dashboard-tour.md)
 
 [Complete tour and local playback](docs/dashboard-tour.md) ·
 [Offline player](docs/media/dashboard/index.html) · [Asciicast](docs/media/dashboard/tour.cast)
@@ -61,8 +63,9 @@ and run the installer with an explicit version, without Rust or tracker setup.
 ## Quick start
 
 ```sh
-trk install                            # once, from any directory
-trk whoami                             # check the tracker and identity
+trk install                            # once per user, from any directory
+trk whoami                             # check tracker home and identity
+trk fields                             # standard default: research
 trk create "Compare embedded databases" --type research \
   --field question="Which database meets our latency target?" \
   --field scope="Compare SQLite and DuckDB on small local datasets."
@@ -70,20 +73,54 @@ trk list
 ```
 
 `trk install` initializes `~/.trk/` and shared guidance at `~/.agents/skills/trk`.
-It doesn't change the checkout. Repeating it preserves your data and settings.
-For a separate installation, export an absolute `TRK_HOME` before setup and
-keep it set for subsequent commands. The skill is shared under `HOME`, even
-with a different `TRK_HOME`. `TRK_DIR` and `--dir` are rejected. If setup finds
-legacy user settings, review them before continuing; they aren't inherited.
-Use `trk dashboard` for a live overview.
+It doesn't change the checkout. If setup found no email, set `email` under
+`[user]` in `~/.trk/config.toml` before filing as a human. Repeating setup
+preserves your data and settings. For a separate installation, export an
+absolute `TRK_HOME` before setup and keep it set. The skill is shared under
+`HOME`, even with a different `TRK_HOME`. Legacy `TRK_DIR` and `--dir` are
+rejected; old user settings require review, not automatic inheritance.
 
-Use `trk fields --repo . --verbose` and `trk create --repo . …` to select
-a checkout. Omission uses only your user catalog, even inside Git. Selecting
-a repository trusts its primary checkout's optional `.trk/config.toml` for
-that work, including executable instructions. See [configuration](docs/configuration.md).
+### Add work in a checkout
 
-Use the exact ID returned by `trk create`, such as `04kq7`. The ID is a
-case-sensitive string; the corresponding new Git branch is `trk/04kq7`.
+In a Git checkout you trust, run:
+
+```sh
+trk fields --repo . --verbose          # standard default: change
+trk create "Batch writes" --repo . --type change \
+  --field scope="Group writes in one transaction." \
+  --field acceptance_criteria="One failure rolls back the entire batch."
+trk list --repo .                      # this checkout only
+trk list 'repo=none'                   # independent work
+trk ready                              # across the entire installation
+```
+
+No registration or approval step. `--repo .` (or `--repo PATH` from elsewhere)
+selects the primary checkout, even from a linked worktree. **Selection trusts
+its optional `.trk/config.toml`**, including executable instructions used by
+later launches and automation. Review it like build tooling. Without `--repo`,
+creation is independent even inside Git or an agent session. A type requiring
+a checkout fails instead of guessing. See [configuration](docs/configuration.md).
+
+Suppose the two commands returned `04kq7` and `8md2x`. Substitute your exact
+case-sensitive IDs, including leading zeroes. No prefix, suffix matching or
+branch name; write `#04kq7` for a mention in prose.
+
+```sh
+trk dep add 04kq7 --blocks 8md2x
+trk show 8md2x                         # same issue from any directory
+trk ready --repo .                     # excludes the blocked change
+trk dashboard                          # B filters repositories; c starts independent
+```
+
+A filter never hides a blocker from readiness checks. `trk edit ID` preserves
+the association unless you explicitly use `--repo PATH` or `--clear-repo` on
+eligible open work. `trk repo list` inventories referenced checkouts.
+
+### Launch when ready
+
+An issue's stored association selects its catalog, not your current directory.
+Independent research runs in session scratch; a standard change uses a Git
+worktree and branch such as `trk/8md2x`. Review the plan before launching.
 
 `trk run` returns a compact launch receipt, including for `--dry-run` previews and
 `--print` preparation. Use `trk run ID --dry-run --full --json` to inspect the full
@@ -134,12 +171,13 @@ When chat resume is disabled, a chat reply alone will not continue the work: the
 session must end its question with the exact issue-specific command returned by
 `wait`, and repeat that command if the human answers only in chat.
 
-**Safety:** discover eligible standard or custom project gates with `trk gates --issue <ID>`.
-Inspect accepted inputs and evidence with `trk show <ID>` and preview the queue with
+**Safety:** discover eligible gates with `trk gates --issue ID`.
+Inspect accepted inputs and evidence with `trk show ID` and preview the queue with
 `trk queue run --all --dry-run`. Gate handlers are trusted executables; raw shell waits are unsupported.
+Only humans start or stop supervision. Manual waits never execute.
 
-For Claude Code, see the [unattended permission policy](docs/configuration.md#claude-code-permissions)
-and [live verification notes](docs/development.md#notes-on-the-implementation).
+For Claude Code, review [unattended permissions](docs/standard-compute.md#invocation-integrations-and-delivery)
+and [adapter verification limits](docs/standard-compute.md#evidence-and-limits).
 
 ## Reference
 
@@ -155,6 +193,8 @@ or browse the chapter sources below.
 - [Sessions and the agent skill](docs/sessions.md)
 - [Launcher profiles](docs/launchers.md)
 - [Configuration, harnesses, and templates](docs/configuration.md)
+- [Schema-2 authoring](docs/config-schema-2.md) and [standard compute](docs/standard-compute.md)
+- [Dashboard tour](docs/dashboard-tour.md)
 - [Herdr dashboard](docs/herdr.md)
 - [Cleanup](docs/cleanup.md)
 - [Development and implementation notes](docs/development.md)

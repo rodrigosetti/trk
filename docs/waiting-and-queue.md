@@ -5,15 +5,25 @@ named gate, or `trk wait ID --reason TEXT` for a manual decision. `trk queue`
 defaults to `list`; `queue run` executes due checks, and human-only `queue start`
 launches a detached runner.
 
-One queue serves the entire installation. Gates run one at a time across all
-repositories, so a slow verification delays other due waits. The directory
-where the queue starts does not select a repository. Each wait records its
-issue, claim, workspace, gate, inputs and schedule. For associated work it also
-records the checkout identity. Standard landing receipts bind both the repository
-ID and Git common directory. Changing base or verification settings does not
-retarget an accepted landing. A replaced checkout, revoked handler or changed
-managed launcher cannot redirect execution or wake delivery to another repository.
-Unassociated manual waits and timers require no Git checkout.
+One queue serves the entire installation (`~/.trk` unless `TRK_HOME` selects
+another). Configure `[queue]` and `[wait]` only in `TRK_HOME/config.toml`.
+Gates run one at a time across all repositories and independent work, so
+one slow verification can delay other waits. Starting the queue inside Git
+does not select a repository, restrict the queue or enable workers.
+
+`trk gates --issue ID` and `trk wait ID` use the issue's stored association,
+not a `--repo` override. Selecting a repository at filing automatically trusts
+the primary checkout's optional `.trk/config.toml`, including executable gate
+and verification settings. Review those before selecting a checkout; there is
+no registration or trust prompt. Independent work ignores checkout settings.
+Manual waits and timers on such issues require no Git checkout.
+
+Each gated wait records its issue, originating claim when present, workspace,
+gate, inputs and schedule. Associated waits retain the checkout identity.
+Standard landing receipts bind both repository ID and Git common directory.
+Changing base or verification settings does not retarget an accepted landing.
+A replaced checkout, revoked handler or changed managed launcher cannot redirect
+execution or wake delivery to another repository.
 
 A reason-only request accepts an explicit `manual` wait: it has no executing
 handler, due time or result. `queue run --all` excludes it, and an explicit queue
@@ -21,15 +31,16 @@ ID cannot execute it. Manual requests reject `--every` and explicit `--on-pass`
 options, including `close`, without releasing the claim. Raw shell waits are not
 supported; executable waits must select an eligible named gate.
 
-JSON schema 9 gives each accepted wait a stable `wait_id`, lifecycle revision,
+In [JSON](json.md), each accepted wait has a stable `wait_id`, lifecycle revision,
 acceptance time, original claim and `pending_work`. Replacing a wait allocates a
 new identity. Restored claims expose their immediate human/chat or exact-result
 cause; durable evidence remains readable after restart without rerunning a check.
 
 ### Blocking on another issue
 
-Use `observe` when an existing session needs to block until another local issue
-finishes successfully, without model polling or a shell watcher:
+Use `observe` when an existing session needs to block until another issue in
+the same installation finishes successfully, without model polling or a shell
+watcher. The issues can be in different checkouts or have no repository:
 
 ```sh
 trk observe 04kq7 --timeout 20m --json
@@ -38,10 +49,10 @@ trk observe 04kq7 --timeout 20m --observer 7abx4 --json
 ```
 
 `--timeout` is required: a positive integer with unit `ms`, `s`, `m`, `h`, `d`
-or `w` (not bare seconds). Both issue arguments
-require exact, case-sensitive local IDs, and any `:` qualification
-is rejected as unsupported cross-project observation. The selected tracker's
-canonical database path and file identity are pinned; removal or replacement is
+or `w` (not bare seconds). Both issue arguments require exact, case-sensitive,
+prefix-free IDs. Keep leading zeros; do not pass `#`, a path or an old ID.
+`:` qualification is rejected. The installation's canonical database path
+and file identity are pinned; removal or replacement is
 an error, not permission to follow a different tracker.
 
 This is a read-only, blocking CLI operation, not a durable wait or a new gate.
@@ -114,16 +125,22 @@ Keep these separate:
 Start recovery by reading the issue and timeline:
 
 ```sh
-trk show 04kq7 --json
+trk whoami --json
+trk show 04kq7 --with notes,runs,claims --json
 trk log 04kq7 --json
 trk runs 04kq7 --json
 ```
 
-Then follow the current state, not an older successful wait:
+Before continuing assigned work after **any** wake or resume, repeat the first
+two commands in the actual execution environment. Check `home`, actor, run ID,
+repository, workspace, active claim and current authority generation. Stop on a
+mismatch. A successful send, recorded gate result or old claim is not authority.
+Follow the current state, not an older successful wait:
 
 | Current state | Recovery |
 | --- | --- |
 | Claimed by the restored original session | That claimant inspects the exact result, repairs the reported problem or finishes pending work, then accepts a new wait or closes when actually done. Other sessions must coordinate, not take over. |
+| Claimed by a queue replacement | Inspect the new run ID, actor, briefing delivery and recorded evidence. The original session must stop. Do not start a second replacement for a missed briefing. |
 | Waiting; original session can continue | A human runs `trk resume 04kq7 --message "Inspect the recorded result and continue" --json`. This restores the claim before delivery; it does not rerun the gate. |
 | Waiting; original session is confirmed gone locally | A human can add `--start-if-gone` to resume and supply instructions for a fresh tracked session. Without that opt-in, resume does not start anything. |
 | Waiting; original session cannot be verified | Inspect the recorded run and launcher. Do not treat unknown as gone. Once it is safe to restart, a human can explicitly reopen and run the issue. |
@@ -165,16 +182,23 @@ trusted handler context or the recorded issue, workflow, repository and session.
 gates always wake for pending work; `--on-pass close` cannot turn one into a
 completion gate. Existing wake-route and same-session restoration rules still apply.
 
-A project may define an executable gate and opt its workflow into it:
+For example, add a report prerequisite to standard research. In the manifest
+defining this override, import `std = "builtin:standard@1"` under `[imports]`
+and keep the standard composition active. The route makes the new workflow
+effective; a gate declaration alone does not. Use an issue launched under
+this policy for the `gates.report` example above.
 
 ```toml
-[workflows.notes]
-workspace = "session_directory"
-deliverable = "notes"
-gates = ["gates.report"]
+[routes.research]
+agent = "std.agents.researcher"
+workflow = "workflows.report_notes"
+
+[workflows.report_notes]
+extends = "std.workflows.notes"
+gates = ["std.gates.timer", "gates.report"]
 
 [gates.report]
-description = "Observe the project report"
+description = "Observe the build report"
 purpose = "prerequisite"
 parameters = { report = { type = "string", required = true, description = "Report identifier", max_bytes = 64 } }
 permissions = ["report:read"]
@@ -186,7 +210,10 @@ timeout = "30s"
 
 The executable must already exist and be executable. Relative paths resolve from
 the manifest declaring the handler, stay inside that directory and execute with
-that directory as cwd: the example lives at `.trk/bin/report-gate`.
+that directory as cwd. In the example, install `bin/report-gate` under
+`TRK_HOME` for a user definition or under `<primary-root>/.trk` for a
+repository definition. Built-in executables are materialized under
+`TRK_HOME/checks/artifacts` and run from their pinned artifact directory.
 No PATH search, shell interpolation,
 inline-command fallback or gate-name-specific execution is used. Acceptance
 records the canonical executable path, SHA-256 content identity, definition
@@ -197,11 +224,13 @@ execution; changed or revoked handlers cannot supply a usable observation.
 All handlers use the same `gate-v1` JSON stdin/stdout protocol. The request separates
 literal `inputs`, trusted `context` and runner-owned `execution` metadata (issue,
 wait/revision, attempt, start time, definition fingerprint, timeout and output limits).
-The accepted `repository_id`, Git common directory (`repository`), `workspace`,
-`worktree`, branch and base are supplied in `context`, not promised
-`TRK_DIR`/`TRK_BASE` shell exports. Ordinary trusted handlers inherit the runner
-environment except Git checkout overrides, `TRK_ACTOR`, `TRK_RUN_ID` and
-`TRK_AUTHORITY_GENERATION`; this is not a sandbox. Isolated script execution has
+Read `repository_id`, `repository` (Git common directory), `primary_worktree`,
+`workspace`, `worktree`, `branch` and `base` from `context`, not from the
+runner's cwd or shell variables. Repository and Git identities are null for
+independent work; a session scratch path is not an issue worktree.
+Ordinary trusted handlers receive the absolute `TRK_HOME` and inherit the
+runner environment except Git checkout overrides, `TRK_ACTOR`, `TRK_RUN_ID`
+and `TRK_AUTHORITY_GENERATION`. This is not a sandbox. Isolated scripts have
 the separate environment boundary described below.
 
 Write exactly one JSON result to stdout, for example:
@@ -241,10 +270,12 @@ intact. Absolute instants normalize to UTC; past instants are immediately due.
 The relative delay binds once to a durable deadline. The queue schedules that
 deadline without a sleeping handler; explicit-ID and `--all` early checks remain
 pending at the same deadline, and a restarted overdue queue wakes the original
-eligible session. This timer behavior does not permit unscheduled isolated
-production-script retries. `--every` and `--on-pass close` are rejected.
+eligible session or follows the [replacement rules](#gate-execution-and-restoration).
+This timer behavior does not permit unscheduled isolated production-script
+retries. `--every` and `--on-pass close` are rejected.
 
-One successful pass-wake is allowed per original session across all gates.
+One successful pass-wake is allowed across all gates for an original session
+and its automatic replacements.
 Changing the deadline, gate or wait reason does not reset it. To request another,
 enter a manual decision wait; only a human can explicitly grant one further wake:
 
@@ -261,11 +292,21 @@ failure or restored-lease expiry reopens pending work, not completion.
 ### Opt-in isolated production observations
 
 `std.gates.production-check` is exported but absent from every default workflow.
-It is a prerequisite: success wakes the original session to finish its recorded
-pending work, never completes the issue. Importing it grants no execution authority.
+It is a prerequisite: success requests a wake to finish the recorded pending
+work, never completes the issue. Importing it grants no execution authority.
 An operator must separately provision a disposable isolated executor and an
-authenticated observation broker, then explicitly bind that policy in the **project**
-configuration. Imported manifests and user defaults cannot enable it.
+authenticated observation broker, then explicitly bind both the gate and its
+executor in the **selected root manifest**:
+
+- For an issue with a primary checkout override, only that checkout's
+  `.trk/config.toml` can supply the grant and profile. They are not inherited
+  from user settings.
+- For independent work or a checkout without an override, the root is
+  `TRK_HOME/config.toml`. A grant here can therefore affect multiple contexts.
+
+Imported manifests never supply these grants. The example assumes the standard
+composition is active and this root imports `std = "builtin:standard@1"` under
+`[imports]`. Supply the real operator-provisioned path and image digest.
 
 ```toml
 [workflows.ops_observation]
@@ -324,7 +365,7 @@ The operator binding resolves gate and workflow identities, not display names.
 Acceptance pins the executable transport, policy, limits and definition. Missing,
 disabled or incomplete isolation/target/read authority fails before claim release;
 later policy or executable changes cause a runner error. No local execution fallback
-exists. Attempts run for at most 30 seconds or the lower project/definition timeout,
+exists. Attempts run for at most 30 seconds or the lower installation/gate timeout,
 with 16 KiB stdout/stderr bounds and a 2 KiB summary limit.
 
 #### Operator transport protocol
@@ -391,13 +432,13 @@ or CI-rerun authority.
 #### PR completion policy and existing waits
 
 **Default change:** newly selected standard gates use `pr_level` completion,
-including projects with no local override. This trusts the human merge decision
+including repositories with no local override. This trusts the human merge decision
 for the bound PR, not continuity of the accepted revision. A rebase or force-push
 can remove the intended fix; merging that revision still completes the issue.
 Green CI cannot establish that the fix remains. The gate grants no approval,
 merge, force-push or thread-resolution permission.
 
-Before upgrading, projects requiring the previous revision-continuity guarantee
+Before upgrading, repositories requiring the previous revision-continuity guarantee
 must plan to select `completion_policy = "strict_ancestry"` on their derived
 standard gate and bind its landing. Apply that configuration with the updated
 binary before launching sessions or accepting waits under the new contract;
@@ -419,7 +460,8 @@ Configuration inheritance is not an accepted execution contract. Editing config
 does not modify an existing wait's pinned handler, policy or identities. Live
 managed sessions retain their recorded workflow/landing/gate selection; a changed
 contract can disable discovery for that session rather than silently rebind it.
-Old accepted waits keep their old strict behavior.
+Old accepted waits retain their recorded policy. A changed or revoked definition
+can prevent execution rather than approving a merge under a different policy.
 
 To adopt a different policy explicitly, inspect `trk show ID --with runs,claims
 --json` and stored results first. A human can replace a waiting issue's contract
@@ -493,8 +535,13 @@ Enterprise provider request was used as compatibility evidence.
 
 ### Landing and running the queue
 
-Select the completion gate supplied by the project's landing policy; do not
-replace it with an inline merge or PR-polling command.
+Select the completion gate supplied by the issue's landing policy; do not
+replace it with an inline merge or PR-polling command. Both standard completion
+gates require a recorded, clean linked worktree on the issue branch in the
+right repository. Finish and commit the change there first. A changed
+verification policy since launch can block acceptance: restore the original
+policy or arrange a new run, never substitute a different worktree or checkout.
+Choose **one** wait below. Queue commands are separate operations.
 
 ```sh
 trk gates --issue 04kq7 --json
@@ -508,7 +555,7 @@ trk wait 04kq7 --reason "SQLite or Dolt?" --json
 trk queue                     # list accepted waits
 trk queue schedule --json     # read stored execution and schedule information
 trk queue run                 # execute due gates, serialized
-trk queue run 04kq7        # select this gate; isolated retry schedules still apply
+trk queue run 04kq7           # select this gate; isolated retry schedules still apply
 trk queue run --dry-run       # preview due gates and eligible cleanup
 trk queue run --no-gc         # execute without automatic cleanup
 trk queue status              # inspect queue intent and liveness
@@ -517,10 +564,12 @@ trk queue stop                # human-only: disable detached execution
 trk queue unlock              # human-only: verified stale-lock recovery
 ```
 
-`local-merged` verifies the accepted issue revision combined with the base in the
-issue worktree, then guards publication to the primary checkout. Its journal
-and receipt bind the delivered revision; interrupted publication is reconciled
-rather than blindly repeated. Empty `[run] verify` skips verification, not landing.
+`local-merged` integrates the accepted base branch's current tip into the
+accepted issue revision, runs the pinned verification in the issue worktree,
+then guardedly fast-forwards the clean primary checkout on that base. Its
+journal and receipt bind the delivered revision; interrupted publication is
+reconciled rather than blindly repeated. Empty `[run] verify` skips verification,
+not landing. A nonzero verification exit, including 75, needs attention.
 The gate requires an actual issue branch/worktree. Primary-checkout writers must
 honor the queue lock or stay idle throughout landing; the
 [publication contract](config-schema-2.md#gate-contracts-and-issue-discovery)
@@ -542,9 +591,9 @@ Wake-on-pass admission rejects sessions with no statically routable wake target
 (missing terminal, unknown/nonlocal host, or unavailable launcher/send configuration).
 It does not probe live terminal availability at admission; a session can disappear
 before the condition finishes.
-Rejected admission leaves the active claim intact. Use `--on-pass close` for an
-intentional headless wait: success closes; failure reopens with output and a wake
-diagnostic when no route is available.
+Rejected admission leaves the active claim intact. For a **completion** gate
+only, `--on-pass close` (the default) supports headless delivery: success
+closes; failure reopens with evidence if no wake route is available.
 
 Condition results and recorded executions carry a separate structured `wake` diagnostic:
 `status`, human-readable `detail`, and nullable `next_action`. Missed wakes explain
@@ -552,11 +601,13 @@ the specific routing, liveness, budget or delivery problem rather than treating 
 automation failure as a human decision. Diagnostic notes survive condition-history
 retention; dashboards apply them only to the matching lifecycle revision.
 
-If that session cannot be restored or delivery fails, the issue opens with a note
-that the condition passed and the wait reason remains pending work. Expiry of the
-restored claim's lease also opens it with that pending-work note. No replacement
-session is launched. Until closed as done, this issue does not count as a done blocker.
-A dependent using `mode=any` may still be ready through another done blocker.
+For a pass-wake, the queue first tries the original session. Only confirmed
+local absence can qualify for [automatic replacement](#gate-execution-and-restoration).
+If neither route is available, delivery to a restored claim fails, or that
+claim expires, trk reopens pending work with evidence. A delivery failure
+does not trigger another launch. Until closed as done, this issue does not
+satisfy a blocker edge. A dependent with `--blocker-mode any` may still be
+ready through another done blocker.
 
 When a restored claim expires or wake delivery fails, tracker history retains that
 claim's immediate condition result, pending reason and failure output, or its
@@ -772,8 +823,8 @@ time, not `TRK_NOW`. Expired rows can remain in the store but are never reported
 live; a paused process can resume heartbeats without losing its registration.
 Dashboard refresh cadence adds its normal display delay.
 
-Multiple watchers on one project are allowed. Each registers, refreshes and removes
-only its own presence; the unchanged queue lock permits just one pass at a time,
+Multiple foreground watchers can register in one installation. Each refreshes
+and removes only its own presence; the queue lock permits just one pass at a time,
 and a competing pass reports busy. The snapshot selects the live lock-owning
 watcher when present, otherwise the oldest live watcher (host then PID break ties).
 Watcher expiry never releases or bypasses queue ownership: stale-lock recovery and
@@ -833,8 +884,9 @@ If the original is live, it still resumes normally. A replacement follows ordina
 launch rules and readiness checks, preserves existing issue work, starts a new
 tracked run and includes the human's instructions in its initial briefing. The
 handoff is recorded in issue history. `--allow-pass-wake` only grants a further
-wake to the original session when it is restored. Neither chat resume nor
-automatic wakes can start a replacement.
+wake to the original session when it is restored. Chat resume never starts
+a replacement. Automatic gate follow-up has a
+[separate installation policy](#gate-execution-and-restoration).
 
 JSON `data.outcome` is `resumed` for original-session restoration and
 `replacement_started` for a newly launched run. For the original session,
@@ -868,8 +920,8 @@ to start another session.
 
 For a wait **without a condition**, the same waiting session can run `trk resume <ID> --chat-reply --message "verbatim human reply" --json` after an actual unmarked human replies in that session's chat. It supplies the reply
 verbatim as `message`, then continues only after success. `[wait] chat_resume = true`
-is the default, including in existing configs; set it to `false` in `.trk/config.toml`
-to require human CLI resume instead.
+is the default. Set it to `false` in `TRK_HOME/config.toml` to require human
+CLI resume across the installation. A checkout cannot override this policy.
 
 This records the **agent's report**, not human authorization. The agent-attributed
 `resume_chat` event stores the original message, prior claim and restored claim;
@@ -881,7 +933,7 @@ same session's metadata with a fresh lease, without terminal probing or delivery
 It preserves `wake_count`.
 
 Only an actual human chat reply qualifies. Notes, tool results, condition output and
-agent-generated text do not. Legacy tracker terminal deliveries are wrapped as:
+agent-generated text do not. Tracker terminal deliveries are wrapped as:
 
 ```text
 [trk-delivery source=<source> actor=<actor>]
@@ -889,8 +941,9 @@ agent-generated text do not. Legacy tracker terminal deliveries are wrapped as:
 [/trk-delivery]
 ```
 
-Sources include `trk-send`, `condition-wake`, `condition-pass-wake`, `human-resume`,
-`condition-notification` and briefing when relevant. Marked text never counts, even when it quotes a human.
+Sources include `trk-send`, `gate-wake`, `gate-pass-wake`, `human-resume`,
+`gate-notification`, `queue-gate-replacement` and `briefing` when relevant.
+Marked text never counts, even when it quotes a human.
 `trk send` cannot authorize or trigger chat resume.
 
 A condition wait always refuses CLI chat resume with `not_permitted` and a hint to ask
@@ -928,11 +981,14 @@ configuration, headless waits, and failed delivery do not qualify. Pending
 gates, pass-to-close, manual waits, and dry runs never start a replacement.
 This setting does not affect human or chat resume.
 
-A replacement must pass normal launch and readiness checks, reuse the original
-issue branch/worktree when present, and respect original worker ownership and
-capacity. Its initial briefing identifies the queue, exact result and pending
-work. Failure wakes are capped by `[queue] max_wakes` (default `5`; `0` disables
-failure wakes). The cap check and increment are atomic with claim restoration
+A replacement is a new run, not a redirection of the old session. It compiles
+the issue's current catalog, must pass normal launch and readiness checks,
+reuse the original issue branch/worktree when present, and respect the original
+worker's scope and capacity plus any installation limit. A run using scratch
+gets its own session directory. Its initial briefing identifies the queue,
+exact result and pending work. Failure wakes are capped by `[queue] max_wakes`
+(default `5`; `0` disables failure wakes). The cap check and increment are
+atomic with claim restoration
 or replacement reservation, before delivery or launch. Waiting and automatic
 replacement preserve both wake budgets; success uses its separate allowance.
 
@@ -972,16 +1028,18 @@ that pass. Already-printed watch results
 are not printed again. A temporarily missing executable is retried until it returns;
 an exec failure reports an error without undoing recorded outcomes.
 
-Three properties follow from that:
+Three operating rules follow:
 
-- **A waiting issue does not count as a done blocker.** Only closing as done satisfies
-  that blocker. A dependent using `mode=all` needs every blocker done; with `mode=any`,
+- **Waiting is not done.** In the installation's single graph, a dependent with
+  `--blocker-mode all` needs every blocker closed as done. With `--blocker-mode any`,
   another done blocker suffices even while this issue waits.
-- **Conditions are a merge queue.** Only one `trk queue run` runs at a time and it runs conditions one after
-  another, so two sessions never merge into the base branch at once.
-- **Failures come back as work.** A failed condition wakes its live session to fix it; otherwise
-  the issue reopens and the next session reads the output in the notes. A command that
-  is missing or times out (`[queue] timeout`, 10m) fails rather than waiting forever.
+- **The queue serializes gate execution.** Only one pass owns the installation
+  lock at a time. This orders queued merges even across different repositories;
+  it cannot serialize unrelated Git commands.
+- **Failures come back as work.** A failed gate may wake a live session, start
+  an eligible replacement or reopen the issue with evidence. A missing or
+  timed-out command is a runner error. Gate timeouts are capped at acceptance
+  by `[queue] timeout` (default `10m`).
 
 `trk queue run` owns each gate attempt's process group as well as the queue lock.
 On handler exit, timeout, SIGINT, SIGTERM or SIGHUP, it stops remaining group members
@@ -1023,11 +1081,18 @@ command after recovery.
 
 Only `manual` and `gated` accepted waits are supported. Old shell-wait evidence
 is refused at the database upgrade boundary, not translated, relabelled manual
-or executed. Back up project state and follow the supported upgrade procedure;
-do not edit database rows or clear evidence to bypass the refusal.
+or executed. Back up the installation and follow the supported
+[upgrade procedure](install-upgrade.md); do not edit database rows or clear
+evidence to bypass the refusal.
 
-Discover eligible project gates before accepting a replacement through the
-normal authorized lifecycle. If no safe gate represents the work, choose a
-manual decision wait. Custom project gates remain supported through the same
-typed catalog and execution protocol as standard gates; there is no raw-command
-compatibility route.
+Moving from historical project installations is a separate, human-operated
+[offline import](install-upgrade.md#planning-an-offline-import). Reconcile
+live sessions, executable waits and uncertain publications with the original
+tools before cutover. Imported manual waits and receipts are history, not
+restored claim authority or instructions to execute an old handler. Import
+does not start the queue or workers.
+
+Discover eligible gates for the issue before accepting a replacement through
+the normal authorized lifecycle. If no safe gate represents the work, choose
+a manual decision wait. Custom gates use the same typed catalog and execution
+protocol as standard gates; there is no raw-command compatibility route.

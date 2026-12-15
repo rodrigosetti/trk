@@ -5,35 +5,49 @@ New to managed execution? Start with the optional
 human authentication and trust, then one real change landed through the queue.
 Tracking issues alone requires none of this setup.
 
+Use `trk ready` to choose from one graph across all checkouts and independent
+work. The commands below are alternatives. Substitute your **exact issue ID**
+for `04kq7`, including any leading zeros. There is no repository prefix, `#`
+or abbreviated form. For `--run`, set `run_id` to a full run ID from `trk runs`.
+
 ```sh
-trk run                          # start the highest-priority ready issue
-trk run 04kq7                 # claim as agent:<harness>:<uuid>, launch through the configured available launcher
-trk run 04kq7 "Focus on the parser edge case" # one-time note appended to this launch's prompt
+trk run                               # start the first ready issue
+trk run 04kq7                         # claim as agent:<harness>:<uuid> and launch
+trk run 04kq7 "Focus on the parser edge case" # one-time note for this launch
 trk run --query 'type=bug priority<=P1' # start one matching ready issue
-trk run --query '@backend' --dry-run   # preview a saved view's first ready match
+trk run --query '@open' --dry-run      # preview a saved view's first ready match
+trk run --query 'repo=none' --dry-run  # preview independent work
 trk run --limit 3                     # start up to three ready sessions once
 trk run --query 'type=bug priority in (P0,P1)' --limit 3 --dry-run # preview the ordered batch
-trk sessions                         # active and waiting sessions: terminal/session liveness
-trk runs 04kq7 --json              # retained execution attempts and independent diagnostics
-trk dashboard                    # live full-screen overview of all of this; ? lists the keys
-trk attach 04kq7              # inspect the current active or eligible waiting terminal
-trk attach 04kq7 --run <full-run-id> --json # inspect one retained attempt
-trk send 04kq7 "Wrap up and finish" # native Rex/legacy terminal delivery
-trk reap                         # reap active claims whose local terminal is confirmed gone, with a note
-trk run 04kq7 --dry-run       # preview a compact launch receipt; claims nothing
-trk run 04kq7 --model provider/model --dry-run --full --json # full plan with resolved argv
-trk agent preview std.agents.implementer --issue 04kq7 --json # rendered instructions and briefing
+trk sessions                          # active and waiting sessions, terminal presence
+trk runs 04kq7 --json                 # retained attempts and diagnostics
+trk dashboard                         # live overview; ? lists the keys
+trk attach 04kq7                      # human: open the active or eligible waiting terminal
+trk attach 04kq7 --run "$run_id" --json # human: open a specific retained attempt
+trk send 04kq7 "Wrap up and finish"    # deliver a message, not a claim
+trk reap                              # release claims with confirmed-gone local terminals
+trk run 04kq7 --dry-run               # compact launch preview; claims nothing
+trk run 04kq7 --dry-run --full --json  # full plan with resolved argv
+trk agent preview std.agents.implementer --issue 04kq7 --json
 ```
 
 **The issue selects the checkout.** `trk run ID` and `trk agent preview AGENT
 --issue ID` resolve the exact ID in `TRK_HOME` (default `~/.trk`) and use its
 stored repository or none. This applies separately to every issue in a batch.
 For example, previewing API work from a web checkout uses the API checkout's
-base, verification and landing policy. Even if you filed from a linked worktree,
-only the primary checkout's optional `.trk/config.toml` overlays user settings.
-An unassociated issue ignores both checkouts. A missing checkout, invalid catalog
-or incompatible workspace blocks that launch before it claims the issue or
-creates a workspace. There is no fallback to the caller's directory.
+base, verification and landing policy. Selecting a checkout with `--repo PATH`
+when filing needs no registration. It **automatically trusts** the primary
+checkout's optional `.trk/config.toml`, even if ignored by Git or selected
+through a linked worktree. Review unfamiliar checkouts before selecting them:
+their settings can run commands on later launches and queue passes.
+An unassociated issue ignores both checkouts. A missing checkout, invalid
+catalog or incompatible workspace blocks that launch before it claims the issue
+or creates a workspace. There is no fallback to the caller's directory.
+
+`trk run` has no `--repo` override. To start one issue in a particular checkout,
+use `trk ready --repo "$HOME/Code/api"` and then `trk run ID`. To keep selecting
+from that checkout, define a [checkout worker](#named-workers). Blockers in
+other checkouts or without a repository still count in either case.
 
 Agent preview shows rendered instructions and briefing; it does not expose a tracker tool catalog.
 `std.agents.implementer` assumes `[imports] std = "builtin:standard@1"`.
@@ -50,8 +64,9 @@ epics, with `trk epic list --all --json`. Stored data and custom prompt-template
 context remain complete.
 
 An issue can carry **links** to what its work produced: a pull request, a preview, a document.
-A session adds one with `trk link <ID> URL --json` (the seed PR landing recipe asks for `PR #<number>`), and
-you can with `trk link 04kq7 https://… -l "PR #12"`; `trk unlink` removes it.
+A session adds one with `trk link ID URL --json`. For example, after obtaining
+the actual PR URL, use `trk link 04kq7 "$pr_url" -l "acme/api#12" --json`;
+`trk unlink` removes it.
 In the terminal dashboard, left-click the first link's compact row chip or any
 label/URL in the detail **Links** section to open its full stored URL. Truncation
 does not change the target. Surrounding text and the `+N` count are not clickable.
@@ -176,16 +191,16 @@ and claims each issue without starting its session. Neither mode proves harness
 authentication, receipt of a briefing, or an unattended lifecycle; a prepared run
 is not a running session.
 
-By default, `trk run` returns a compact receipt: issue/run identity, repository,
-manifests, actor, agent, harness, routing, model/reasoning, workspace, worktree,
-session directory, terminal, launcher, status, warnings and briefing delivery.
-Preview `run_id` is null; statuses
+By default, `trk run` returns a compact receipt: issue/run identity, nullable
+repository, actor, agent, harness, routing, model/reasoning, workspace, worktree,
+base, session directory, terminal, launcher, status, warnings and briefing delivery.
+Compact previews include `manifests` and have `run_id: null`. Statuses
 are `preview`, `prepared`, `started` or `exited`. Started receipts also retain
 `briefing_sent`. Delivery describes launcher delivery, not harness acknowledgement
 or completion. Receipts omit prompt text, detailed provenance, execution details and `plan`.
 
-Use `--full` to preserve the previous full redacted output: previews and `--print`
-return the plan at the top level; started results contain it under `plan`.
+Use `--full` for the full redacted output: previews and `--print` return the
+plan at the top level; started and foreground exit results contain it under `plan`.
 This only changes returned output, never the persisted snapshot.
 Inspect recorded plans with `trk log ID --json` (`payload.launch_plan`) or
 `trk show ID --verbose --json` (`launches[].plan`). `trk runs ID --json` and
@@ -225,7 +240,9 @@ Repository changes create or reuse a worktree at
 `TRK_HOME/worktrees/<repo-id>/<ID>` by default. New `trk/<ID>` branches start
 at the selected checkout's resolved `[run] base`; existing recorded issue
 branches are reused. The session starts at the worktree root, even if you
-selected a subdirectory. The user manifest can override `[run] worktrees`.
+selected a subdirectory. Only the user manifest can override `[run] worktrees`.
+A custom root uses `<root>/<ID>`; relative roots resolve from `TRK_HOME`.
+`trk/04kq7` is a Git branch, not a CLI issue ID.
 
 Each run has its own `TRK_HOME/sessions/<run-id>` directory. Workflows that
 use scratch start there, not in the user's home, the tracker root or the
@@ -335,14 +352,24 @@ trk create "Compare lease policies" --type research \
 
 `-d` does not substitute for named answers. Historical descriptions remain
 readable with `trk show` and editable with `trk edit ID -d "text" --json`.
-An assigned issue is a responsibility, not a permissions boundary: agents can inspect
-and maintain related work without switching identities or stealing claims.
+An assigned issue does not expand authority. Agents can inspect and maintain
+related work within their role without switching identities or stealing claims.
 
 Managed sessions receive the absolute `TRK_HOME`, `TRK_ACTOR` and `TRK_RUN_ID`.
-Preserve all three unchanged across tools and shells. Before assigned work, on
-switching tools and after any wake, use `trk whoami --json` and `trk show ID
---with runs,claims --json` in that environment to verify the installation,
-actor, run and current claim. Stop if they do not match.
+Preserve all three unchanged across tools and shells. Before assigned work,
+when switching tools and after every wake or resume, run these through the
+actual execution path before writing files or mutating tracker state:
+
+```sh
+trk whoami --json
+trk show 04kq7 --with notes,runs,claims --json
+```
+
+Check `home` and `actor` in `whoami`. Its default `repository: null` describes
+catalog selection, not the assignment. In `show`, verify the issue, notes,
+blockers, saved repository, run workspace and your exact active claim. Match
+`claim.run_id` to `TRK_RUN_ID` and `claim.authority_generation` to the current
+generation of that run. Stop if authority is missing, expired or replaced.
 
 The Codex adapter sets these values with `shell_environment_policy.set` without
 replacing your `include_only` policy. Claude Code receives them via `--settings`.
@@ -371,12 +398,13 @@ launcher profile, a known claim host matching this machine and a nonblank termin
 are required; otherwise liveness is unknown. Unnamed historical or non-launcher claims
 cannot use launcher-based attach, send, CLI resume or automatic wakes;
 trk never assigns them today's launcher. The Herdr driver discovers exact terminals;
-other profiles use optional `exists` argv: exit 0 means live, a nonzero exit means gone,
-and command errors or a
-missing/empty operation mean unknown. Unknown sessions are not woken, resumed,
-replaced by resume or reaped; a failed condition instead reopens. Wakes and
-human resume require the pinned profile's `send`. CLI chat resume does not probe
-terminal liveness.
+other argv profiles use optional `exists` argv: exit 0 means live, a nonzero
+exit means gone, and command errors or a missing/empty operation mean unknown.
+Unknown sessions are not woken, resumed, replaced by resume or reaped; a gate
+requiring follow-up instead reopens the issue with evidence. Wakes and human
+resume require the pinned profile's `send`. Chat resume does not probe terminal
+liveness. A confirmed-gone local session may qualify for a
+[queue replacement](waiting-and-queue.md#gate-execution-and-restoration).
 For native Rex, liveness and delivery instead use the recorded local endpoint
 and registered owned block. Neither that address nor successful terminal delivery
 proves harness conversation identity or receipt. Resolve harness onboarding,
@@ -418,8 +446,8 @@ repair the original profile where possible. A human may reopen a waiting issue
 for a new tracked run after reconciling the old session; an uncertain launch
 must be reconciled before releasing its claim or starting a replacement.
 
-For legacy tmux, hc and Herdr delivery, `[launcher] send_delay` waits before the
-initial briefing (default 5 seconds). Sends use `send_retries` total attempts
+For legacy tmux, hc and Herdr delivery, `[launcher] send_delay` waits before an
+initial briefing sent by terminal input (default 5 seconds). Sends use `send_retries` total attempts
 (default 10; `0` means one attempt), with `send_retry_delay` seconds between
 failed attempts (default 3).
 Native OMP, Claude, Codex and pi on Rex receive their initial briefing as compiled
@@ -430,9 +458,9 @@ Native Rex and legacy terminal delivery are wrapped in `[trk-delivery source=<so
 and `[/trk-delivery]`; the actor is quoted and escaped. Such text never counts
 as a human chat reply for `trk resume <ID> --chat-reply --message "verbatim human reply"`, even if a human invoked `trk send`.
 
-Session liveness comes from the recorded terminal. `trk reap` leaves unknown
-sessions alone. Terminal liveness does not prevent normal claim lease expiry;
-use `trk renew <ID> --json` when a long-running task needs its lease extended.
+`trk reap` leaves unknown sessions alone. Terminal presence does not prevent
+normal claim lease expiry. Use `trk renew ID --json` for an ordinary claim
+when a long-running task needs its lease extended.
 
 Managed sessions renew their leases automatically. If a lease nevertheless expires,
 the same live supervisor attempts recovery on its next renewal tick; no agent
@@ -445,8 +473,10 @@ the same supervisor host, PID and kernel process birth identity. Actor labels,
 paths, run IDs or a live terminal elsewhere cannot substitute for that evidence.
 The issue must be open and ready, its latest claim must have expired for that run,
 with no current owner or intervening revocation or replacement. Worker-owned runs
-also require capacity in both their original worker and the installation. Unsupported process
-inspection and old sessions without original evidence fail closed.
+also require their original worker definition and capacity in both that worker's
+scope and the installation. A same-named worker in another scope cannot take
+over. Unsupported process inspection and old sessions without original evidence
+fail closed.
 
 Process evidence is read from the local kernel on macOS and Linux and is bound
 once by the original supervised launch, before its harness starts. This trusts
@@ -546,13 +576,25 @@ how to replace an old run.
 ## Named workers
 
 A named worker fills a durable capacity bound from ready issues matching a query.
-Define it in `TRK_HOME/config.toml` to select across the installation, or in
-the primary checkout's `.trk/config.toml` to select only that repository's
-issues. Checkout scope is applied before ordering and limits, without hiding
-external blockers. Neither the invocation directory nor an imported bundle
-selects a worker. Each issue uses its own catalog and workspace at dispatch.
+Define it in `TRK_HOME/config.toml` to select across the installation, including
+unassociated work, or in the primary checkout's `.trk/config.toml` to select
+only that repository's issues. Checkout scope applies before ordering and limits,
+without hiding external blockers. Worker definitions are not inherited from
+another scope or imported bundles. Each issue uses its own catalog, launcher
+and workspace at dispatch.
+
+For named operations a bare name selects the user worker, even inside Git.
+Use `--repo PATH` for a checkout worker of the same name. Once recorded, its
+`worker` key is `repo:<repository-id>:<name>`; you can pass that complete key
+instead of a name and `--repo`, including to stop admissions for a missing
+checkout. Select one scope per command. A preview of an unused checkout can
+show `repo:unregistered:<name>`; this is not a reusable key. Use the path,
+not a registration command.
 
 ```toml
+[views.backend]
+query = "type=bug"
+
 [workers.backend]
 query = "@backend priority<=P1"
 slots = 2
@@ -562,9 +604,9 @@ query = "tag=visual-proof"
 slots = 1
 ```
 
-`query` uses the same filters and saved views as `trk ready`. Saved-view ordering
-and limits apply, but projected fields do not change selection. `slots` is a
-required positive integer.
+`query` uses the same filters as `trk ready`. Saved views resolve in the worker's
+catalog; their ordering and limits apply, but projected fields do not change
+selection. `slots` is a required positive integer.
 
 The optional user-only `[capacity] slots = 4` setting limits outstanding worker
 attempts across the entire installation. Manual `trk run` sessions do not
@@ -572,11 +614,12 @@ count. A lower limit blocks admissions, not existing sessions. A waiting
 session still owns its slot. Competing workers must reserve the issue and
 both limits in the same transaction.
 
-For `visual`, define `visual-proof` and its instructions in the shared project
-`[tags]` catalog ([tag configuration](configuration.md#project-approved-tags)),
-then assign it with `trk edit ID --add-tag visual-proof`. Workers use shared tags
-and saved views, not a worker-specific `tags` field. Compare the ready matches,
-one-shot launch preview, and capacity-aware worker preview without launching:
+For `visual`, define `visual-proof` and its instructions in the `[tags]` catalog
+used by each target issue ([tag configuration](configuration.md#project-approved-tags)),
+then assign it with `trk edit ID --add-tag visual-proof`. Workers match stored
+tags, not a worker-specific `tags` field. With the definitions above in the user
+manifest, compare the ready matches, one-shot launch preview and capacity-aware
+worker preview without launching:
 
 ```sh
 trk ready 'tag=visual-proof'
@@ -591,13 +634,13 @@ cancel its session, release its claim, or free its worker slot.
 ```sh
 trk worker tick backend --dry-run --json # inspect capacity and selected issue IDs
 trk worker tick backend --json           # fill available slots once
-trk worker start backend frontend --json # human-only: enable supervised admission
+trk worker start backend visual --json   # human-only: enable supervised admission
 trk worker stop backend --json           # human-only: stop new admissions only
 trk worker stop --all --json              # human-only: stop admissions for every enabled worker
 trk worker status backend --json         # inspect intent, occupancy and retry timing
 trk worker list --json                   # home definitions and retained workers from all scopes
-trk worker list --repo ../api            # include inactive definitions in this checkout
-trk worker tick backend --repo ../api --dry-run
+trk worker list --repo ../api            # only API workers, including inactive definitions
+trk worker tick backend --repo ../api --dry-run # requires API's own backend definition
 trk worker destination backend --json    # read-only stored Rex session and server identity
 trk worker destination backend --rebind --json # human-only: capture intended live Rex session
 ```
@@ -616,12 +659,13 @@ so supervision and normal list/status/stop/tick commands retain it after the CLI
 exits. Stop leaves the definition and existing sessions intact; name-only start
 can enable it again. Repeating the same query and slots is idempotent. A name
 already defined with different query text or slots is rejected without overwriting
-it, even when stopped; edit the installation's config explicitly to change a definition.
+it, even when stopped; edit the defining manifest explicitly to change it.
 Name-only starts of one or more configured workers remain supported.
 
-Configuration alone never starts sessions. A tick fills slots once without
-changing worker or waiting-queue intent; no matches or full capacity succeeds
-with empty `results`. Humans can opt workers into continuous admission with
+Installing, importing or inspecting a checkout does not enable workers.
+A real tick can launch even for a paused worker. It fills slots once without
+changing worker or queue intent. No matches or full capacity succeeds with
+empty `results`. Humans can opt workers into continuous admission with
 `worker start NAME...`; repeating start or stop is idempotent. Intent is stored
 separately from definitions, with the human's attribution and timestamp.
 
@@ -634,8 +678,12 @@ The binding is independent of the shared supervisor and its inherited
 invoking pane. Closing or moving the original pane and renaming the destination
 session do not change the binding.
 
-`trk worker destination NAME` shows the stored stable session and server identity
-without contacting Rex or changing state; an unbound worker reports no destination.
+`trk worker destination NAME` shows a user worker's stored session and server
+identity without contacting Rex or changing state; an unbound worker reports
+no destination. Include `--repo PATH` for both inspection and rebind of a
+checkout worker. Each binding requires the same scoped Rex profile at dispatch.
+A user worker cannot use a checkout's same-named replacement profile; use a
+checkout worker for that profile.
 To establish one before a one-shot tick or replace one explicitly, a human runs
 `trk worker destination NAME --rebind` from a live pane in the intended session
 on the configured Rex server. Rebind changes only future launches. It does not
@@ -713,7 +761,8 @@ After supervisor loss or reboot, a human must start an enabled worker or queue
 again; retained attempts prevent duplicate launches during reconciliation.
 
 Unlike `trk run --limit`, capacity persists across commands. Only this worker's
-outstanding attempts count; manual sessions and other workers' attempts do not.
+outstanding attempts count against its own slots; all workers' attempts count
+against the optional installation limit. Manual launches count against neither.
 An issue keeps its slot even if it stops matching the query or waits for a
 condition. Waking the same session retains its slot despite a new claim.
 Closing or releasing the issue frees it. A supervised harness exit also ends its
@@ -739,7 +788,8 @@ destination; remote viewing is supported, not distributed execution.
 
 ### Two-worker operator walkthrough
 
-For example, configure two disjoint selectors:
+For example, configure two disjoint selectors in `TRK_HOME/config.toml`
+to admit matching issues from **any** repository:
 
 ```toml
 [workers.backend]
@@ -764,8 +814,8 @@ trk worker list --json
 
 Before opt-in both rows are configured/disabled. A preview reports `preview` and
 the ordered issue IDs, or `no_match`, `view_limit` (a zero-limit saved view), or
-`full`, with empty results when nothing can be admitted. An empty project with no
-worker definitions or retained records has `workers: []`; a configured worker
+`full`, with empty results when nothing can be admitted. An installation with
+no worker definitions or retained records has `workers: []`; a configured worker
 with no ready matches remains visible with `selection.decision: no_match`.
 
 Once backend owns one issue, its capacity is full even after the session finishes
@@ -815,12 +865,13 @@ attempts: an absent prelaunch terminal does not establish that dispatch is safe.
 A crash or failure after launcher invocation is **uncertain**, not permission to
 retry. Such an attempt keeps its slot and claim, including past normal claim
 lease expiry, until its outcome is resolved; unknown liveness is not evidence of
-absence. Inspect `trk worker tick backend --dry-run --json`, `trk show <ID> --json`,
-and the recorded launcher/session. If the session exists, let it finish normally.
-Only after inspecting and resolving any running session should you explicitly
-release or close the issue (use `--force` only when deliberately overriding
-another actor's claim). A subsequent explicit tick may dispatch again. Do not
-blindly retry a launch or delete database records to free capacity.
+absence. Inspect `trk worker tick backend --dry-run --json` in the worker's
+scope, `trk show ID --with runs,claims --json`, `trk sessions` and the recorded
+launcher. If the session exists, let it finish normally. Only after ruling out
+a running session or delayed start should the claimant or an authorized human
+release an unresolved claim. Never use `--force` without explicit human
+instruction. A subsequent tick may dispatch again. Do not blindly retry a
+launch or delete database records to free capacity.
 
 Worker JSON contains `worker`, `slots`, `occupied` (before dispatch), `available`,
 `dry_run`, outstanding `attempts`, and ordered `results`. Results have `issue`,

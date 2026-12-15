@@ -1,5 +1,7 @@
 # Filing data examples, not a configuration manifest or JSON submission format.
 # Every required answer is nonblank plain text; completion evidence comes later.
+# Use --repo PATH for the first seven types and opt-in review. Research, plan,
+# ops and trk_config also work independently; omit --repo for the user config below.
 
 [examples.change]
 title = "Make empty-state help actionable"
@@ -13,7 +15,7 @@ title = "Export filtered issues as CSV"
 scope = "Add CSV output to the issue-list command for the currently selected issues."
 acceptance_criteria = '''
 - Preserve the selected issue order.
-- Include ID, title, type, and state columns.
+- Include ID, title, type, and state columns. Keep exact issue IDs as text, including leading zeros.
 - Quote commas, quotes, and multiline titles correctly.
 - Keep existing text and JSON output unchanged.
 '''
@@ -53,7 +55,7 @@ preservation_criteria = "Keep supported adapter behavior and documented public i
 [examples.research]
 title = "Determine whether incremental indexing is worthwhile"
 [examples.research.answers]
-question = "Would incremental indexing materially reduce interactive query preparation cost for this project's typical tracker sizes?"
+question = "Would incremental indexing materially reduce interactive query preparation cost across repositories and independent issues in one installation?"
 scope = "Inspect the existing indexing path and representative local workloads; compare alternatives without implementing a replacement or changing production services."
 
 [examples.plan]

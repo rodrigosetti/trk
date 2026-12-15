@@ -1,4 +1,6 @@
-# Explicit bundle selection; resources stay embedded in the installed binary.
+# User manifest in TRK_HOME (default ~/.trk). Standard resources stay embedded.
+# Both compositions default to research without --repo and change with --repo PATH.
+# A selected checkout can override settings in its primary .trk/config.toml.
 # Configuration reference: https://rodrigosetti.github.io/trk/config-schema-2.html
 schema = 2
 use = "std.compositions.{{COMPOSITION}}"
@@ -26,9 +28,11 @@ gc_grace = "1h"
 [run]
 # Empty skips verification, not the local merge. Include dependency setup here.
 verify = ""
+# Relative to TRK_HOME. The default layout is worktrees/<repository-id>/<issue-id>.
 worktrees = "worktrees"
 
 [skill]
+# Relative to the user's home directory, not TRK_HOME or a checkout.
 path = ".agents/skills/trk"
 links = []
 
@@ -49,6 +53,7 @@ attach = ["hc", "attach", "{name}"]
 send = ["hc", "send", "{name}", "{text}"]
 
 [launcher.profiles.hc]
+# Terminal name only: {id} is the exact issue ID, including any leading zeros.
 name = "trk-{id}"
 name_max = 32
 name_chars = "a-z0-9_-"

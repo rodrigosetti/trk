@@ -1,12 +1,13 @@
 # Summary
 
+- [Issues and quick start](issues.md)
+- [Installation, human cutover and recovery](install-upgrade.md)
 - [Glossary](glossary.md)
-- [Issues and CLI basics](issues.md)
 - [Queries and saved views](queries.md)
-- [Installation and upgrades](install-upgrade.md)
+- [Dashboard tour](dashboard-tour.md)
 - [Your first managed run (optional)](first-managed-run.md)
-- [Waiting, queue, and resume](waiting-and-queue.md)
-- [Agent sessions and skill](sessions.md)
+- [Agent sessions, workers and shared skill](sessions.md)
+- [Waiting, queue and resume](waiting-and-queue.md)
 - [Launcher profiles](launchers.md)
 - [Configuration and harnesses](configuration.md)
 - [Herdr dashboard](herdr.md)

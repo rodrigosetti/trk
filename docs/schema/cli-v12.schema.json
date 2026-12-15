@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "trk CLI JSON v12",
-  "description": "The --json envelope. Use the named definitions for the data shape of each command; JSONL and raw output do not use this envelope.",
+  "description": "The --json envelope. Validate command data separately against the relevant named definitions. JSONL successes and raw output do not use this envelope.",
   "type": "object",
   "required": ["ok", "schema_version"],
   "properties": {
@@ -16,18 +16,95 @@
     "id": {
       "type": "string",
       "minLength": 1,
-      "description": "Exact issue ID, including leading zeroes. Existing installations may still contain an exact legacy ID."
+      "description": "Exact, case-sensitive issue ID within one installation. Preserve leading zeroes. Existing installations may still contain an exact legacy ID."
+    },
+    "canonicalId": {
+      "description": "New and imported issue IDs have no repository prefix. The # in prose is not part of the ID.",
+      "type": "string",
+      "pattern": "^[0123456789abcdefghjkmnpqrstvwxyz]{5,}$"
+    },
+    "checkoutIdentity": {
+      "description": "Physical checkout identity, also recorded on repository-bound runs.",
+      "type": "object",
+      "required": ["primary_root", "git_common_dir", "git_identity"],
+      "properties": {
+        "primary_root": { "type": "string" },
+        "git_common_dir": { "type": "string" },
+        "git_identity": { "type": "string" }
+      }
     },
     "checkout": {
+      "description": "Checkout selected by whoami --repo PATH. An unrecorded checkout has a null id.",
+      "allOf": [{ "$ref": "#/$defs/checkoutIdentity" }],
       "type": "object",
-      "required": ["id", "primary_root", "label", "git_common_dir", "git_identity", "unavailable_since"],
+      "required": ["id", "label", "unavailable_since"],
       "properties": {
         "id": { "type": ["string", "null"] },
-        "primary_root": { "type": "string" },
         "label": { "type": ["string", "null"] },
-        "git_common_dir": { "type": "string" },
-        "git_identity": { "type": "string" },
         "unavailable_since": { "type": ["string", "null"] }
+      }
+    },
+    "association": {
+      "description": "Recorded repository or null for unassociated work.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/repository" }]
+    },
+    "edge": {
+      "description": "The other endpoint, even when it is outside the selected rows.",
+      "type": "object",
+      "required": ["id", "repository", "title", "state", "close_reason", "priority", "epic"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "repository": { "$ref": "#/$defs/association" },
+        "title": { "type": "string" },
+        "state": { "enum": ["open", "claimed", "waiting", "closed"] },
+        "close_reason": { "enum": ["done", "abandoned", null] },
+        "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+        "epic": { "type": ["string", "null"] }
+      }
+    },
+    "edges": {
+      "type": "object",
+      "required": ["blocked_by", "blocks"],
+      "properties": {
+        "blocked_by": { "type": "array", "items": { "$ref": "#/$defs/edge" } },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/edge" } }
+      }
+    },
+    "runRecord": {
+      "description": "Stored run identity and immutable checkout snapshot, not the issue's current association.",
+      "type": "object",
+      "required": ["id", "issue_id"],
+      "dependentRequired": { "repository_id": ["checkout"], "checkout": ["repository_id"] },
+      "properties": {
+        "id": { "type": "string" },
+        "issue_id": { "$ref": "#/$defs/id" },
+        "repository_id": { "type": "string" },
+        "checkout": { "$ref": "#/$defs/checkoutIdentity" }
+      }
+    },
+    "runReceipt": {
+      "description": "Identity and association on a compact single-run result, including previews.",
+      "type": "object",
+      "required": ["issue", "repository", "run_id", "status"],
+      "properties": {
+        "issue": { "$ref": "#/$defs/id" },
+        "repository": { "$ref": "#/$defs/association" },
+        "run_id": { "type": ["string", "null"] },
+        "status": { "enum": ["preview", "prepared", "started", "exited"] }
+      }
+    },
+    "acceptedWait": {
+      "description": "Shared identity and association at acceptance for manual and gated waits.",
+      "type": "object",
+      "required": ["kind", "wait_id", "revision", "accepted_at", "pending_work", "repository", "original_claim", "obligations"],
+      "properties": {
+        "kind": { "enum": ["manual", "gated"] },
+        "wait_id": { "type": "string" },
+        "revision": { "type": "integer" },
+        "accepted_at": { "type": "string" },
+        "pending_work": { "type": "string" },
+        "repository": { "$ref": "#/$defs/association" },
+        "original_claim": { "type": ["object", "null"] }
       }
     },
     "repository": {
@@ -42,7 +119,10 @@
       "required": ["id", "repository"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "repository": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/repository" }] },
+        "repository": { "$ref": "#/$defs/association" },
+        "deps": { "$ref": "#/$defs/edges" },
+        "waiting": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/acceptedWait" }] },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/runRecord" } },
         "mentions": { "$ref": "#/$defs/mentions" }
       }
     },
@@ -58,13 +138,35 @@
           "items": {
             "allOf": [
               { "$ref": "#/$defs/issue" },
-              { "properties": {
-                "blocked_by": { "type": "array", "items": { "$ref": "#/$defs/issue" } },
-                "blocks": { "type": "array", "items": { "$ref": "#/$defs/issue" } }
-              } }
+              { "$ref": "#/$defs/edges" }
             ]
           }
         }
+      }
+    },
+    "install": {
+      "description": "Ordinary installation receipt, not --list-bundles.",
+      "type": "object",
+      "required": ["home", "db", "db_created", "install_source"],
+      "properties": {
+        "home": { "type": "string" },
+        "dir": { "type": "string" },
+        "db": { "type": "string" },
+        "db_created": { "type": "boolean" },
+        "install_source": { "type": "object" },
+        "prefix": false
+      }
+    },
+    "fields": {
+      "description": "Filing contract in the selected catalog. Here repository is a policy, not a checkout.",
+      "type": "object",
+      "required": ["type", "repository", "fields"],
+      "properties": {
+        "type": { "type": "string" },
+        "repository": { "enum": ["required", "optional", "forbidden"] },
+        "fields": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "origin": { "type": "object" },
+        "context": { "type": "object" }
       }
     },
     "whoami": {
@@ -72,7 +174,13 @@
       "required": ["home", "repository"],
       "properties": {
         "home": { "type": "string" },
+        "db": { "type": "string" },
+        "actor": { "type": ["string", "null"] },
+        "default_type": { "type": "string" },
+        "default_type_without_repository": { "type": ["string", "null"] },
+        "context": { "type": "object" },
         "repository": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/checkout" }] },
+        "root": false,
         "dir": false,
         "user_dir": false,
         "prefix": false
@@ -84,7 +192,7 @@
       "properties": {
         "source": { "type": "string", "minLength": 1 },
         "old_id": { "type": "string", "minLength": 1 },
-        "id": { "$ref": "#/$defs/id" }
+        "id": { "$ref": "#/$defs/canonicalId" }
       }
     },
     "mention": {
@@ -97,7 +205,9 @@
         "text": { "type": "string" },
         "error": { "type": "string" },
         "resolved": { "type": "boolean" }
-      }
+      },
+      "if": { "required": ["text"] },
+      "else": { "properties": { "id": { "$ref": "#/$defs/canonicalId" } } }
     },
     "mentionList": { "type": "array", "items": { "$ref": "#/$defs/mention" } },
     "mentions": {

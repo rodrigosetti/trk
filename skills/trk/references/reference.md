@@ -2,13 +2,22 @@
 
 ## Configuration
 
-The selected tracker home (`TRK_HOME`, default `~/.trk`) contains `config.toml`.
-Check `trk whoami --json` for its location. No checkout is inferred. A selected
-repository can overlay user settings from its primary `.trk/config.toml`;
-see [configuration scope](configuration.md).
+The installation (`TRK_HOME`, default `~/.trk`) owns `config.toml`, `trk.db`,
+the issue graph, dashboard and queue. Check `trk whoami --json` for `home`,
+`db` and `actor`. No checkout is inferred, even inside Git. No registration
+is needed: `--repo PATH` for catalog discovery or filing automatically trusts
+the primary checkout's optional `.trk/config.toml`, including ignored files
+and executable settings. Linked worktrees use the same primary. Consult
+[configuration scope](configuration.md) before selecting unfamiliar code.
 Only explicit schema-2 configuration is supported. Resources resolve through the
 compiled catalog; imports alone activate nothing. Unsupported versions refuse without writes.
 See the [configuration reference](https://rodrigosetti.github.io/trk/configuration.html).
+
+IDs are prefix-free, case-sensitive strings of at least five lowercase base32
+characters. Preserve `04kq7` exactly; `#04kq7` is for prose and `trk/04kq7` is a
+branch, not an ID. There is no abbreviated or `path:ID` lookup for live issues.
+See [tracking](tracking.md#repository-selection-and-relocation) for repository
+identity, relocation and the distinction between an issue edit and a move.
 
 ## Query language
 
@@ -24,7 +33,11 @@ ready  blocked  due  stale-lease     flags
 
 Values: words, `"quoted strings"`, `me` (the acting actor), relative times such as `-7d`, `-12h` and `+30m`, dates (`2026-11-01`), and globs with `*` (`claimed-by=agent:*`).
 
-`list` and `ready` query the same installation from every checkout.
+`list` and `ready` query the same installation from every checkout. `repo=none`
+selects independent work; `repo!=none` selects all associated issues. Those
+are the only `repo` predicates. For one checkout use `--repo PATH`, not
+`repo=NAME`. This restricts matches, not the graph or the catalog for saved
+views. Blockers from outside the filtered view still count.
 
 `ready` matches open issues whose incoming blocker mode is satisfied; `blocked`
 matches nonclosed issues whose mode is not satisfied. `all` (default) requires
@@ -35,6 +48,9 @@ satisfying `any` never closes or abandons sibling blockers.
 
 ```bash
 trk list --json
+trk list --repo . --fields id,repository,title --json
+trk ready 'repo=none' --json
+trk list 'repo!=none blocked' --json
 trk list 'state!=closed' --json
 trk list 'state=waiting' --sort next-run --json
 trk list 'state in (open,claimed) priority in (P0,P1)' --json
@@ -74,21 +90,29 @@ rendering; missing `dot` gives an install hint without clobbering an image.
 
 ## The issue object
 
-`trk show <ID> --json` prints:
+`trk show <ID> --json` returns the issue in `data` (`schema_version: 12`).
+Multiple IDs return an array. Read `id` as a string, not a number or path.
+With `--mentions`, `mentions.description`, `mentions.answers` and
+`mentions.notes` identify references in the returned text. `start` and `end`
+are half-open UTF-8 byte offsets. Follow only `resolved: true` destinations;
+historical path spellings are import ledger keys, not filesystem lookups.
 
 | Key | Content |
 | --- | --- |
 | `id`, `title`, `description`, `priority`, `type` | the authored issue; `id` is an exact string, preserving leading zeroes |
-| `repository` | recorded checkout object, or null if unassociated |
+| `repository` | null for independent work; otherwise `id`, `primary_root`, `git_common_dir`, `git_identity`, nullable `label` and `unavailable_since` |
+| `content` | saved field order and `answers` for named content, or historical description content; `--verbose` retains origin details |
+| `difficulty`, `tags` | optional estimate (null when absent) and assigned tag names |
 | `epic` | optional curated epic name, or null |
 | `blocker_mode` | incoming blocker policy: `"all"` (default) or `"any"` |
 | `state`, `close_reason` | where it is |
-| `claim` | the active claim: `actor`, `claimed_at`, `lease_until`, `worktree`, `agent`, `terminal` |
+| `claim` | null or the active claim: `actor`, `claimed_at`, `lease_until`, `worktree`, `host`, `agent`, `terminal`; managed claims include `run_id` and `authority_generation` |
 | `waiting` | Accepted snapshot with `kind` (`manual` or `gated`), wait identity, revision, pending work and original claim. Only gated waits contain gate inputs, schedule, continuation policy and optional exact result. |
 | `wake_count` | top-level automatic failed-condition wake count; included only when nonzero and the issue is claimed or waiting; human resume and successful pass wake preserve it |
 | `deps` | `blocked_by` and `blocks`, each a list of `{id, repository, title, state, close_reason, priority, epic}`; repository and epic are the other issue's or null |
 | `derived` | `ready`, `blocked_by` (unsatisfied blocker IDs when the mode is not satisfied, otherwise empty), `due`, `progress` (`{total, closed}`; closed counts only done blockers), `unblocks_higher_priority` |
-| `notes`, `events`, `claims` | with `--with notes,events,claims` (notes are included by default) |
+| `notes`, `events`, `claims`, `runs` | `--with` selects sections; default `deps,notes`. Either `claims` or `runs` includes both histories. Use `--with notes,runs,claims` to keep notes with authority checks. |
+| `gate_result` | latest retained gate observation when present; check a restored claim's own `cause` and `result` for the action that restored it |
 
 Pretty `trk show` explains whether one or every blocker must finish as done, even with no blockers, and marks abandoned edges as not satisfied. It displays the same nonzero wake count as a `wakes` line while claimed or waiting.
 
@@ -103,24 +127,29 @@ inventory and `trk <command> --help` for its options and subcommands.
 | Command | Purpose |
 | --- | --- |
 | `trk list [--repo PATH] [QUERY]`, `trk ready [--repo PATH] [QUERY]` | Global by default; use `repo=none` for unassociated work |
-| `trk show <ID>... [--with notes,events,deps,claims] [--mentions]` | Full issues by exact ID; `--mentions` adds read-only `#ID` and imported `path:ID` metadata. Follow only resolved IDs. |
+| `trk show <ID>... [--with notes,events,deps,claims,runs] [--verbose] [--mentions]` | Full issues by exact ID; `--mentions` adds read-only `#ID` and imported `path:ID` metadata. Follow only resolved IDs. |
+| `trk repo list`, `trk repo move OLD_PATH NEW_PATH` | Inventory recorded checkouts or update the path of the same relocated checkout; not registration or reassignment. |
+| `trk fields [--repo PATH] [--type TYPE] [--verbose]` | Ordered required fields and `repository` policy for the selected type, not an issue's checkout object. |
+| `trk graph ID`, `trk graph --query QUERY` | [Dependency images](#dependency-images); raw SVG or `-o FILE`, not JSON. |
 | `trk import lookup OLD_ID [--source TOKEN]` | Translate an old ID using the selected installation's import ledger, never a source database. |
 | `trk import plan SOURCE... --output NEW_DIR` | Offline migration review; `inspection_only` blocks cutover. Follow the [operator handoff](installation.md#project-cutover-is-human-operated), never switch live installations from a session. |
 | `trk create [TITLE] [--repo PATH] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME] [--blocked-by ID]... [--blocks ID]... [--blocker-mode all or any] [--dry-run]` | File without a repository unless selected; discover answers with `trk fields` in the same context. |
 | `trk edit <ID> [--repo PATH or --clear-repo] [-t TITLE] [-d TEXT] [--field NAME=TEXT] [-p P0..P3] [--type T] [--epic NAME or --clear-epic] [--blocker-mode all or any] [--dry-run]` | Preserve the association unless explicitly changed. Type or field changes require complete destination answers. |
 | `trk epic create <name> [-d TEXT]` | Explicitly create a curated epic; only on user request |
 | `trk epic edit <name> -d TEXT` | Replace an existing epic description without changing its name or members; also accepts `--description`, `@file` and `@-` |
-| `trk epic list [--all]` | Active epics with descriptions and total issue counts; include archived with `--all` |
+| `trk epic list [--all] [--repo PATH] [QUERY]` | Installation-wide epics, active unless `--all`; filters restrict member counts |
 | `trk epic rename <old> <new>` | Rename and cascade existing issue references |
 | `trk epic archive <name>` | Reject assignments and hide by default; retain existing members |
-| `trk claim <ID> [--lease 30m] [--worktree PATH] [--force]` | open → claimed |
+| `trk claim <ID> [--lease 30m] [--worktree PATH] [--force]` | Ready open → claimed. A worktree records a location, not a repository reassignment. |
 | `trk release <ID> [-m NOTE] [--force]` | claimed → open |
 | `trk renew <ID> [--lease 30m]` | Extend a lease |
 | `trk close <ID> [--abandoned] [-m NOTE] [--force] [--dry-run]` | Close from open, claimed or waiting |
+| `trk observe TARGET --timeout DURATION [--observer ID]` | [Bounded read-only observation](waiting.md#blocking-observation) of another issue closing as done; no durable edge, wait or claim renewal. |
+| `trk gates --issue ID` | Discover eligible gates and typed inputs for this issue without executing handlers. |
 | `trk wait <ID> --reason REASON [--gate NAME --param NAME=JSON --on-pass close or wake --every 5m] [--dry-run]` | Accept a manual or named-gate wait; gate-only options are forbidden on manual waits, and validated against the gate contract otherwise. Manual waits alone permit `--force`. |
 | `trk reopen <ID> [-m NOTE]` | waiting or closed → open |
 | `trk resume <ID> --chat-reply --message MESSAGE` | Agent reports a genuine same-session human reply for an enabled conditionless wait |
-| `trk resume <ID> --message MESSAGE [--start-if-gone]` | Human-only: resume the original live waiting session, or opt in to starting a replacement if the original is confirmed gone locally |
+| `trk resume <ID> --message MESSAGE [--start-if-gone] [--allow-pass-wake]` | Human-only: resume the original live waiting session, opt in to replacement on confirmed local absence or grant the original a further pass wake |
 | `trk queue [list]` | List waiting issues and their conditions (the default subcommand) |
 | `trk queue schedule [--json]` | Read-only runner and condition schedule, including future and stalled conditions |
 | `trk queue start [--pause DURATION] [--no-gc]` | Human-only: enable and launch a detached watcher, or adopt an existing local watcher; pause defaults to `30s` |
@@ -128,26 +157,30 @@ inventory and `trk <command> --help` for its options and subcommands.
 | `trk queue status [--json]` | Read-only intent, observed status, runner and diagnostics; available to all actors |
 | `trk queue log [-f or --follow] [-n N or --lines N]` | Show the last 20 log lines by default, optionally following output |
 | `trk queue unlock` | Human-only audited stale-lock recovery; runs no conditions or GC |
-| `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run waiting conditions, one at a time, then optionally clean up closed-as-done resources |
+| `trk queue run [ID] [--all] [--watch [PAUSE]] [--dry-run] [--no-gc]` | Run gated waits serially across the installation, then optionally clean up closed-as-done resources. Watch is human-only. |
 | `trk note <ID> [TEXT or -] [--amends SEQ]` | Append a note |
 | `trk dep add <ID> --blocks <ID>`, `trk dep remove <ID> --blocks <ID>` | Add/remove blocker edges; use `--blocked-by` for the mirrored direction |
 | `trk link <ID> <URL> [-l LABEL]`, `trk unlink <ID> <URL>` | Attach or remove an http(s) address the dashboard opens (a pull request, a preview) |
 | `trk log [ID]` | Issue timeline, or all tracker events including epic changes without an ID |
-| `trk run [ID] [--agent A] [--harness H]` | Claim and start an agent session; without ID, first ready issue by priority then age; agent override is one-off |
+| `trk run [ID] [--agent A] [--harness H] [--model M]` | Claim and start a ready issue in its stored context. Without ID, first ready issue globally; overrides apply only to this launch. |
+| `trk run [--query QUERY] [--limit N]` | Select ready work across the installation. Inspect [batch outcomes](sessions.md) individually. |
 | `trk run [ID] --dry-run` | Read-only compact preview receipt; does not retain a claim, write files, or start the agent |
 | `trk run [ID] --print` | Claim, write launch files, and return a compact prepared receipt without starting the agent; not read-only |
 | `trk run [ID] --full` | Preserve the previous full redacted output, including with `--dry-run`, `--print` and batches |
 | `trk worker tick NAME [--repo PATH] [--dry-run]` | Fill free slots once; preview is read-only; waiting and uncertain owned launches occupy capacity |
 | `trk worker start NAME...`, `trk worker stop NAME...` | Human-only admission controls; add `--repo PATH` for checkout workers. `stop --all` without a selector stops admissions across the installation, not sessions or waiting checks. |
-| `trk worker list`, `trk worker status NAME [--repo PATH]` | Read-only fleet/drill-down: intent, health, query, capacity, owned issue states, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
-| `trk worker forget NAME` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
-| `trk sessions`, `trk send <ID> TEXT`, `trk reap` | List active/waiting sessions by state, steer the active or waiting terminal, release only ended active claims |
+| `trk worker list [--repo PATH]`, `trk worker status NAME [--repo PATH]` | Read-only fleet/drill-down: intent, health, query, capacity, ownership, selection, dispatch history and recovery guidance alongside independent waiting-queue health; dashboard JSON shares worker rows |
+| `trk worker destination NAME [--repo PATH]` | Inspect the stored Rex destination. Only humans may add `--rebind` to select a new one. |
+| `trk worker forget NAME [--repo PATH]` | Forget only disabled, unconfigured, unowned worker intent/failure/dispatch diagnostics; actor-audited and idempotent; retains run/issue history, sessions, resources and unrelated services |
+| `trk runs ID`, `trk sessions`, `trk send <ID> TEXT`, `trk reap` | Inspect all retained attempts for one issue, list active/waiting sessions, steer a recorded terminal, or release eligible confirmed-gone local claims across the installation |
 | `trk gc [ID...] [--dry-run] [--abandoned] [--older-than DURATION]` | Collect closed issues' local sessions, worktrees and safely deletable managed issue branches |
-| `trk agent list [--repo PATH]`, `trk agent preview <agent> [--issue ID] [--json]`, `trk agent check [--repo PATH]` | Inspect the selected catalog; an issue preview uses the stored association and includes rendered instructions and briefing |
+| `trk agent list [--repo PATH]`, `trk agent preview <agent> [--issue ID or --repo PATH]`, `trk agent check [--repo PATH]` | Inspect the selected catalog; an issue preview uses the stored association and includes rendered instructions and briefing |
 | `trk install`, `trk install --list-bundles` | Initialize a user tracker and shared skill. Choose one of `--guided`, `--bundle local` (default), `--bundle github`, `--from FILE.toml` or `--minimal`. Directory imports are unsupported. |
-| `trk whoami [--repo PATH]`, `trk backup <PATH>` | Identity (`home`, `db`, nullable selected `repository`) and backup |
+| `trk whoami [--repo PATH]`, `trk backup <PATH>` | Identity (`home`, `db`, nullable selected `repository`) and consistent database-only backup to a new file |
+| `trk upgrade --json` | Preview a compatible per-user upgrade. Not a substitute for offline import. See [installation](installation.md). |
 
-`-d` and `-c` take text, `@file`, or `@-` for stdin.
+`-d` takes text, `@file`, or `@-` for stdin. Named field values are literal.
+There is no raw shell wait option. Use a named gate or a manual wait.
 
 `trk close` defaults to `done`; `--abandoned` selects `abandoned`. Issue JSON retains `close_reason`.
 
@@ -208,7 +241,8 @@ one or omit the epic if none fits. An issue has at most one epic. Archiving keep
 members; unrelated edits preserve that membership. In the interactive editor, `epic = ""`
 or removing the `epic` key clears it. Epic command JSON uses the standard envelope:
 mutations return one epic object and `list` an array, with `name`, `description`,
-`created_by`, `created_at`, `archived_at` and `issue_count` (all states, including closed).
+`created_by`, `created_at`, `archived_at` and `issue_count` (all matching states,
+including closed unless filtered out).
 `trk show` displays membership; `trk log` without an ID includes `epic_create`,
 `epic_rename` and `epic_archive` with null `issue_id`. Membership changes, including
 initial assignment, are per-issue `set` events.
@@ -226,9 +260,11 @@ adapters are copied. Grammar version 2 and bundle API version 1 are independent.
 Imports expose names; `use` activates a composition.
 Both compositions activate eleven types: `change`, `feature`, `bug`,
 `refactor`, `optimization`, `performance`, `cleanup`, `research`, `plan`, `ops`,
-and `trk_config`. The first seven use implementer/repository-change; research and
-plan use researcher/planner with notes delivery; ops uses operator/service-operation;
-`trk_config` targets the user or repository manifest. The default is `research`
+and `trk_config`. The first seven require a repository and use `implementer` /
+`repository_change`. The other four permit either context: research and plan
+use `researcher` / `planner` with notes delivery; ops uses `operator` /
+`service_operation`; `trk_config` targets the user or repository manifest.
+The default is `research`
 without a repository and `change` with one. Only repository changes receive
 landing recipes. Public review/reviewer exports are not automatically activated.
 Local landing verifies the combined result before merging; empty `[run] verify`
@@ -259,11 +295,13 @@ value wins. New issue branches use `trk/<ID>`
 and start at that base; existing issue branches are reused. Landing gates bind the trusted base and issue
 revision at acceptance; prompt templates can use `{{ base }}`.
 
-Built-in installs detect launchers (Herdr, `hc`, tmux) and harness commands
-(`omp`, `claude`, `codex`, `opencode`, `pi`) in order. Schema 2 persists
+Fresh built-in installs detect Herdr, `hc` and tmux, plus harness commands
+(`omp`, `claude`, `codex`, `opencode`, `pi`) in order. A qualified running local
+Rex is preferred for a native default harness (not OpenCode). Schema 2 persists
 `[launcher] use` and profiles, plus an explicit `[compute] default` for the first
-detected harness: `std.compute.normal`, `normal_claude`, `normal_codex`, or
-`normal_pi`; OpenCode uses a local profile without reasoning. No detection leaves
+detected harness: `std.compute.normal`, `std.compute.normal_claude`,
+`std.compute.normal_codex` or `std.compute.normal_pi`; OpenCode uses a local
+profile without reasoning. No detection leaves
 the composition default and warns to edit `[compute] default`. No legacy harness
 preference fallback is used.
 If no launcher works, install one, edit `[launcher] use`, or run foreground.
@@ -283,17 +321,18 @@ completion. Retained snapshots are unchanged: inspect `payload.launch_plan` with
 `trk log ID --json` or `launches[].plan` with `trk show ID --verbose --json`;
 `trk runs ID --json` and `show ID --with runs,claims` expose run/claim history.
 
-Discover standard or custom project gates with `trk gates --issue ID --json`.
+Discover standard or custom gates in the issue's catalog with `trk gates --issue ID --json`.
 Their typed parameters cannot override trusted context or execution metadata.
 Custom executable handlers use the same pinned `gate-v1` protocol; imported
 resources must be activated by the selected workflow to become eligible.
 Manual waits have no executing handler, schedule or result: `--all` excludes them,
 and an explicit queue ID cannot execute them. `--every` is allowed only by repeating gates.
 
-Trusted handlers receive repository, worktree, branch and base through JSON
-`context`, not inferred from the tracker home or shell variables. Ordinary handlers inherit
-the runner environment except managed actor/run/authority variables and are not
-sandboxed. Isolated script transports and result handlers instead receive only
+Trusted handlers receive the accepted workspace and applicable repository,
+worktree, branch and base through JSON `context`, never from the runner's cwd.
+Ordinary handlers inherit the runner environment with `TRK_HOME` pinned and
+managed actor/run/authority and Git context stripped. They are not sandboxed.
+Isolated script transports and result handlers instead receive only
 a fixed system PATH; operator credentials must remain outside the guest.
 
 Explicit queue IDs and `--all` allow early timer observations, which remain pending
@@ -308,7 +347,8 @@ bound PR without granting merge authority. Do not substitute shell recipes.
 Observations, wait/result identity, completion receipts and claim-bound delivery
 are distinct. Read-only views never rerun providers to reconstruct evidence.
 
-`trk queue start` executes conditions by launching a detached supervisor with a
+One queue runs gates serially across the installation; each wait retains its own
+accepted execution context. Human-only `trk queue start` launches a detached supervisor with a
 `queue run --watch` child, not merely setting a flag. It normally returns after
 watcher registration, but can succeed with only a live supervisor during startup
 or retry; success does not guarantee a ready runner or completed conditions.
@@ -341,14 +381,15 @@ readiness from supervisor-only `restarting`; `last_failure.next_retry_at`
 identifies a pending retry. Due conditions remain stalled with no ETA until a
 runner is live. Stop reports `enabled: false`, `stopped`, remote runners and the outcome.
 
-Stop signals only verified local watchers and their supervisor, never remote PIDs,
+Stop signals only verified local watchers, never remote PIDs. It retains the
+shared supervisor while workers are enabled; it stops queue supervision
 and cancels pending retries. Managed remote watchers observe disabled intent at a
 safe boundary. A manual watcher started while disabled remains unmanaged until
 it observes enabled intent, then exits at a disabled boundary (including idle polling).
 One-shot runs are independent of enablement. Unexpected supervised child exits
 retry after 10s, doubling to a 5m cap; 5m stable running resets the streak.
-Disable exits the supervisor without restarting and lets active work reach a safe
-boundary; stop interrupts local work. Neither counts as a failure. Reboot or loss
+Disabling queue intent lets active work reach a safe boundary without restarting
+the watcher; stop interrupts local work. Neither counts as a failure. Reboot or loss
 of the supervisor leaves an enabled queue down until a human starts it again.
 Re-exec preserves runner identity and log redirection.
 
@@ -562,7 +603,7 @@ recovery receipt above. An unchanged second run adds no cleanup note.
 
 | Exit | Meaning | Codes |
 | --- | --- | --- |
-| 1 | Internal error | `internal`, `db_corrupt`, `newer_database` |
+| 1 | Internal or incompatible database | `internal`, `db_corrupt`, `newer_database`, `unsupported_database` |
 | 2 | Usage or ambiguous historical reference | `bad_args`, `bad_query`, `ambiguous_reference` (see `candidates`) |
 | 3 | Not found | `not_found`, `not_installed` |
 | 4 | Validation | `invalid_field` (see `allowed`), `invalid_state` (see `state`), `cycle`, `config_invalid` |

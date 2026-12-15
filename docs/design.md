@@ -1,9 +1,10 @@
 # Design and state model
 
-`trk` is a local issue tracker and agent launcher in one Rust binary. Each project
-owns a SQLite database in `.trk/`; there is no global issue registry. Humans and agents use the CLI; agents share the trk skill in managed and unmanaged
-sessions. A launched session is responsible for its assigned issue, not restricted
-to it. Dashboards provide an interactive view of the same project state.
+`trk` is a local issue tracker and agent launcher in one Rust binary. One user
+installation owns a SQLite database, an issue graph, a dashboard and a waiting
+queue. An issue may belong to one Git checkout or to none. Humans and agents
+use the same CLI; managed and unmanaged agents share the trk skill. A launched
+session is responsible for its assigned issue, not restricted to it.
 
 An **agent** is instructions plus tools; a **harness** runs the agent; a
 **launcher** provides its terminal/session. Explicit catalog routes bind issue
@@ -13,7 +14,7 @@ workflows select worktree and delivery policy without changing the issue state m
 ## Goals and boundaries
 
 - Keep the model small: four states, one blocker relationship, attributed claims.
-- Keep project state local and configuration portable, without registering projects.
+- Keep state local and configuration portable, without registering repositories.
 - Preserve the history of decisions and handoffs as append-only events.
 - Treat completion as delivered work: landed repository changes, an answered research
   question, or a verified service operation with a record. Awaiting merge, review
@@ -26,16 +27,20 @@ There is no network synchronization, networked multi-user service or web issue
 editor. Completion requirements belong to the selected workflow and its instructions.
 Agent identities and instructions are not security sandboxes.
 
-Project configuration must explicitly declare `schema = 2`. Its catalog resolves
-explicit manifests, imports and bundle-local prompts; no directory resource lookup
-or legacy runtime path remains. Unversioned and unsupported configs fail without writes.
-Agent preview and run dry-run use the same compiler as real launches.
-`trk agent check` inspects declared exports, including inactive resources.
-See [configuration](config-schema-2.md) for resource and prompt contracts.
+The installation manifest and any selected repository manifest must declare
+`schema = 2`. Resources come from explicit imports and bundle-local prompts,
+not directory searches. An absent repository manifest means inheritance; an
+invalid one fails operations needing that catalog, not unrelated work or global
+reads. Agent preview and run dry-run use the same compiler as real launches.
+`trk agent check` inspects declared exports, including inactive resources; add
+`--repo PATH` to check a checkout's effective catalog. See
+[configuration](config-schema-2.md) for resource and prompt contracts.
 
-Both built-in compositions (`local` and `github`) activate eleven types. Repository
-changes require Git and use implementer and issue worktrees. Research, plan and
-ops use the primary checkout or isolated scratch without a branch landing recipe.
+Both built-in compositions (`local` and `github`) activate eleven types. The
+seven repository-change types require a checkout and use the implementer and
+an issue worktree. Opt-in review also requires a checkout but delivers findings.
+Research, plan and ops use the primary checkout when associated, otherwise
+isolated session scratch; none receives a branch landing recipe.
 Operations cover deploys, rollbacks, migrations, credential rotation and incident
 investigation. The operator has full shell access; no extra MCP servers are enabled.
 
@@ -43,15 +48,17 @@ The operations contract lives in the operator instructions: establish and note
 current state, note each state-changing command before running it, then verify
 and note evidence. Destructive or irreversible actions require asking the user
 in the session and proceeding only on their authorizing answer, not a trk `wait`.
-Repository code/config fixes become follow-up `change` issues rather than edits.
+Repository code/config fixes become follow-up `change` issues with an explicit
+`--repo PATH`, not edits under the operations claim.
 The deliverable is the operation plus its record; `close` records the outcome.
 
 Both compositions also route `trk_config` through its dedicated full-shell agent
-without an issue worktree. It validates the selected manifest with `trk agent check`
-and representative previews, recording unavailable contexts. User changes require
-checking all accessible affected catalogs and are never committed. Repository
-changes require the primary checkout on the configured base; commit only changed,
-already tracked configuration. Close directly without a landing recipe.
+without an issue worktree. Only the selected manifest is a write target. The
+agent validates it with `trk agent check` and representative previews, recording
+unavailable contexts. User changes run from scratch, require checking all
+accessible affected catalogs and are never committed. Repository changes require
+the primary checkout on the configured base; commit only changes to an already
+tracked manifest. Close directly without a landing recipe.
 Source and built-in preset changes remain `change` issues.
 
 ## Issues, readiness and blockers
@@ -61,15 +68,32 @@ description), priority (`P0` urgent through `P3` low; default `P2`), and require
 routing type. Notes are history events, not a mutable description extension.
 The system owns state, close reason, waiting metadata, authorship and timestamps.
 
-New issue IDs are random strings at least five characters long, using
+IDs are prefix-free random strings, initially five characters from
 `0123456789abcdefghjkmnpqrstvwxyz`. Repeated collisions cause allocation to try
-longer IDs. Lookups match the complete, case-sensitive string, including leading
-zeroes. Opening an existing tracker does not rewrite legacy issue IDs.
+longer IDs. Use the complete, case-sensitive string, including leading zeroes:
+`trk show 04kq7`, JSON `"04kq7"`, and `#04kq7` for a reference in prose.
+Neither repository nor path is part of the ID. Offline import assigns fresh
+IDs and retains source-qualified mappings; translate an old ID with
+`trk import lookup OLD_ID --source TOKEN`, not by stripping its prefix.
+
+Creation, including follow-ups, starts **without a repository**, even in Git
+or a managed session. `--repo .` or `--repo PATH` explicitly associates a checkout.
+Types require, permit or forbid association; the standard defaults are `research`
+without a repository and `change` with one. On edit, omission preserves the
+association. Reassignment (`--repo PATH`) or detachment (`--clear-repo`) requires
+open, unclaimed work without conflicting execution resources. The destination
+catalog, type and answers must agree before the edit commits. Neither the ID
+nor historical runs change.
 
 Links are issue-owned HTTP(S) pointers with optional single-line labels of at most
 40 characters. Their URL is the key: adding it again updates its label. Links
 survive claims, waiting and reopening. `trk` stores and displays them but does not
 fetch their targets or interpret pull requests.
+
+Epics and dependencies span the installation. `trk list`, `trk ready` and the
+dashboard start with all matching issues. `--repo PATH` restricts a view, not the
+graph; `trk list 'repo=none'` selects unassociated work. A blocker outside a view
+can still prevent a claim inside it. No other database participates in readiness.
 
 **B is blocked by A** is the only blocker relationship. The graph must be acyclic,
 including no self-edges. Each issue governs its incoming blockers with `blocker_mode`:
@@ -82,7 +106,7 @@ readiness. Sibling blockers are never automatically closed or abandoned.
 Priority ranks eligible work and cannot bypass blockers. The default ready/list
 order is priority, creation time, then ID; explicit or saved-view sorting may override it.
 
-Reviews, decisions and milestones are ordinary issues with descriptions and
+Reviews, decisions and milestones are ordinary issues with named answers and
 blocker edges. A follow-up records its originating issue in the create event;
 it is not a parent/child hierarchy or an implicit blocker.
 
@@ -103,7 +127,7 @@ it is not a parent/child hierarchy or an implicit blocker.
 | `claimed` | `closed` | Claimant closes as `done` or `abandoned` |
 | `open` or `waiting` | `closed` | Human closes without an active claim |
 | `waiting` | `waiting` | Gate observation is pending, or a human replaces the accepted wait |
-| `waiting` | `claimed` | Gate follow-up or repair restores the eligible original session; a human authorizes CLI resume; or the original manual waiting agent reports a genuine human chat reply when enabled |
+| `waiting` | `claimed` | Gate follow-up or repair restores the eligible original session or starts an authorized replacement; a human authorizes CLI resume; or the original manual waiting agent reports a genuine human chat reply when enabled |
 | `waiting` | `open` | Gate follow-up or repair cannot restore its session, or delivery to the exact restored claim fails |
 | `waiting` or `closed` | `open` | Human reopens |
 | `waiting` | `closed` | A satisfied completion gate supplies valid bound evidence under its accepted close policy |
@@ -122,8 +146,10 @@ Closing an issue does not delete it.
 Entering waiting ends the claim with reason `waiting`. Accepted waits have one
 of two kinds: `manual`, with no executing handler, schedule or result, and `gated`,
 with a pinned named definition, typed inputs, trusted context and schedule. Manual
-waits cannot execute through `--all` or an explicit queue ID. Custom project
-gates use the same catalog and protocol as standard gates.
+waits cannot execute through `--all` or an explicit queue ID. Custom gates use
+the same catalog and protocol as standard gates. An accepted wait records the
+issue's checkout identity or null. A timer needs no Git association; branch
+completion requires the recorded issue worktree and bound landing evidence.
 
 Handlers return `pending`, `satisfied` or `needs_attention` observations;
 execution/protocol failures are separate runner errors. Pending preserves waiting.
@@ -139,14 +165,17 @@ does not replenish it. Unavailable restoration or delivery reopens pending work,
 never converts it to completion. Until closure as done this blocker is not done.
 
 Automatic restoration requires a confirmed-live terminal on the known local claim
-host and the original pinned launcher's send operation. Failed-condition restoration
-also requires remaining automatic wake budget. Unknown or remote terminal liveness
-does not authorize restoration.
+host and the original pinned launcher's send operation. If the original tracked
+local session is confirmed gone, `[queue] start_if_gone` (default `true`) permits
+a replacement subject to normal admission, worker ownership and capacity. Unknown
+or remote liveness, missing routing and failed delivery do not permit replacement.
+Automatic repair requires remaining failure-wake budget in either case.
 
 A restored claim has a fresh lease and preserves actor, worktree, host, agent,
-terminal and launcher. Failed-condition restoration increments persistent `wake_count`,
-even if message delivery fails; successful pass wake does not. Waiting preserves the
-count; a fresh explicit claim, including stealing, resets it; an idempotent claim by
+terminal and launcher. Failure restoration or replacement reservation increments
+persistent `wake_count`, even if delivery or launch fails; successful pass wake
+does not. Waiting and automatic replacements preserve the budgets. A fresh
+explicit claim, including stealing, resets `wake_count`; an idempotent claim by
 its claimant does not. Human-authorized CLI resume of the original session and
 agent-reported chat resume neither increment nor reset it. Failed delivery ends
 only the exact restored claim, never a replacement claim or subsequent session
@@ -162,7 +191,8 @@ is everything after the second colon, kept verbatim; `trk run` mints a UUID befo
 launch. An agent may record the human it acts on behalf of. CLI actor selection
 uses `--as`, then `TRK_ACTOR`, then configured human identity.
 
-Managed agents retain their inherited `TRK_ACTOR`. Unmanaged agents establish a
+Managed agents retain their inherited `TRK_HOME`, `TRK_ACTOR`, `TRK_RUN_ID` and
+authority generation. Unmanaged agents establish a
 stable `agent:<harness>:<session-id>` through `TRK_ACTOR` or per-command `--as`
 before using the CLI; the configured human fallback does not identify the agent.
 Use the real harness and a unique session identifier, retained for the session.
@@ -177,9 +207,12 @@ metadata after the claim ends. Historical storage release reasons remain `closed
 
 Agent claims have a default 30-minute lease; human claims have none by default.
 Explicit CLI renewal and claimant writes renew leases.
-Lease expiry is processed at the start of write transactions, ending their
-claims and reopening issues without a lease daemon. A live terminal does not
-prevent lease expiry. Use `trk renew ID --json` for long-running work.
+Lease expiry uses stored deadlines across the installation at the start of write
+transactions, ending expired claims and reopening issues without a lease daemon.
+A live terminal does not prevent expiry. Managed sessions renew automatically;
+use `trk renew ID --json` for long-running ordinary claims. Only the original
+live supervisor with matching process, run and generation evidence can recover
+an eligible expired managed claim; a new claim is not a recovery mechanism.
 
 The assigned issue is responsibility, not a permissions boundary. Agents use the
 same CLI for reading and maintaining related issues, notes, links, blockers and
@@ -224,34 +257,39 @@ authorization and delivery records, distinguishable in `trk show` and the dashbo
 ## Architecture and storage
 
 `trk-core` owns domain rules and the `Store` write path. `trk-cli` implements human
-interfaces, project resolution, launch orchestration and the queue runner;
+interfaces, installation and checkout resolution, launch orchestration and the queue runner;
 `trk-agent` defines agents, renders launch instructions and prepares harness launches. See
 [Development](development.md) for the crate layout and contributor commands.
 
-Project `.trk/` contains `trk.db`, configuration/resources, worktrees, session
-scratch files and condition logs. Optional user configuration has no issue database or
-session state. Ordinary settings merge **built-in defaults < user < project**;
-resources resolve through explicit manifests, not filename discovery.
-See [Configuration](configuration.md) for paths and precedence details.
+`trk install` initializes `~/.trk` (or the installation selected by `TRK_HOME`)
+once, from any directory, without requiring Git or a launcher. It is separate
+from installing the binary. The home contains `config.toml`, `trk.db`, `sessions/`,
+`checks/`, `queue.log` and, by default, `worktrees/`. Ordinary commands neither
+create a missing database nor search the checkout or its ancestors for one.
+Managed sessions retain the resolved absolute `TRK_HOME`.
 
-Project discovery uses explicit `--dir`/`TRK_DIR` first. Otherwise it searches
-ancestors for `.trk/trk.db` within the current checkout. In a linked worktree it
-also searches the corresponding path and ancestors in the primary checkout, so
-nested projects resolve correctly. The fallback is the primary Git checkout root,
-or the current directory outside Git. Normal commands require an installed database
-and configuration; they never implicitly create a new project database.
-Launched sessions receive `TRK_DIR` to preserve project identity. Gate handlers
-instead receive accepted repository/worktree/branch/base identity in JSON context;
-trk does not synthesize the former shell-condition `TRK_DIR`/`TRK_BASE` exports.
+Selecting a path resolves its Git checkout, including from a subdirectory or
+linked worktree. Linked worktrees share the primary checkout's identity and
+optional `.trk/config.toml`; separate clones remain distinct even with the same
+remote. Settings resolve **built-in defaults < user < selected repository** for
+keys that permit overrides. Identity, lease, chat resume, queue, capacity, skill
+and worktree-root settings are user-only. Imports and prompts stay anchored at
+their declaring manifests. See [Configuration](configuration.md).
 
-The approved `PER_USER_TRACKER_SPEC.md` at the source root describes the
-target design, not the current CLI. In particular, an explicit directory
-still selects its parent as the legacy project root. The invocation checkout
-can be unrelated. The selected project's checkout determines Git operations;
-the configured worktree path can be external. A project at `services/api`
-launches in `<issue-worktree>/services/api`, but its claim names the whole
-worktree. Session files stay under the selected tracker. Neither the launch
-directory nor the tracker changes which manifest owns an import or prompt.
+Commands on existing IDs use the stored association, never a checkout inferred
+from the invoking directory. Each run records its workspace: for example,
+`worktrees/<repository-id>/<issue-id>` under the home for default Git worktrees
+or `sessions/<run-id>` for independent research. A missing or replaced checkout
+is not a reason to substitute another one. After a physical move, use
+`trk repo move OLD_PATH NEW_PATH` for the same checkout when quiescent;
+`trk repo list` is an inventory, not an admission list. Cleanup verifies recorded
+ownership rather than guessing from a path or today's settings.
+
+One human-controlled queue serializes gate execution across all repositories
+and independent work. Each attempt uses its accepted context, not the queue
+starter's checkout, verification command or launcher. User workers can select
+global ready work; a repository worker is limited to that checkout. Workers
+and launcher destinations retain their scope even when names coincide.
 
 ### Transactions and condition ownership
 
@@ -279,8 +317,10 @@ The per-user storage boundary is SQLite version **30** with application ID
 `TRKU`. Ordinary opens, read-only observers, install and upgrade admission check
 the installation identity and layout. Project versions through 29 are not
 earlier installation versions. Keep their matching binary and complete backups;
-they require explicit offline import, never an in-place upgrade. Configuration
-grammar 2 and JSON output versions are independent.
+they require explicit offline import, never an in-place upgrade. A human
+reviews and activates a verified candidate, with rollback guarded against
+discarding new writes. See [Install and upgrade](install-upgrade.md).
+Configuration grammar 2 and JSON output versions are independent.
 
 ### Data model
 
@@ -288,9 +328,9 @@ grammar 2 and JSON output versions are independent.
 initializes fresh databases directly at the current storage identity.
 The frozen [project fixture](https://github.com/rodrigosetti/trk/blob/main/crates/trk-core/tests/fixtures/schema_v26.sql)
 and forward steps through 29 exercise legacy layouts separately. No repository
-is inferred by storage. A resolved checkout is registered only in the same
-transaction as an issue creation or explicit reassignment. Missing checkout
-directories do not prevent historical reads.
+is inferred by storage. A successful creation or explicit reassignment records
+the resolved checkout in the same transaction. Discovery and failed filing do
+not populate the inventory. Missing checkouts do not prevent historical reads.
 
 | Table | Purpose |
 | --- | --- |
@@ -303,6 +343,7 @@ directories do not prevent historical reads.
 | `link` | Current issue URLs and labels; changes remain in events |
 | `claim` | All claims, including ended claims and pinned launcher identity |
 | `event` | Append-only attributed history, including protected references to previous and new repositories |
+| `accepted_wait`, `gate_result`, `wait_delivery` | Immutable wait and observation snapshots, plus delivery tied to the exact claim and cause |
 | `check_lock` | Serialized queue lock holder and active process group |
 | `search` | FTS5 index of titles, descriptions and notes |
 
@@ -315,11 +356,18 @@ alternative to core operations.
 
 ## Trust boundary
 
+Selecting a checkout **automatically trusts** its primary `.trk/config.toml`,
+tracked or ignored, including for later launches and automation. No registration,
+approval prompt or separate trust flag intervenes. Review unfamiliar checkouts
+as you would before running their build tooling: configuration can supply
+handlers, verification commands, launcher commands and templates. Discovery
+and previews do not run configured commands.
+
 Named executable gates run under their accepted, pinned execution contract.
-Manual waits never execute. Project and user configuration remain trusted inputs,
-including handler artifacts, launcher commands and templates. Ordinary handlers
-inherit the runner environment except managed actor/run/authority variables;
-process-group ownership prevents overlapping managed execution, not host access.
+Manual waits never execute. Ordinary handlers receive the installation's
+`TRK_HOME` and inherit the runner environment except managed actor/run/authority
+and Git context variables. Process-group ownership prevents overlapping managed
+execution, not host access.
 Isolated script transports and result handlers instead receive only a fixed
 system PATH. The operator separately enforces guest isolation and keeps broker
 credentials outside the guest; clearing an environment does not create a sandbox.

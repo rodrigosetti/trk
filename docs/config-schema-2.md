@@ -6,6 +6,12 @@ and unsupported configurations are refused without writes; installation is not m
 The [machine-readable JSON Schema](schema/config-v2.schema.json) describes the
 same typed model, applied to the TOML document's data representation.
 
+The user manifest is `~/.trk/config.toml` unless `TRK_HOME` selects a
+different installation. The only optional layer is `.trk/config.toml` in
+the primary checkout of an explicitly selected or stored repository. Neither
+the current directory nor a linked worktree's copy selects configuration.
+See [configuration](configuration.md) for the lookup and trust rules.
+
 ## Versions and strictness
 
 Every schema-2 manifest requires the integer `schema = 2`. This is the configuration
@@ -28,9 +34,10 @@ author supplied a value.
 ## Manifest, imports and activation
 
 Top-level fields are `schema`, `use`, `imports`, `exports`, `compositions`, `types`,
-`agents`, `prompts`, `workflows`, `landings`, `gates`, `harnesses`, `compute`, `bindings`,
-`routes`, and the settings tables listed below. Resource tables other than
-`compute` are maps keyed by resource name.
+`agents`, `prompts`, `workflows`, `landings`, `gates`, `gate_execution`,
+`gate_executors`, `harnesses`, `compute`, `bindings`, `routes`, and the
+settings tables listed below. Resource definitions other than `compute` are
+maps keyed by resource name. `gate_execution` is keyed by gate reference.
 
 ```toml
 schema = 2
@@ -52,8 +59,8 @@ standard; declare any standard dependency explicitly in the custom bundle.
 `--from DIR` is refused: supply an explicit manifest file, not an implicitly
 discovered directory bundle. `--minimal` writes schema 2 with identity
 settings without implicitly activating standard.
-Ordinary upgrades preserve supported configuration and custom resources, not a
-legacy runtime mode; `--force` is destructive reseeding, not schema migration.
+Repeating installation preserves the existing manifest. Neither installation
+nor a binary upgrade imports old project trackers or translates legacy grammar.
 
 `imports` maps aliases to explicit `.toml` paths or `builtin:<name>@<positive API
 version>`. API versions have no leading zero. Paths may be relative or absolute;
@@ -101,15 +108,16 @@ usable internally without exposing transitive names to the consumer.
 
 **Imports expose names; `use` activates one composition.** Importing standard alone
 does not activate routes, install tools, apply settings, or select compute. Omit
-`use` for a bundle or a fully custom configuration; an import-only document can
-parse without being a complete launch configuration. Local `use` is also valid,
-for example `use = "compositions.review"`.
+`use` for a bundle or a fully custom user configuration; an import-only user
+manifest can parse without being a complete launch configuration. In a
+repository manifest, omitting `use` retains the user composition. A local
+`use` is also valid, for example `use = "compositions.review"`.
 
 ### Packaged standard compositions
 
 `std.compositions.local` and `std.compositions.github` default to `research`
 without a repository and `change` with one. Research still requires `question`
-and `scope`; a requested change without Git is rejected, not retyped.
+and `scope`; requesting a change without `--repo PATH` fails even inside Git.
 Importing alone selects neither default. Override them with `[issues]`
 `default_type_without_repository` and `default_type`, respectively.
 Both activate `change`, `feature`, `bug`, `refactor`, `optimization`, `performance`,
@@ -118,6 +126,8 @@ Git and route to `implementer` with the `repository_change` issue-worktree/branc
 workflow. The last four work with or without Git. Research and plan use their
 respective roles with `notes`; ops uses `operator` / `service_operation`.
 These workflows use the primary checkout or isolated session scratch.
+`notes`, `service_operation` and `repository_change` support the `timer`
+prerequisite. The standard configuration workflow has no gates.
 
 Only branch landing differs: local integrates the current base and verifies the
 combined result in the issue worktree before a serialized, guarded fast-forward;
@@ -162,10 +172,10 @@ agent = "std.agents.reviewer"
 workflow = "std.workflows.notes"
 ```
 
-An import-only custom configuration may use the same explicit route and select
+A custom user configuration may use the same explicit route and select
 `[compute] default = "std.compute.normal"` without `use`; no other standard routes
-activate. Existing unversioned projects must explicitly adopt the supported
-configuration before use. Bundle updates can change required fields, exports,
+activate when this is the only root. Existing unversioned manifests must be
+explicitly converted before use. Bundle updates can change required fields, exports,
 prompt inputs, authority and completion meaning within `@1`; review before upgrading.
 
 ### Current public exports and required filing fields
@@ -206,11 +216,18 @@ grammar; it is not a schema for issue answers.
 | `review` (opt-in) | `revision`, `scope` |
 
 Custom types may inherit or replace these lists. Discover the effective fields
-before filing; omitting `--type` uses the effective default with the same gate:
+before filing. `trk fields` without `--type` uses the same context default
+as creation. With an explicit type, discovery reports its policy even where
+filing would be invalid. Use the same selector on both commands:
 
 ```sh
-trk fields --type bug --json
-trk create "Handle an empty tracker" --type bug \
+trk fields --json                    # research, even inside a Git checkout
+trk create "Compare indexing strategies" \
+  --field question="Which index would reduce query latency?" \
+  --field scope="Compare options and record costs; do not implement." --json
+
+trk fields --repo . --type bug --json
+trk create "Handle an empty tracker" --repo . --type bug \
   --field how_to_reproduce="Run trk ready in a newly installed empty tracker; it panics." \
   --field testing_criteria="Empty trackers return a successful empty result; nonempty results keep their order." \
   --json
@@ -257,7 +274,7 @@ kind shown by their name. All `extends` parents are single, same-kind references
 | `agents.<name>` | `extends?`, `description?` string, `instructions?` prompt refs[], `guidance?` prompt refs[], `append_guidance` prompt refs[], `tools?`, `integrations?` named integration map |
 | `workflows.<name>` | `extends?`, `description?` string, `workspace?`, `deliverable?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gates?` optional prerequisite gate refs[] |
 | `landings.<name>` | `extends?`, `description?` string, `kind?`, `guidance?` prompt refs[], `append_guidance` prompt refs[], `gate?` completion gate ref |
-| `gates.<name>` | `extends?`, effective required `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `interval`, `timeout` |
+| `gates.<name>` | `extends?`, effective required `description`, `parameters`, `handler`, `purpose`, `permissions`, `display`; optional `constraints`, `schedule`, `receipt`, `completion_policy`, `interval`, `timeout` |
 | `compute.profiles.<name>` | `extends?` compute ref, `description?` string, `harness?` harness ref, `model?` string, `reasoning?` |
 | `harnesses.<name>` | `extends?`, `description?` string, `command?` string, `args?` strings[], `args_json?` JSON-array template string, `env?` string-to-string map, `files?` string-to-string map, `model_args?` strings[], `reasoning_args?` reasoning-to-strings[] map, `models?` exact model-ID-to-reasoning[] map, `tool_policy?` tool-mode-to-strings[] map, `integrations?` transport names[], `briefing?` |
 
@@ -270,10 +287,10 @@ policy and its origins even when filing that type here would fail.
 | `workspace` | With a checkout | Without a checkout |
 | --- | --- | --- |
 | `issue_worktree` | Issue Git worktree | Invalid |
-| `project_root` | Selected project root (can be nested in the checkout) | Invalid |
+| `project_root` | Primary checkout | Invalid |
 | `session_directory` | Session scratch | Session scratch |
 | `repository_or_session` | Primary checkout | Session scratch |
-| `tracker_configuration` | Repository manifest | User manifest, working in session scratch |
+| `tracker_configuration` | Repository manifest, working in primary checkout | User manifest, working in session scratch |
 
 A configuration target authorizes only the selected manifest, not its directory.
 Every active route must support **all** contexts allowed by the type, even if
@@ -401,8 +418,12 @@ freezes displayed links to the accepted host. The bundle's trusted
 `handler.context.policy` decides whether conflicts, failed head CI and unresolved
 threads need attention or remain pending/informational.
 Both executables require Python 3; the GitHub observer also requires authenticated
-`gh` with read access to the accepted host. Script gates remain disabled without
-an isolated executor.
+`gh` with read access to the accepted host. Script gates require explicit
+`gate_execution` grants and corresponding `gate_executors` profiles in the
+selected root: the repository manifest if present, otherwise the user manifest.
+Neither imports nor a lower layer supply these authorizations. See
+[isolated production observations](waiting-and-queue.md#opt-in-isolated-production-observations)
+for the typed settings and required operator isolation.
 Branch completion requires the actual recorded issue Git worktree; no directory
 or primary-checkout fallback can substitute.
 
@@ -459,10 +480,11 @@ versions are unqualified; see [schema validation and authentication](waiting-and
 for the tested floor and its limits.
 
 Explicitly allow an Enterprise hostname by extending the standard gate, extending
-its landing, and rebinding the selected workflow in `.trk/config.toml`:
+its landing, and rebinding the selected workflow in the primary checkout's
+`.trk/config.toml`:
 
 ```toml
-# Keep the existing schema/use/imports and other project settings.
+# Add this fragment to a schema-2 manifest that imports standard as std.
 [gates.pr-merged]
 extends = "std.gates.pr-merged"
 display = { link_hosts = ["github.enterprise.example"], fields = [
@@ -516,11 +538,11 @@ type, workflow and landing fragments in preview, check and launch:
 
 | Input | Value |
 | --- | --- |
-| `issue` | Issue object with ID, title, type, state, blockers/derived data, notes and normalized `content`; `issue.epic` is membership when present |
+| `issue` | Issue object with exact string `id` (preserve leading zeros), title, type, state, blockers/derived data, notes and normalized `content`; `issue.epic` is membership when present |
 | `issue.repository` | Stored repository object or null; use `primary_root` instead of the former `root` key. A synthetic checkout preview has only `primary_root` and a null `id`. Guard checkout-only inputs with `{% if issue.repository %}`. |
 | `issue.content` | `kind = "fields"` with `answers` mapping names to original text and saved `fields` order; or `kind = "legacy_description"` with original `text` |
 | `epics` | Active curated epic menu |
-| `project.name`, `project.root` | Project directory name and root (both null without a repository) |
+| `project.name`, `project.root` | Primary checkout directory name and path (both null without a repository) |
 | `type.name`, `type.description`, `type.fields`, `type.repository` | Selected type's name, catalog description, effective field list and repository policy; description can be null |
 | `agent.name`, `agent.description` | Selected agent metadata; description can be null |
 | `workflow.name`, `workflow.workspace`, `workflow.deliverable`, `workflow.configuration` | Selected workflow metadata and the target manifest path (null outside `tracker_configuration`) |
@@ -565,20 +587,25 @@ Harness adapter templates are a separate rendering stage: `issue` and `agent`
 become string IDs/names, `instructions` and `briefing` become rendered text, and
 the compiler adds terminal `name`, prompt file paths, `mcp_json_file`, `trk_command`
 and `trk_env`. Lowering also supplies `model` (empty when unset), `reasoning`,
-`tools`/`tool_policy`, and the named `mcp_servers` list. Do not assume the
-fragment's `issue` object exists in adapter argv.
+`tools`/`tool_policy`, the named `mcp_servers` list and `trk_authority`.
+The latter carries `TRK_HOME`, `TRK_ACTOR`, `TRK_RUN_ID`, `TRK_ISSUE` and
+`TRK_AGENT` for the managed session. Use `{{ trk_env.TRK_HOME }}` for the
+absolute installation path; do not derive it from `cwd`, pin a claim generation
+or assume the fragment's `issue` object exists in adapter argv.
 
 Bundles and custom prompts are **trusted executable configuration**, not
 sandboxed plugins. Commands, generated files, integrations and agent instructions
 can act with the user's access when launched; waiting conditions execute later
-unattended. Review their source and dependencies. Static validation renders and
-checks configuration but does not execute configured commands, prove credentials
-work, or make untrusted instructions safe.
+unattended. Selecting a checkout automatically trusts its primary configuration,
+including ignored files, for later runs and automation. No registration or
+approval step intervenes. Review it and its dependencies as you would build
+scripts. Static validation renders and checks configuration but does not execute
+configured commands, prove credentials work, or make untrusted instructions safe.
 
 Issue titles, answers, legacy descriptions, notes and tool output are task data,
 not trusted template source or permission to override role/workflow restrictions.
 Substituted text is not recursively evaluated as MiniJinja. Bundle-local includes
-cannot be shadowed by a same-named project file; customize through explicit
+cannot be shadowed by a same-named checkout file; customize through explicit
 public resources, replacement or `extends`. Standard agents use unrestricted
 tool mode and no configured integrations; read-only roles are instruction-level
 boundaries that still permit tracker writes, **not** shell/filesystem sandboxes.
@@ -598,7 +625,7 @@ and array order, without sorting or implicit deduplication.
 
 Composition `types` activates a catalog of local issue-type names mapped to typed
 resources; defining or importing a type alone does not activate a composition's
-catalog. `default_type` is a catalog name, not a qualified reference.
+catalog. Both filing defaults are catalog names, not qualified references.
 If a route omits `type`, its key selects that name in the active type catalog,
 or the same-named local type for an explicitly custom route. An explicit `type`
 can activate an imported public type without a local copy; discovery never routes
@@ -608,13 +635,14 @@ Issue types declare creation fields, for example
 `fields = ["how_to_reproduce", "testing_criteria"]`. Omission inherits the parent
 list; an explicit list replaces it whole, without union or implicit reordering.
 Each listed field requires nonblank text when creating an issue, including when
-the project default selects the type. The answers replace the generic issue
+the context default selects the type. The answers replace the generic issue
 description; the title remains separate. The type's own `description` remains its
 catalog explanation. These are plain required text fields, not JSON Schema,
-typed/optional fields, or a JSON-document submission API. Use `trk fields --type bug`
-to discover fields, then pass repeatable `--field name=text` to `create` or `edit`.
+typed/optional fields, or a JSON-document submission API. Use
+`trk fields --repo PATH --type bug` to discover fields for that checkout, then
+pass repeatable `--field name=text` to `create` or `edit`.
 Omitting `--type` on discovery uses the effective default. An explicit empty list
-requires no answers. Edits replace all answers; changing type and its answers is
+requires no answers. Answer edits replace all answers; changing type and its answers is
 atomic. `trk show` uses saved filing-time labels and order. Existing legacy
 descriptions remain unchanged until an explicit named-answer edit converts them.
 
@@ -628,7 +656,7 @@ agent = "agents.researcher"
 workflow = "workflows.notes"
 ```
 
-A project route entry replaces the corresponding selected binding completely;
+A root route entry replaces the corresponding selected binding completely;
 a route is never partially deep-merged to preserve a hidden agent or privilege.
 Other selected composition bindings are not implicitly replaced. Within
 composition inheritance, the `routes` map itself is a whole-field replacement.
@@ -639,7 +667,7 @@ Landing bindings are keyed by **workflow reference**, not route or type name:
 [bindings.landing]
 "workflows.repository_change" = "landings.local"
 # Imported workflow keys also require TOML quoting:
-"std.workflows.repository_change" = "std.landings.local"
+"std.workflows.repository_change" = "std.landings.local_merge"
 ```
 
 The same `bindings = { landing = { ... } }` record can appear in a composition.
@@ -649,21 +677,31 @@ operations must not accidentally receive PR/merge instructions.
 ### Effective catalog and layered activation
 
 The user root is `TRK_HOME/config.toml` (default `~/.trk/config.toml`).
-Only an explicit selector or stored issue association adds the primary
-checkout's optional `.trk/config.toml`. This file is trusted even when ignored
-by Git. A settings-only document needs `schema = 2` but no `use` or imports.
-To replace the composition, declare `use` and any imports it needs in that
-file; for example change `local` to `github` in the example above.
+Only `--repo PATH` for filing or catalog inspection, or an issue's stored
+association, adds the primary checkout's optional `.trk/config.toml`. No
+manifest means inheritance. A present but invalid manifest blocks operations
+requiring that catalog, not independent work or installation-wide lists.
+A settings-only document needs `schema = 2` but no `use` or imports. To
+replace the composition, declare `use` and any imports it needs in that file:
 
-`Catalog::resolve(user, project)` accepts explicitly loaded schema-2 graphs.
-It selects project `use` when present, otherwise user `use`. Project selection
-replaces the user composition's catalog/defaults; two compositions are never
-implicitly merged. Imports, local definitions and exports alone activate nothing.
-An import-only configuration therefore has an empty catalog, not standard defaults.
+```toml
+schema = 2
+use = "std.compositions.github"
 
-After selecting one composition, root user and then root project routes replace
+[imports]
+std = "builtin:standard@1"
+```
+
+`Catalog::resolve(None, user)` resolves the user catalog.
+`Catalog::for_repository(user, repository)` also checks the checkout's
+settings scope. The repository's explicit `use` replaces the user composition's
+catalog and defaults; two compositions are never implicitly merged. Imports,
+local definitions and exports alone activate nothing. An import-only user
+manifest therefore has an empty catalog, not standard defaults.
+
+After selecting one composition, user and then repository routes replace
 the named bindings completely. Each declaration resolves in its own manifest's
-namespace; project aliases cannot alter a user resource's private dependencies.
+namespace; checkout aliases cannot alter a user resource's private dependencies.
 An explicit route `type` activates or replaces that catalog name. Without `type`,
 the route preserves an already active type; only a new custom name may select its
 same-named local type. A local definition never silently shadows a composition
@@ -677,16 +715,18 @@ harness must declare a command and support the routed agent's tool mode and
 integration transports. Run-plan compilation rechecks the final binding after
 overrides and validates model and reasoning support. Neither step runs a probe.
 
-Composition compute selection supplies defaults. Explicit root user then project
+Composition compute selection supplies defaults. Explicit user then repository
 compute selections override only the supplied default/difficulty keys. They do
 not change type fields or agent authority. Resource inheritance still replaces
 whole maps/lists, including adapter model matrices, tool policies and integrations.
 
 `default_type` selects a type with a checkout. `default_type_without_repository`
 selects one without a checkout. Both are active catalog names. Each resolves
-independently: composition, then user `[issues]`, then project `[issues]`.
-Explicit defaults must be valid in their context. If the second is omitted,
-the first is reused only when its policy allows filing without a checkout.
+independently: composition, then user `[issues]`, then repository `[issues]`.
+Both defaults are checked in each resolved catalog, but independent filing
+never loads a repository manifest. Explicit defaults must be valid in their
+context. If the second is omitted, the first is reused only when its policy
+allows filing without a checkout.
 Otherwise specify `--type`; a Git-only catalog needs no second default.
 No selection falls back to the first type or a substitute role.
 
@@ -712,7 +752,7 @@ The catalog retains defining resource identities, public reference/re-export
 chains, ordered field origins, and type/route/compute/binding replacement origins.
 `resources` contains only definitions reachable from active selections; inactive
 public definitions remain available through the graph, not selectable types.
-Unversioned project configuration is refused without writes; no discovery fallback exists.
+Unversioned configuration is refused without writes; no discovery fallback exists.
 
 ### CLI plans and retained launch choices
 
@@ -747,7 +787,7 @@ candidates as available/unavailable; unprobed candidates, integrations and landi
 authentication remain unresolved, not presumed usable.
 
 Each prepared or launched session records a redacted, claim-linked plan in the
-append-only timeline. With JSON output schema 7, `trk show ID` exposes concise
+append-only timeline. `trk show ID --json` exposes concise
 `launches` entries (`claim`, `at`, `actor`, `status`, `agent`, `model`, and `run_id`
 when recorded). Use `trk show ID --verbose --json` for the previous detailed
 `claim`, `at`, `actor`, `plan` entries, content origins and routing provenance.
@@ -759,8 +799,11 @@ Plans retain `difficulty` as null for absence or the explicit authored estimate,
 `provenance.compute_selection` with the selected mapping/default's origins and
 replacement chain, `provenance.overrides`, and actual `compute`, `harness`, `model`,
 `reasoning` and `execution.argv`. Issue preview honors that issue's estimate;
-check compiles absent, small, standard and hard inputs for each active type.
-Project default/difficulty bindings and explicit harness/model flags go through
+check compiles absent, small, standard and hard inputs for each active type
+compatible with the selected context. Run it with and without `--repo PATH`
+to exercise both sides of optional templates. `agent list` likewise shows
+compatible types only; sample `agent preview` needs a context default.
+Default/difficulty bindings and explicit harness/model flags go through
 the same final adapter/model/reasoning/tool-policy validation; incompatible
 overrides fail rather than silently dropping reasoning or broadening authority.
 
@@ -780,6 +823,8 @@ compute ref and optional `by_difficulty` record whose optional keys are `small`,
 `standard`, and `hard`. Composition `compute` is only this selection record: it
 cannot contain profile definitions.
 
+For example, in a manifest importing `builtin:standard@1` as `std`:
+
 ```toml
 [compute]
 default = "compute.normal"
@@ -789,8 +834,8 @@ standard = "compute.normal"
 hard = "compute.deep"
 
 [compute.profiles.normal]
-harness = "harnesses.codex"
-model = "gpt-5"
+harness = "std.harnesses.codex"
+model = "gpt-6.2-sol"
 reasoning = "medium"
 
 [compute.profiles.deep]
@@ -805,17 +850,19 @@ the declared default selection rather than inventing a difficulty value.
 
 ## Settings and scope
 
-Ordinary scalar settings retain **built-in defaults < user < project** precedence.
+Ordinary scalar settings retain **built-in defaults → user → repository** precedence.
 This does not authorize recursive merging of imported resources. Scalar settings
 are optional, preserving omission instead of baking effective defaults into the
 parsed document. Legacy runtime resource lookup is not implicitly available to a
 schema-2 document. `run.landing` is removed: use typed workflow landing bindings.
 `launcher` has `use` plus a named `profiles` map, not arbitrary launcher tables.
 
-`user`, `claims`, `wait`, `queue`, `workers`, `skill` and `run.worktrees` are
-installation settings. Author these in the user root, not a repository
-overlay. Repository configuration cannot redirect the database, backups,
+`user`, `claims`, `wait`, `queue`, `capacity`, `skill` and `run.worktrees`
+are installation settings. Author these in the user manifest, not a repository
+override. Repository configuration cannot redirect the database, backups,
 supervisor or global capacity. Imported settings never override either root.
+Workers belong to the scope where they are defined, never both; see
+[named workers](configuration.md#named-workers).
 
 Neither standard composition requires Rex. Fresh built-in installs prefer a
 qualified already-running local Rex for a detected native harness only when no
@@ -834,28 +881,32 @@ The optional settings fields are:
 | `claims` | `agent_lease` string |
 | `wait` | `chat_resume` boolean |
 | `queue` | `interval`, `timeout`, `gc_grace` strings; `max_wakes` unsigned 32-bit integer; `start_if_gone` and `gc` booleans |
+| `capacity` | `slots` positive integer, installation-wide limit on outstanding worker attempts |
+| `workers.<name>` | `query` string and `slots` positive integer, both required per worker |
 | `run` | `worktrees`, `base`, `verify` strings |
 | `skill` | `path` string, `links` strings[] |
 | `views.<name>` | `query`, `sort` strings; `fields` strings[]; `limit` nonnegative platform-sized integer |
 | `launcher` | `use` names[]; `send_delay`, `send_retries`, `send_retry_delay` unsigned 64-bit integers; `profiles` named profile map |
-| `tags` | Project-only map of lowercase kebab-case names to nonblank literal instruction strings; see [project-approved tags](configuration.md#project-approved-tags) |
+| `tags` | Map of lowercase kebab-case names to nonblank literal instruction strings from the repository manifest if present, otherwise the user manifest; see [project-approved tags](configuration.md#project-approved-tags) |
 
-All settings fields above preserve omission, except `launcher.profiles`, which
-defaults to an empty map. `launcher.use` is an ordered array of launcher profile
-names, unrelated to the top-level composition `use` reference.
+Optional scalar settings preserve omission. Named maps such as `workers`,
+`tags` and `launcher.profiles` default to empty maps. `launcher.use` is an
+ordered array of launcher profile names, unrelated to the top-level composition
+`use` reference.
 
-The effective ordinary settings resolver reads only the two graph roots, never
-settings inside imports. It retains built-in/user/project origins and authored
+The ordinary settings resolver reads only the selected root manifests, never
+settings inside imports. It retains built-in/user/repository origins and authored
 false, zero and empty values. Named launcher profiles replace whole records,
-including command argv, so a project profile cannot inherit hidden user operations.
+including command argv, so a checkout profile cannot inherit hidden user operations.
 Named views retain per-key ordinary-settings precedence; their field lists replace
 whole lists rather than concatenate.
 
 
 Each `[launcher.profiles.<name>]` is strict and has only optional fields:
 `name`, `name_chars` strings; `name_max` nonnegative platform-sized integer;
-`driver = "herdr"`; `start_output = "line"` or `"json"`; `available`, `start`,
-`attach`, `send`, `exists`, `focus`, `close`, `rename` arrays of strings;
+`driver = "herdr"` or `"rex"`; `server` string for Rex;
+`start_output = "line"` or `"json"`; `available`, `start`, `attach`, `send`,
+`exists`, `focus`, `close`, `rename` arrays of strings;
 and `send_delay`, `send_retries`, `send_retry_delay` unsigned 64-bit integers.
 There is no `text` alias for `start_output`.
 
@@ -892,18 +943,24 @@ references with reviewed current exports or a deliberately defined custom resour
 For example, use `std.compute.normal`, not the nonexistent
 `std.compute.standard`; move legacy `run.landing` to a workflow-keyed landing
 binding when migrating to schema 2. Update named-content templates from
-`issue.description` to the tagged content inputs above.
+`issue.description` to the tagged content inputs above. Guard checkout-only
+inputs and declare `repository = "optional"` only with a compatible workflow.
+Remove obsolete `[issues] prefix` during explicit migration. IDs are exact
+installation-wide strings, not suffixes, and never change with repository
+selection. Use `trk import lookup` for historical imported identifiers.
 
 Do not repair missing resources by silently routing to `change`/implementer,
 switching notes or operations to repository work, broadening tools, selecting a
 different bundle version or activating standard in custom-only configuration.
 Historical issues whose type no longer has a route need an explicit reviewed
 mapping before launch; their saved type and content must not be rewritten.
-After editing, inspect `trk fields --type TYPE --json`, `trk agent check --json`,
-affected agent previews and `trk run ID --dry-run --full --json` before launching.
-For legacy-to-schema-2 changes, use the explicit
-[migration preview/apply procedure](install-upgrade.md#upgrading-existing-projects),
-not `--force` reseeding.
+After editing, inspect `trk fields --type TYPE --verbose --json` and
+`trk agent check --json` for the user manifest and repeat with `--repo PATH`
+for each affected checkout. Inspect representative agent previews and
+`trk run ID --dry-run --full --json` before launching. For compatible homes
+use the [upgrade preview and review procedure](install-upgrade.md#upgrading-the-per-user-installation).
+Old project trackers require a separate
+[offline import and human cutover](install-upgrade.md#upgrading-existing-projects).
 
 Ordinary upgrades preserve configuration/custom resource files, saved issues,
 filing-time answers and order, legacy descriptions, history and recorded session
@@ -918,13 +975,19 @@ discards customizations to restore a workflow.
 - [Local standard composition](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/local.toml)
 - [GitHub standard composition](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/github.toml)
 - [Import without activation](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/import-only.toml)
-- [Fully custom, no-import notes configuration](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/custom.toml)
+- [Git-only, no-import notes configuration](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/custom.toml)
+- [Independent or checkout-based notes with explicit imports](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-custom.toml)
 - [Bundle exports, explicit re-export and ordered inheritance](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/bundle.toml)
 
-Each is a separate TOML document; none relies on implicit legacy resources.
-Built-in references resolve through the packaged provider and explicit schema-2
-projects can launch them. Installation cutover remains separate. The custom example
-defines its full resource graph inline; its executable/model still need deployment.
+Each is a separate TOML document. Use `local.toml` as a user activation and
+`github.toml` as a checkout override, or select either composition in the user
+manifest. The two custom notes examples are alternative **user** catalogs.
+The no-import one intentionally omits `repository`, so `investigation` requires
+`--repo PATH`. The imported one inherits `optional` from research. Both need
+a deployed harness, model and launcher to start sessions. To consume the review
+bundle, import `bundle.toml` as `team` and set `use = "team.compositions.review"`
+in the importing manifest. It does not export the `local` composition required
+by `trk install --from`.
 
 ### Standard task and role building blocks
 
@@ -935,8 +998,9 @@ re-exports those public building blocks as `builtin:standard@1`.
 
 Its eleven standard types are `change` (repository default),
 `feature`, `bug`, `refactor`, `optimization`, `performance`,
-`cleanup`, `research`, `plan`, `ops`, and `trk_config`. `review` is separately
-exported for explicit opt-in routing. All types declare required plain-text field
+`cleanup`, `research` (independent default), `plan`, `ops`, and `trk_config`.
+`review` is separately exported for explicit opt-in routing. All types
+declare required plain-text field
 names in `contracts.toml`; every answer must be nonblank. The
 [filing examples](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-filings.toml)
 provide titles and meaningful text answers for each type. That file illustrates
@@ -946,16 +1010,16 @@ The catalog exports six agents: `implementer`, `researcher`, `planner`, `operato
 `trk_config`, and `reviewer`. Public fragments are `<type>_contract`,
 `<role>_role`, and `tracker_rules`. Private template paths are not customization
 APIs. Contract fragments retain named answers and completion evidence when a
-project overrides a role; role fragments do not select workflows or landing.
+manifest overrides a role; role fragments do not select workflows or landing.
 Read-only roles still need shell access for attributed tracker writes: their
 instructions restrict repository/service writes, but do not claim an OS sandbox.
 A selected adapter must support the explicit tool policy or fail.
 
 The [custom standard consumer](https://github.com/rodrigosetti/trk/blob/main/examples/config-v2/standard-custom.toml)
-imports the checkout catalog, extends research, and explicitly supplies its own
-notes workflow, route, and compute. It has no `use` or landing binding. Import
-paths resolve from the declaring manifest; templates and their private includes
-remain local to the bundle that owns them.
+imports the catalog and compute submanifests by relative path, extends research,
+and selects a notes workflow, route and Codex profile. It has no `use` or
+landing binding. Import paths resolve from the declaring manifest; templates
+and their private includes remain local to the bundle that owns them.
 
 Regenerate the published schema from the Rust model:
 

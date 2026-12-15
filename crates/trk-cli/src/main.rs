@@ -37,8 +37,11 @@ use crate::render::{Format, Renderer};
 #[command(
     name = "trk",
     version = env!("TRK_VERSION"),
-    about = "A local issue tracker and agent launcher",
+    about = "A local issue tracker and agent launcher for all your checkouts and independent work",
     after_help = "Installation: TRK_HOME (default ~/.trk); run `trk install` once, from anywhere.\n\
+    Creation defaults to no repository, even inside Git. No registration is needed.\n\
+    --repo PATH selects and trusts the primary checkout's .trk/config.toml, including executable instructions.\n\
+    Lists span one graph; a repository filter never changes readiness. Runs use the issue's stored association.\n\
     Issue IDs are exact strings such as 04kq7; use #04kq7 only in prose.\n\
     Shell completions: `eval \"$(COMPLETE=bash trk)\"` (or use zsh).\n\
     Manual: https://rodrigosetti.github.io/trk/",
@@ -192,7 +195,7 @@ enum Cmd {
     },
     /// Discover the selected type's required named text fields without filing an issue
     Fields {
-        /// Discover fields for a selected checkout
+        /// Use this primary checkout's trusted catalog instead of the user catalog alone
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// Active issue type (default: the selected context's filing type)
@@ -208,9 +211,9 @@ enum Cmd {
         #[arg(long, value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         issue: String,
     },
-    /// Create an issue; discover required answers with `trk fields --type TYPE`
+    /// Create an issue; pass the same --repo PATH and --type TYPE to `trk fields` for required answers
     Create {
-        /// Associate a Git checkout (. or PATH); omission means no repository, even inside Git
+        /// Trust and associate a checkout (. or PATH); omission means no repository, even inside Git
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
         repo: Option<PathBuf>,
         /// The title (same as -t)
@@ -264,7 +267,7 @@ enum Cmd {
         /// Exact issue ID
         #[arg(value_name = "ID", add = ArgValueCompleter::new(completion::issue_ids))]
         id: String,
-        /// Assign an open, unclaimed issue to a Git checkout; omission preserves the association
+        /// Trust and assign a checkout to eligible open work; omission preserves the association
         #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath, conflicts_with = "clear_repo")]
         repo: Option<PathBuf>,
         /// Detach an eligible issue from its repository
@@ -560,6 +563,7 @@ enum Cmd {
     #[command(
         visible_alias = "dash",
         after_help = "Opens a full-screen view that follows the database. Press ? for the keys.\n\
+        B filters repositories; c starts on No repository regardless of filters.\n\
         S starts the queue; X stops it with confirmation; L follows its log.\n\
         Without a terminal, or with --json, it prints the same snapshot once.\n\
         With --json --wait-change ETAG, waits for changed content (empty ETAG returns immediately)."
@@ -629,17 +633,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AgentCmd,
     },
-    /// Inspect project-approved tags without applying their instructions
+    /// Inspect tags in the user catalog without applying their instructions
     Tag {
         #[command(subcommand)]
         cmd: TagCmd,
     },
     /// The dashboard as a panel in the Herdr app
     #[command(
-        after_help = "`trk herdr install` installs both mods and the trk layout without activating it.\n\
+        after_help = "`trk herdr install` installs the dashboard and companion mods and the trk layout without activating it.\n\
         Activate: herdr-app do layout.switch --name trk; revert: --name main.\n\
-        The trk layout adds a fixed first dashboard tab to tracked primary/non-Git spaces.\n\
-        `trk herdr open` instead opens an ordinary, closable project panel as a tab or split."
+        The trk layout adds a fixed first dashboard tab to every space, including non-Git folders.\n\
+        `trk herdr open` instead opens an ordinary, closable dashboard as a tab or split."
     )]
     Herdr {
         #[command(subcommand)]
@@ -761,7 +765,7 @@ enum QueueCmd {
 
 #[derive(Subcommand)]
 enum TagCmd {
-    /// List project tag names and literal descriptions in name order
+    /// List user tag names and literal descriptions in name order
     List,
 }
 
@@ -847,22 +851,22 @@ impl DepArgs {
 
 #[derive(Subcommand)]
 enum HerdrCmd {
-    /// Install or refresh both mods and the trk layout (activate with layout.switch --name trk)
+    /// Install or refresh the mods and trk layout (activate with layout.switch --name trk)
     Install {
-        /// Only refresh a mod that is installed already (what install.sh runs)
+        /// Only refresh an existing installation
         #[arg(long)]
         if_installed: bool,
     },
-    /// Show the panel for this project in a Herdr space; again: goes to the one that is there
+    /// Open or reveal the user dashboard in a Herdr space
     Open {
         /// Beside this terminal's pane instead of as a tab
         #[arg(long, value_parser = ["right", "down"])]
         split: Option<String>,
-        /// The space, by id from `herdr-app ls` (default: this terminal's, else the project's)
+        /// Space ID from `herdr-app ls` (default: this terminal's space, else a unique folder match)
         #[arg(long)]
         space: Option<String>,
     },
-    /// Remove both mods and the unedited trk layout; preserve personal overrides
+    /// Remove the mods and unedited trk layout; preserve personal overrides
     Uninstall {
         /// Remove an edited layout too
         #[arg(long)]

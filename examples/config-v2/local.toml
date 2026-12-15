@@ -1,4 +1,5 @@
-# Structural schema-2 example; runtime resolution is a separate feature.
+# User manifest: local landing for branch work, no landing for independent work.
+# The composition defaults to research without --repo and change with --repo PATH.
 schema = 2
 use = "std.compositions.local"
 

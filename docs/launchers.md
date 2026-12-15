@@ -1,16 +1,24 @@
 ### Launcher profiles
 
-For each selected issue, `trk run` resolves `[launcher] use` from the user
-manifest and, when associated, the primary checkout's optional `.trk/config.toml`.
-The invoking directory does not select a profile. Inspect candidates and their
-sources with `trk run ID --dry-run --full --json`: availability is unresolved
-and no launcher commands run. A real launch selects a profile in configured
-order before claiming the issue.
+For each issue, `trk run` resolves `[launcher] use` from `TRK_HOME/config.toml`
+(default `~/.trk/config.toml`) and, for associated work, the primary checkout's
+optional `.trk/config.toml`. Selecting a repository when filing with `--repo PATH`
+trusts that checkout's configuration without registration or a prompt. A checkout
+can change the order or replace a same-named profile **in full**, including
+which operations are absent. Review executable settings before selecting a
+checkout. The caller's directory does not choose a profile. Independent work
+uses the user manifest even inside Git.
 
-Fresh built-in installs without an explicit shared
-launcher choice prefer a qualified, already-running local Rex when the detected
-default harness is native OMP, Claude, Codex or Pi. Discovery does not install or
-start Rex: it ignores contextual Rex pane/server variables, discovers the local
+Inspect candidates and their sources with `trk run 04kq7 --dry-run --full --json`
+(substitute the exact issue ID). Availability is unresolved and no launcher
+commands run. A real background launch selects a profile in configured order
+before claiming the issue. Rex server and placement checks follow reservation,
+before creating a window.
+
+Fresh automated built-in installs prefer a qualified, already-running local Rex
+when the detected default harness is native OMP, Claude, Codex or Pi. Discovery
+does not install or start Rex: it ignores contextual Rex pane/server variables,
+discovers the local
 default, re-attests its explicit Unix endpoint, and checks the required API,
 creation and lifecycle capabilities. It writes a named `rex` profile with that
 endpoint. Authentication, trust and harness readiness are not installation probes.
@@ -18,10 +26,9 @@ endpoint. Authentication, trust and harness readiness are not installation probe
 Herdr's UI, `hc ls` and `tmux -V` are also probed, retaining usable profiles in that
 order after Rex. All three legacy definitions remain available for new runs;
 custom argv profiles remain supported too. Rex is a preference, not a requirement
-of either standard composition. Existing configuration and profile order
-are preserved on ordinary installation; authored shared launcher settings and
-profiles are inherited instead of shadowed by generated seeds. Guided agent setup
-offers a choice; guided tracking-only setup does not probe launchers.
+of either standard composition. Ordinary reinstallation preserves the existing
+user configuration and profile order. Guided agent setup offers a choice;
+guided tracking-only setup does not probe launchers.
 
 Selection skips unavailable legacy profiles, not invalid configurations. The
 first available non-driver profile must have a nonempty `start` argv or launch
@@ -37,12 +44,15 @@ installed, keep that profile definition and set:
 use = ["tmux"] # or ["hc"]; this is a choice, not a fallback for an existing run
 ```
 
-Each new attempt records its profile name, defining scope, a fingerprint of
-its control operations and the actual terminal address. Custom launcher commands
-run from the recorded primary checkout, or the installation for unassociated
-work. Restore a changed or missing control profile before operating the session.
-Attach/focus, send, resume, conditions and GC never reselect from today's `use`
-order. Keep the original profiles needed by active, waiting and historical
+Each new managed terminal launch records the profile name, defining scope,
+a fingerprint of control operations and, once confirmed, the terminal address.
+Custom launcher commands run from the recorded primary checkout, or from
+`TRK_HOME` for unassociated work. For argv and Herdr profiles, restore the
+original definition in its original scope if it changes or goes missing. A
+later checkout override cannot take over a run launched with a user profile.
+Rex uses the run's own server and block binding. Attach/focus, send, resume,
+gate wakes and GC never reselect from today's `use` order. Keep the original
+profiles needed by active, waiting and historical
 attempts; do not repurpose an old profile name for a different launcher. A current
 default, terminal spelling or matching title does not establish original-profile
 provenance. Missing or ambiguous historical evidence stays unknown, not permission
@@ -51,8 +61,9 @@ to borrow another profile's operations. Changing defaults does not migrate attem
 Profiles accept `available`, `start`, `attach`, `send`, `exists`, `focus`,
 `close` and `rename` argv arrays. Built-in drivers supply start; argv profiles
 require a nonempty `start`. Other operations can be omitted, but their capabilities
-are then unavailable: CLI resume and automatic wake delivery require a nonempty
-`send` on the claim's pinned profile, never another profile from `use`.
+are then unavailable: for argv and Herdr profiles, human resume and automatic
+wakes require a nonempty `send` on the pinned profile, never another from `use`.
+The Rex driver supplies its own delivery path.
 Missing attach, send, close and rename commands are skipped where optional;
 see [session liveness](sessions.md) for `exists` and driver behavior.
 Entries remain separate arguments, with substitutions `{name}` (session address), `{cwd}`,
@@ -62,7 +73,7 @@ replaces the generated session name; empty stdout retains it. With
 `start_output = "json"`, stdout must be a JSON object with a nonempty string
 `address`; an invalid response retains the claim and reports an error to avoid
 launching a duplicate session. Inspect the claim and launcher before retrying;
-see [failed-launch recovery](issues.md#quick-start). Stderr is diagnostics, never
+see [failed-launch recovery](sessions.md#interrupted-launches). Stderr is diagnostics, never
 a session address.
 
 Pass the compiled `{cwd}` and `{shell_command}` through unchanged. The managed
@@ -80,19 +91,22 @@ The tmux seed requests a stable session ID so rename does not break later operat
 Legacy retry settings on `[launcher]` apply unless overridden on the profile.
 
 Each profile can set `name = "trk-{id}"`, `name_max = 32` and
-`name_chars = "a-z0-9_-"` (the defaults). Templates accept `{id}` (full issue ID),
-`{project}` (project-root directory name), `{agent}` and `{type}`.
-Use, for example, `name = "{project}-{id}"` to show the project in terminal names.
+`name_chars = "a-z0-9_-"` (the defaults). Templates accept `{id}` (exact issue ID),
+`{project}` (primary checkout basename, empty without a repository), `{agent}`
+and `{type}`. For example, `trk-{id}` can generate `trk-04kq7` for issue
+`04kq7`. That terminal name is **not** an issue ID. `{project}-{id}` can help
+distinguish repository launches, but basenames need not be unique.
 Names are ASCII-lowercased, characters outside `name_chars` become `-`, and the
 result is limited to `name_max` characters. Character sets accept inclusive ranges
 and literal characters; a trailing `-` is literal. Changing naming rules does not
 rename existing sessions: later operations use the address recorded on the claim.
 
 `driver = "herdr"` supplies Herdr's start, exists, focus, close and rename defaults;
-the seed's attach and send still use `hc`. Worktree-backed runs open a new space
-named with the issue title and rooted in the launch directory. Shared placement
-opens named issue tabs in a matching local space, not one selected by focus or
-display name. Herdr uses the first live terminal cwd in tab order and consults
+the seed's attach and send still use `hc`. Worktree and scratch runs open a new
+space named with the issue title and rooted in the launch directory. Runs in
+the primary checkout use shared placement: named issue tabs in a matching
+local space, not one selected by focus or display name.
+Herdr uses the first live terminal cwd in tab order and consults
 the creation folder only when no live terminal cwd is available. Space matching
 does not change the run's working directory or select a tracker.
 Dashboard launches prefer their exact space ID only when its effective project
@@ -157,18 +171,20 @@ starting another worker from another session does not retarget it.
 Inspect the recorded destination without contacting Rex:
 
 ```sh
-trk worker destination NAME --json
+trk worker destination backend --json               # user worker
+trk worker destination backend --repo ../api --json # API worker
 ```
 
 Only a human can replace it, from a live pane in the intended session on the
 configured Rex server:
 
 ```sh
-trk worker destination NAME --rebind --json
+trk worker destination backend --repo ../api --rebind --json
 ```
 
-Rebind does not start or stop workers or the queue. It changes placement only for
-new launches; existing runs retain their pinned server, session and block.
+Omit `--repo` to rebind the user worker instead. Rebind does not start or stop
+workers or the queue. It changes placement only for new launches; existing runs
+retain their pinned server, session and block.
 Missing sessions, changed server identities and configured-endpoint mismatches
 refuse new worker launches with explicit human rebind guidance, never a name-based
 lookup or silent fallback. Each run records its own session and block for later
@@ -204,7 +220,7 @@ harness acknowledgement, conversation identity or completion.
 
 An explicitly opened interactive `trk dashboard` labels its Rex pane without
 changing shell titles or session names. A single-pane tab is also named
-`Dashboard` when every pane in the session reports a directory inside the tracker home;
+`Dashboard` when the other panes can be verified inside the tracker home;
 mixed or unknown sessions use `trk · All repositories`. Explicit Rex pane/tab labels
 are preserved. Splits and floating panes keep their shared tab name. Names set
 by the dashboard are restored on exit only if the user has not changed them.
@@ -252,7 +268,7 @@ lifecycle operations remain unavailable.
 | --- | --- | --- | --- |
 | Qualified local Rex | Native OMP, Claude, Codex and Pi; see the versioned qualification matrix above | Re-attested original local server and registered live block; no creation or uncertain-input retries | Only the owned full block ID; unrelated splits and moved tabs are preserved |
 | Seeded tmux | Configured terminal harnesses, including the four native harnesses | Pinned session ID, `exists` and `send`; still only terminal delivery | Recorded tmux session; keep unrelated work outside that session |
-| Seeded hc | Configured terminal harnesses, including the four native harnesses | Seed supplies start/attach/send, not `exists`; automatic wake, CLI resume and reap require a configured trustworthy liveness operation | Seed has no close operation; unsupported cleanup is skipped |
+| Seeded hc | Configured terminal harnesses, including the four native harnesses | Seed supplies start/attach/send, not `exists`; configure a trustworthy probe **before launch** for automatic wake, human resume and reap | Seed has no close operation; unsupported cleanup is skipped |
 | Herdr driver | Configured terminal harnesses | Exact terminal discovery plus pinned send operation | Ownership-aware native pane/space cleanup |
 | Foreground / `--print` | Configured executable in the current terminal / preparation only | No durable launcher destination or unattended wake guarantee | No launcher resource established |
 

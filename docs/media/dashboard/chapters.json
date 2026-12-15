@@ -1,58 +1,26 @@
 [
   [
-    0.806,
-    "01 / Harbor: a fictional, isolated Git project. Real trk; no live agent harness."
+    0.404,
+    "Filing / One installation. No repository unless selected, even here inside Git."
   ],
   [
-    46.37,
-    "02 / Editing, links and blockers. The same tide issue stays in focus."
+    25.107,
+    "Filters / B filters the view. The independent research still blocks the change."
   ],
   [
-    108.128,
-    "02b / Agent lifecycle guard: claim your issue before closing it. Same tide story, continued."
+    60.41,
+    "Readiness / Record the finding, close the owned research and inspect the unblocked change."
   ],
   [
-    133.399,
-    "03 / Real branch work, not a simulated agent session. Run/attach/send need a harness."
+    97.462,
+    "Worktree / A manual claim on the issue branch. No harness or launcher."
   ],
   [
-    159.853,
-    "04 / Verified local landing: accepted gate, waiting, a one-shot queue pass, receipt."
+    112.579,
+    "Waiting / Accept the checkout landing. Worker admission and waiting checks are separate."
   ],
   [
-    230.365,
-    "05 / Waiting checks and logs are separate from worker admission. Human starts stay gated."
-  ],
-  [
-    252.391,
-    "06 / Manual decisions and release. Reopen is shown, not authorized by an agent."
-  ],
-  [
-    299.703,
-    "Part one complete / Real local landing finished; contextual controls follow in chapter 07."
-  ],
-  [
-    304.522,
-    "07 / Contextual controls: real editor filing and local links; no public navigation."
-  ],
-  [
-    371.486,
-    "Complete / Harbor landed locally. Human supervision and live sessions remain explicit prerequisites."
-  ],
-  [
-    376.308,
-    "08 / Folded epic matches and combined text/tag filters. Escape restores the folds."
-  ],
-  [
-    402.799,
-    "End / Real output only. See the feature index for human-only and live-session prerequisites."
-  ],
-  [
-    407.616,
-    "09 / Completed work leaves the live TUI list. Inspect its retained real landing receipt with the CLI."
-  ],
-  [
-    419.63,
-    "End / No watcher was started; its log is empty. The retained receipt proves the real local landing."
+    138.747,
+    "Landing / One explicit check in the demo. No watcher or worker starts."
   ]
 ]

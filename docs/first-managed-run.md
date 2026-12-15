@@ -4,11 +4,14 @@ Tracking issues needs neither Rex nor an agent. Keep using the
 [tracker-only workflow](issues.md#quick-start) if that is all you need. This guide
 adds one native agent session, a real repository change, and a verified local
 merge. Run the operator commands below from **your own human shell**, not inside
-an agent's inherited `TRK_ACTOR` environment.
+an agent's inherited environment. Already using project trackers? Follow the
+[human cutover runbook](install-upgrade.md#human-cutover-runbook) before
+replacing a binary or starting new work.
 
 ## 1. Prepare the local machine
 
-- Install [trk](install-upgrade.md), Git, Rex with its `rex` CLI, and `omp`.
+- Install the [per-user trk executable](install-upgrade.md#installation),
+  Git, Rex with its `rex` CLI, and `omp`.
   Start Rex on this machine and run the following commands from a live Rex
   terminal. New manual runs open in the session containing that terminal;
   dashboards use their inherited `REX_BLOCK`. A worker's first human start
@@ -17,8 +20,9 @@ an agent's inherited `TRK_ACTOR` environment.
   background focus, and terminal command/cwd/environment support. It does not
   support arbitrary harness commands or shell wrappers.
 - Use a trusted Git repository with an existing commit and configured
-  `user.name` and `user.email`. Keep the primary checkout clean and on the base
-  branch that will receive the change. Local landing is not a PR review gate.
+  `user.name` and `user.email`. Work from the primary checkout root, clean
+  and on the receiving branch. No registration or remote is required.
+  Local landing is not a PR review gate.
 - Open `omp` interactively as the same OS user first. Authenticate with the
   provider, confirm access to the configured model, review repository trust and
   permissions, and resolve onboarding or modal prompts yourself. Quit that
@@ -65,23 +69,33 @@ arbitrary wrappers are not part of this native Rex matrix.
 
 ## 2. Review installation and checkout configuration
 
-Initialize a **new user installation** once, from any directory:
+Initialize a **new user installation** once, from any directory. Skip this
+command if already installed. If using a nondefault tracker, set the same
+absolute `TRK_HOME` in every operator shell and service before continuing:
 
 ```sh
 trk install --bundle local
 ```
 
-Already installed? Skip setup. For old project databases follow the
-[human cutover runbook](install-upgrade.md#human-cutover-runbook) instead.
-Check `trk whoami --json` for the intended home and shared skill. From the
-intended checkout compare `trk whoami --repo . --json` and
-`trk agent check --repo . --json`. Selection automatically trusts that
-primary checkout's `.trk/config.toml`, even if ignored by Git.
+Check `trk whoami --json` for the intended home (default `~/.trk`), database,
+human actor and shared skill. If the actor is missing, set `[user] email` in
+the user config. The default skill is `~/.agents/skills/trk`, even with a
+custom `TRK_HOME`; check that an old checkout-local copy doesn't shadow it.
+No `trk install` is needed in the repository.
+
+Before selecting the checkout, review its primary `.trk/config.toml`, imports,
+launcher profiles and executable resources if present. Selection **automatically
+trusts** that configuration without a prompt, even when Git ignores it.
+Subdirectories and linked worktrees select the same primary checkout; a second
+clone is distinct. A repository override can change the workflow, harness or
+launcher you would otherwise get from the user configuration.
 
 These are the relevant user settings in `~/.trk/config.toml` (or
-`$TRK_HOME/config.toml`). **Edit the
-existing keys/tables**, retain the rest of your configuration and other launcher
-profiles, and replace the endpoint with the value you inspected above:
+`$TRK_HOME/config.toml`). **Edit existing keys/tables**, retain the rest of
+your configuration and other launcher profiles, and use the inspected
+endpoint. These defaults affect other work too. Do not repurpose a profile
+used by retained attempts or change an existing delivery policy just for
+this walkthrough.
 
 ```toml
 schema = 2
@@ -101,9 +115,9 @@ driver = "rex"
 server = "unix:///absolute/path/to/rex/server.sock"
 ```
 
-On a fresh built-in install, a detected native default harness and no shared
-launcher choice allow discovery of an already-running **local** Rex; setup does
-not start Rex. It re-attests the returned explicit Unix endpoint and checks the
+On a fresh built-in install, a detected native default harness allows discovery
+of an already-running **local** Rex; setup does not start Rex. It re-attests
+the returned explicit Unix endpoint and checks the
 required API, creation and lifecycle capabilities before putting profile `rex`
 first. Supported legacy profiles remain available. Existing configuration
 and profile order stay unchanged. Guided agent setup offers an explicit choice;
@@ -131,19 +145,46 @@ base = "main"
 verify = "python -m pytest -q tests/test_slug.py"
 ```
 
-Do not replace a project's existing verification policy with this example.
-Review any tracked edits and keep the primary checkout clean before landing.
-The queue integrates the current base into the issue worktree, verifies that
-combined result, and then fast-forwards the guarded primary checkout.
-**An empty `verify` skips verification, not the merge.** The command must be
-noninteractive and fit within `[queue] timeout` (default ten minutes).
+Do not replace existing verification policy with this example. If you
+create the optional manifest, commit reviewed configuration through the
+repository's usual process or keep a private file locally excluded from Git.
+Do not stage secrets. Check `git status -sb` for a clean receiving checkout
+before filing. The queue integrates the current base into the issue worktree,
+verifies that combined result, and fast-forwards the guarded primary checkout.
+**An empty `verify` skips verification, not the merge.** Keep the command
+noninteractive and within the standard `local-merged` gate's ten-minute timeout.
+
+From the primary checkout root, compare the two contexts and inspect automation
+**before filing**:
+
+```sh
+trk whoami --json
+trk whoami --repo . --json
+trk agent check --repo . --json
+trk worker list --json
+trk worker list --repo . --json
+trk queue status --json
+```
+
+Expect the same home and database, `repository: null` without selection and
+the intended primary path with `--repo .`. A checkout not yet used for work
+can have a null repository ID. Resolve diagnostics before continuing.
+For an inspected first run, keep matching installation and repository workers
+and automatic queue passes off. Otherwise a worker can claim the issue before
+your preview or the queue can publish the change before you inspect it.
+Coordinate any pause as a human: there is **one queue for the installation**.
+Account for scheduled ticks and manual watchers too.
 
 ## 3. File and launch one small change
 
 Choose a genuine, bounded bug in your repository. This example assumes an
 existing Python `slugify` helper in `src/app/slug.py` and existing tests in
 `tests/test_slug.py`; adapt the paths and expected behavior to your real code,
-not a new demo scaffold. Discover the active type's required fields first:
+not a new demo scaffold. Discover the active type's required fields first.
+Pass `--repo .` on **both** commands. Without it, even in this directory,
+`trk fields` and `trk create` use the independent context (standard default
+`research`); `change` requires a repository. Follow-up issues never inherit
+the association automatically.
 
 ```sh
 trk fields --repo . --type change --json
@@ -152,21 +193,34 @@ trk create "Trim surrounding whitespace in slugify" --repo . --type change \
   --field acceptance_criteria="slugify('  Hello World  ') equals slugify('Hello World'); tabs and newlines at the edges behave the same way; existing slug tests still pass." --json
 ```
 
-Use the returned issue ID instead of `04kq7` below. Separating creation from
-launch makes the first handoff easy to inspect:
+Use the returned `data.id` instead of `04kq7` below. It is the **complete
+prefix-free string**, including the leading zero. `trk list` and `trk ready`
+span one graph. `trk ready --repo .` filters that view, not its dependencies.
+Check readiness and the stored repository before launch:
 
 ```sh
+trk show 04kq7 --json
 trk run 04kq7 --dry-run --full --json
+```
+
+Check the dry-run's repository, base, harness, model, instructions, workspace
+and local landing policy. Stop if any differ from what you reviewed. The
+preview does not contact Rex or prove provider access. Issue commands follow
+the stored association, even when invoked from another checkout; do not
+pass `--repo` again. From the intended live Rex terminal, start just this ID:
+
+```sh
 trk run 04kq7 --json
 trk sessions --json
 trk show 04kq7 --with runs,claims --json
 ```
 
-Review the dry-run's harness, model, instructions, workspace and landing policy.
-It does not contact Rex or prove provider access. The real run claims the issue,
-creates or reuses its worktree and branch (`trk/04kq7` for a new branch), and
-starts the compiled native harness. The real run returns a compact receipt; use `--full` only when the full
-plan is needed. Briefing delivery is not harness acknowledgement or completion.
+The real run claims the issue, creates or reuses its worktree and branch, and
+starts the compiled native harness. By default the worktree is under
+`~/.trk/worktrees/<repository-id>/04kq7` (relative to the selected home);
+`trk/04kq7` is a Git branch name, not an issue ID. The real run returns a
+compact receipt; use `--full` only when the full plan is needed. Briefing
+delivery is not harness acknowledgement or completion.
 Inspect the actual session, not just the launch result:
 
 ```sh
@@ -189,26 +243,33 @@ acknowledgement or completion. Check the session and tracker state afterward.
 
 ## 4. Inspect and actually land through the queue
 
-For this first run, leave automatic checks off until you inspect the proposed
-landing. Check `trk queue status --json`; if already enabled, stopping it is a
-human decision affecting all waiting issues in the installation. Also account for
-any manually running watcher. The agent commits its scoped change and submits
-`local-merged` gate with `trk wait --gate local-merged`; it must not close as done
-merely because it has a commit.
+The agent commits its scoped change and submits the `local-merged` gate
+with `trk wait 04kq7 --gate local-merged --reason "Ready for verified local landing"`.
+That is the **agent's** step; do not submit it on the agent's behalf.
+A commit alone is not completion.
 
-Once waiting, inspect its diff, accepted gate identity, inputs and evidence.
-The gate invokes the trusted verification command before guarded publication:
+Once waiting, inspect the diff, accepted gate, inputs and evidence. Check
+`waiting.context` for the expected primary checkout, worktree, base and
+verification command. The queue uses the accepted context, not the directory
+where you run it. Changing today's configuration does not retarget that wait.
 
 ```sh
 trk show 04kq7 --json
 trk queue run 04kq7 --dry-run --json
+```
+
+Only when satisfied, authorize the real pass. It can publish the change or
+wake a session for repair:
+
+```sh
 trk queue run 04kq7 --json
 trk show 04kq7 --json
 ```
 
-The real queue pass, not the dry-run, performs verification and the local merge.
-With the standard landing gate, `passed` means matching completion evidence
-closed the issue as done. Confirm the change is now in your primary checkout.
+The real queue pass, not the dry-run, performs verification and the local
+merge. With the standard landing gate, `passed` means matching completion
+evidence closed the issue as done. Check `gate_result`, the repository and
+published revision, and confirm the change is in your primary checkout.
 `woken` means repair work was delivered to the restored original session;
 `replaced` means the queue started a replacement for repair. `failed` means
 the issue reopened. Inspect exact evidence and the current claim rather than
@@ -233,17 +294,18 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
 
 ## Alternatives and recovery
 
-- **Same selection everywhere:** single CLI runs, batches, worker dispatch and
-  dashboard starts use the same configured launcher selection. Before enabling
+- **Selection follows the issue:** single CLI runs, batches, worker dispatch
+  and dashboard starts resolve the issue's own configuration. Before enabling
   [workers](sessions.md#named-workers), check their headless environment and
   preview selection with `trk worker tick NAME --dry-run --json`. For a repository
   worker include `--repo PATH` on every worker command, including the preview.
-  A preview is not a launcher/authentication test. With Rex selected, the first
-  human `trk worker start NAME` captures the intended live pane's session in
-  the tracker's SQLite `worker_rex_destination` table. Each worker owns its
-  destination independently of the shared supervisor; restarts reuse it even
-  after the original pane closes. Inspect with `trk worker destination NAME --json`.
-  To change only future launches, run `trk worker destination NAME --rebind --json`
+  Installation workers can match ready issues across repositories; repository
+  workers stay local. A preview is not a launcher/authentication test. With Rex
+  selected, the first human `trk worker start NAME` captures the intended live
+  pane's session. Each worker owns its destination independently of the shared
+  supervisor; restarts reuse it even after the original pane closes. For a
+  repository worker inspect `trk worker destination NAME --repo . --json`.
+  To change only future launches, run `trk worker destination NAME --repo . --rebind --json`
   from a live pane in the intended session on the configured server. Rebind is
   human-only, does not enable or disable workers or queue checks, and leaves
   existing runs unchanged. Ordinary manual runs still follow their invoking pane.
@@ -264,6 +326,12 @@ normal non-ID queue passes also perform eligible cleanup after the grace period.
   repair that profile or have a human reopen a waiting issue for a new tracked
   run only after reconciling the old session. Historical pi-host runs remain
   readable but cannot be resumed through a terminal fallback.
+- **Missing or moved checkout:** inspect `trk repo list --json` and
+  `trk runs 04kq7 --json`. History survives a missing checkout; another clone
+  or a different current directory cannot replace it. Restore the original
+  path for live work. After a physical move and once quiescent, use
+  `trk repo move OLD_PATH NEW_PATH` only for the same checkout. It does not
+  move existing worktrees or rewrite accepted evidence.
 - **Unavailable endpoint or uncertain launch:** restore the recorded local Rex
   endpoint and inspect `trk show 04kq7 --with runs,claims --json`. A lost
   creation reply can leave a live or delayed bootstrap; its claim and worker

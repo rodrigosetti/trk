@@ -19,7 +19,7 @@ tests use Node.js 24 and
 `node --experimental-vm-modules --test herdr/mods/*/*.test.mjs`.
 
 The mod suite requires Cargo: its contract regression builds the current CLI in
-the worktree's `target/`, installs an isolated temporary project, and renders real
+the worktree's `target/`, initializes a disposable user tracker, and renders real
 dashboard/detail envelopes and a note submitted through the dashboard. Keep this
 consumer test in step with JSON schema changes; fabricated envelopes alone cannot
 detect a stale embedded mod version.
@@ -42,26 +42,32 @@ can restore them. Third-party actions in all workflows use full commit SHAs.
 Dependabot checks Cargo dependencies and GitHub Actions weekly; review and land
 its update PRs to keep the lockfile and action pins current.
 
-## Per-user tracker transition
+## Per-user tracker boundaries
 
-`PER_USER_TRACKER_SPEC.md` in the source root is the approved design. Until
+`PER_USER_TRACKER_SPEC.md` in the source root is the approved design. Before and after
 cutover, use the installed CLI for coordination and `cargo_bin("trk")` for
-fixtures. Give each fixture its own temporary home, user settings, database
-and Git roots. Clear inherited tracker, actor/run and launcher selection **in
-the child only**, then set fixture values. Bound Git discovery with
-`GIT_CEILING_DIRECTORIES` when temporary directories are inside a worktree;
-use an explicit tracker for an uninstalled non-Git fixture. Never let a
-candidate discover the surrounding live tracker.
+fixtures. Give each fixture its own `HOME`, absolute `TRK_HOME`, temporary
+directory and Git roots under the issue worktree. Clear inherited tracker,
+actor/run and launcher selection **in the child only**, then set fixture values.
+Bound Git discovery with `GIT_CEILING_DIRECTORIES` when temporary directories
+are inside a worktree. Do not initialize a tracker inside a fixture checkout.
+Keep uninstalled fixtures empty to test that reads never bootstrap storage.
+Never repoint a managed session. Follow the [human cutover runbook](install-upgrade.md#human-cutover-runbook).
 
-### Legacy assumptions to migrate
+### Contracts to keep in sync
 
 | Boundary | Current owners and dependencies |
 | --- | --- |
-| Discovery and storage | CLI `env::Location` handles `--dir`/`TRK_DIR`, nearest database, linked checkout mirroring and the explicit directory's parent. `commands/{install,upgrade,project,show,observe}` use installation paths, provenance, backups and qualified reads. `show_snapshot` locks database/WAL files. `upgrade/application` locks the directory across config replacement. |
-| Catalog and prompts | `schema2`, core `config_v2/{graph,resources,catalog,effective_settings}` and agent `plan_prompt` retain user/project graphs and declaring bundle identities. Standard roles and workflows guard optional checkout facts and use a separate manifest target. Only branch landings require a worktree. |
+| Discovery and storage | `env::Location` resolves the installation independently of Git. Only explicit selectors or stored associations select a checkout. Legacy selectors fail; `import` handles historical databases offline. `show_snapshot` protects SQLite admission and `upgrade` guards user configuration replacement. |
+| Catalog and prompts | `schema2`, core `config_v2` and agent `plan_prompt` retain user and optional primary-checkout graphs and declaring bundle identities. Exercise both filing defaults, including independent work inside a checkout with invalid configuration. Keep configuration targets separate from workspaces. |
 | Launch identity | CLI `commands/{claims,agents,install/guided,upgrade/semantic}` and `run/schema2` distinguish invocation Git, selected primary, component cwd and session files. `launcher`, `rex`, `herdr`, `session`, `run_status` and core `run`, `rex`, `worker`, `wake` retain profile, destination, run, claim and generation bindings. `gates` inspects actual worktree metadata; `check/gate` and the branch handlers use pinned context, not current cwd. |
-| Locks and cleanup | `check/{lifecycle,supervisor,watch}`, `worker` and `check.rs` use queue-control, queue-supervisor, worker-dispatch and worker-retirement files, queue logs, SQLite check ownership and GC reservations. Supervisor children and dashboard commands propagate `TRK_DIR`. `gc` and `herdr/cleanup` check configured roots and recorded resources. Git `info/exclude.trk.lock` and `skill`'s install lock protect their own targets, not the database. |
-| IDs and clients | Core storage allocates and resolves exact, case-sensitive string IDs. Check new allocation and legacy ID lookup, qualified `show`, `observe`, dashboard `highlight_ids`, terminal naming, branch names and gate bindings together. Herdr `trk` pins `--dir`; `trk-tabs` watches project database paths. Include `skills/trk`, packaging, dashboard tour and upgrade scripts in selector changes. |
+| Locks and cleanup | Queue, worker and GC reservations are installation-owned. Propagate `TRK_HOME` to children; use the recorded run, checkout and actual paths to establish ownership before removal. Test missing and changed identities. |
+| IDs and clients | Keep exact string IDs and nullable repository data separate in CLI, JSON, dashboard, Herdr and agent prompts. Check leading zeroes, `#ID` mentions, historical import lookup, `observe`, branch naming and gate bindings together. |
+
+Edit `skills/trk/` and its references in source. Build the CLI, run its `install`
+in an isolated home and compare the resulting `.agents/skills/trk` tree with
+the source. Do not edit a generated skill or refresh a live package for a test.
+For terminal UI changes, [record and replay the dashboard tour](dashboard-tour.md).
 
 ### Offline import fixture matrix
 
@@ -74,7 +80,7 @@ receipts in the source namespace; never import process or replay authority.
 
 | Fixtures to extend | Inputs and comparisons |
 | --- | --- |
-| CLI `monorepo`, `qualified_show`, `run_worktree`, `user_config` | Linked and nested projects, two catalogs in one checkout, same-name separate clones, non-Git and missing roots, symlink aliases and relocated copies. Compare owner-relative imports/includes, workspace and landing previews. |
+| CLI `monorepo`, `import_plan`, `run_worktree`, `user_config` | Linked and nested checkouts, two legacy catalogs in one checkout, same-name separate clones, non-Git and missing roots, symlink aliases and relocated copies. Compare owner-relative imports/includes, workspace and landing previews. |
 | Core `store`, `content`, `blockers`, `epics`, `search_index` | Two sources with identical full IDs, suffixes, event numbers and epic names plus a populated destination. Compare legacy descriptions, saved fields, amended notes, cross-source edges, cycles, readiness and rebuilt search. |
 | Core `runs`, `waits`, `recovery`; CLI `branch_gates`, `named_gates`, `worker` | Manual waits, historical receipts, unresolved publication, live leases, enabled automation and conflicting destinations. Compare history and evidence bytes; block activation on ownership or unresolved references. |
 | CLI `upgrade`, core `store.rs` admission tests, `scripts/fixtures/schema_v25.sql` | Project fixtures 26–29 and retired, newer, invalid and WAL-bearing sources. Test refusal separately from offline translation, duplicate snapshots, drift, interrupted activation and rollback. |
@@ -136,7 +142,8 @@ the release changes have landed on `main`; agents must not create or push the ta
    commit. Resolve failures before proceeding. Rehearse **Release archives** on a
    remote branch with `workflow_dispatch` (never publishing), and record its URL,
    head SHA and outcome, or the access blocker.
-4. Finish any active trk sessions before running `./install.sh`, then `trk --version`.
+4. Verify the candidate with `trk --version` using an isolated install as below.
+   Do not use `./install.sh` to replace a coordinating binary during qualification.
    A Git checkout build prints
    `trk 0.1.0 (<commit>)`, where `<commit>` is the build's abbreviated Git commit
    (requested at 10 characters, longer if needed for uniqueness). Check that it
@@ -144,8 +151,8 @@ the release changes have landed on `main`; agents must not create or push the ta
    The version comes from Cargo plus the build commit, not the tag name.
    For candidate verification while sessions remain active, do not replace the live
    binary: install with `cargo install --path crates/trk-cli --locked --root "$sandbox/install"`
-   into a temporary directory under this worktree's `target/`. Use an isolated
-   `HOME`, configuration directories and `PATH` for the installed binary's smoke
+   into a temporary directory under this worktree's `target/`. Use isolated
+   `HOME`, `TRK_HOME`, configuration directories and `PATH` for the binary's smoke
    check, without inherited tracker/session variables. Keep the build cache in this
    worktree; do not invoke the live binary or refresh its Herdr mod.
 5. **Human only:** after landing, confirm the landing receipt identifies the exact
@@ -199,7 +206,7 @@ Bundle API changes may ship without a new major; see
 The gate extracts the actual archive into a temporary directory and isolates
 `HOME`, configuration and tracker/Git environment. `scripts/release.py` checks
 the extracted binary's version against Cargo and the checkout commit, then
-installs a scratch project, materializes the embedded skill, creates an issue
+initializes a disposable installation, materializes the shared skill, creates an issue
 with required named answers and reads it back through `list`.
 
 It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
@@ -211,10 +218,8 @@ It then invokes `scripts/packaged_bundle.py` with that same extracted binary:
 - The fully custom example has no `use`, imports or implicit standard activation.
 - Opt-in review uses reviewer/notes with no branch landing or approval authority.
 - A hard incident type inherits bug fields/evidence, appends guidance, and selects
-  explicit project role/compute overrides; `--agent` retains type evidence and PR
+  explicit role/compute overrides; `--agent` retains type evidence and PR
   delivery.
-- Supported schema-2 configuration review/apply preserves historical descriptions
-  and custom resources, then produces an inspectable current plan.
 
 These consumer scenarios run offline with discovery-only command stubs: no real
 harness or GitHub request executes. Plans are dry-run; branch merging and PR
@@ -306,8 +311,8 @@ forced migration is part of these checks.
 Configuration grammar **2** is a separate contract from SQLite. The installation
 floor and current version are **30**, with SQLite application ID `TRKU`.
 New installations execute the current schema directly. Project versions 26–29
-are frozen test inputs, not a migration path into the installation. The
-historical project migration and backup tests use disposable databases only.
+are historical inputs, not an in-place migration path. Exercise offline import,
+historical migrations and backup tests on disposable databases only.
 
 For each future database change:
 
@@ -342,7 +347,7 @@ For each future database change:
    of issue status; a closed issue is not permission to discard legacy evidence.
 
 Run scoped migration tests and their affected callers on disposable databases.
-Never point fixtures at the repository's real `.trk/`, change `user_version` to
+Never point fixtures at a live tracker home or old project database, change `user_version` to
 pretend a current schema is historical, or qualify recovery using only a fake
 version number. Keep genuine baseline fixtures and the native-binary operator
 trial above: neither substitutes for the other.
@@ -366,7 +371,8 @@ do not maintain parallel release pipelines.
 | `trk-agent` | Agent definitions, prompt rendering, harness profiles and launch specs |
 | `trk-cli` | The `trk` binary, rendering, `trk queue run`, `trk run` and the launcher templates |
 
-`seed/` holds the default configuration, embedded into the binary for `trk install`.
+`seed/` holds installation settings; `bundles/standard/` holds the standard
+catalog, prompts and gates. `skills/trk/` supplies shared agent guidance.
 `herdr/` holds the Herdr mod and layout, embedded the same way.
 
 ## Notes on the implementation

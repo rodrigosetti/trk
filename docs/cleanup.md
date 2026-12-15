@@ -1,19 +1,28 @@
 ## Cleaning up closed issues
 
-Closing retains the terminal, session directory, worktree and branch; use explicit garbage collection after work has landed:
+Closing an issue does not delete its terminal, session directory, worktree
+or branch. The waiting queue can collect eligible resources automatically;
+use `trk gc` to preview or collect them explicitly. First confirm the intended
+installation with `trk whoami --json` (`home` defaults to `~/.trk`, overridden
+by `TRK_HOME`). Substitute the exact issue ID for `04kq7`, including the zero.
 
 ```sh
 trk gc --dry-run --json                   # preview all closed-as-done issues
-trk gc 04kq7 --json                    # clean up one issue
+trk gc 04kq7 --dry-run --json            # preview just this issue
+trk gc 04kq7 --json                      # collect its eligible resources
 trk gc --older-than 7d --abandoned --json # include abandoned issues closed over a week ago
 ```
 
 `trk gc [ID...] [--legacy-hc] [--dry-run] [--abandoned] [--older-than DURATION] [--json]` defaults to
 closed-as-done issues; `--abandoned` also includes abandoned issues. It never collects open,
 claimed or waiting issues, and serializes cleanup with the waiting queue.
-The selection spans the installation, independent of your current checkout. Only resources
-of local runs with verifiable ownership are eligible. An imported claim or run, an archive,
-an issue ID, a manual claim's cwd or a UUID in an actor name is not a deletion grant.
+Without IDs the selection spans the entire installation, regardless of the
+current directory. There is no `--repo` filter. Inspect `trk show 04kq7 --with
+runs,claims --json` for the recorded owners. A live run, outstanding worker
+attempt or active check prevents collection. An imported claim or run, an
+archive, an issue ID, a manual claim's cwd or a UUID in an actor name is not
+a deletion grant. A later local run on an imported issue can supply ownership
+evidence only for its own resources.
 
 GC snapshots candidates in a short database transaction, then revalidates each issue
 before reserving it for removal. Reopened or reclaimed issues invalidate the snapshot
@@ -31,19 +40,30 @@ again. Any skipped resource or failed operation keeps the issue eligible for ret
 reopening clears completion. Explicit `trk gc ID` still re-inspects completed issues.
 Dry runs do not record completion or reserve issues.
 
+The [queue](waiting-and-queue.md#landing-and-running-the-queue) defaults to
+`gc = true` and `gc_grace = "1h"` under `[queue]` in `TRK_HOME/config.toml`.
+Its automatic passes exclude abandoned issues. `trk queue run ID` never sweeps;
+`--no-gc` suppresses the sweep for a pass or watcher. Explicit `trk gc` does
+**not** wait for the queue's grace period. Use `--older-than` to set a minimum
+age for that invocation.
+
 Shared gate executables and historical operation journals, attempts and receipts under
 `$TRK_HOME/checks` are retained. For gated history, `gate_artifacts: skipped` reports
 the `wait_id` and count of recorded `attempts` per wait. It does not prevent completion
 of disposable-resource cleanup.
 
-Sessions use each historical claim's pinned launcher, never today's selection order.
+Terminal cleanup uses the recorded launcher for the run, never today's selection
+order or a same-named profile from another checkout. A changed control profile
+does not authorize cleanup; restore the original operations in the original scope.
 Terminals without a recorded launcher profile are normally skipped, including during
 `trk queue run --watch` cleanup passes; their independently owned Git resources remain eligible.
 GC invokes a generic profile's optional `close` operation only after its recorded
-`exists` operation confirms the terminal is present. Missing probes or command
-errors leave liveness unknown: GC skips the terminal, not treating it as absent
-or trying another profile. Restore that profile's liveness probe and retry
-`trk gc ID --dry-run` before cleanup. Herdr retains dedicated-space
+`exists` operation confirms the terminal is present. A normal nonzero probe
+exit reports absence; a missing probe, spawn error or signal leaves liveness
+unknown. GC skips unknown terminals rather than trying another profile. If
+the profile lacked `exists` or `close` at launch, adding it now cannot change
+the recorded control fingerprint. Inspect the terminal manually. After any
+recovery, preview again with `trk gc ID --dry-run`. Herdr retains dedicated-space
 cleanup for worktree sessions, protecting your current space and other issues'
 active or waiting sessions. Shared project-space sessions record their ownership:
 closing marks only the issue tab, and GC closes only the recorded issue terminal's
@@ -53,7 +73,7 @@ The last pane of the last native tab is retained because closing it would also
 close the shared project space.
 
 Native Rex cleanup removes only the recorded owned block on its pinned server,
-not the surviving project session, windows or unrelated blocks. Pretty GC output
+not the containing Rex session, other windows or unrelated blocks. Pretty GC output
 labels launcher resources `terminal`; the JSON compatibility key remains `session`.
 Its `removed` outcome describes the owned resource, not an entire Rex session.
 
@@ -69,11 +89,16 @@ actual path and branch recorded at launch, including custom roots, not today's s
 The directory must still be the same linked worktree on that branch. GC skips reused
 paths, symlinks, the primary and current worktrees, overlapping live attempts and dirty
 or locked worktrees. It never forces Git removal or prunes stale registrations.
-After the worktrees are gone, `git branch -d` still requires a merged branch. A missing
-or replaced branch reflog leaves branch identity uncertain, so the branch is retained.
+Move any files you need to keep outside disposable resources first, including
+ignored files that Git's status check does not report. After the worktrees
+are gone, `git branch -d` still requires a merge into the upstream or, without
+one, `HEAD`. A missing or replaced branch reflog leaves branch identity uncertain,
+so the branch is retained.
 
-GC removes the run's original `$TRK_HOME/sessions/<run-id>` directory, including scratch
-for work with no repository. A scratch-only run owns no Git resource. GC checks creation
+GC removes the run's original `$TRK_HOME/sessions/<run-id>` directory, including
+scratch for work with no repository. Save durable findings in notes or link
+external deliverables before closing; scratch files are disposable. A scratch-only
+run owns no Git resource. GC checks creation
 evidence, not just the directory name. Replaced directories, symlinked roots, the current
 working directory and sessions still needed for terminal cleanup are skipped. Internal
 symlinks are removed without following their targets. A live or uncertain run supervisor
@@ -97,8 +122,9 @@ trk gc 04kq7 --legacy-hc --dry-run --json
 trk gc 04kq7 --legacy-hc --json
 ```
 
-`--legacy-hc` requires at least one explicit issue ID. It asserts independently verified
-provenance; terminal spelling, aliases and today's default launcher are not evidence.
+`--legacy-hc` requires at least one explicit canonical issue ID. It asserts
+independently verified provenance for local history only; imported resources
+remain ineligible. Terminal spelling, aliases and today's default launcher are not evidence.
 It never selects a launcher profile or changes cleanup for claims with a named profile.
 All normal eligibility, host and resource-safety gates remain in force. Your current
 `HC_TERMINAL_ID` and other issues' active or waiting terminal identities are protected.
@@ -107,7 +133,8 @@ Recovery inventories sessions with `hc ls --all --json`, matching only the exact
 address, never an alias or name. A valid inventory without that address proves absence;
 an unavailable, failed or malformed inventory does not. For a present address,
 `hc get ADDRESS --json` must confirm the exact address, a finished state, and the claim's
-working directory (or the associated primary checkout when none was recorded). Its argv must contain the
+working directory (or the associated primary checkout when none was recorded).
+If neither is known the terminal is skipped. Its argv must contain the
 exact `TRK_ACTOR=<actor>` word for that claim; shell command strings are split on ASCII
 whitespace for this check. Only a finished session with matching identity is removed,
 using `hc rm ADDRESS --json`. Live, ambiguous, mismatched or unavailable sessions are

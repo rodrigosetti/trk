@@ -1,9 +1,10 @@
 # Queries and saved views
 
-`trk list QUERY` and `trk ready QUERY` search the entire installation, including
-issues without a repository. The current directory does not select a tracker,
-catalog or saved view. `ready` adds the readiness filter to the same query.
-Quote the query so your shell does not interpret operators, spaces, or globs.
+`trk list` and `trk ready` search the entire installation (`~/.trk` by default,
+or `TRK_HOME`), including issues without a repository. The current directory
+does not select a tracker, catalog or saved view. `ready` adds the readiness
+filter to the same query. Quote the query so your shell does not interpret
+operators, spaces or globs. Substitute your own exact IDs and checkout paths.
 
 ```sh
 trk list 'state!=closed'
@@ -11,6 +12,8 @@ trk ready 'priority<=P1'
 trk list --repo ../api 'text~"feature flag"'
 trk ready --repo .
 trk list 'repo=none'
+trk ready 'repo!=none' --fields id,repository,title
+trk list 'id=00001'
 trk list 'state in (open,claimed) type=change'
 trk list 'epic=auth-rework'
 trk ready 'epic=""'
@@ -23,17 +26,25 @@ trk list 'closed>-7d reason=done'
 trk list 'text~"feature flag"'
 ```
 
-`--repo PATH` selects issues associated with that checkout, including when
-PATH is a linked worktree or subdirectory. A checkout with no recorded issues
-matches nothing. `repo=none` selects unassociated work; `repo!=none` selects
-all associated work. Combining `--repo PATH` with `repo=none` matches nothing.
-Both filters apply before ordering and limits. Neither reads checkout settings.
+`--repo PATH` filters issues to one Git checkout. Use `--repo .` for the current
+checkout or a path relative to the caller, including a linked worktree or
+subdirectory. trk resolves the primary checkout; a different clone is a different
+repository. No registration is needed. A valid checkout with no recorded issues
+matches nothing. A missing or non-Git path is an error, not an unfiltered search.
+
+`repo=none` selects unassociated work; `repo!=none` selects all associated
+work. These are the only `repo` predicates: use `--repo PATH`, not `repo=api`
+or `repo=.`. Combining `--repo PATH` with `repo=none` matches nothing.
+Both filters apply before ordering and limits. Neither reads checkout settings
+or selects a repository for [filing](issues.md#selecting-and-moving-checkouts).
 
 Filters restrict rows, not dependencies. If `8md2x` in API depends on `4kq7m`
 outside API, `trk list --repo ../api blocked` still names `4kq7m` in the
 detail column. Use `--fields id,blocked-by` for just the unsatisfied IDs.
-Full JSON includes every edge in `deps` and the effective blockers in
-`derived.blocked_by`, even if a search, limit or saved view hides the other row.
+Full JSON includes every edge in `deps`, with the other issue's `repository`
+object or null, and the effective blockers in `derived.blocked_by`, even if a
+search, limit or saved view hides the other row. For epic counts restricted
+to matching members, use `trk epic list --repo ../api` or `trk epic list 'repo=none'`.
 
 ## Syntax
 
@@ -57,8 +68,8 @@ ready  blocked  due  stale-lease
 | `tag` | Exact stored tag membership, including names whose definitions were removed; `tag=""` matches untagged issues, `tag!=""` matches tagged issues |
 | `claimed-by`, `created-by` | Claimant or creator actor |
 | `created`, `updated`, `closed`, `next-run` | Timestamps |
-| `text` | Full-text search over titles, descriptions, and notes |
-| `blocks`, `blocked-by` | Issues on either side of a blocker relationship |
+| `text` | Full-text search over titles, legacy descriptions and notes, not individual named answers |
+| `blocks`, `blocked-by` | Direct, declared relationships: `blocks=8md2x` finds its prerequisites; `blocked-by=8md2x` finds its dependents, even for satisfied edges |
 
 | Flag | Matches |
 | --- | --- |
@@ -73,7 +84,8 @@ An abandoned blocker never counts. The mode defaults to `all`; select it with
 Reopening a done blocker recomputes these flags. See [blockers](issues.md#blockers)
 for examples.
 
-Values can be words or quoted strings. Unquoted `me` resolves to the acting actor.
+Values can be words or double-quoted strings. For actor fields, unquoted `me`
+resolves to the acting actor.
 Times accept `now`, relative durations such as `-7d`, `-12h`, and `+30m`, dates
 such as `2026-11-01` (midnight UTC), or RFC 3339 timestamps.
 
@@ -83,8 +95,13 @@ SQLite `LIKE` with `%` added at both ends. In this nonglob form, `%` matches
 zero or more characters and `_` matches one character; they are not escaped,
 even inside quoted values. For example, `title~"release_1%"` also matches
 `release-12`. For `text`, use `text~"feature flag"` for a full-text phrase.
-Blocker fields resolve exact, case-sensitive issue IDs rather than matching
-arbitrary strings.
+
+`id=00001`, `blocks=00001` and `blocked-by=00001` resolve the exact,
+case-sensitive issue ID, including leading zeroes. Unknown IDs in those
+lookups are errors. A deliberate glob such as `id=04*` can find several
+issues; it is a search, not shorthand for use with `show`, `run` or `dep`.
+Blocker fields do not accept patterns. Use `blocked` for an unsatisfied
+blocker policy, not merely the presence of a declared edge.
 
 Tag predicates support `=`, `!=`, and `in`, matching literal stored names, not
 descriptions, substrings, globs, or the actor alias `me`. `tag=a tag=b` requires
@@ -104,7 +121,7 @@ for both `epic` and `-epic`. ID breaks remaining ties.
 trk list 'state=waiting' --sort next-run
 trk list 'state!=closed' --sort priority,-updated --limit 20
 trk list --sort epic,priority --fields id,epic,title --json
-trk ready --fields id,priority,type,title --json
+trk ready --fields id,repository,priority,type,title --json
 ```
 
 `--fields` chooses pretty-table columns or JSON object keys. `--limit` caps the
@@ -114,7 +131,9 @@ See [JSON API and errors](json.md) for output formats.
 
 ## Saved views
 
-Define named views in the installation's `config.toml`:
+Define named views in the installation's `config.toml` (normally
+`~/.trk/config.toml`). The standard setup already includes `mine`, `agents`,
+`open` and `waiting`; edit an existing table rather than declaring it twice.
 
 ```toml
 [views.personal]
@@ -135,11 +154,16 @@ sort = "priority,created"
 
 Run `trk ready @personal`, `trk list --repo ../api @backend` or
 `trk list '@waiting priority<=P1'`. Extra terms narrow the
-view; explicit `--fields`, `--sort`, and `--limit` override its defaults. Settings
-follow the normal [configuration layers](configuration.md).
+view; explicit `--fields`, `--sort`, and `--limit` override its defaults for
+`list` and `ready`. Even with `--repo PATH`, these commands use the installation's
+views, not definitions from the checkout's [configuration](configuration.md).
 
 `trk run --query 'type=bug priority<=P1'` starts one session for the first matching
-ready issue. Add `--limit 3` to start up to three distinct ready sessions once.
+ready issue **across the installation**. Add `--limit 3` to start up to three
+distinct ready sessions once. To target a single checkout, first use
+`trk ready --repo PATH`, then pass a chosen ID to `trk run ID`. Each run
+uses that issue's saved association. `trk run --query 'repo=none' --dry-run`
+previews the first ready issue without a repository.
 `trk run --query '@backend priority<=P1' --limit 3` uses the saved view's filters
 and ordering, always adding readiness; the view's limit is also an upper bound.
 For example, `trk ready '@backend epic=api priority<=P1'` and
@@ -164,6 +188,7 @@ trk graph m16jg --depth 3 -o prerequisites.svg
 trk graph m16jg --depth 0
 trk graph m16jg --dependents --depth 2 -o impact.svg
 trk graph --query 'epic=release' -o release.svg
+trk graph --query 'repo=none' --depth 1 -o independent.svg
 trk graph --query '@backend state!=closed' --depth 1 -o backend.svg
 ```
 
@@ -171,7 +196,9 @@ An ID defaults to depth 1 (direct prerequisites); a query defaults to depth 0
 (every match, including isolated issues, and every declared edge among matches).
 Saved-view limits apply to seeds, just as in `list`. `--depth N` follows up to N
 hops beyond seeds; 0 never expands. `--dependents` expands downstream without
-reversing arrows. Shared prerequisites appear only once.
+reversing arrows. Expansion can cross checkout boundaries or include work
+without a repository, even if the seed query excluded it. Shared prerequisites
+appear only once.
 
 Arrows always run left to right, prerequisite → dependent. Solid links currently
 block the dependent; dashed links do not hold up work, including unfinished

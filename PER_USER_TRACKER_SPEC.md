@@ -1,7 +1,10 @@
 # trk: one tracker per user
 
-**Design draft for review · 14 December 2026**  
-**Scope:** product behavior, configuration, persistence, execution and migration. This is a proposal, not documentation for the current binary. Commands and TOML below describe the proposed interface.
+**Approved design · 14 December 2026**  
+**Scope:** product behavior, configuration, persistence, execution and migration.
+This is the design baseline, not evidence of a live cutover. See the
+[manual](docs/SUMMARY.md) for shipped behavior and the
+[human cutover runbook](docs/install-upgrade.md#human-cutover-runbook) for operator steps.
 
 > An issue belongs to the user. It can name one repository. Its type determines whether it must name one; its workflow determines how that repository is used.
 
@@ -15,7 +18,7 @@
 - Preserve the four-state lifecycle, attributed history, claim authority, named gates and evidence requirements. A repository is neither a workflow nor a new state.
 - Migration is explicit. Installing or entering a checkout must never import an old database, start its workers or discard its history.
 
-**Proposed details to review:** five-character IDs, a default filing type for each context, a single primary checkout as the source of repository configuration, and conservative offline migration. Notes areas follow the decisions they affect.
+The standard bundle uses context-specific defaults. New IDs start at five characters. The primary checkout owns repository configuration. Migration is offline.
 
 ## 2. The experience
 
@@ -76,15 +79,10 @@ Never infer a repository from an epic, dependency, originating issue, title, URL
 
 ### 2.3 Defaults that work
 
-The standard bundle currently defaults to `change`. If left untouched, bare `trk create` would fail in the new default context. Proposed standard defaults: `research` without a repository and `change` with one. `research` still asks for its question and scope. Do not manufacture answers or silently convert a requested change into research.
+The standard defaults are `research` without a repository and `change` with one. `research` still asks for its question and scope. Do not manufacture answers or silently convert a requested change into research.
 
 Allow compositions to declare `default_type` and `default_type_without_repository`. The latter falls back to `default_type` only if valid without a repository; otherwise require explicit type selection. Explicit `[issues]` overrides use the same rules. `trk fields` and the editor must select exactly the type creation would use. A custom catalog containing only Git work remains valid.
 
-**Review — default filing:** Is research the right default, or should a bare command open a type picker / require `--type`? A generic personal task type would be a separate bundle decision.
-
-**Notes:**
-
----
 
 ## 3. Storage and identity
 
@@ -111,7 +109,7 @@ Keep the executable installation distinct from tracker initialization. Generate 
 
 ### 3.2 Prefix-free issue IDs
 
-**Proposal:** keep the existing lowercase base32 alphabet `0123456789abcdefghjkmnpqrstvwxyz`, generate five random characters and check uniqueness in the installation's write transaction. On collision retry with fresh randomness; lengthen after repeated collisions. Preserve leading zeroes. Store and transmit strings, never numbers. No separate numeric sequence, namespace or repository counter.
+Use the lowercase base32 alphabet `0123456789abcdefghjkmnpqrstvwxyz`, generate five random characters and check uniqueness in the installation's write transaction. On collision retry with fresh randomness; lengthen after repeated collisions. Preserve leading zeroes. Store and transmit strings, never numbers. No separate numeric sequence, namespace or repository counter.
 
 - Resolve canonical IDs exactly. Five characters are short enough to type. Do not offer partial matching initially: a later import must not change the meaning of yesterday's shorthand.
 - Remove `[issues] prefix`, prefix derivation, `install --prefix`, prefix output and suffix-specific lookup. Strip obsolete settings during explicit configuration migration with a report, not during ordinary parsing.
@@ -119,11 +117,6 @@ Keep the executable installation distinct from tracker initialization. Generate 
 - Plain five-letter words now resemble IDs. For clickable references in prose use an explicit form such as `#8md2x`, validate it against the database and avoid linking arbitrary words. CLI arguments and JSON still use `8md2x`.
 - Preserve IDs across reassignment, repository moves, renames, archival and configuration changes. Import translation is described in §8.
 
-**Review — ID shape:** Five random characters retain today's opaque IDs and avoid globally renumbering when sorting. Sequential integers are simpler to dictate but require a different allocator and a deliberate reference syntax alongside PR numbers.
-
-**Notes:**
-
----
 
 ### 3.3 How trk knows a repository
 
@@ -148,11 +141,6 @@ Labels default to the directory basename. Where two names coincide, show enough 
 
 A missing checkout does not erase the association or prevent global reads, history, dependency operations or access to other repositories. A launch needing that checkout fails with a repair hint. Never silently use the invoking directory. Offer `trk repo move OLD_PATH NEW_PATH` for explicit relocation, retaining the stable ID. Reject rebinding while live runs or executable waits rely on the old location. Detect conflicting paths and changed Git identity; require explicit repair rather than matching by remote URL. Never automatically move an existing worktree or rewrite accepted evidence.
 
-**Review — selectors:** Start with paths only. Add short aliases later only if selecting a repository from another directory becomes cumbersome.
-
-**Notes:**
-
----
 
 ## 4. Configuration and policy
 
@@ -234,7 +222,7 @@ fields = ["objective"]
 | `optional` | Accept | Accept |
 | `forbidden` | Accept | Reject, suggest omitting `--repo` |
 
-Proposed compatibility rule: an existing custom type with no declaration or inherited policy remains `required` until explicitly generalized. This preserves the old checkout assumption and avoids silently widening execution. Report the effective policy and origin. New standard types declare their policy explicitly. `pr` is an example of a custom contract; this design does not require adding it to the standard catalog.
+A custom type with no declaration or inherited policy remains `required` until explicitly generalized. This preserves the old checkout assumption and avoids silently widening execution. Report the effective policy and origin. New standard types declare their policy explicitly. `pr` is an example of a custom contract, not a standard type.
 
 ### 4.4 Workflow compatibility
 
@@ -248,7 +236,7 @@ The type answers “may I file this work here?” The workflow answers “where 
 | `repository_or_session` | Primary checkout | Isolated session scratch |
 | `tracker_configuration` | Repository configuration target | User configuration target |
 
-Keep existing workspace names where their semantics still fit. The last two are proposed additions. `tracker_configuration` identifies a narrow target, not permission to edit the entire containing directory. Use scratch as the process working directory for user-level configuration, with the allowed manifest paths provided explicitly.
+`tracker_configuration` identifies a narrow target, not permission to edit the entire containing directory. Use scratch as the process working directory for user-level configuration, with the allowed manifest paths provided explicitly.
 
 Validate the **effective route** against every association permitted by the type. Reject an optional type bound only to `issue_worktree`; do not wait for its first unassociated launch. Branch delivery requires an issue worktree and a compatible landing. Notes and operations do not acquire a PR or merge recipe because the repository uses GitHub. Gates requiring repository identity cannot be accepted without it. A timer can work in either context.
 
@@ -260,13 +248,7 @@ Validate the **effective route** against every association permitted by the type
 | `ops` | Optional | Operational evidence, no branch landing; retain existing authorization rules |
 | `trk_config` | Optional | Validate and change only the selected configuration scope |
 
-**`trk_config` needs a real contract revision.** Its current instructions explicitly prohibit user-wide changes. With no repository, allow changes only to the user configuration and its authorized resources, never `trk.db`, runtime state, other repositories or trk source. With a repository, permit only its scoped configuration, preserve existing primary-checkout/base checks and commit rules for already tracked files. Never commit user settings. Check the affected catalog and representative previews; report which contexts were checked and which were unavailable. Shared changes may affect multiple repositories. Do not substitute a global edit when a repository-local override is missing.
-
-**Review — user configuration:** Should a user-wide change require passing checks for every known checkout, or report unavailable checkouts and validate only those accessible? Proposed: require user checks plus all accessible affected catalogs; report omissions explicitly.
-
-**Notes:**
-
----
+With no repository, `trk_config` allows changes only to the user configuration and its authorized resources, never `trk.db`, runtime state, other repositories or trk source. With a repository, permit only its scoped configuration, preserve existing primary-checkout/base checks and commit rules for already tracked files. Never commit user settings. Check the affected catalog and representative previews; report which contexts were checked and which were unavailable. Shared changes may affect multiple repositories. Do not substitute a global edit when a repository-local override is missing.
 
 ## 5. Issue lifecycle and graph
 
@@ -307,12 +289,12 @@ Garbage collection uses the recorded run/worktree owner and stable repository id
 
 ### 6.3 Clients and output
 
-Expose canonical `id` and nullable `repository` separately. Example projection:
+Expose canonical `id` and nullable `repository` separately. Example projection (not the complete [JSON contract](docs/json.md)):
 
 ```json
 [
   {"id":"4kq7m","type":"research","repository":null},
-  {"id":"8md2x","type":"change","repository":{"id":"r17","name":"api","root":"/work/api"}}
+  {"id":"8md2x","type":"change","repository":{"id":"r17","primary_root":"/work/api"}}
 ]
 ```
 
@@ -338,7 +320,7 @@ Do not introduce a generic “project” parent just to represent no repository.
 
 A schema upgrade changes one database in place. This operation combines independent histories into a new identity space. Use a dedicated importer with explicit sources, a reviewable plan and an offline cutover. Never scan the home directory for databases. A configuration-only `.trk/` is normal and is not an import source.
 
-Proposed interface:
+Command sequence for the human operator (review the plan and meet the [offline prerequisites](docs/install-upgrade.md#human-cutover-runbook) before proceeding):
 
 ```sh
 trk install
@@ -377,7 +359,7 @@ Allocate fresh prefix-free canonical IDs for **all** imported issues. Do not jus
 | web | `app-4kq` | `0r9wh` |
 | web | `web-4kq` | `4kq7m` |
 
-Provide a dedicated translation command, for example `trk import lookup app-4kq --source api`, and export a machine-readable mapping. If a source is omitted and multiple records match, list candidates and fail ambiguity. These are historical lookups, not permanent prefix parsing in every CLI operation. A note viewer can resolve an old reference using its recorded source; the note itself remains unchanged.
+Use `trk import lookup app-4kq --source TOKEN` with the exact source token from the report, not the checkout name. If a source is omitted and multiple records match, list candidates and fail ambiguity. These are historical lookups, not permanent prefix parsing in every CLI operation. A note viewer can resolve an old reference using its recorded source; the note itself remains unchanged.
 
 | Data | Required handling |
 |---|---|
@@ -411,15 +393,11 @@ A repeated import of an unchanged source reports the existing import and makes n
 
 **Rollback:** before new writes, restore the previous destination and original project layouts from the journal and archives, using compatible binaries. After new writes, do not roll back by overwriting the active database: freeze it, preserve a new backup and reconcile the delta explicitly. An interrupted activation must offer a deterministic resume or restore operation before ordinary commands can mutate state.
 
-**Review — historical references:** Is the explicit lookup command plus source-aware note links sufficient, or should `show` alone also accept an unambiguous historical ID? Proposed: keep normal CLI identity parsing prefix-free.
-
-**Notes:**
-
----
+`trk import rollback PLAN` is human-only. If new writes prevent rollback, preserve the frozen state; `trk import keep PLAN` retains it rather than restoring old data. Reconcile before reopening admissions.
 
 ## 9. Acceptance scenarios
 
-These are observable requirements for the future implementation, not results from the current binary.
+These are observable requirements, not verification results.
 
 | Scenario | Expected result |
 |---|---|
@@ -450,28 +428,13 @@ These are observable requirements for the future implementation, not results fro
 5. **Prove migration before changing the default.** Rehearse multiple real-world shapes on copies, including populated destinations, non-Git projects, conflicts and interrupted cutovers. Publish the migration and rollback procedure with the release.
 6. **Cut over cleanly.** Remove legacy runtime discovery, prefix settings, cross-database query paths and obsolete generated guidance. Retain only explicit offline import and historical translation tools.
 
-## Review summary
-
-- [ ] Five-character exact IDs and explicit historical lookup
-- [ ] `research` / `change` defaults, or explicit type selection
-- [ ] Path-only repository selectors and primary-checkout configuration
-- [ ] Type policy inheritance and workspace compatibility
-- [ ] Scope of user-wide configuration changes and validation
-- [ ] Serial queue initially versus parallel independent repositories
-- [ ] Non-Git and nested-project migration decisions
-- [ ] Offline cutover, recovery and acceptance criteria
-
-**Other notes / decisions:**
-
----
-
 ### Current design references
 
-Paths relative to the trk source checkout, for comparing the proposal with today's behavior:
+Paths relative to the trk source checkout:
 
 - `docs/design.md` — lifecycle, ownership, state model, discovery and trust boundaries.
 - `CONFIG_MODEL_SPEC.md` and `docs/config-schema-2.md` — responsibilities, manifest activation, inheritance and strictness.
 - `bundles/standard/{contracts,compositions,workflows,gates}.toml` — existing type, route, workspace and receipt contracts.
-- `bundles/standard/prompts/workflows/{notes,project_configuration}.md.j2` — project-root assumptions and current restrictions on configuration changes.
+- `bundles/standard/prompts/workflows/` — workspace boundaries and configuration authority.
 - `crates/trk-core/src/schema.sql` — source keys, singleton operational state, event history, claims, runs and accepted evidence.
 - `docs/install-upgrade.md` — existing copy migration, offline admission and operator cutover precedent.
