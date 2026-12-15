@@ -177,6 +177,7 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
     let mut stmt =
         s.db.prepare("SELECT seq,op,payload FROM event ORDER BY seq")?;
     let mut rows = stmt.query([])?;
+    let archived = plan.mappings[s.token].contains_key("schema25_accepted_wait");
     while let Some(row) = rows.next()? {
         let seq = row.get::<_, i64>(0)?.to_string();
         let op: String = row.get(1)?;
@@ -196,6 +197,8 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                             | "content"
                             | "tags"
                             | "launch_plan"
+                            | "launch_delivery"
+                            | "gc_session"
                             | "run_resources"
                             | "queue"
                             | "worker"
@@ -217,13 +220,25 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             plan.blockers
                 .push(format!("{}: unknown structured event {seq}", s.token));
         }
-        for value in [
-            &payload["restoration_cause"],
-            &payload["wait_delivery"]["cause"],
-            &payload["pass_wake_authorization_consumed"]["cause"],
-            &payload["cause"],
+        // Archive inventory binds these to the original release, check/note
+        // and (when present) retired wait/result pair.
+        let restoration = &payload["restoration_cause"];
+        let delivery = &payload["wait_delivery"]["cause"];
+        let old_claim = archived
+            && op == "claim"
+            && matches!(
+                restoration["kind"].as_str(),
+                Some("condition" | "chat_resume")
+            );
+        let old_delivery = archived && op == "note" && delivery["kind"] == "condition";
+        for (value, historical) in [
+            (restoration, old_claim),
+            (delivery, old_delivery),
+            (&payload["pass_wake_authorization_consumed"]["cause"], false),
+            (&payload["cause"], false),
         ] {
             if !value.is_null()
+                && !historical
                 && !matches!(
                     value["kind"].as_str(),
                     Some("chat_reply" | "human_resume" | "gate_result")
@@ -253,6 +268,8 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
             ("pass_wake_authorization", "event"),
             ("run", "run"),
             ("worker_attempt", "worker_attempt"),
+            ("gc_session/claim", "claim"),
+            ("launch_delivery/run_id", "run"),
             ("run_resources/run_id", "run"),
             ("launch_plan/run_id", "run"),
             ("launch_plan/identity/run_id", "run"),
@@ -308,9 +325,19 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| value.to_string());
+            let historical = (old_claim && field.starts_with("restoration_cause/"))
+                || (old_delivery && field.starts_with("wait_delivery/cause/"));
             let destination_key = match kind {
+                "accepted_wait" | "gate_result" if historical && value.is_string() => {
+                    let archive = if kind == "accepted_wait" {
+                        "schema25_accepted_wait"
+                    } else {
+                        "schema25_legacy_wait_result"
+                    };
+                    plan.mappings[s.token][archive].get(&old_key).cloned()
+                }
                 "issue" if value.is_string() => resolve(plan, roots, s, &old_key),
-                "event" if value.is_i64() && field.ends_with("/wait_revision") => {
+                "event" if !historical && value.is_i64() && field.ends_with("/wait_revision") => {
                     let keys = &plan.mappings[s.token];
                     keys.get("wait_revision")
                         .and_then(|m| m.get(&old_key))
@@ -327,6 +354,17 @@ fn references(s: &Source<'_>, plan: &mut Translation, roots: &Roots) -> Result<(
                     plan.mappings[s.token]
                         .get(kind)
                         .and_then(|keys| keys.get(&old_key))
+                        .or_else(|| {
+                            // Only the historical wait event may name retired
+                            // evidence. Never resolve a gate or wake against it.
+                            if op == "wait" && field == "wait_id" {
+                                plan.mappings[s.token]
+                                    .get("schema25_accepted_wait")?
+                                    .get(&old_key)
+                            } else {
+                                None
+                            }
+                        })
                         .cloned()
                 }
                 _ => None,

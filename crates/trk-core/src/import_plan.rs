@@ -1,5 +1,6 @@
 //! Offline import over admitted, private SQLite snapshots. A key is never
 //! looked up outside its source namespace, including when there is only one hit.
+mod archive;
 mod candidate;
 mod graph;
 mod inventory;
@@ -121,6 +122,17 @@ impl Allocator {
         ]) {
             a.used.insert(kind, strings(db, sql)?.into_iter().collect());
         }
+        for (kind, archive) in [
+            ("accepted_wait", "schema25_accepted_wait"),
+            ("gate_result", "schema25_gate_result"),
+            ("gate_result", "schema25_legacy_wait_result"),
+        ] {
+            let mut prior =
+                db.prepare("SELECT destination_key FROM import_mapping WHERE entity_kind=?1")?;
+            for key in prior.query_map([archive], |r| r.get(0))? {
+                a.used.get_mut(kind).unwrap().insert(key?);
+            }
+        }
         for &(kind, col) in INTEGER_KEYS {
             let mut high = db.query_row(
                 &format!("SELECT coalesce(max({col}),0) FROM {kind}"),
@@ -176,6 +188,7 @@ impl Allocator {
             }
             keys.insert(kind.into(), map);
         }
+        self.archive(source, &mut keys)?;
         for &(kind, col) in INTEGER_KEYS {
             let high = self.high.get_mut(kind).unwrap();
             let mut map = BTreeMap::new();

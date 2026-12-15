@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "archive.rs"]
+mod archive;
+
 fn manifest(e: &Env, name: &str) -> String {
     e.dir
         .path()

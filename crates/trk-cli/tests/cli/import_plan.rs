@@ -10,6 +10,18 @@ use trk_core::provenance::ImportMapping;
 mod apply;
 
 fn project(root: &Path, name: &str, git: bool) -> PathBuf {
+    project_with_schema(
+        root,
+        name,
+        git,
+        concat!(
+            include_str!("../../../trk-core/tests/fixtures/schema_v26.sql"),
+            "\nPRAGMA user_version=26;"
+        ),
+    )
+}
+
+fn project_with_schema(root: &Path, name: &str, git: bool, schema: &str) -> PathBuf {
     let path = root.join(name);
     let dir = path.join(".trk");
     fs::create_dir_all(&dir).unwrap();
@@ -24,12 +36,8 @@ fn project(root: &Path, name: &str, git: bool) -> PathBuf {
         );
     }
     let db = Connection::open(dir.join("trk.db")).unwrap();
-    db.execute_batch(include_str!(
-        "../../../trk-core/tests/fixtures/schema_v26.sql"
-    ))
-    .unwrap();
+    db.execute_batch(schema).unwrap();
     db.execute_batch(r#"
-        PRAGMA user_version=26;
         INSERT INTO actor(id,kind,first_seen) VALUES ('human:test','human','2026-01-01');
         INSERT INTO epic(name,created_by,created_at) VALUES ('shared','human:test','2026-01-01');
         INSERT INTO issue(id,title,state,closed_at,close_reason,type,created_by,created_at,updated_at,epic)

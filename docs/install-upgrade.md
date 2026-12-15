@@ -385,14 +385,15 @@ switching before the documentation follow-up, **pause admissions before the
 qualification issue lands** or a free worker slot may launch the next issue
 with the old binary. Leave the old queue available for that final landing.
 
-**Self-hosting stop condition:** this importer rejects schema-29 trackers
-with the sealed `schema25_*` history retained by the historical offline
-migration. A matching version number is not sufficient. If `import plan`
-reports `unsupported_database`, keep using the original installation. Do
-not strip archive tables, indexes, triggers or historical waits, restamp
-the database or promote a validation copy. Draining cannot repair a layout
-mismatch. Require a compatible importer, a fresh rehearsal preserving that
-history and a new offline plan before switching.
+**Self-hosting:** project versions 28–29 can include the sealed `schema25_*`
+history from the offline migration, with or without the paired watcher archive.
+Check the archive counts in `sources[].inventory.counts` and the source-scoped
+keys in `mappings.json`. Historical waits, results, watcher records and SQL
+definitions are evidence only. Keep the sealed source backup as well as the
+mapping ledger. Validation copies, missing seals and unknown layouts are not
+eligible. On `unsupported_database`, keep using the original installation;
+never strip objects, change version markers or clear ownership. Require a
+fresh rehearsal and a new offline plan before switching.
 
 **1. Pin the tools and rehearse away from production.** Record every source
 root, database, settings location, Git primary, base and head, the destination

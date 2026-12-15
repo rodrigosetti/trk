@@ -30,9 +30,9 @@ cannot qualify for activation. Never clear claims, locks or evidence; after
 normal recovery and backup the operator must plan again. `import apply` builds
 separately; verification is not activation. Keep the exact review, mappings,
 journal, backups and compatible binaries. See [recovery](recovery.md).
-`unsupported_database` can indicate an unrecognized layout even at a familiar
-version, including retained `schema25_*` migration archives. Stop and report
-it. Preserve the entire source; never remove history to fit the importer.
+Sealed `schema25_*` offline migration history in project versions 28–29 is
+archival only. Validation copies are not import sources. On `unsupported_database`
+stop and report it; never remove history or seals to fit the importer.
 
 For a compatible **per-user** upgrade, preview with `trk upgrade --json`
 before opening the home with ordinary commands. Review shared and repository

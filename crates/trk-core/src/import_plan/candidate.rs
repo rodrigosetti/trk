@@ -87,7 +87,8 @@ pub fn verify(
         .prepare(
             "SELECT 1 FROM import_mapping
          WHERE entity_kind IN ('worker_attempt','run_host','run_inbox','check_run',
-                               'accepted_wait','gate_result','gate_attempt')
+                               'accepted_wait','gate_result','gate_attempt',
+                               'schema25_accepted_wait','schema25_gate_result')
          GROUP BY entity_kind,destination_key HAVING count(*)>1 LIMIT 1",
         )?
         .exists([])?
@@ -515,11 +516,12 @@ impl<'a> Target<'a> {
         )?;
         let mut count = 0;
         for (kind, entries) in keys {
+            let archive = super::archive::evidence(kind);
             let evidence = match kind.as_str() {
                 "event" => Some("SELECT payload FROM event WHERE seq=?1"),
                 "accepted_wait" => Some("SELECT snapshot FROM accepted_wait WHERE wait_id=?1"),
                 "gate_result" => Some("SELECT snapshot FROM gate_result WHERE result_id=?1"),
-                _ => None,
+                _ => archive.as_deref(),
             };
             let mut lookup = evidence.map(|sql| source.db.prepare(sql)).transpose()?;
             for (old, new) in entries {

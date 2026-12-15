@@ -140,7 +140,7 @@ fn project_steps(conn: &Connection, from: i64, to: i64) -> Result<()> {
 // and FTS: in particular the only v27 -> v28 change is a trigger predicate.
 const SHAPE: &str = r#"
     SELECT type || ' ' || name, tbl_name,
-      CASE WHEN type = 'table' AND name <> 'search' THEN
+      CASE WHEN type = 'table' AND name <> 'search' AND name NOT GLOB 'schema25_*' THEN
         (SELECT json_group_array(json_array(name, type, "notnull", dflt_value, pk, hidden) ORDER BY name)
          FROM pragma_table_xinfo(s.name))
       ELSE sql END,
@@ -155,6 +155,29 @@ const SHAPE: &str = r#"
     WHERE name NOT GLOB 'sqlite_*' OR type = 'index'
     ORDER BY type, name"#;
 
+// Build only from pinned definitions. The archive includes historical SQL as
+// data; neither it nor any definition from the inspected file is executed.
+fn archive_shape(expected: &Connection, watchers: bool) -> Result<()> {
+    expected.execute_batch(include_str!("../tests/fixtures/schema25_archive.sql"))?;
+    if watchers {
+        expected.execute_batch(include_str!("../tests/fixtures/schema25_watchers.sql"))?;
+    }
+    let mut tables = expected
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'schema25_*'")?;
+    let names = tables
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for table in names {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            let suffix = action.to_ascii_lowercase();
+            expected.execute_batch(&format!(
+                r#"CREATE TRIGGER "schema25_seal_{table}_{suffix}" BEFORE {action} ON "{table}" BEGIN SELECT RAISE(ABORT, 'schema25 migration history is immutable'); END;"#
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> Result<()> {
     let unsupported = |reason: &str| {
         Error::new(
@@ -167,6 +190,11 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
     };
     let expected = Connection::open_in_memory()?;
     expected.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF;")?;
+    let archived = project
+        && version >= 28
+        && conn
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name='schema25_accepted_wait'")?
+            .exists([])?;
     if project {
         let application: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
         if !(PROJECT_BASE..=PROJECT_LATEST).contains(&version) || application != 0 {
@@ -176,6 +204,12 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
         }
         expected.execute_batch(include_str!("../tests/fixtures/schema_v26.sql"))?;
         project_steps(&expected, PROJECT_BASE, version)?;
+        if archived {
+            let watchers = conn
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name='schema25_check_watch'")?
+                .exists([])?;
+            archive_shape(&expected, watchers)?;
+        }
     } else {
         Store::validate_upgrade(conn, path).map_err(|e| {
             Error::new(
@@ -201,6 +235,15 @@ fn admit_shape(conn: &Connection, path: &Path, project: bool, version: i64) -> R
             (Some(a), Some(b)) if a.get_ref(0)? == b.get_ref(0)? => {
                 for (column, field) in [(1, "owner"), (2, "definition"), (3, "keys")] {
                     if a.get_ref(column)? != b.get_ref(column)? {
+                        // The v25 ALTER chain used one space before AS body.
+                        if archived
+                            && column == 2
+                            && a.get_ref(0)?.as_str() == Ok("view note")
+                            && a.get::<_, String>(2)?.replace("   AS body", " AS body")
+                                == b.get::<_, String>(2)?
+                        {
+                            continue;
+                        }
                         return Err(unsupported(&format!(
                             "unsupported SQLite schema shape for version {version}: {} has an unexpected {field}",
                             a.get::<_, String>(0)?

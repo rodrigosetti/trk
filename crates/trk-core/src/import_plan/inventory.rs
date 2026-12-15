@@ -151,6 +151,22 @@ impl Inventory {
                    AND json_extract(e.payload,'$.run_id') IS NOT c.run_id)",
             ),
             (
+                "invalid GC session claim",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 LEFT JOIN claim c ON c.id=json_extract(e.payload,'$.gc_session.claim')
+                 WHERE json_type(e.payload,'$.gc_session') IS NOT NULL AND
+                   (e.op<>'note' OR json_type(e.payload,'$.gc_session.claim') IS NOT 'integer'
+                    OR c.id IS NULL OR c.issue_id IS NOT e.issue_id)",
+            ),
+            (
+                "invalid launch delivery run",
+                "SELECT CAST(e.seq AS TEXT) FROM event e
+                 LEFT JOIN run r ON r.id=json_extract(e.payload,'$.launch_delivery.run_id')
+                 WHERE json_type(e.payload,'$.launch_delivery') IS NOT NULL AND
+                   (e.op<>'set' OR json_type(e.payload,'$.launch_delivery.run_id') IS NOT 'text'
+                    OR r.id IS NULL OR r.issue_id IS NOT e.issue_id)",
+            ),
+            (
                 "event/wait lineage mismatch",
                 "SELECT CAST(e.seq AS TEXT) FROM event e
                  JOIN accepted_wait w ON w.wait_id=json_extract(e.payload,'$.wait_id')
@@ -174,7 +190,7 @@ impl Inventory {
                 "SELECT CAST(event_id AS TEXT) FROM wait_delivery d JOIN event e ON d.event_id=e.seq
                  JOIN claim c ON c.id=d.claim_id WHERE e.issue_id IS NOT c.issue_id OR e.op<>'note'
                    OR json_extract(d.cause,'$.kind') IS NULL
-                   OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result')
+                   OR json_extract(d.cause,'$.kind') NOT IN ('chat_reply','human_resume','gate_result','condition')
                    OR d.status NOT IN ('delivered','failed')
                    OR json_extract(e.payload,'$.wait_delivery.claim') IS NOT d.claim_id
                    OR json_extract(e.payload,'$.wait_delivery.status') IS NOT d.status
@@ -189,6 +205,35 @@ impl Inventory {
         if counts.contains_key("legacy_wait_result") {
             for key in strings(db, "SELECT id FROM issue WHERE waiting_check IS NOT NULL")? {
                 blockers.push(format!("legacy executable wait: {key}"));
+            }
+        }
+        if counts.contains_key("schema25_accepted_wait") {
+            super::archive::validate(
+                db,
+                counts.contains_key("schema25_check_watch"),
+                &mut blockers,
+            )?;
+        } else {
+            // A condition delivery is only ever historical. After import it
+            // must resolve to its own archived wait and result, not a live
+            // gate or another source's similarly spelled keys.
+            let sql = if counts.contains_key("import_mapping") {
+                "SELECT CAST(d.event_id AS TEXT) FROM wait_delivery d
+                 WHERE json_extract(d.cause,'$.kind')='condition' AND NOT EXISTS (
+                   SELECT 1 FROM import_mapping e
+                   JOIN import_mapping w USING(source_token)
+                   JOIN import_mapping r USING(source_token)
+                   WHERE e.event_seq=d.event_id
+                     AND w.entity_kind='schema25_accepted_wait'
+                     AND w.destination_key=json_extract(d.cause,'$.wait_id')
+                     AND r.entity_kind='schema25_legacy_wait_result'
+                     AND r.destination_key=json_extract(d.cause,'$.result_id')
+                     AND json_extract(CAST(r.original AS TEXT),'$.wait_id')=w.old_key)"
+            } else {
+                "SELECT CAST(event_id AS TEXT) FROM wait_delivery WHERE json_extract(cause,'$.kind')='condition'"
+            };
+            for key in strings(db, sql)? {
+                blockers.push(format!("unbound historical delivery: {key}"));
             }
         }
         validate_history(db, counts.contains_key("import_mapping"), &mut blockers)?;
