@@ -571,6 +571,7 @@ impl Env {
             actor: self.actor.clone(),
             authority,
             now: std::env::var("TRK_NOW").ok(),
+            context: None,
         })
     }
 

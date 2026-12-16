@@ -1028,7 +1028,9 @@ fn main() {
             cmd: ServerCmd::Run
         }
     );
-    match commands::dispatch(&g, cli.cmd, completed, &r) {
+    let result = server::terminal::take(&r)
+        .unwrap_or_else(|| commands::dispatch(&g, cli.cmd, completed, &r));
+    match result {
         Ok(out) if !streaming => r.emit(out),
         Ok(_) => {}
         Err(e) => {

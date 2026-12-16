@@ -14,6 +14,11 @@ on:
       - 'scripts/packaged_bundle.py'
       - 'bundles/standard/**'
       - 'skills/trk/**'
+      - 'crates/trk-cli/src/server/openapi.json'
+      - 'web/generate-client.mjs'
+      - 'web/client.mjs'
+      - 'web/client.d.mts'
+      - 'web/routes.mjs'
   workflow_dispatch:
     inputs:
       tag:
@@ -43,6 +48,8 @@ jobs:
           python-version: '3.12'
       - name: Test release guards
         run: python3 -m unittest discover -s scripts -p 'test_release.py' -v
+      - name: Check generated client against served contract
+        run: node web/generate-client.mjs --check
       - name: Validate tag and prepare release notes
         id: plan
         env:

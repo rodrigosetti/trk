@@ -8,5 +8,5 @@
     "verbatimModuleSyntax": true,
     "noEmit": true
   },
-  "include": ["*.ts", "*.svelte"]
+  "include": ["*.ts", "*.d.mts", "*.svelte"]
 }

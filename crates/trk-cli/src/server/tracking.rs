@@ -1,6 +1,8 @@
 //! Tracking uses a separate credential namespace. Neither browser bearers nor
 //! delegated sessions can select CLI attribution or use these private routes.
 use std::collections::HashMap;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use trk_app::tracking::{Caller, Change, Read};
+use trk_core::context::TrackerHome;
 use trk_core::error::Coded;
 use trk_core::{Error, Result};
 use uuid::Uuid;
@@ -45,13 +48,92 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
     })
 }
 
+/// Process-local cwd, launcher placement, SQLite snapshot locks and signal
+/// handlers must never be installed on the shared HTTP runtime. The bootstrap
+/// process supplies its own host environment; only named placement coordinates
+/// may cross from a client to a running service.
+pub(super) fn isolated<T: serde::de::DeserializeOwned>(
+    home: &TrackerHome,
+    caller: &Caller,
+    request: &Request,
+    owner: Option<u32>,
+) -> Result<T> {
+    let mut command = Command::new(std::env::current_exe()?);
+    crate::env::clear_git_context(&mut command);
+    for key in super::CALLER_VARS {
+        command.env_remove(key);
+    }
+    if let Some(ctx) = &caller.context {
+        if !ctx.cwd.is_absolute() {
+            return Err(trk_core::error::bad_args("caller cwd must be absolute"));
+        }
+        command.current_dir(&ctx.cwd);
+        for (key, value) in [
+            ("REX_BLOCK", &ctx.rex_block),
+            ("REX_CLIENT", &ctx.rex_client),
+            ("HC_TERMINAL_ID", &ctx.hc_terminal),
+            ("TRK_HERDR_SPACE", &ctx.herdr_space),
+        ] {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+    }
+    let input = serde_json::to_vec(&(
+        super::client::PROTOCOL,
+        env!("TRK_VERSION"),
+        owner,
+        caller,
+        request,
+    ))?;
+    let mut child = command
+        .args(["server", "request"])
+        .env_remove("COMPLETE")
+        .env("TRK_HOME", &home.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let sent = child.stdin.take().unwrap().write_all(&input);
+    let response = child.wait_with_output()?;
+    sent?;
+    if !response.status.success() {
+        return Err(Error::new(
+            trk_core::Code::InvalidState,
+            "tracking service exited before replying",
+        )
+        .with_hint(
+            "Check TRK_HOME and `trk server status`; inspect history before repeating a write.",
+        ));
+    }
+    serde_json::from_slice::<Reply<T>>(&response.stdout)?.map_err(Error::Coded)
+}
+
 /// Stopped installations keep their offline semantics: the child has its own
 /// maintenance guard, private pipes and no listener, and exits after one call.
 pub(crate) fn serve_request() {
     let result = (|| {
-        let (caller, request): (Caller, Request) =
-            serde_json::from_reader(std::io::stdin().lock())?;
-        crate::commands::show_snapshot::check_upgrade(&crate::env::installed_home()?.db)?;
+        let (protocol, version, owner, caller, request): (
+            u32,
+            String,
+            Option<u32>,
+            Caller,
+            Request,
+        ) = serde_json::from_reader(std::io::stdin().lock())?;
+        if protocol != super::client::PROTOCOL || version != env!("TRK_VERSION") {
+            return Err(super::client::incompatible("executor protocol differs"));
+        }
+        let env = crate::env::Env::installation(&Default::default())?;
+        if let Some(pid) = owner {
+            // The listener already checked If-Match. Never recursively call
+            // its socket while serving a request (a relay may be serial).
+            if unsafe { libc::getppid() } as u32 != pid {
+                return Err(super::client::incompatible("executor owner changed"));
+            }
+        } else if super::Client::status(&env)?.is_some() {
+            // Another process may have started the listener after discovery.
+            return super::client::tracking::send(&env, &mut { caller }, &request);
+        }
+        crate::commands::show_snapshot::check_upgrade(&env.loc.home.db)?;
         execute(caller, request, true)
     })();
     let _ = serde_json::to_writer(std::io::stdout().lock(), &reply(result));
@@ -118,9 +200,24 @@ async fn session(
 async fn call(caller: Caller, request: Request) -> Result<Json<Reply<Value>>, Failure> {
     // Do not block the shared dashboard cursor on Git, SQLite locks, or a
     // launcher that can itself invoke a tracking command during delivery.
-    tokio::task::spawn_blocking(move || Json(reply(execute(caller, request, false))))
-        .await
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+    tokio::task::spawn_blocking(move || {
+        let result = if matches!(
+            request,
+            Request::Read(Read::Runtime(_))
+                | Request::Write {
+                    change: Change::Runtime(_) | Change::Resume { .. },
+                    ..
+                }
+        ) {
+            crate::env::installed_home()
+                .and_then(|home| isolated(&home, &caller, &request, Some(std::process::id())))
+        } else {
+            execute(caller, request, false)
+        };
+        Json(reply(result))
+    })
+    .await
+    .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
 }
 
 async fn read(
@@ -132,8 +229,8 @@ async fn read(
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Write {
-    pub change: Change,
+pub(super) struct Write<T = Change> {
+    pub change: T,
     pub dry_run: bool,
 }
 

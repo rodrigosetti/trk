@@ -419,14 +419,19 @@ Use separate OS accounts and storage for mutually untrusted clients.
 
 ### CLI tracking client
 
-Identity, catalogs, issue queries and history, graph selection, issue and
-relationship changes, claims, renewals, waits and completion use the tracking
-API by default. Arguments, stdin, editors, observation deadlines, formatting
-and Graphviz stay local. No new flag or pairing step is needed. A stopped
-home starts a private service for just that request; it exits without leaving
-a dashboard or automation running. A running home uses the negotiated private
-socket. An incompatible or unresponsive owner is an error, not permission to
-open the database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
+Online commands use the local API without a new flag or pairing step. A
+stopped home starts a private service for one typed request; it exits without
+leaving a dashboard or automation running. A running home uses its negotiated
+private socket. An incompatible or unresponsive owner is an error, not
+permission to open the database directly. [Try it in isolation](install-upgrade.md#try-the-tracking-cli).
+
+Native release archives include `api/openapi.json` (OpenAPI 3.1, document
+1.10.0), `api/client.mjs`, its TypeScript declarations and generated route
+table. Keep these files together. The server publishes the same contract at
+`/api/v1/openapi.json`. In Node, use `createClient({socketPath})` with the
+private `server/api.sock` and call `serverIdentity()` first (protocol 3).
+The browser's `createClient()` omits private operations. Neither client
+silently retries a mutation.
 
 Only the local socket accepts `POST /api/v1/tracking/session`, `/api/v1/tracking/read`
 and `/api/v1/tracking/write`. Use `Host: localhost`, no Origin and `If-Match`
@@ -436,6 +441,63 @@ session grants one call; paired web tokens cannot establish or use these
 sessions. Use the returned generation even on a retry. A wake rotates managed
 authority; new commands follow the restored run unless explicitly pinned.
 See the served OpenAPI document for request variants and domain errors.
+
+#### Operation and authorization matrix
+
+Each row below is a private CLI operation, **not** a grant to paired readers,
+web operators or delegated runs. Read means installation access. Write means
+a named actor subject to issue, claim, run, generation and repository checks;
+human means the operation additionally requires human attribution. Browser
+and delegated rights remain limited to their own endpoints.
+
+| Commands | Tracking operations | Required authority |
+|---|---|---|
+| `whoami`, `fields`, `tag list`, completion, `list`, `ready`, `show`, `observe`, `log`, `runs`, `graph` | `queries` (one sample per observation) | Read; actor for actor-relative queries |
+| `repo list`, `repo move` | `repositories`, `move_repository` | Read / write; prove checkout identity for move |
+| `agent list`, `agent preview`, `agent check`, `gates` | `catalog`, `lifecycle.gates`, `gate_origin` | Read; inspect configuration, not permission to run a gate |
+| `create`, `edit`, `dep add/remove`, `link`, `unlink`, `note` | `issues` editor inputs and changes, `note` | Read inputs / write changes; `create --run` then launches the returned ID |
+| `epic list/create/edit/rename/archive` | `issues.epics`, `issues.epic_*` | Read list / write changes |
+| `claim`, `release`, `renew`, `wait`, `close`, `reopen` | `lifecycle` changes | Write; ownership, gate policy and takeover rules apply |
+| `resume`, `resume --chat-reply` | `resume`, `chat_reply` | Human / original waiting agent for enabled manual chat only |
+| `sessions`, `run --dry-run`, `run`, `attach`, `send`, `reap` | `runtime.sessions`, `preview`, `launch`, `attach`, `send`, `reap` | Read sessions; attributed preview; write for dispatch (including `--print`); pinned launcher and session checks |
+| `gc --dry-run`, `gc` | `runtime.cleanup_plan`, `cleanup` | Inspect / write; resource ownership and caller terminal protections apply |
+| `queue [list]`, `queue schedule/status/run` | `runtime.queue_list`, `queue_schedule`, `queue_status`, `check` | Read status and plans; write one pass; human for `--watch` |
+| `queue start/stop/unlock`, `dashboard --revive-queue` | `runtime.start_queue`, `stop_queue`, `unlock_queue`, `revive_queue` | Human; unlock also checks holder liveness |
+| `worker list/status/destination`, `worker tick`, `worker forget` | `runtime.workers`, `worker_status`, `destination`, `selection` (dry run), `tick`, `forget` | Read views; write tick or forget an eligible retired worker |
+| `worker start/stop`, `worker destination --rebind` | `runtime.start_workers`, `stop_workers`, `rebind` | Human; rebind requires a live destination |
+| `dashboard` (`dash`), `import lookup`, `server status` | `runtime.dashboard`, `repository_id`, `import_lookup`, `automation`, server identity | Read; pairing grants separate browser rights |
+
+Runtime requests include an absolute caller `cwd`. Only explicit placement
+coordinates (Rex block and client, HC terminal, Herdr space) and color policy
+travel with it. Launcher endpoints and executable discovery come from the
+host's configuration and process environment, not a client-supplied PATH,
+Git context, environment map or command string. Select the checkout explicitly;
+cwd does not retarget stored work.
+
+Use a new UUIDv4 `Idempotency-Key` per write. After disconnect, retry only
+with identical input and attribution, including context and generation, and
+a fresh one-use grant on the same owner. Check `Ok` or `Err` even on HTTP 200.
+A conflicting key fails. An uncertain external action, a private launch plan
+or a spent executor ticket cannot be dispatched again. Inspect history and
+automation status before acting. Dry-run checks without watch leave no receipt.
+
+#### Local boundaries
+
+- Arguments, files, stdin, editors, completion display, polling deadlines,
+  Graphviz, rendering, browser opening and `queue log` / `server logs` file
+  tails stay local. No raw shell or argv endpoint is available.
+- `server start/run` and foreground Tailscale bootstrap own listeners.
+  `server stop` uses instance-checked private control. Neither browser grants
+  nor tracking requests can replace the server executable.
+- Attach, interactive foreground launch and queue execution need the original
+  descriptors, signals or restart identity. The service issues a single-use
+  reservation bound to caller and action; only the internal executor consumes
+  it. Session supervision, worker admission and one-request service processes
+  are internal host roles, not alternate user commands.
+- `install`, `backup`, `upgrade` and `import plan/apply/verify/activate/rollback/keep`
+  are local maintenance so [recovery](install-upgrade.md#recovery--rollback)
+  works without a compatible server. Activation, rollback and keep require a
+  human. Preserve the full stopped home as well as a consistent SQLite backup.
 
 ### Tailnet dashboard
 

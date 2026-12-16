@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use trk_app::tracking::runtime::Query;
 use trk_app::{POLL, snapshot};
 use trk_core::Store;
 use trk_core::dashboard::Dashboard;
@@ -54,18 +55,60 @@ impl trk_app::Observations for Env {
     }
 }
 
+/// Keep cancellation tied to the consumer's pipe, not the service process.
+/// Bound each sample so an abandoned terminal never leaves a long-lived
+/// request holding the server open through shutdown.
+pub(crate) fn client(
+    env: &Env,
+    checkout: Option<Checkout>,
+    wait_change: Option<String>,
+    timeout: Option<String>,
+) -> Result<Out> {
+    let Some(etag) = wait_change else {
+        return crate::server::query(
+            env,
+            Query::Dashboard {
+                checkout,
+                wait_change: None,
+                timeout: None,
+            },
+            false,
+        )
+        .map(crate::server::output);
+    };
+    let timeout = timeout
+        .as_deref()
+        .map(wait_timeout)
+        .transpose()?
+        .unwrap_or(Duration::from_secs(240));
+    let started = Instant::now();
+    let pipe = PipeSignal::new()?;
+    loop {
+        pipe.check()?;
+        let result = crate::server::query(
+            env,
+            Query::Dashboard {
+                checkout: checkout.clone(),
+                wait_change: Some(etag.clone()),
+                timeout: Some(if timeout.is_zero() { "0s" } else { "1s" }.into()),
+            },
+            false,
+        )?;
+        pipe.check()?;
+        if result.data["etag"] != etag || started.elapsed() >= timeout {
+            return Ok(crate::server::output(result));
+        }
+    }
+}
+
 /// One machine-readable snapshot, optionally waiting for a changed token.
 pub fn dashboard(
     env: &Env,
     checkout: Option<&Checkout>,
     wait_change: Option<&str>,
     timeout: Option<&str>,
-    revive_queue: bool,
 ) -> Result<Out> {
     let timeout = timeout.map(wait_timeout).transpose()?;
-    if revive_queue {
-        crate::check::lifecycle::revive(env)?;
-    }
     if let Some(etag) = wait_change {
         let timeout = timeout.unwrap_or(Duration::from_secs(240));
         let snap = wait_snapshot(env, checkout, etag, timeout)?;
@@ -82,30 +125,26 @@ fn wait_timeout(value: &str) -> Result<Duration> {
     Ok(Duration::from_secs(timeout.as_secs().clamp(0, 300) as u64))
 }
 
-fn wait_snapshot(
-    env: &Env,
-    checkout: Option<&Checkout>,
-    etag: &str,
-    timeout: Duration,
-) -> Result<Dashboard> {
-    // Rust ignores SIGPIPE by default. Restore prompt cancellation for clients
-    // that explicitly send it; SIGTERM retains its default terminating action.
-    struct PipeSignal(signal_hook::SigId);
-    impl Drop for PipeSignal {
-        fn drop(&mut self) {
-            signal_hook::low_level::unregister(self.0);
-        }
+struct PipeSignal {
+    handler: signal_hook::SigId,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for PipeSignal {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.handler);
     }
-    let pipe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _signal = PipeSignal(signal_hook::flag::register(
-        libc::SIGPIPE,
-        std::sync::Arc::clone(&pipe),
-    )?);
-    let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
-    let mut changes = trk_app::Changes::default();
-    let started = Instant::now();
-    let mut snap = changes.refresh(&store, || snapshot(&store, env, checkout))?;
-    loop {
+}
+
+impl PipeSignal {
+    fn new() -> Result<Self> {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handler = signal_hook::flag::register(libc::SIGPIPE, flag.clone())?;
+        Ok(Self { handler, flag })
+    }
+
+    fn check(&self) -> Result<()> {
+        let pipe = &self.flag;
         // A closed stdout pipe does not deliver SIGPIPE until the next write.
         // Detect an abandoned consumer while idle instead of waiting for timeout.
         let mut stdout = libc::pollfd {
@@ -130,6 +169,21 @@ fn wait_snapshot(
             )
             .into());
         }
+        Ok(())
+    }
+}
+
+fn wait_snapshot(
+    env: &Env,
+    checkout: Option<&Checkout>,
+    etag: &str,
+    timeout: Duration,
+) -> Result<Dashboard> {
+    let store = Store::open_read_only(&env.loc.home.db, env.store_opts()?)?;
+    let mut changes = trk_app::Changes::default();
+    let started = Instant::now();
+    let mut snap = changes.refresh(&store, || snapshot(&store, env, checkout))?;
+    loop {
         if snap.etag != etag || started.elapsed() >= timeout {
             return Ok(snap);
         }

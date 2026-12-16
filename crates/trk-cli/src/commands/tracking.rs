@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use trk_app::tracking::runtime::{Action, Projection};
 use trk_app::tracking::{Caller, Change, Read, lifecycle::Change as Transition};
 use trk_core::operation::Outcome;
 use trk_core::{Code, Ctx, Error, Result, Store};
@@ -15,10 +16,38 @@ use crate::render::Out;
 use crate::server::tracking::Request;
 
 pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Result<Value> {
+    if matches!(
+        request,
+        Request::Read(Read::Runtime(_))
+            | Request::Write {
+                change: Change::Runtime(_),
+                ..
+            }
+    ) && caller.context.is_none()
+    {
+        return Err(trk_core::error::bad_args(
+            "runtime operation requires caller context",
+        ));
+    }
     let mut env = Env::installation(&Default::default())?;
     env.actor = caller.actor.clone();
     env.caller = Some(caller);
     match request {
+        Request::Read(Read::Runtime(query)) => {
+            Ok(serde_json::to_value(super::runtime::query(&env, *query)?)?)
+        }
+        Request::Write {
+            key,
+            change: Change::Runtime(action),
+            dry_run,
+        } => {
+            if dry_run {
+                return Err(trk_core::error::bad_args(
+                    "use the corresponding preview operation",
+                ));
+            }
+            dispatch(env, key, *action)
+        }
         Request::Read(read) => {
             // Offline previews leave even SQLite sidecars unchanged. Never
             // take a filesystem snapshot in a process holding SQLite locks.
@@ -43,6 +72,7 @@ pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Res
                 Store::open_read_only(&env.loc.home.db, env.store_opts()?)?
             };
             match read {
+                Read::Runtime(_) => unreachable!(),
                 Read::Queries(q) => queries::read(&env, &store, q),
                 Read::Issues(q) => issues::read(&env, &store, q),
                 Read::Lifecycle(q) => lifecycle::read(&env, &store, q),
@@ -83,6 +113,7 @@ pub(crate) fn execute(caller: Caller, request: Request, standalone: bool) -> Res
 
 fn apply(c: &Ctx<'_>, change: Change, admission: Option<crate::gates::Admission>) -> Result<Value> {
     match change {
+        Change::Runtime(_) => unreachable!(),
         Change::Issues(change) => issues::apply(c, *change),
         Change::Lifecycle(change) => lifecycle::apply(c, change, admission),
         Change::Note { id, body, amends } => Ok(json!({"seq": c.note(&id, &body, amends)?})),
@@ -110,6 +141,129 @@ fn apply(c: &Ctx<'_>, change: Change, admission: Option<crate::gates::Admission>
     }
 }
 
+fn validate_run(c: &Ctx<'_>, actor: &str) -> Result<()> {
+    if let Some(authority) = &c.opts.run_authority {
+        let run = c.run_record(&authority.run_id)?;
+        if run.actor != actor
+            || authority
+                .generation
+                .is_some_and(|g| g != run.authority_generation)
+        {
+            return Err(
+                Error::new(Code::NotPermitted, "stale or mismatched run authority")
+                    .with_issue(run.issue_id),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn binding(caller: &Caller, action: &Action) -> Result<(&'static str, [u8; 32])> {
+    // Bind the complete request without recording launch notes, messages or
+    // the caller's terminal coordinates in the journal.
+    Ok((
+        "runtime-v1",
+        Sha256::digest(serde_json::to_vec(&(caller, action))?).into(),
+    ))
+}
+
+fn dispatch(mut env: Env, key: Uuid, action: Action) -> Result<Value> {
+    use crate::render::{Format, Renderer};
+    let color = env
+        .caller
+        .as_ref()
+        .and_then(|c| c.context.as_ref())
+        .is_some_and(|c| c.color);
+    let renderer = Renderer {
+        format: Format::Pretty,
+        color,
+    };
+    // A one-shot dry run must leave even the dispatch journal untouched.
+    if matches!(
+        action,
+        Action::Check {
+            dry_run: true,
+            watch: None,
+            ..
+        }
+    ) {
+        return Ok(serde_json::to_value(super::runtime::action(
+            &env,
+            action,
+            vec![],
+            &renderer,
+        )?)?);
+    }
+    let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    let caller = env.caller.as_mut().expect("service invocation");
+    if let Some(run) = &mut caller.authority
+        && run.generation.is_none()
+    {
+        run.generation = Some(store.read(None, |c| {
+            Ok(c.run_record(&run.run_id)?.authority_generation)
+        })?);
+        store.opts.run_authority = Some(run.clone());
+    }
+    let generation = caller.authority.as_ref().and_then(|a| a.generation);
+    let binding = binding(caller, &action)?;
+    let actor = env.actor()?;
+    if matches!(
+        action,
+        Action::StartQueue { .. }
+            | Action::StopQueue {}
+            | Action::ReviveQueue {}
+            | Action::Check { watch: Some(_), .. }
+            | Action::StartWorkers { .. }
+            | Action::StopWorkers { .. }
+            | Action::Rebind { .. }
+    ) {
+        crate::check::lifecycle::human(&env)?;
+    }
+    // Printed plans can contain briefing text and configured environment
+    // values. Deliver them once, but never persist them as API receipts.
+    let private_plan = matches!(&action, Action::Launch(spec) if spec.print || spec.full);
+    let terminal = crate::server::terminal::required(&action);
+    match store.reserve_dispatch(actor, key, &binding, |c| validate_run(c, actor))? {
+        Outcome::Recorded(data) if !terminal => Ok(data),
+        Outcome::Conflict => Err(Error::new(Code::InvalidState, "request ID was already used for a different operation")),
+        Outcome::Recorded(_) | Outcome::Uncertain => Err(Error::new(Code::InvalidState, "dispatch outcome unknown")
+            .with_hint("Inspect the issue, run history or automation status before taking further action; do not repeat delivery.")),
+        Outcome::Dispatch(()) if terminal => Ok(json!({"executor":key,"generation":generation})),
+        Outcome::Dispatch(()) => {
+            let data = serde_json::to_value(super::runtime::action(&env, action, vec![], &renderer)?)?;
+            if !private_plan {
+                store.record_dispatch(key, &binding, &data)?;
+            }
+            Ok(data)
+        }
+    }
+}
+
+pub(crate) fn terminal(
+    caller: Caller,
+    action: Action,
+    key: Uuid,
+    completed: Vec<crate::check::CheckView>,
+    renderer: &crate::render::Renderer,
+) -> Result<Projection> {
+    if !crate::server::terminal::required(&action) {
+        return Err(trk_core::error::bad_args("not a terminal operation"));
+    }
+    let binding = binding(&caller, &action)?;
+    let mut env = Env::installation(&Default::default())?;
+    env.actor = caller.actor.clone();
+    env.caller = Some(caller);
+    let mut store = env.store()?;
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    store.read(None, |c| validate_run(c, env.actor()?))?;
+    // Compare-and-set before terminal I/O. Even two executors with identical
+    // inputs cannot both consume a reservation. Never journal a harness plan.
+    store.record_dispatch(key, &binding, &json!({"consumed":true}))?;
+    drop(store);
+    super::runtime::action(&env, action, completed, renderer)
+}
+
 fn write(env: &Env, key: Uuid, change: Change, dry_run: bool) -> Result<Value> {
     let actor = env.actor()?;
     let mut store = env.store()?;
@@ -125,22 +279,7 @@ fn write(env: &Env, key: Uuid, change: Change, dry_run: bool) -> Result<Value> {
     if let Ok((_, Some(selected))) = &prepared {
         store.opts = selected.store_opts()?;
     }
-    let validate = |c: &Ctx<'_>| {
-        if let Some(authority) = &c.opts.run_authority {
-            let run = c.run_record(&authority.run_id)?;
-            if run.actor != actor
-                || authority
-                    .generation
-                    .is_some_and(|g| g != run.authority_generation)
-            {
-                return Err(
-                    Error::new(Code::NotPermitted, "stale or mismatched run authority")
-                        .with_issue(run.issue_id),
-                );
-            }
-        }
-        Ok(())
-    };
+    let validate = |c: &Ctx<'_>| validate_run(c, actor);
     if dry_run {
         return store.write(actor, true, |c| {
             validate(c)?;

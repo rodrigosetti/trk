@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
-    "check": "svelte-check --tsconfig ./tsconfig.json && node build.mjs --check",
+    "build": "node generate-client.mjs && node build.mjs",
+    "check": "node generate-client.mjs --check && svelte-check --tsconfig ./tsconfig.json && node build.mjs --check",
     "smoke": "node smoke.mjs"
   },
   "devDependencies": {

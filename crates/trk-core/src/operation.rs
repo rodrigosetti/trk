@@ -34,6 +34,33 @@ impl Store {
         authorize: impl FnOnce(&Ctx) -> Result<()>,
         apply: impl FnOnce(&Ctx) -> Result<Outcome<T>>,
     ) -> Result<Outcome<T>> {
+        self.journal(actor, id, binding, authorize, |ctx| {
+            ctx.ensure_actor(actor, None)?;
+            ctx.sweep_leases()?;
+            apply(ctx)
+        })
+    }
+
+    /// Reserve an external operation without advancing tracker state. The
+    /// domain operation owns its transactions, including any lease sweep.
+    pub fn reserve_dispatch(
+        &mut self,
+        actor: &str,
+        id: Uuid,
+        binding: &impl Serialize,
+        authorize: impl FnOnce(&Ctx) -> Result<()>,
+    ) -> Result<Outcome<()>> {
+        self.journal(actor, id, binding, authorize, |_| Ok(Outcome::Dispatch(())))
+    }
+
+    fn journal<T>(
+        &mut self,
+        actor: &str,
+        id: Uuid,
+        binding: &impl Serialize,
+        authorize: impl FnOnce(&Ctx) -> Result<()>,
+        apply: impl FnOnce(&Ctx) -> Result<Outcome<T>>,
+    ) -> Result<Outcome<T>> {
         let digest = Sha256::digest(serde_json::to_vec(binding)?);
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
         let ctx = Ctx {
@@ -63,8 +90,6 @@ impl Store {
                 Outcome::Uncertain
             });
         }
-        ctx.ensure_actor(actor, None)?;
-        ctx.sweep_leases()?;
         let result = apply(&ctx)?;
         let response = match &result {
             Outcome::Recorded(data) => Some(serde_json::to_string(data)?),
