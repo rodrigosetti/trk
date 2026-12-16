@@ -315,7 +315,7 @@ fn shell(e: &Fixture, endpoint: &str) -> (Value, RexTarget) {
 }
 
 #[test]
-#[ignore = "needs Rex, /usr/bin/python3 and web's Playwright Chromium headless shell"]
+#[ignore = "needs Rex, /usr/bin/python3 and web's Playwright Chromium and WebKit"]
 fn isolated_terminal_browser() {
     let e = setup();
     let endpoint = format!("unix://{}/r%20s", e.root.display());
@@ -358,6 +358,7 @@ fn isolated_terminal_browser() {
         "{}",
         json!({
             "origin":origin, "run":target["run_id"], "code":code(&e, &origin),
+            "webkitCode":code(&e, &origin),
             "second":code(&e, &origin), "legacy":legacy_origin, "legacyId":legacy_id,
             "legacyCode":code(&legacy, &legacy_origin), "reader":reader_origin,
             "readerCode":code(&reader, &reader_origin)
