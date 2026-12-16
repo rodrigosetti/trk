@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "trk local API",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "description": "Use a bearer at its exact paired loopback or Tailscale HTTPS origin (Origin required for writes). Pairing can authorize code execution on the host. Private sockets use Host: localhost and no Origin. Only the local server socket also supports API calls, including reads with filesystem authority. No URL credentials. IDs are exact case-sensitive strings."
   },
   "security": [{"session": []}],
@@ -260,6 +260,25 @@
         }
       }
     },
+    "/api/v1/navigation": {
+      "get": {
+        "operationId": "navigation",
+        "responses": {
+          "200": {"description": "Installation-wide issue index, dependency graph, epic catalog and configured saved view names", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Navigation"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/navigation/views/{name}": {
+      "get": {
+        "operationId": "savedView",
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Exact issue IDs in the configured query's sort order, with its limit applied. The paired human is used for me queries.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "string"}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/v1/issues/{id}": {
       "get": {
         "operationId": "issue", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
@@ -460,9 +479,26 @@
         "type": "object", "required": ["id", "title", "state", "priority"],
         "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"type": "string"}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]}, "repository": {"type": ["object", "null"]}}
       },
+      "Navigation": {
+        "type": "object", "required": ["issues", "edges", "epics", "views"],
+        "properties": {
+          "issues": {"type": "array", "items": {
+            "type": "object", "required": ["id", "title", "state", "close_reason", "priority", "epic", "repository_id", "blocker_mode"],
+            "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "state": {"enum": ["open", "claimed", "waiting", "closed"]},
+              "close_reason": {"type": ["string", "null"]}, "priority": {"type": "string"}, "epic": {"type": ["string", "null"]},
+              "repository_id": {"type": ["string", "null"]}, "blocker_mode": {"enum": ["all", "any"]}}
+          }},
+          "edges": {"type": "array", "description": "Each edge is [prerequisite ID, dependent ID]", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+          "epics": {"type": "array", "items": {"type": "object", "required": ["name", "description", "archived_at", "issue_count"], "properties": {
+            "name": {"type": "string"}, "description": {"type": "string"}, "archived_at": {"type": ["string", "null"]}, "issue_count": {"type": "integer"}
+          }}},
+          "views": {"type": "array", "items": {"type": "string"}}
+        }
+      },
       "Detail": {"allOf": [{"$ref": "#/components/schemas/Issue"}, {
-        "type": "object", "required": ["revision", "content", "description", "notes", "deps", "events"],
-        "properties": {"revision": {"type": "string"}, "content": {"type": "object"}, "description": {"type": "string"}, "notes": {"type": "array", "items": {"type": "object"}}, "deps": {"type": "object"}, "events": {"$ref": "#/components/schemas/Events"}, "links": {"type": "array", "items": {"type": "object"}}, "claims": {"type": "array"}, "runs": {"type": "array"}}
+        "type": "object", "required": ["revision", "content", "description", "notes", "deps", "events", "references"],
+        "properties": {"revision": {"type": "string"}, "content": {"type": "object"}, "description": {"type": "string"}, "notes": {"type": "array", "items": {"type": "object"}}, "deps": {"type": "object"}, "events": {"$ref": "#/components/schemas/Events"}, "links": {"type": "array", "items": {"type": "object"}}, "claims": {"type": "array"}, "runs": {"type": "array"},
+          "references": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "text": {"type": "string"}}}}}
       }]},
       "Dashboard": {
         "type": "object", "required": ["etag", "generated_at", "issues", "counts", "repositories", "epic_totals", "epics_by_repository", "activity", "queue", "workers"],

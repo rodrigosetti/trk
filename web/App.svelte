@@ -1,12 +1,17 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { follow, identify, pair } from './api';
-  import { groups, issueLink, repository, timestamp, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
+  import { follow, identify, navigation, pair, savedView } from './api';
+  import { attentionNotifications } from './attention';
+  import { graphLink, issueMatches, type Direction } from './graph';
+  import { groups, issueLink, repository, timestamp, type Navigation, type Receipt, type SessionAction, type SessionNotice, type Snapshot } from './model';
   import type { Action } from './operations';
   import Editor from './Editor.svelte';
   import Issue from './Issue.svelte';
   import SessionEditor from './SessionEditor.svelte';
   import Automation from './Automation.svelte';
+  import DependencyGraph from './DependencyGraph.svelte';
+  import Navigator, { type Command, type Mode } from './Navigator.svelte';
+  import { readFilters, writeFilters, type SavedFilters } from './saved-filters';
 
   const tailnet = location.protocol === 'https:';
   const pairCommand = tailnet ? 'trk dashboard --tailscale --no-open' : 'trk dashboard --no-open';
@@ -30,20 +35,127 @@
   let search = $state('');
   let filter = $state<HTMLInputElement>();
   let route = $state.raw(new URLSearchParams(location.hash.slice(1)));
+  let mode = $state<Mode>();
+  let index = $state.raw<Navigation>();
+  let navError = $state('');
+  let navRetry = $state(0);
+  let viewSelection = $state.raw<{ name: string; ids: string[] }>();
+  let viewError = $state('');
+  const notifications = attentionNotifications();
+  let notifyOn = $state(false);
+  let notifyPending = $state(false);
+  let notifyMessage = $state('');
+  let browserFilters = $state.raw<SavedFilters[]>([]);
   const selected = $derived(route.get('issue'));
   const repo = $derived(route.get('repo') ?? '');
+  const view = $derived(route.get('view') ?? '');
+  const graph = $derived.by((): Direction | undefined => {
+    const direction = route.get('graph');
+    return selected && (direction === 'incoming' || direction === 'outgoing') ? direction : undefined;
+  });
+  const boardRoute = $derived.by(() => {
+    if (!graph) return route;
+    const params = new URLSearchParams(route);
+    params.delete('graph');
+    return params;
+  });
+  const needsIndex = $derived(Boolean((mode && mode !== 'shortcuts') || graph || route.get('epic') || view));
+  const nodes = $derived(index ? new Map(index.issues.map(issue => [issue.id, issue])) : undefined);
+  const viewIds = $derived(viewSelection?.name === view ? viewSelection.ids : undefined);
+  const viewSet = $derived(viewIds ? new Set(viewIds) : undefined);
   const allEpics = $derived(Object.keys(snapshot?.epic_totals ?? {}).sort());
   const epics = $derived(epicsIn(repo));
   const epic = $derived.by(() => {
     const requested = route.get('epic') ?? '';
-    return validEpic(requested, epics) ? requested : '';
+    return validEpic(requested, epics) || index?.epics.some(item => ':' + item.name === requested) ? requested : '';
   });
   const rows = $derived.by(() => {
-    const text = search.trim().toLowerCase().replace(/^#/, '');
-    return snapshot?.issues.filter(row =>
-      (!repo || (row.repository?.id ?? 'none') === repo) &&
-      (!epic || (row.epic ? `:${row.epic}` : 'none') === epic) &&
-      (!text || row.id.includes(text) || row.title.toLowerCase().includes(text))) ?? [];
+    if (!snapshot) return [];
+    if (!view) return snapshot.issues.filter(inBoard);
+    if (!viewIds) return [];
+    const open = new Map(snapshot.issues.map(issue => [issue.id, issue]));
+    return viewIds.flatMap(id => {
+      const row = open.get(id);
+      return row && inBoard(row) ? [row] : [];
+    });
+  });
+  const epicSummary = $derived(index?.epics.find(item => ':' + item.name === epic));
+  const epicMembers = $derived(epic ? index?.issues.filter(issue => inScope(issue.repository_id, issue.epic)) : undefined);
+  const epicDone = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'done').length ?? 0);
+  const epicAbandoned = $derived(epicMembers?.filter(issue => issue.state === 'closed' && issue.close_reason === 'abandoned').length ?? 0);
+  const closed = $derived.by(() => {
+    const candidates = view ? viewIds?.flatMap(id => {
+      const node = nodes?.get(id);
+      return node ? [node] : [];
+    }) : epicMembers;
+    return candidates?.filter(issue => issue.state === 'closed' && inScope(issue.repository_id, issue.epic) && issueMatches(issue, search)) ?? [];
+  });
+  const commands = $derived.by(() => {
+    const list: Command[] = [
+      { label: 'Command palette', key: 'Ctrl/⌘ K', run: () => mode = 'commands' },
+      { label: 'Find visible work', key: '/', run: focusSearch },
+      { label: 'Choose repository', key: 'B', run: focusRepository },
+      { label: 'Browse epics', key: 'E', run: () => mode = 'epics' },
+      { label: 'Open saved views', key: 'V', run: () => mode = 'views' },
+      { label: 'Open Automation', key: 'W', run: openAutomation },
+      { label: 'Keyboard shortcuts', key: '?', run: () => mode = 'shortcuts' },
+    ];
+    if (selected) list.push({ label: 'Open dependency graph', key: 'G', run: openGraph });
+    if (selected && !graph) list.push({ label: 'Follow issue mentions', key: '#', run: focusMentions });
+    if (view) list.push({ label: 'Clear saved view', run: () => pickFilter('view', '') });
+    if (actor) list.push({ label: 'New issue', key: 'C', run: newIssue });
+    return list;
+  });
+
+  function inScope(repositoryId: string | null, epicName: string | null) {
+    return (!repo || (repositoryId ?? 'none') === repo) &&
+      (!epic || (epicName ? `:${epicName}` : 'none') === epic);
+  }
+
+  function inBoard(row: Snapshot['issues'][number]) {
+    return inScope(row.repository?.id ?? null, row.epic) && issueMatches(row, search);
+  }
+
+  function graphMatch(id: string) {
+    const issue = nodes?.get(id);
+    return !!issue && (!viewSet || viewSet.has(id)) && inScope(issue.repository_id, issue.epic) && issueMatches(issue, search);
+  }
+
+  $effect(() => { browserFilters = readFilters(actor); });
+
+  $effect(() => {
+    const session = token;
+    if (!session || !snapshot || !needsIndex) return;
+    void navRetry;
+    void refresh;
+    const controller = new AbortController();
+    navError = '';
+    navigation(session, controller.signal).then(data => {
+      if (!controller.signal.aborted) index = data;
+    }).catch(status => {
+      if (controller.signal.aborted) return;
+      if (status === 401) return expire();
+      navError = 'Could not load navigation.';
+    });
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    const session = token;
+    const name = view;
+    if (!session || !snapshot || !name) return;
+    void navRetry;
+    const controller = new AbortController();
+    viewError = '';
+    savedView(name, session, controller.signal).then(ids => {
+      if (!controller.signal.aborted) viewSelection = { name, ids };
+    }).catch(status => {
+      if (controller.signal.aborted) return;
+      if (status === 401) return expire();
+      viewSelection = undefined;
+      viewError = status === 404 ? `Saved view @${name} does not exist.` : `Cannot read @${name}. Check its configured query.`;
+    });
+    return () => controller.abort();
   });
 
   function epicsIn(scope: string) {
@@ -101,6 +213,12 @@
     token = '';
     snapshot = undefined;
     sessionNotice = undefined;
+    mode = undefined;
+    index = undefined;
+    viewSelection = undefined;
+    notifications.reset();
+    notifyOn = false;
+    notifyMessage = '';
     error = `Session ended. Run ${pairCommand} to pair again.`;
   }
 
@@ -112,9 +230,12 @@
   function saved(receipt: Receipt) {
     const id = 'id' in receipt ? receipt.id : editor?.issue?.id;
     editor = undefined;
-    if ('name' in receipt) notice = `Created epic “${receipt.name}”.`;
+    if ('name' in receipt) {
+      notice = `Created epic “${receipt.name}”.`;
+      refresh++;
+    }
     else if (id === selected) refresh++;
-    else if (id) location.hash = issueLink(route, id);
+    else if (id) location.hash = issueLink(boardRoute, id);
   }
 
   function sessionSaved(notice: SessionNotice) {
@@ -144,6 +265,10 @@
           identityVerified = true;
         }
         await follow(session, controller.signal, data => {
+          if (controller.signal.aborted) return;
+          const failure = notifications.publish(actor, data, () => token === session && identityVerified && notifyOn);
+          if (failure) notifyMessage = failure;
+          notifyOn = notifications.enabled(actor);
           snapshot = data;
           status = 'Live';
           delay = 500;
@@ -168,8 +293,102 @@
     if (key === 'repo' && !validEpic(epic, epicsIn(value))) params.delete('epic');
     params.delete('issue');
     params.delete('run');
+    params.delete('graph');
     location.hash = params.toString();
   }
+
+  function pickFilter(key: string, value: string) {
+    mode = undefined;
+    setFilter(key, value);
+  }
+
+  function pickIssue(id: string) {
+    mode = undefined;
+    location.hash = graphLink(route, id);
+  }
+
+  function preserveFilters(next: SavedFilters[]) {
+    try {
+      writeFilters(actor, next);
+      browserFilters = next;
+      return '';
+    } catch {
+      return 'Could not save changes in this browser.';
+    }
+  }
+
+  function saveFilters(name: string) {
+    if (browserFilters.some(item => item.name === name)) return 'A browser view already has this name.';
+    return preserveFilters([...browserFilters, { name, repo, epic, view, search }]);
+  }
+
+  function useFilters(filters: SavedFilters) {
+    const params = new URLSearchParams();
+    for (const key of ['repo', 'epic', 'view'] as const) {
+      if (filters[key]) params.set(key, filters[key]);
+    }
+    search = filters.search;
+    mode = undefined;
+    location.hash = params.toString();
+  }
+
+  async function showBoard(control: string) {
+    mode = undefined;
+    if (selected) {
+      location.hash = graphLink(route, null);
+      // navigate() owns focus after the hashchange.
+      returnFocus = control;
+    } else {
+      await tick();
+      document.getElementById(control)?.focus();
+    }
+  }
+
+  function focusSearch() { void showBoard('work-search'); }
+  function focusRepository() { void showBoard('work-repo'); }
+
+  async function openAutomation() {
+    mode = undefined;
+    automationOpen = true;
+    await tick();
+    document.getElementById('automation-summary')?.focus();
+  }
+
+  async function focusMentions() {
+    mode = undefined;
+    await tick();
+    document.getElementById('mentions')?.focus();
+  }
+
+  function openGraph() {
+    mode = undefined;
+    if (selected) location.hash = graphLink(route, selected, 'incoming');
+  }
+
+  function newIssue() {
+    mode = undefined;
+    start({ kind: 'create' });
+  }
+
+  async function toggleNotifications() {
+    if (!actor || status !== 'Live' || notifyPending) return;
+    if (notifyOn) {
+      notifications.disable();
+      notifyOn = false;
+      notifyMessage = 'Desktop notifications off.';
+      return;
+    }
+    const session = token;
+    notifyPending = true;
+    const message = await notifications.enable(actor, () => identityVerified && token === session);
+    if (token === session) {
+      notifyOn = notifications.enabled(actor);
+      notifyMessage = message;
+    }
+    notifyPending = false;
+  }
+
+  let returnFocus = '';
 
   function links() {
     return Array.from(document.querySelectorAll<HTMLAnchorElement>('.row'));
@@ -179,23 +398,51 @@
     const previous = selected;
     route = new URLSearchParams(location.hash.slice(1));
     await tick();
-    if (selected) document.getElementById('back')?.focus();
+    if (returnFocus) {
+      document.getElementById(returnFocus)?.focus();
+      returnFocus = '';
+    } else if (selected) document.getElementById('back')?.focus();
     else if (previous) (links().find(link => link.dataset.id === previous) ?? filter)?.focus();
   }
 
   function keys(event: KeyboardEvent) {
-    if (editing || !snapshot || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target instanceof Element && event.target.closest('.health')) return;
-    if (event.key === 'Escape') {
-      if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
-      else { search = ''; filter?.blur(); }
+    if (editing || mode || !snapshot || event.altKey || event.defaultPrevented || event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      mode = 'commands';
       return;
     }
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-    if (event.key === '/' && !selected) {
-      event.preventDefault();
-      filter?.focus();
+    if (event.ctrlKey || event.metaKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === filter) {
+      if (event.key === 'Escape') {
+        search = '';
+        filter?.blur();
+      } else if (['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+        const visible = links();
+        const item = event.key === 'ArrowUp' ? visible.at(-1) : visible[0];
+        if (item) {
+          event.preventDefault();
+          if (event.key === 'Enter') item.click();
+          else item.focus();
+        }
+      }
+      return;
     }
+    if (target?.closest('input:not([type=checkbox]), select, textarea, [contenteditable]')) return;
+    if (event.key === 'Escape') {
+      if (graph) location.hash = graphLink(route, selected);
+      else if (selected) location.hash = issueLink(route, route.has('run') ? selected : null);
+      else { search = ''; filter?.focus(); }
+      return;
+    }
+    const command = commands.find(command => command.key?.toLowerCase() === event.key.toLowerCase());
+    if (command) {
+      event.preventDefault();
+      command.run();
+      return;
+    }
+    if (graph || target?.closest('.health')) return;
     const direction = ['j', 'ArrowDown'].includes(event.key) ? 1 : ['k', 'ArrowUp'].includes(event.key) ? -1 : 0;
     if (!direction || (selected && event.key.startsWith('Arrow'))) return;
     const list = links();
@@ -238,7 +485,7 @@
     {#if !editing}{@render pairForm()}{/if}
   {:else if snapshot}
     <details class="health" bind:open={automationOpen}>
-      <summary>Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
+      <summary id="automation-summary">Queue <strong>{snapshot.queue.status}</strong> · Workers <strong>{snapshot.workers.length}</strong>
         {#each snapshot.workers as worker}<span>{worker.worker.split(':').pop()} · {worker.status} · {worker.occupied}/{worker.slots ?? '–'}</span>{/each}
       </summary>
       {#if automationOpen && actor}
@@ -260,7 +507,7 @@
     <div class="workspace" class:inspecting={selected}>
       <div class="board">
         <div class="heading">
-          <h1>Work</h1><span>{rows.length} issues</span>
+          <h1>Work</h1><span>{rows.length + closed.length} issues</span>
           {#if actor}
             <div class="actions">
               <button class="secondary" onclick={() => start({ kind: 'create_epic' })}>New epic</button>
@@ -273,7 +520,7 @@
         {/if}
         {#if notice}<p role="status">{notice}</p>{/if}
         <div class="filters">
-          <select aria-label="Repository" value={repo} onchange={e => setFilter('repo', e.currentTarget.value)}>
+          <select id="work-repo" aria-label="Repository" value={repo} onchange={e => setFilter('repo', e.currentTarget.value)}>
             <option value="">All repositories</option><option value="none">No repository</option>
             {#if repo && repo !== 'none' && !snapshot.repositories.some(r => r.id === repo)}<option value={repo}>Unregistered checkout</option>{/if}
             {#each snapshot.repositories as r}<option value={r.id}>{r.primary_root}</option>{/each}
@@ -281,16 +528,47 @@
           <select aria-label="Epic" value={epic} onchange={e => setFilter('epic', e.currentTarget.value)}>
             <option value="">All epics</option><option value="none">No epic</option>
             {#each epics as name (name)}<option value={':' + name}>{name}</option>{/each}
+            {#if epic.startsWith(':') && !epics.includes(epic.slice(1))}<option value={epic}>{epic.slice(1)}</option>{/if}
           </select>
-          <input type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
+          <input id="work-search" type="search" aria-label="Find issue" placeholder="Find issue  /" bind:this={filter} bind:value={search} />
         </div>
+        <nav class="actions work-navigation" aria-label="Work navigation">
+          <button class="secondary" onclick={() => mode = 'commands'}>Commands <kbd>Ctrl/⌘ K</kbd></button>
+          <button class="secondary" onclick={() => mode = 'epics'}>Epics</button>
+          <button class="secondary" onclick={() => mode = 'views'}>Saved views</button>
+          <button class="secondary" onclick={() => mode = 'shortcuts'}>Shortcuts</button>
+        </nav>
+        {#if actor}
+          <div class="actions attention-settings">
+            <button class="inline" aria-pressed={notifyOn} disabled={notifyPending || status !== 'Live'} onclick={toggleNotifications}>Desktop notifications</button>
+            <small role="status">{notifyMessage || (notifyOn ? 'On for this tab' : 'Off · New attention items only')}</small>
+          </div>
+        {/if}
+        {#if view}
+          <div class="actions active-view">
+            <b>@{view}</b><button class="inline" onclick={() => setFilter('view', '')}>Clear saved view</button>
+            {#if viewError}<span role="alert">{viewError}</span><button class="inline" onclick={() => navRetry++}>Retry</button>
+            {:else if !viewIds}<span role="status">Reading saved view…</span>{/if}
+          </div>
+        {/if}
+        {#if epic && epicMembers}
+          <div class="epic-progress">
+            <div class="actions"><b>{epicSummary?.name ?? 'No epic'}</b><span>{epicDone} of {epicMembers.length} done</span>
+              {#if epicAbandoned}<span>· {epicAbandoned} abandoned</span>{/if}
+              {#if epicSummary?.archived_at}<span>· Archived</span>{/if}
+            </div>
+            <progress aria-label="Completion" value={epicDone} max={epicMembers.length || 1}></progress>
+            <div class="hint">{repo ? 'In this repository scope' : 'Across all repositories'} · independent of text and saved-view filters</div>
+          </div>
+        {/if}
+        {#if needsIndex && navError && !mode && !graph}<p role="alert">{navError} <button class="inline" onclick={() => navRetry++}>Retry</button></p>{/if}
         {#each groups as [group, label]}
           {@const items = rows.filter(row => row.group === group)}
           <section class={group}>
             <h2>{label} <span>{items.length}</span></h2>
             {#each items as row (row.id)}
               {@const runId = actor ? row.session?.run_id : undefined}
-              <a class="row" href={issueLink(route, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
+              <a class="row" href={issueLink(boardRoute, row.id, runId)} data-id={row.id} aria-current={selected === row.id ? 'page' : undefined}>
                 <code>#{row.id}</code>
                 <div>
                   <b>{row.title}</b>
@@ -306,15 +584,36 @@
             {/each}
           </section>
         {/each}
+        {#if closed.length}
+          <section class="closed">
+            <h2>Closed <span>{closed.length}</span></h2>
+            {#each closed as row (row.id)}
+              <a class="row" data-id={row.id} aria-current={selected === row.id ? 'page' : undefined} href={issueLink(boardRoute, row.id)}>
+                <code>#{row.id}</code><div><b>{row.title}</b><div class="hint">{repository(snapshot.repositories.find(item => item.id === row.repository_id) ?? null)} · {row.close_reason}</div></div><small>{row.priority}</small>
+              </a>
+            {/each}
+          </section>
+        {/if}
         <footer>↑ ↓ or J K to move · Enter to inspect · Esc to return</footer>
       </div>
       <aside>
         {#if selected}
-          <a id="back" href={issueLink(route, null)}>← Back to work</a>
-          {#key selected}
-            <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start}
-              {sessionNotice} steer={actor ? action => sessionEditor = action : undefined} />
-          {/key}
+          {#if graph}
+            <a id="back" href={graphLink(route, selected)}>← Back to issue</a>
+            {#if index}
+              {#key selected + ':' + graph}
+                <DependencyGraph id={selected} direction={graph} {route} navigation={index} repositories={snapshot.repositories} matches={graphMatch} />
+              {/key}
+            {:else if navError}<p role="alert">{navError}</p><button onclick={() => navRetry++}>Retry</button>
+            {:else}<p role="status">Loading dependency graph…</p>{/if}
+          {:else}
+            <a id="back" href={graphLink(route, null)}>← Back to work</a>
+            {#if nodes?.has(selected) && !graphMatch(selected)}<p class="hint">This issue is outside your current filters.</p>{/if}
+            {#key selected}
+              <Issue id={selected} {route} {token} {snapshot} {expire} {refresh} {actor} {start}
+                {sessionNotice} steer={actor ? action => sessionEditor = action : undefined} />
+            {/key}
+          {/if}
         {:else}
           <h2>Recent activity</h2>
           {#each snapshot.activity as event (event.seq)}
@@ -334,5 +633,13 @@
   {:else if sessionEditor}
     <SessionEditor action={sessionEditor} {token} {actor} {expire} {pairForm}
       saved={sessionSaved} cancel={() => sessionEditor = undefined} />
+  {/if}
+  {#if mode && snapshot && !editing}
+    {#key mode}
+      <Navigator {mode} {commands} {index} error={navError} retry={() => navRetry++} close={() => mode = undefined}
+        {pickIssue} pickEpic={name => pickFilter('epic', ':' + name)} pickView={name => pickFilter('view', name)}
+        browserViews={browserFilters} save={actor ? saveFilters : undefined} use={useFilters}
+        remove={name => preserveFilters(browserFilters.filter(item => item.name !== name))} />
+    {/key}
   {/if}
 </main>

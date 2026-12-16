@@ -57,8 +57,8 @@ For actual replacement follow the [human cutover runbook](#human-cutover-runbook
 
 ### Try the web dashboard
 
-**For session controls:** use a build with `dashboard --no-open` and console generation 5
-(local API v1, OpenAPI document version 1.6), using the current per-user SQLite **30** home and JSON schema
+**For keyboard navigation:** use a build with `dashboard --no-open` and console generation 6
+(local API v1, OpenAPI document version 1.7), using the current per-user SQLite **30** home and JSON schema
 12. Check `--version` against the candidate revision and `dashboard --help`
 for `--terminal`; older 0.1.0 builds are not equivalent. Use a current
 desktop browser. The executable includes the UI; no Node, separate frontend,
@@ -89,10 +89,23 @@ configured [launcher and harness](launchers.md).
 4. Look for **Live**. Expand queue and worker health, or combine repository
    and epic filters. A repository scope lists only epics with issues in that
    scope (including closed issues); changing scope clears an epic that no
-   longer applies. Press `/` to search or `j`/`k` to move and Enter to
-   inspect an issue. Esc returns. Issue URLs include the selection, not
-   authorization. Notes and history follow CLI changes; a disconnected
+   longer applies. Press `/` to search visible work, `j`/`k` to move and Enter
+   to inspect. `Ctrl`/`⌘`+`K` searches all issues and commands; enter `#` followed
+   by an exact ID to find it even when it's closed or outside your filters.
+   Press `?` for shortcuts. In issue detail, open **Dependency graph** to
+   explore prerequisites, dependents and unresolved blocker paths without
+   losing your work filters. `Esc` backs out of the graph or issue, and browser
+   Back retraces followed links. **Epics** includes archived and empty epics;
+   progress counts issues done, with abandoned work shown separately.
+   **Saved views** runs your configured `@view` queries. Save a named set of
+   work filters in the browser to reopen it without changing trk configuration.
+   Filters narrow the work list without hiding graph edges. Issue URLs include the selection,
+   not authorization. Notes and history follow CLI changes; a disconnected
    view retries and resyncs. After server restart use its new address.
+   To receive desktop alerts for new attention items, turn on **Desktop
+   notifications** and approve the browser prompt. Alerts link to the issue
+   and are enabled only for that tab; opening or reconnecting the tab does
+   not resend alerts for attention items it already showed.
 5. **Try writes in the disposable home first.** Check the paired identity.
    If read-only, set `[user] email` in that home's `config.toml`, run
    `"$candidate" server stop` and reopen. The launching shell's actor is

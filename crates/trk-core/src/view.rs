@@ -227,6 +227,20 @@ impl Ctx<'_> {
         Ok(v)
     }
 
+    /// Return the selected IDs in query order without hydrating issue details.
+    pub fn matching_issue_ids(
+        &self,
+        q: &str,
+        sort: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<String>> {
+        let (sql, params) = self.issue_selection("i.id", q, sort, limit, None)?;
+        let mut stmt = self.conn.prepare(&sql)?;
+        Ok(stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
     /// `trk list`: issues matching the query.
     pub fn list(
         &self,

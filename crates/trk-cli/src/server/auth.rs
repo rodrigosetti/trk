@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::Mode;
 use super::reads::Service;
 
-pub(super) const CONSOLE_VERSION: u8 = 5;
+pub(super) const CONSOLE_VERSION: u8 = 6;
 
 #[derive(Default)]
 struct Credentials {

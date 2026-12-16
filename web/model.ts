@@ -79,6 +79,18 @@ export interface Snapshot {
   workers: { worker: string; intent: string; status: string; occupied: number; slots: number | null; next_action: string }[];
   activity: Activity[];
 }
+
+export interface GraphIssue {
+  id: string; title: string; state: string; close_reason: string | null;
+  priority: string; repository_id: string | null; epic: string | null; blocker_mode: 'all' | 'any';
+}
+
+export interface Navigation {
+  issues: GraphIssue[];
+  edges: [prerequisite: string, dependent: string][];
+  epics: { name: string; description: string; archived_at: string | null; issue_count: number }[];
+  views: string[];
+}
 export interface Detail extends Issue {
   revision: string;
   blocker_mode: 'all' | 'any';
@@ -92,6 +104,7 @@ export interface Detail extends Issue {
   deps: { blocks: Edge[]; blocked_by: Edge[] };
   links?: Link[];
   events: Activity[];
+  references: { id: string; text?: string }[];
   notes: { seq: number; at: string; actor: string; body: string }[];
 }
 

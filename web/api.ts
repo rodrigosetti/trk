@@ -1,4 +1,4 @@
-import type { Automation, Catalog, Destination, Detail, Gates, Preview, Receipt, RunPreview, Runs, SessionReceipt, Snapshot } from './model';
+import type { Automation, Catalog, Destination, Detail, Gates, Navigation, Preview, Receipt, RunPreview, Runs, SessionReceipt, Snapshot } from './model';
 
 // Never follow an API redirect or send cookies.
 const local = { credentials: 'omit', redirect: 'error', mode: 'same-origin' } as const;
@@ -64,6 +64,14 @@ export function submit(token: string, request: { body: string; key: string }) {
 export async function detail(id: string, token: string, signal: AbortSignal): Promise<Detail> {
   const response = await read('issues/' + encodeURIComponent(id), token, signal);
   return response.json();
+}
+
+export async function navigation(token: string, signal: AbortSignal): Promise<Navigation> {
+  return (await read('navigation', token, signal)).json();
+}
+
+export async function savedView(name: string, token: string, signal: AbortSignal): Promise<string[]> {
+  return (await read('navigation/views/' + encodeURIComponent(name), token, signal)).json();
 }
 
 export async function runs(id: string, token: string, signal: AbortSignal): Promise<Runs> {
